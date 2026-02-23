@@ -3,7 +3,7 @@ parameters:
   cluster: kubesan-test
   ctlplanes: 1
   workers: 1
-  image: fedora40
+  image: almalinux9
 
 # IMPORTANT: the multiline block is transformed into a single
 # line. Do not skip the ; at the end of the line or bad things
