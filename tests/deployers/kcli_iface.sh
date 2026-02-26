@@ -110,10 +110,10 @@ __start_kcli_cluster() {
     local controllers=1
     local workers=1
     local extregparam=""
-    local defaultimg=fedora40
+    local defaultimg=almalinux9
 
     if ! __kcli_cluster_exists "$1"; then
-        if ! __kcli list images -o name |grep -q "/fedora40$"; then
+        if ! __kcli list images -o name |grep -q "/almalinux9$"; then
             __kcli download image $defaultimg
         fi
 
