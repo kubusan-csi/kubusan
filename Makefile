@@ -111,6 +111,13 @@ test-unit: vet lint envtest ## Run unit tests.
 	# config.Namespace during package init (it panics otherwise).
 	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubesan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./...
 
+.PHONY: test-cover
+test-cover: vet lint envtest ## Run unit tests writing a coverage profile (cover.out).
+	# WATCH_NAMESPACE is required because the config package resolves
+	# config.Namespace during package init (it panics otherwise).
+	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubesan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -covermode=atomic -coverprofile=cover.out
+	go tool cover -func=cover.out | tail -1
+
 .PHONY: test-e2e
 test-e2e: vet lint ## Run end-to-end tests (tests/run.sh all).
 	tests/run.sh all
