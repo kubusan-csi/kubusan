@@ -60,7 +60,7 @@ jobs:
       - name: Check coverage floor
         run: |
           floor=20.0
-          total=$(go tool cover -func=cover.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}')
+          total=$(go tool cover -func=cover.out | awk '/^total:/ {gsub("%", "", $3); print $3}')
           echo "total coverage ${total}% (floor ${floor}%)"
           awk -v t="$total" -v f="$floor" 'BEGIN { exit (t + 0 >= f + 0) ? 0 : 1 }' || {
             echo "::error::total coverage ${total}% is below the ${floor}% floor"
