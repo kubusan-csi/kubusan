@@ -2,3 +2,155 @@
 
 About KubeSAN's design, its components, and how it works (at the level of
 abstraction that admins would care about).
+
+## Big picture
+
+KubeSAN turns one large shared block device (typically a single LUN on a
+SAN, visible under the same name on every node) into a pool of
+Kubernetes-managed volumes:
+
+```
+                ┌──────────────┐   CreateVolume    ┌───────────────────┐
+ PVC ──► external-provisioner ─┼──────────────────►│  Volume CR (per   │
+                └──────────────┘                   │  persistentvolume)│
+                                                   └─────────┬─────────┘
+                                                             │ reconciles
+                              ┌──────────────────────────────┴───────────────┐
+                              │ cluster controller: creates ThinPoolLv /     │
+                              │ edits ThinLvSpec entries (name, size, state, │
+                              │ contents), tracks Conditions + Status sizes  │
+                              └──────────────────────────────┬───────────────┘
+                                                             │ ThinPoolLv.Spec.ActiveOnNode
+                              ┌──────────────────────────────┴─────────────────────────────┐
+                              │ node controller (on the active node): lvchange/lvcreate,   │
+                              │ thin pool management, NBDExport lifecycle via QMP          │
+                              └────────────────────────────────────────────────────────────┘
+
+   shared LUN ──► LVM VG (lvmlockd + sanlock) ──► thin pool ──► thin LVs
+```
+
+All components are the same container image; the mode is selected by the
+first command-line argument (`cmd/main.go`):
+
+| Mode | Deployed as | Responsibility |
+|---|---|---|
+| `csi-controller-plugin` | Deployment, with external-provisioner/attacher/snapshotter/resizer sidecars | Implements the CSI controller service; translates CSI calls into `Volume`/`Snapshot` CR create/update and waits for status |
+| `csi-node-plugin` | DaemonSet, with node-driver-registrar | Implements CSI stage/publish; resolves a volume to a local device (or NBD connection), formats and mounts filesystems |
+| `cluster-controller-manager` | Deployment | Reconciles `Volume`, `Snapshot`, and `ThinPoolLv` specs against cluster intent (`internal/manager/cluster`) |
+| `node-controller-manager` | DaemonSet, with a `qemu-storage-daemon` sidecar | Does the actual LVM work on its node, keeps `ThinPoolLv.Status` current, serves `NBDExport` objects via QMP (`internal/manager/node`) |
+
+## Volume modes and the blob abstraction
+
+`internal/manager/common/blobs.BlobManager` abstracts the two volume
+modes:
+
+- **Thin** (default): one `ThinPoolLv` CR per storage pool containing one
+  `ThinLvSpec` per volume. Thin LVs are snapshots/clones natively, are
+  expandable online, and can only be active on the node where the thin
+  pool is active. Multi-node access is provided via NBD (below).
+- **Linear**: one plain linear LV per volume (`/dev/<vg>/<name>`),
+  directly mountable ReadWriteMany from every node, but snapshots are
+  not supported and expansion requires the LV to be offline on all
+  nodes.
+
+## Device paths and the device-mapper wrapper
+
+Node-visible volumes do not point at `/dev/<vg>/<lv>` directly; they go
+through a two-stage device-mapper stack (`internal/common/dm`):
+
+- `kubesan-lower-<name>` maps 1:1 onto the LV device.
+- `kubesan-upper-<name>` is the device handed to CSI. Its table starts
+  as all-`zero` and is switched to linear-on-lower only when the LV is
+  actually activated.
+
+This gives two properties: uninitialized regions always read back as
+zero (relevant after expansion — a test in `tests/t/resize-rwo.sh`
+depends on it), and the size visible to the upper layers can be updated
+atomically via `dmsetup suspend/loadtable/resume`.
+
+## NBD data path
+
+Thin volumes are active on exactly one node (where the pool is
+activated). All other nodes access them via NBD:
+
+- The NBD *server* is the `qemu-storage-daemon` sidecar of the
+  node-controller-manager, driven over QMP on a Unix socket
+  (`internal/common/nbd/server.go`): `blockdev-add` for the LV path,
+  `nbd-server-add` per export. Exports are coordinated cluster-wide via
+  `NBDExport` CRs (spec: export name, host, size, set of clients;
+  status: `Available` condition and the URI).
+- The NBD *client* is the `nbd-client` binary invoked on the consuming
+  node (`internal/common/nbd/client.go` via
+  `commands.NBDClientConnect`). The URI is stored as the client device's
+  `/sys/block/nbdX/backend` identifier so a later disconnect can verify
+  it still belongs to the same export (TOCTTOU-guarded in
+  `commands.NBDClientDisconnect`, see upstream issue #88).
+
+## Distributed locking
+
+All nodes manipulate the same VG, so LVM-level coordination is required
+at all times:
+
+- `lvmlockd` with the `sanlock` backend runs on every node; the VG is a
+  shared lockspace on the LUN itself. Every `lvm` invocation uses a
+  per-VG `--devicesfile` (`commands.Lvm*` helpers) so KubeSAN only ever
+  touches its own VGs.
+- Volume ownership tags are stored in LVM itself (`lvcreate --addtag
+  <domain>/binding=<munge(namespace/name)>`); a tag-based monotonic
+  counter emulation on top of LV tags is used for population bookkeeping
+  (`commands.LvmLvUpdateCounterIfLower`).
+
+## Reconciliation idioms
+
+- **Level-triggered node assignment.** `ThinPoolLv.Spec.ActiveOnNode`
+  encodes "pool work is pending" (`thinpoollv.recalcActiveOnNode`): set
+  to the local node when work appears, cleared when the pool is idle. A
+  pool is never stolen from a node that already owns it.
+- **`WatchPending` instead of blocking.** Blob/NBD helpers never sleep
+  waiting for Kubernetes state; they return `util.WatchPending` so the
+  reconciler returns and re-runs when the watched object changes
+  (`internal/manager/common/util/watch.go`).
+- **Message-matched idempotency.** External commands are wrapped so
+  "already done" outcomes are suppressed by matching the tool's error
+  text (`LvmLvCreateIdempotent` matching "already exists",
+  `DmsetupCreateIdempotent` matching "resource busy", etc.).
+- **Monotonic sizes.** `Volume.Spec.SizeBytes` may only grow, and
+  `Status.SizeBytes` records what was achieved; the CSI
+  `ControllerExpandVolume` waits for status to catch up.
+
+## Crash assumptions (current state)
+
+KubeSAN was developed and tested against API-server failures, not
+against power loss. The following assumptions are *not* enforced in
+code and are the working inventory for a recovery feature (upstream
+roadmap item "Recovery after power failure"):
+
+1. **Intent pins survive node death.** `ThinPoolLv.Spec.ActiveOnNode`
+   and `Volume.Status.AttachedToNodes` describe intent of a specific
+   node. If that node dies, nothing re-homes or releases them
+   (`recalcActiveOnNode` deliberately never steals an assigned node).
+2. **sanlock leases expire only by timeout.** Activation on another node
+   blocks while a dead node's leases persist; there is no
+   `lvmlockctl --kill/--release` automation (upstream issue #83).
+3. **Idempotency guards match expected messages only.** The wrappers in
+   `internal/common/commands` suppress a fixed set of "already done"
+   strings; a *partial* execution (LV created but tag not added, thin
+   pool activated but status not written) is retried, but nothing ever
+   garbage-collects what a crashed process left behind.
+4. **qemu-storage-daemon state is rebuilt only from CRs at connect
+   time.** After a crash, orphaned QMP block devices, stale exports, or
+   leftover `nbd-client` devices on consuming nodes are not reconciled
+   against reality; there is no periodic "world vs. CR" comparison.
+5. **NBD client devices may dangle.** `NBDClientConnect` allocates
+   `/dev/nbdX` devices; nothing scans for devices whose backend URI
+   points at an export that no longer exists.
+6. **Device-mapper tables are assumed consistent after reboot.**
+   `kubesan-lower/upper` devices are created on demand by the node
+   controllers; nothing validates existing dm state against CR status
+   after an unclean restart.
+7. **Mid-create population is all-or-nothing.** Copying a data source
+   (`DataSourceCompleted`) is restarted from scratch after a crash; a
+   half-written destination is not detected as such.
+
+A recovery implementation should attack these one at a time, starting
+with a periodic reality-sync in the node controllers (see project plan).
