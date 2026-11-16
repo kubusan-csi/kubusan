@@ -1,0 +1,56 @@
+# KubeSAN mini-lab (Tier T1)
+
+Tiny KVM guest for full-stack smoke E2E on a development machine:
+single-node **k3s** whose "SAN LUN" is a loop-device image (loop → PV →
+VG `kubesan` with per-VG devices file). No libvirt required — plain
+`qemu-system` + cloud-init seed.
+
+Memory footprint: **2 GiB RAM / 2 vCPU** by default
+(`KUBESAN_LAB_MEM` / `KUBESAN_LAB_SMP` override). The guest needs KVM;
+inside a container make sure `/dev/kvm` is passed through and
+accessible.
+
+## Workflow
+
+```console
+$ tests/lab/vm-create.sh          # downloads base image once, builds disk + seed
+$ tests/lab/vm-ctl.sh start       # first boot provisions k3s (~1 min)
+$ tests/lab/vm-ctl.sh ssh         # lab@127.0.0.1:2222
+$ tests/lab/deploy.sh             # build image in VM, deploy driver + storage classes
+$ tests/lab/smoke.sh              # provision / mount / write / block-expand
+$ tests/lab/vm-ctl.sh stop        # ACPI shutdown
+$ tests/lab/vm-ctl.sh kill        # simulated power loss (see Phase 4 recovery work)
+$ tests/lab/vm-create.sh --reset  # discard guest disk, keep base image
+```
+
+kubeconfig inside the VM: `/etc/rancher/k3s/k3s.yaml` (mode 644); from
+the host: `tests/lab/vm-ctl.sh ssh cat /etc/rancher/k3s/k3s.yaml` and
+point `server:` at `https://127.0.0.1:6443` after adding
+`ssh -L 6443:127.0.0.1:6443 -p 2222 lab@127.0.0.1 -N`.
+
+## Lab facts
+
+* Base: Fedora Cloud Base 44 qcow2 (checksum-pinned in `vm-create.sh`),
+  guest disk is a qcow2 overlay — `--reset` reverts everything.
+* cloud-init user `lab` (wheel, NOPASSWD sudo, key
+  `~/.local/share/kubesan-lab/id_ed25519`), SELinux permissive,
+  firewalld off, host SSH port 2222 via qemu user-net.
+* systemd unit `kubesan-lun.service` recreates the 16 GiB loop LUN and
+  VG `kubesan` at every boot. **Important:** the VG must be created
+  with `vgcreate --devicesfile kubesan` — the driver runs every lvm
+  command with `--devicesfile <vg>` and fails if that file is missing.
+* StorageClasses `kubesan-thin` / `kubesan-linear` on VG `kubesan`
+  (from `tests/t-data/storage-class.yaml` with `test-vg1` replaced).
+* The k3s single node cannot place the driver's second replicas;
+  `deploy.sh` scales `cluster-controller-manager` and
+  `csi-controller-plugin` to 1.
+* Snapshot support additionally needs the external snapshotter
+  (`external-snapshotter v8.2.0` CRDs + snapshot-controller); `kubectl
+  kustomize` needs `git` in the guest (installed by cloud-init deps on
+  demand: `sudo dnf -y install git`).
+
+## Not covered here (goes to Tier T2/T3)
+
+Multi-node NBD paths and iSCSI/lockd semantics need ≥2 nodes with a
+shared block device (kcli harness). Filesystem volume expansion is not
+implemented yet (Phase 3); the smoke test grows a **block** volume.
