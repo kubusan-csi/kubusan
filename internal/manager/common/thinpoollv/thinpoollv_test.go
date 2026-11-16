@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package thinpoollv
+
+import (
+	"context"
+	"testing"
+
+	"gitlab.com/kubesan/kubesan/api/v1alpha1"
+	"gitlab.com/kubesan/kubesan/internal/common/config"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"k8s.io/apimachinery/pkg/api/errors"
+)
+
+func TestVolumeToThinLvName(t *testing.T) {
+	t.Parallel()
+
+	if got := VolumeToThinLvName("pvc-1234"); got != "thin-pvc-1234" {
+		t.Errorf("VolumeToThinLvName() = %q, want %q", got, "thin-pvc-1234")
+	}
+}
+
+func TestSpecStateToStatusState(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		spec string
+		want string
+	}{
+		{v1alpha1.ThinLvSpecStateNameInactive, v1alpha1.ThinLvStatusStateNameInactive},
+		{v1alpha1.ThinLvSpecStateNameActive, v1alpha1.ThinLvStatusStateNameActive},
+		// "Removed" has no status counterpart; the entry disappears
+		// from Status instead.
+		{v1alpha1.ThinLvSpecStateNameRemoved, ""},
+		{"bogus", ""},
+	}
+	for _, tc := range tests {
+		if got := specStateToStatusState(tc.spec); got != tc.want {
+			t.Errorf("specStateToStatusState(%q) = %q, want %q", tc.spec, got, tc.want)
+		}
+	}
+}
+
+const (
+	localNode = "pool-node"
+	nodeA     = "node-a"
+	nodeB     = "node-b"
+)
+
+func poolWith(specLvs []v1alpha1.ThinLvSpec, statusLvs []v1alpha1.ThinLvStatus) *v1alpha1.ThinPoolLv {
+	pool := &v1alpha1.ThinPoolLv{}
+	pool.Spec.ThinLvs = specLvs
+	pool.Status.ThinLvs = statusLvs
+	return pool
+}
+
+func thinLvSpec(name, state string, sizeBytes int64, readOnly bool) v1alpha1.ThinLvSpec {
+	return v1alpha1.ThinLvSpec{
+		Name:      name,
+		SizeBytes: sizeBytes,
+		ReadOnly:  readOnly,
+		State:     v1alpha1.ThinLvSpecState{Name: state},
+	}
+}
+
+func thinLvStatus(name, state string, sizeBytes int64) v1alpha1.ThinLvStatus {
+	return v1alpha1.ThinLvStatus{
+		Name:      name,
+		SizeBytes: sizeBytes,
+		State:     v1alpha1.ThinLvStatusState{Name: state},
+	}
+}
+
+func TestThinPoolLvNeedsActivation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		pool      *v1alpha1.ThinPoolLv
+		deleting  bool
+		wantNeed  bool
+		wantError bool
+	}{
+		{
+			name:     "empty pool",
+			pool:     poolWith(nil, nil),
+			wantNeed: false,
+		},
+		{
+			name: "new thin LV without status needs activation",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+				nil,
+			),
+			wantNeed: true,
+		},
+		{
+			name: "mixed states: second LV requiring extension dominates",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{
+					thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false),
+					thinLvSpec("thin-b", v1alpha1.ThinLvSpecStateNameInactive, 8192, false),
+				},
+				[]v1alpha1.ThinLvStatus{
+					thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096),
+					thinLvStatus("thin-b", v1alpha1.ThinLvStatusStateNameInactive, 2048),
+				},
+			),
+			wantNeed: true,
+		},
+		{
+			name: "pending removal without status does not need activation",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameRemoved, 0, false)},
+				nil,
+			),
+			wantNeed: false,
+		},
+		{
+			name: "creating a new thin LV in a deleted pool is an error",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+				nil,
+			),
+			deleting:  true,
+			wantError: true,
+		},
+		{
+			name: "state transition inactive -> active needs activation",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameActive, 4096, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			wantNeed: true,
+		},
+		{
+			name: "steady state inactive needs no activation",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			wantNeed: false,
+		},
+		{
+			name: "steady state active still needs activation",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameActive, 4096, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameActive, 4096)},
+			),
+			wantNeed: true,
+		},
+		{
+			name: "extension needs activation",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 8192, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			wantNeed: true,
+		},
+		{
+			name: "read-only oversize does not need activation",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 8192, true)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			wantNeed: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.deleting {
+				now := metav1.Now()
+				tc.pool.DeletionTimestamp = &now
+			}
+			got, err := thinPoolLvNeedsActivation(tc.pool)
+			if tc.wantError {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				if !errors.IsBadRequest(err) {
+					t.Errorf("expected BadRequest error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.wantNeed {
+				t.Errorf("thinPoolLvNeedsActivation() = %v, want %v", got, tc.wantNeed)
+			}
+		})
+	}
+}
+
+func TestRecalcActiveOnNode(t *testing.T) {
+	t.Parallel()
+
+	oldLocalNode := config.LocalNodeName
+	config.LocalNodeName = localNode
+	t.Cleanup(func() { config.LocalNodeName = oldLocalNode })
+
+	t.Run("assigns local node when activation is needed", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(
+			[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+			nil,
+		)
+		if err := recalcActiveOnNode(pool); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if pool.Spec.ActiveOnNode != localNode {
+			t.Errorf("Spec.ActiveOnNode = %q, want %q", pool.Spec.ActiveOnNode, localNode)
+		}
+	})
+
+	t.Run("keeps an already assigned node", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(
+			[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+			nil,
+		)
+		pool.Spec.ActiveOnNode = "other-node"
+		if err := recalcActiveOnNode(pool); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if pool.Spec.ActiveOnNode != "other-node" {
+			t.Errorf("Spec.ActiveOnNode = %q, want %q (level-triggered: do not steal)", pool.Spec.ActiveOnNode, "other-node")
+		}
+	})
+
+	t.Run("clears assignment when idle", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(
+			[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+			[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+		)
+		pool.Spec.ActiveOnNode = localNode
+		if err := recalcActiveOnNode(pool); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if pool.Spec.ActiveOnNode != "" {
+			t.Errorf("Spec.ActiveOnNode = %q, want cleared", pool.Spec.ActiveOnNode)
+		}
+	})
+}
+
+func TestInterestedNodes(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("no active node returns attach list unchanged", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(nil, nil)
+		attach := []string{nodeA, nodeB}
+		got := InterestedNodes(ctx, pool, attach)
+		if len(got) != 2 || got[0] != nodeA || got[1] != nodeB {
+			t.Errorf("InterestedNodes() = %v, want unchanged attach list", got)
+		}
+	})
+
+	t.Run("active clone source pins its node to the front", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(
+			[]v1alpha1.ThinLvSpec{thinLvSpec("thin-clone-src", v1alpha1.ThinLvSpecStateNameActive, 4096, true)},
+			nil,
+		)
+		pool.Spec.ActiveOnNode = nodeB
+		got := InterestedNodes(ctx, pool, []string{nodeA, nodeB})
+		if len(got) != 2 || got[0] != nodeB || got[1] != nodeA {
+			t.Errorf("InterestedNodes() = %v, want [node-b node-a]", got)
+		}
+	})
+
+	t.Run("active node without clone LV does not pin", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(
+			[]v1alpha1.ThinLvSpec{thinLvSpec("thin-volume", v1alpha1.ThinLvSpecStateNameActive, 4096, false)},
+			nil,
+		)
+		pool.Spec.ActiveOnNode = nodeB
+		got := InterestedNodes(ctx, pool, []string{nodeA})
+		if len(got) != 1 || got[0] != nodeA {
+			t.Errorf("InterestedNodes() = %v, want [node-a]", got)
+		}
+	})
+}
