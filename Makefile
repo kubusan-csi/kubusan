@@ -105,7 +105,9 @@ vet: ## Run go vet.
 
 .PHONY: test-unit
 test-unit: vet lint envtest ## Run unit tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./...
+	# WATCH_NAMESPACE is required because the config package resolves
+	# config.Namespace during package init (it panics otherwise).
+	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubesan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./...
 
 .PHONY: test-e2e
 test-e2e: vet lint ## Run end-to-end tests (tests/run.sh all).
