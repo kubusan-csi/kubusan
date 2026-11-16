@@ -1,6 +1,18 @@
 # The KubeSAN CSI Plugin
 
-**Status: KubeSAN is not actively developed.**
+> **This is a community fork.** It continues development of the original
+> [KubeSAN project] hosted by Red Hat at [gitlab.com/kubesan/kubesan],
+> which is not actively developed. The fork is being worked towards a
+> maintenance-ready release including power-failure recovery, filesystem
+> volume expansion, and an operator for OperatorHub. "KubeSAN" and the
+> upstream project are associated with their respective owners; this fork
+> is not affiliated with Red Hat.
+>
+> **Fork status: actively developed.** Development happens on
+> [github.com/kubesan-csi/kubesan]; the API group will move to a
+> fork-owned domain before v1.0.
+
+[KubeSAN project]: https://gitlab.com/kubesan/kubesan
 
 KubeSAN is a [CSI] plugin for [Kubernetes] that enables you to provision
 volumes backed by a single, cluster-wide, shared block device (*e.g.*, a single
@@ -39,12 +51,15 @@ Roadmap:
 
 ### Reporting issues
 
-[Create an issue] on GitLab or send an email to afaria@redhat.com.
+Please [create an issue] in this repository. For the upstream project,
+issues were tracked at [gitlab.com/kubesan/kubesan/-/issues] or via
+afaria@redhat.com.
 
 ### License
 
 This project is released under the Apache 2.0 license. See [LICENSE](LICENSE).
 
-[Create an issue]: https://gitlab.com/kubesan/kubesan/-/issues
+[Create an issue]: https://github.com/kubesan-csi/kubesan/issues
+[gitlab.com/kubesan/kubesan/-/issues]: https://gitlab.com/kubesan/kubesan/-/issues
 [CSI]: https://github.com/container-storage-interface/spec
 [Kubernetes]: https://kubernetes.io/
