@@ -10,7 +10,9 @@ LOCALBIN ?= $(shell pwd)/bin
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.16.5
-ENVTEST_VERSION ?= release-0.17
+# release-0.17 fetched kubebuilder-tools from the deprecated GCS bucket (401);
+# release-0.20 uses the envtest-releases index on GitHub.
+ENVTEST_VERSION ?= release-0.20
 GOLANGCI_LINT_VERSION ?= v1.62.2
 
 ## Tool Binaries
