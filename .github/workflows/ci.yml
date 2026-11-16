@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# CI for the KubeSAN community fork.  Replaces the upstream Jenkins
+# webhook (wait-for-jenkins.sh) which is not available here.
+#
+# Container image publication is added in Phase 6 (release.yml).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Cancel superseded runs of the same branch/PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build, lint and unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          # Honors go.mod (go 1.24.0 / toolchain go1.24.9); pinned so the
+          # aged golangci-lint v1.x used by the Makefile keeps working.
+          go-version-file: go.mod
+          cache: true
+
+      # Cache the Makefile-local tools (controller-gen, golangci-lint) and
+      # the envtest kubebuilder assets under ./bin.
+      - name: Cache local tools
+        uses: actions/cache@v4
+        with:
+          path: bin
+          key: ${{ runner.os }}-tools-${{ hashFiles('Makefile') }}
+
+      - name: Verify generated files are in sync
+        run: |
+          make generate
+          git diff --exit-code || {
+            echo '::error::generated files are out of date; run "make generate" and commit'
+            exit 1
+          }
+
+      - name: Unit tests (includes vet and lint)
+        run: make test-unit
+
+  container:
+    name: Container image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Validation only; pushing multi-arch images to quay.io is part of
+      # the Phase 6 release pipeline.
+      - name: Build image
+        run: docker build -f Containerfile -t kubesan:ci .
