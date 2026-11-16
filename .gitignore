@@ -1,3 +1,4 @@
 bin
 .*.timestamp
 /tmp/
+cover.out
