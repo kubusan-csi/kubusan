@@ -29,7 +29,7 @@ const (
 
 // --- helpers -----------------------------------------------------------
 
-func newThinVolume(name string, sizeBytes int64) *v1alpha1.Volume {
+func newThinVolume(name string) *v1alpha1.Volume {
 	return &v1alpha1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
 		Spec: v1alpha1.VolumeSpec{
@@ -39,7 +39,7 @@ func newThinVolume(name string, sizeBytes int64) *v1alpha1.Volume {
 			Type:        v1alpha1.VolumeType{Block: &v1alpha1.VolumeTypeBlock{}},
 			Contents:    v1alpha1.VolumeContents{ContentsType: v1alpha1.VolumeContentsTypeEmpty},
 			AccessModes: []v1alpha1.VolumeAccessMode{v1alpha1.VolumeAccessModeSingleNodeMultiWriter},
-			SizeBytes:   sizeBytes,
+			SizeBytes:   100 * mib,
 		},
 	}
 }
@@ -101,9 +101,10 @@ func thinLvStatus(name string, sizeBytes int64, stateName string) v1alpha1.ThinL
 
 // provision drives a thin Volume to Available by reconciling and
 // simulating the node manager's ThinPoolLv status report.
-func provision(t *testing.T, name string, sizeBytes int64) {
+func provision(t *testing.T, name string) {
+	const sizeBytes = 100 * mib
 	t.Helper()
-	mustCreate(t, newThinVolume(name, sizeBytes))
+	mustCreate(t, newThinVolume(name))
 	if err := reconcile(t, name); err != nil {
 		t.Fatalf("first reconcile of %s: %v", name, err)
 	}
@@ -132,7 +133,7 @@ func resizeSpec(t *testing.T, name string, sizeBytes int64) {
 // A first reconcile of a thin Volume must create the per-volume
 // ThinPoolLv CR and wait (silently) for the node manager.
 func TestThinVolumeFirstReconcileCreatesThinPoolLv(t *testing.T) {
-	mustCreate(t, newThinVolume("vol-create", 100*mib))
+	mustCreate(t, newThinVolume("vol-create"))
 	if err := reconcile(t, "vol-create"); err != nil {
 		t.Fatalf("reconcile returned %v, want WatchPending swallowed as nil", err)
 	}
@@ -176,7 +177,7 @@ func TestThinVolumeFirstReconcileCreatesThinPoolLv(t *testing.T) {
 // After the node reports the thin LV in status, the next reconcile must
 // mark the Volume fully Available with path and size filled in.
 func TestThinVolumeBecomesAvailable(t *testing.T) {
-	mustCreate(t, newThinVolume("vol-avail", 100*mib))
+	mustCreate(t, newThinVolume("vol-avail"))
 	if err := reconcile(t, "vol-avail"); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +221,7 @@ func TestThinVolumeBecomesAvailable(t *testing.T) {
 // thin LV size in the ThinPoolLv spec and waits for the node to
 // realize it.
 func TestThinVolumeResizeWaitsForNode(t *testing.T) {
-	provision(t, "vol-grow", 100*mib)
+	provision(t, "vol-grow")
 	resizeSpec(t, "vol-grow", 200*mib)
 
 	if err := reconcile(t, "vol-grow"); err != nil {
@@ -255,7 +256,7 @@ func TestThinVolumeResizeWaitsForNode(t *testing.T) {
 // characterization test): the controller reports Abnormal instead of
 // touching the blob.
 func TestFilesystemVolumeResizeUnsupported(t *testing.T) {
-	volume := newThinVolume("vol-fs", 100*mib)
+	volume := newThinVolume("vol-fs")
 	volume.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}}
 	mustCreate(t, volume)
 	if err := reconcile(t, "vol-fs"); err != nil {
@@ -282,7 +283,7 @@ func TestFilesystemVolumeResizeUnsupported(t *testing.T) {
 // the node to remove it from status, forget the LV, delete the pool and
 // release the finalizer.
 func TestThinVolumeDeletion(t *testing.T) {
-	provision(t, "vol-del", 100*mib)
+	provision(t, "vol-del")
 	volume := getVolume(t, "vol-del")
 	if err := apiClient.Delete(context.Background(), volume); err != nil {
 		t.Fatal(err)
@@ -342,7 +343,7 @@ func TestThinVolumeReconcileInputValidation(t *testing.T) {
 	})
 
 	t.Run("block and filesystem type together is rejected", func(t *testing.T) {
-		volume := newThinVolume("vol-badtype", 100*mib)
+		volume := newThinVolume("vol-badtype")
 		volume.Spec.Type.Filesystem = &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}
 		mustCreate(t, volume)
 
@@ -353,7 +354,7 @@ func TestThinVolumeReconcileInputValidation(t *testing.T) {
 	})
 
 	t.Run("clone contents without source is rejected", func(t *testing.T) {
-		volume := newThinVolume("vol-badcontents", 100*mib)
+		volume := newThinVolume("vol-badcontents")
 		volume.Spec.Contents.ContentsType = v1alpha1.VolumeContentsTypeCloneVolume
 		mustCreate(t, volume)
 
