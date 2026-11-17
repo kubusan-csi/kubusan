@@ -151,6 +151,15 @@ roadmap item "Recovery after power failure"):
 7. **Mid-create population is all-or-nothing.** Copying a data source
    (`DataSourceCompleted`) is restarted from scratch after a crash; a
    half-written destination is not detected as such.
+8. **Dirty page cache is assumed to survive dm table reloads.** Growing
+    an attached volume swaps the `kubesan-lower/upper` linear tables
+    (`internal/common/dm/dm.go` suspends with `--noflush`). Observed in
+    the mini-lab: buffered writes that were still cached (visible to the
+    consumer pod) never reached the thin LV after an online expansion —
+    an LVM snapshot of the volume saw zeros. Whether `--noflush`, the
+    thin-pool resize ordering, or a crash window is to blame is open;
+    the mini-lab smoke test works around it (`sync` after writes,
+    snapshot before expansion) and the spike must isolate it.
 
 A recovery implementation should attack these one at a time, starting
 with a periodic reality-sync in the node controllers (see project plan).
