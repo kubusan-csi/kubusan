@@ -16,7 +16,10 @@ vm_ssh="${script_dir}/vm-ctl.sh"
 
 "${vm_ssh}" ssh 'set -e
 for r in pod/smoke pod/blk-pod pod/clone-pod pvc/smoke-thin pvc/smoke-block pvc/smoke-clone volumesnapshot/smoke-snap; do
-  kubectl delete "$r" --wait=true --ignore-not-found
+  # --wait can hang forever on blocked CSI teardowns (killed pods whose
+  # NodeUnpublish never completed); fall back to force-deletion.
+  kubectl delete "$r" --wait=true --timeout=90s --ignore-not-found ||
+    kubectl delete "$r" --force --grace-period=0 --wait=false --ignore-not-found || true
 done
 
 # --- filesystem volume: provision, mount, write -------------------------
