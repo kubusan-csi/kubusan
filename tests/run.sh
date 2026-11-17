@@ -18,7 +18,10 @@ initial_working_dir="${PWD}"
 # parse usage
 
 deploy_tool=kcli
-ksanregistry=""
+external_kubeconfig=""
+external_vg=""
+image_override=""
+ksanregistry="${ksanregistry:-}"
 extregistry=""
 fail_fast=0
 mode=Thin
@@ -34,6 +37,14 @@ while (( $# > 0 )); do
     case "$1" in
         --fail-fast)
             fail_fast=1
+            ;;
+        --image)
+            shift
+            image_override=$1
+            ;;
+        --kubeconfig)
+            shift
+            external_kubeconfig=$1
             ;;
         --mode)
             shift
@@ -54,6 +65,10 @@ while (( $# > 0 )); do
             # shellcheck disable=SC2034
             pause_on_stage=1
             ;;
+        --registry)
+            shift
+            ksanregistry=$1
+            ;;
         --use)
             shift
             deploy_tool=$1
@@ -64,6 +79,10 @@ while (( $# > 0 )); do
         --refresh-cache)
             refresh_cache=1
             use_cache=1
+            ;;
+        --vg)
+            shift
+            external_vg=$1
             ;;
         --external-registry)
             shift
@@ -101,13 +120,20 @@ Usage: $0 [<options...>] <tests...>
        $0 [<options...>] all
        $0 [<options...>] create-cache
        $0 [<options...>] delete-cache
+       $0 [<options...>] deploy
        $0 [<options...>] sandbox
        $0 [<options...>] sandbox-no-install
+       $0 [<options...>] undeploy
 
 Run each given test against a temporary cluster.
 
 If invoked with a single \`all\` argument, all .sh files under t/ are run as
 tests.
+
+If invoked with a single \`deploy\` or \`undeploy\` argument, the KubeSAN
+driver (plus external-snapshotter and StorageClasses) is respectively only
+installed or only removed on the existing cluster; no tests are run.
+This requires --use external.
 
 If invoked with a single \`sandbox\` argument, no tests are actually run but a
 cluster is set up and an interactive shell is launched so you can play around
@@ -115,14 +141,18 @@ with it.
 
 Options:
    --fail-fast             Cancel remaining tests after a test fails.
+   --image <ref>           Image reference to deploy (default: quay.io/kubesan/kubesan:latest) (only supported for external).
+   --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
    --mode Thin|Linear      Select LVM LV type via StorageClass \"mode\" parameter (default: Thin).
    --nodes <n>             Number of nodes in the cluster (default: 2).
    --repeat <n>            Run each test n times (default: 1).
    --pause-on-failure      Launch an interactive shell after a test fails.
    --pause-on-stage        Launch an interactive shell before each stage in a test.
-   --use <x>               Backend provider for k8s/openshift deployment (kcli|..., default: kcli).
+   --registry <registry>   Registry to pull the kubesan image from, i.e. <registry>/kubesan/kubesan:latest (only supported for external; may also be set via the ksanregistry environment variable).
+   --use <x>               Backend provider for k8s/openshift deployment (kcli|external|..., default: kcli).
    --use-cache             Use local cache when available (only supported for kcli).
    --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
+   --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
    --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
 
 "
@@ -132,6 +162,8 @@ fi
 create_cache=0
 delete_cache=0
 sandbox=0
+deploy_only=0
+undeploy_only=0
 install_kubesan=0
 uninstall_kubesan=0
 
@@ -141,6 +173,11 @@ if (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = create-cache ]]; then
 elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = delete-cache ]]; then
     use_cache=1
     delete_cache=1
+elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = deploy ]]; then
+    deploy_only=1
+    install_kubesan=1
+elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = undeploy ]]; then
+    undeploy_only=1
 elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = sandbox ]]; then
     sandbox=1
     install_kubesan=1
@@ -177,6 +214,12 @@ if (( use_cache )) && ! (( requires_local_deploy && support_snapshots )); then
     exit 1
 fi
 
+# deploy/undeploy only make sense against a pre-existing cluster
+if (( deploy_only || undeploy_only )) && (( requires_local_deploy )); then
+    >&2 echo "'deploy'/'undeploy' require --use external (an existing cluster)!"
+    exit 1
+fi
+
 tests=()
 for test in "${tests_arg[@]}"; do
     for (( i = 0; i < repeat; ++i )); do
@@ -194,6 +237,25 @@ for f in ${script_dir}/lib/*.sh; do
     # shellcheck disable=SC1090
     source "$f"
 done
+
+# deployer-specific validation of command line options
+if declare -F "__check_options_${deploy_tool}" >/dev/null; then
+    __check_options_"${deploy_tool}"
+fi
+
+# 'undeploy': remove the driver from the existing cluster and exit
+if (( undeploy_only )); then
+    __get_${deploy_tool}_current_cluster
+    __get_${deploy_tool}_kubeconf "${current_cluster}"
+    if declare -F "__${deploy_tool}_uninstall" >/dev/null; then
+        __${deploy_tool}_uninstall
+    else
+        __log_cyan "Uninstalling KubeSAN..."
+        kubectl delete --ignore-not-found --timeout=180s \
+            -k "${repo_root}/deploy/kubernetes"
+    fi
+    exit 0
+fi
 
 # this is only really required by CI to separate
 # creation time vs testing time. does not support
@@ -215,7 +277,11 @@ if (( use_cache )); then
     fi
 fi
 
-__build_images
+if (( ${skip_local_build:-0} )); then
+    __log_cyan "Skipping local image build (deployer expects images to be available in a registry)..."
+else
+    __build_images
+fi
 
 # create temporary directory
 
@@ -236,7 +302,9 @@ __run() {
 
     if [[ -e "${temp_dir}/retry" ]]; then
         rm -f "${temp_dir}/retry"
-        __build_images
+        if ! (( ${skip_local_build:-0} )); then
+            __build_images
+        fi
     fi
 
     # for external clusters, this function needs to be
@@ -272,19 +340,26 @@ __run() {
 
     export TEST_IMAGE=${ksanregistry}/kubesan/test:test
 
-    __log_cyan "Importing KubeSAN images into ${deploy_tool} cluster '%s'..." "${current_cluster}"
-    for image in kubesan test; do
-        # copy locally built image to remote registry
-        __${deploy_tool}_image_upload "${current_cluster}" "${image}"
-    done
+    # deployers that skip the local build have no locally built image to
+    # upload either (they pull from a registry reachable by the cluster).
+    if ! (( ${skip_local_build:-0} )); then
+        __log_cyan "Importing KubeSAN images into ${deploy_tool} cluster '%s'..." "${current_cluster}"
+        for image in kubesan test; do
+            # copy locally built image to remote registry
+            __${deploy_tool}_image_upload "${current_cluster}" "${image}"
+        done
+    fi
 
     set +o errexit
     (
         set -o errexit -o pipefail -o nounset +o xtrace
 
         if (( install_kubesan )); then
-            __log_cyan "Installing KubeSAN..."
-            cat >${temp_dir}/kustomization.yaml <<EOF
+            if declare -F "__${deploy_tool}_install" >/dev/null; then
+                __${deploy_tool}_install
+            else
+                __log_cyan "Installing KubeSAN..."
+                cat >${temp_dir}/kustomization.yaml <<EOF
 resources:
   - $(realpath --relative-to=${temp_dir} ${repo_root})/deploy/kubernetes
 images:
@@ -308,8 +383,8 @@ patches:
         path: /spec/template/spec/containers/0/livenessProbe/periodSeconds
         value: 60
 EOF
-            if (( requires_image_pull_policy_always )); then
-                cat >>${temp_dir}/kustomization.yaml <<EOF
+                if (( requires_image_pull_policy_always )); then
+                    cat >>${temp_dir}/kustomization.yaml <<EOF
   - target:
       kind: Deployment
     patch: |-
@@ -323,9 +398,10 @@ EOF
         path: /spec/template/spec/containers/0/imagePullPolicy
         value: Always
 EOF
+                fi
+                kubectl apply -k ${temp_dir}
+                kubectl apply -f "${script_dir}/t-data/storage-class.yaml"
             fi
-            kubectl apply -k ${temp_dir}
-            kubectl apply -f "${script_dir}/t-data/storage-class.yaml"
         fi
 
         # If pods aren't healthy quickly, dump some logs before failing to
@@ -351,7 +427,9 @@ EOF
             fi
         fi
 
-        if (( sandbox )); then
+        if (( deploy_only )); then
+            __log_cyan "KubeSAN is deployed and ready on the external cluster."
+        elif (( sandbox )); then
             __log_cyan "Entering sandbox..."
             __shell 32 true
         else
@@ -400,9 +478,13 @@ EOF
 
             # __clean_cluster after test TBD for all deployers
             __log_cyan "Uninstalling KubeSAN..."
-            kubectl delete --ignore-not-found --timeout=120s \
-                -k "${repo_root}/deploy/kubernetes" \
-                || exit_code="$?"
+            if declare -F "__${deploy_tool}_uninstall" >/dev/null; then
+                __${deploy_tool}_uninstall || exit_code="$?"
+            else
+                kubectl delete --ignore-not-found --timeout=120s \
+                    -k "${repo_root}/deploy/kubernetes" \
+                    || exit_code="$?"
+            fi
 
             if (( exit_code != 0 )); then
                 __failure 'Failed to uninstall KubeSAN.'
@@ -437,6 +519,10 @@ if (( sandbox )); then
     while [[ -e "${temp_dir}/retry" ]]; do
         __run
     done
+elif (( deploy_only )); then
+    test_name='<deploy>'
+    __big_log 33 'Deploying KubeSAN on external cluster...'
+    __run
 else
     for (( test_i = 0; test_i < ${#tests[@]}; ++test_i )); do
 
@@ -492,4 +578,4 @@ else
         "${num_succeeded}" "${num_failed}" "${num_skipped}" "${num_canceled}"
 fi
 
-(( sandbox || ( num_succeeded + num_skipped ) == ${#tests[@]} ))
+(( sandbox || deploy_only || undeploy_only || ( num_succeeded + num_skipped ) == ${#tests[@]} ))
