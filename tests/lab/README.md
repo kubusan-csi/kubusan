@@ -17,7 +17,7 @@ $ tests/lab/vm-create.sh          # downloads base image once, builds disk + see
 $ tests/lab/vm-ctl.sh start       # first boot provisions k3s (~1 min)
 $ tests/lab/vm-ctl.sh ssh         # lab@127.0.0.1:2222
 $ tests/lab/deploy.sh             # build image in VM, deploy driver + storage classes
-$ tests/lab/smoke.sh              # provision / mount / write / block-expand
+$ tests/lab/smoke.sh              # provision / mount / write / snapshot / clone / block-expand
 $ tests/lab/vm-ctl.sh stop        # ACPI shutdown
 $ tests/lab/vm-ctl.sh kill        # simulated power loss (see Phase 4 recovery work)
 $ tests/lab/vm-create.sh --reset  # discard guest disk, keep base image
@@ -45,12 +45,32 @@ point `server:` at `https://127.0.0.1:6443` after adding
   `deploy.sh` scales `cluster-controller-manager` and
   `csi-controller-plugin` to 1.
 * Snapshot support additionally needs the external snapshotter
-  (`external-snapshotter v8.2.0` CRDs + snapshot-controller); `kubectl
-  kustomize` needs `git` in the guest (installed by cloud-init deps on
-  demand: `sudo dnf -y install git`).
+  (`external-snapshotter v8.2.0` CRDs + snapshot-controller) — installed
+  by `deploy.sh`. `kubectl kustomize` needs `git` in the guest
+  (cloud-init package list).
+
+## Gotchas found while writing the smoke test
+
+* **Clone needs `apiGroup` in `dataSource`.** Omitting it silently refers
+  to the core group; the provisioner then creates an *empty* volume
+  instead of cloning (no error). Always spell
+  `apiGroup: snapshot.storage.k8s.io`.
+* **Clone size >= snapshot size.** A 2 Gi source expanded to 3 Gi makes a
+  3 Gi snapshot; restoring it into a 2 Gi claim fails with
+  "requested volume size … is less than … the source snapshot".
+* **Sync before snapshot.** A `dd` that succeeded and read back fine in
+  the pod was still missing from the on-disk LV right after an expansion —
+  dirty page cache lost when the dm layers are reloaded mid-grow (see
+  `internal/common/dm/dm.go` "noflush" suspend comment). The smoke test
+  snapshots **before** expansion and issues `sync` after writes; this is a
+  real recovery-safety concern tracked for the power-loss/recovery work.
+* **Filesystem snapshots are Unimplemented upstream** (like expansion):
+  `CreateSnapshot` returns "filesystem snapshots not implemented yet", so
+  snapshot/clone run against **block** volumes (matching `tests/t/`).
 
 ## Not covered here (goes to Tier T2/T3)
 
 Multi-node NBD paths and iSCSI/lockd semantics need ≥2 nodes with a
 shared block device (kcli harness). Filesystem volume expansion is not
 implemented yet (Phase 3); the smoke test grows a **block** volume.
+

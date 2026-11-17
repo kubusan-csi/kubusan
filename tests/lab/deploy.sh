@@ -28,6 +28,9 @@ echo "==> importing into k3s containerd"
 # containerd's import refuses to overwrite an existing image, so drop it first.
 "${vm_ssh}" ssh "sudo podman save ${image} -o /tmp/ksan.tar && sudo k3s ctr images rm ${image} 2>/dev/null; sudo k3s ctr images import /tmp/ksan.tar && sudo rm -f /tmp/ksan.tar"
 
+echo "==> installing external snapshotter (CRDs + controller)"
+"${vm_ssh}" ssh 'kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=v8.2.0" >/dev/null && kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.2.0" >/dev/null'
+
 echo "==> deploying driver"
 "${vm_ssh}" ssh "cd ~/kubesan && kubectl kustomize deploy/kubernetes > /tmp/deploy.yaml && sed -i 's#image: kubesan\$#image: ${image}#' /tmp/deploy.yaml && kubectl apply -f /tmp/deploy.yaml && sed 's/test-vg1/kubesan/' tests/t-data/storage-class.yaml | kubectl apply -f - && kubectl -n kubesan-system scale deployment/cluster-controller-manager deployment/csi-controller-plugin --replicas=1 && kubectl -n kubesan-system rollout restart deployment/cluster-controller-manager deployment/csi-controller-plugin daemonset/csi-node-plugin daemonset/node-controller-manager && kubectl -n kubesan-system rollout status deployment/cluster-controller-manager --timeout=180s"
 
