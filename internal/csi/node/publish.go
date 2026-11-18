@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"k8s.io/mount-utils"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -132,12 +133,19 @@ func (s *NodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 		}
 	}
 
-	// Check that volume still exists
+	// The unmount/symlink removal above is all that NodeUnpublishVolume
+	// does locally, so it has already completed regardless of whether the
+	// volume object still exists. Reporting NotFound here would poison
+	// kubelet with endless teardown retries: observed kubelet (v1.37)
+	// retries NOT_FOUND indefinitely, even across control-plane rebuilds
+	// (finding NF-12). The CSI spec requires us to treat an unknown
+	// volume as already unpublished.
 
 	volume := &v1alpha1.Volume{}
 	err = s.client.Get(ctx, namespacedName, volume)
 	if k8serrors.IsNotFound(err) {
-		return nil, status.Error(codes.NotFound, "volume not found")
+		log.FromContext(ctx).Info("NodeUnpublishVolume: volume not found; treating as already unpublished", "volumeId", req.VolumeId)
+		return &csi.NodeUnpublishVolumeResponse{}, nil
 	}
 	if err != nil {
 		return nil, err
