@@ -5,9 +5,12 @@ package node
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,8 +76,15 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	}
 
 	sizeBytes := thinLvStatus.SizeBytes
+	// Remember whether the dm device survived into this reconcile: if it
+	// did not, either this is the first attach or the host rebooted and
+	// wiped the volatile device (NF-16, handled below).
+	devicePreExisted, _ := commands.PathExistsOnHost(dm.GetDevicePath(volume.Name))
 	if err := dm.Create(ctx, volume.Name, sizeBytes); err != nil {
 		return err
+	}
+	if !devicePreExisted {
+		clearStaleBlockStagingSymlink(ctx, volume.Name)
 	}
 
 	// Update the ThinPool activation claims.
@@ -736,4 +746,56 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 func (r *VolumeNodeReconciler) statusUpdate(ctx context.Context, volume *v1alpha1.Volume) error {
 	volume.Status.ObservedGeneration = volume.Generation
 	return r.Status().Update(ctx, volume)
+}
+
+// defaultKubeletRoot is the host location of the kubelet's data directory.
+// The node controller manager container does not mount it, so access goes
+// through the host's root file system as visible via hostPID, the same way
+// commands.PathExistsOnHost reaches the host.
+const defaultKubeletRoot = "/var/lib/kubelet"
+
+// clearStaleBlockStagingSymlink deletes a stale block-volume staging symlink
+// left behind by a host reboot.
+//
+// NodeStageVolume stages a raw block volume by replacing kubelet's staging
+// directory with a symlink to the volatile /dev/mapper device.  After a host
+// reboot the dm device is gone but the symlink survives, so kubelet's
+// MkdirAll of the staging path fails with "not a directory" *before* it ever
+// calls NodeStageVolume again: the driver never gets a chance to re-stage and
+// the pod wedges forever.  Once this reconcile (re)builds the device, delete
+// the symlink that points at our own device path; kubelet's endless
+// SetUpDevice retries then recreate the directory and stage normally.
+// Anything else found at the staging path (nothing, a directory, a mount
+// point, or a symlink to another target) is left untouched.
+func clearStaleBlockStagingSymlink(ctx context.Context, volumeName string) {
+	// kubelet derives the staging directory name from the CSI volume
+	// handle, which is our Volume name.
+	hostStagingPath := filepath.Join(defaultKubeletRoot, "plugins/kubernetes.io/csi/volumeDevices/staging", volumeName)
+	containerStagingPath := filepath.Join("/proc/1/root", hostStagingPath)
+	clearStaleBlockStagingSymlinkAt(log.FromContext(ctx), containerStagingPath, dm.GetDevicePath(volumeName))
+}
+
+// clearStaleBlockStagingSymlinkAt is the testable core of
+// clearStaleBlockStagingSymlink: stagingPath is a path already reachable from
+// inside the container (e.g. via the /proc/1/root prefix).
+func clearStaleBlockStagingSymlinkAt(log logr.Logger, stagingPath, devicePath string) {
+	fileInfo, err := os.Lstat(stagingPath)
+	if err != nil {
+		return // nothing there, or unreadable: nothing safe to do
+	}
+	if fileInfo.Mode()&os.ModeSymlink == 0 {
+		return // kubelet's fresh directory or a mount point, leave alone
+	}
+	target, err := os.Readlink(stagingPath)
+	if err != nil {
+		return
+	}
+	if target != devicePath {
+		return // not our symlink, leave alone
+	}
+	if err := os.Remove(stagingPath); err != nil && !os.IsNotExist(err) {
+		log.Error(err, "failed to remove stale block staging symlink", "path", stagingPath)
+		return
+	}
+	log.Info("removed stale block staging symlink after device rebuild; kubelet will re-stage", "path", stagingPath)
 }
