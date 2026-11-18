@@ -161,5 +161,20 @@ roadmap item "Recovery after power failure"):
     the mini-lab smoke test works around it (`sync` after writes,
     snapshot before expansion) and the spike must isolate it.
 
+9. **Pod lifecycle survives node-plugin restarts cleanly.** Observed in
+   the mini-lab: when the node (or the driver pods) is killed while a pod
+   has a mounted volume, `NodeUnpublish`/`NodeUnstage` never complete and
+   the API-server object stays in Terminating/Failed for ever — every
+   later `kubectl delete pod --wait` blocks on that zombie until it is
+   force-deleted (and a stale `VolumeAttachment` may need removal too).
+10. **Volume finalizers progress after the referencing snapshot is
+    gone.** Observed in the mini-lab: deleting a PVC while a
+    VolumeSnapshot still references its volume leaves the internal
+    Volume stuck with a `deletionTimestamp` even after the snapshot is
+    removed — the finalizer never resumes, so the LV is leaked until an
+    operator strips the finalizer by hand.
+
 A recovery implementation should attack these one at a time, starting
 with a periodic reality-sync in the node controllers (see project plan).
+Findings from the systematic power-loss spike are tracked in
+`docs/4-power-failure-spike.md`.
