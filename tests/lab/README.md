@@ -72,6 +72,14 @@ interrupted run leaves a usable report) and the
   by `deploy.sh`. `kubectl kustomize` needs `git` in the guest
   (cloud-init package list).
 
+## Operator bundle checks
+
+The OLM/operator bundle (`bundle/`, `docs/5-operator.md`) was live-checked
+against this lab on 2026-11-18: CSV-carried workloads + extras came up
+Ready and `smoke.sh` passed in a scratch namespace. Cutover gotchas
+(CSINode re-registration, finalizer-locked namespace deletion) are
+documented in `docs/5-operator.md`, not here.
+
 ## Gotchas found while writing the smoke test
 
 * **Clone needs `apiGroup` in `dataSource`.** Omitting it silently refers
