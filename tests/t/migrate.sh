@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ksan-supported-modes Linear Thin
+ksan-requires-nodes 2            # migration between nodes needs more than one node
+ksan-requires-feature test-image # needs fio of the test image
+ksan-requires-feature test-vg1   # inspects LVM device names of volume group test-vg1
 
 # SOME DEFINITIONS
 

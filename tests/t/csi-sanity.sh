@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ksan-supported-modes Linear Thin
+ksan-requires-feature test-image # needs the csi-sanity binary of the test image
 
 # Linear does not support snapshots, even though the driver advertises it.
 # We can still run tests that test argument validation, but must skip all

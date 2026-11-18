@@ -5,6 +5,7 @@
 # finishes accessing the volume.
 
 ksan-supported-modes Linear Thin
+ksan-requires-nodes 2 # consecutive cross-node access needs more than one node
 
 ksan-create-fs-volume test-pvc 64Mi
 

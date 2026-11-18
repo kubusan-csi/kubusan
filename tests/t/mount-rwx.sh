@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ksan-supported-modes Linear Thin
+ksan-requires-nodes 2            # multi-node RWX mounts need more than one node
+ksan-requires-feature test-image # needs mount-rwx-helper.sh of the test image
 
 ksan-stage 'Provisioning volumes...'
 

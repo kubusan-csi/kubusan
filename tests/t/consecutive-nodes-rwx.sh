@@ -5,6 +5,7 @@
 # finishes accessing the volume.
 
 ksan-supported-modes Linear Thin
+ksan-requires-nodes 2 # consecutive cross-node access needs more than one node
 
 ksan-stage 'Creating volume...'
 ksan-create-rwx-volume test-pvc 64Mi

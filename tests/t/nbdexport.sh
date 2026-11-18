@@ -3,6 +3,9 @@
 # This test directly tests the NBDExport CRD without using Volumes or
 # StorageClass at all.
 ksan-supported-modes Any
+ksan-requires-nodes 2                 # exercises exports to a second node
+ksan-requires-feature test-image      # needs nbdexport-helper.sh of the test image
+ksan-requires-feature spare-block-device # cheats with the spare /dev/vdc device
 
 ksan-stage "Creating NBDExport..."
 

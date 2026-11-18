@@ -7,6 +7,7 @@
 # graceful shutdown that waits for all clients to first disconnect
 # before the new pod starts a new server that clients can connect to).
 ksan-supported-modes Linear Thin
+ksan-requires-nodes 2 # restarts node managers on two different nodes
 
 ksan-stage 'Provisioning volume...'
 ksan-create-rwx-volume test-pvc 64Mi
