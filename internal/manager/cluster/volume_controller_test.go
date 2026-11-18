@@ -5,6 +5,7 @@ package cluster_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -20,6 +21,7 @@ import (
 	"gitlab.com/kubesan/kubesan/internal/manager/cluster"
 	"gitlab.com/kubesan/kubesan/internal/manager/common/thinpoollv"
 	"gitlab.com/kubesan/kubesan/internal/manager/common/util"
+	"gitlab.com/kubesan/kubesan/internal/testutil/fakeexec"
 )
 
 const (
@@ -283,6 +285,11 @@ func TestFilesystemVolumeResizeUnsupported(t *testing.T) {
 // the node to remove it from status, forget the LV, delete the pool and
 // release the finalizer.
 func TestThinVolumeDeletion(t *testing.T) {
+	// The removal wait now also verifies LVM reality (NF-13): answer
+	// with the LV still present so the state machine keeps waiting.
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "104857600")
+
 	provision(t, "vol-del")
 	volume := getVolume(t, "vol-del")
 	if err := apiClient.Delete(context.Background(), volume); err != nil {
@@ -293,6 +300,20 @@ func TestThinVolumeDeletion(t *testing.T) {
 	err := reconcile(t, "vol-del")
 	if _, ok := err.(*util.WatchPending); !ok {
 		t.Fatalf("reconcile err = %v, want *util.WatchPending", err)
+	}
+	// NF-13: while waiting, the controller must verify against LVM
+	// reality so that an out-of-band lvremove cannot wedge deletion.
+	{
+		var probed bool
+		for _, args := range fake.Calls("lvm") {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "lvs ") && strings.Contains(joined, "vg0/thin-vol-del") {
+				probed = true
+			}
+		}
+		if !probed {
+			t.Error("expected an lvs reality probe for thin-vol-del while waiting")
+		}
 	}
 	pool := getThinPoolLv(t, "vol-del")
 	thinLv := pool.Spec.FindThinLv("thin-vol-del")
@@ -332,6 +353,69 @@ func TestThinVolumeDeletion(t *testing.T) {
 	}
 	if pool = getThinPoolLv(t, "vol-del"); pool.DeletionTimestamp == nil {
 		t.Error("empty ThinPoolLv must be marked for deletion")
+	}
+}
+
+// NF-13: if the thin LV backing the Volume was removed out-of-band, the
+// node can never report the removal through status. The reality probe
+// must notice that the storage side is gone, prune the stale status, and
+// let the finalizer drop instead of wedging the deletion forever.
+func TestThinVolumeDeletionWithExternallyRemovedLv(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 1, "Failed to find logical volume vg0/thin-vol-gone")
+
+	provision(t, "vol-gone")
+	volume := getVolume(t, "vol-gone")
+	if err := apiClient.Delete(context.Background(), volume); err != nil {
+		t.Fatal(err)
+	}
+
+	// The node never gets to report anything: deletion must converge on
+	// its own. Like the happy-path test, the ThinPoolLv Delete write
+	// back inside RemoveBlob may surface one Conflict; tolerate exactly
+	// that and nothing else.
+	done := false
+	for attempt := 0; attempt < 3 && !done; attempt++ {
+		err := reconcile(t, "vol-gone")
+		switch {
+		case err == nil:
+			done = true
+		case errors.IsConflict(err):
+		default:
+			t.Fatalf("reconcile attempt %d: %v", attempt, err)
+		}
+	}
+	if !done {
+		t.Fatal("Volume deletion never completed despite the LV being gone")
+	}
+
+	err := apiClient.Get(context.Background(),
+		types.NamespacedName{Name: "vol-gone", Namespace: config.Namespace}, &v1alpha1.Volume{})
+	if !errors.IsNotFound(err) {
+		t.Errorf("Volume still exists after out-of-band LV removal flow (err=%v)", err)
+	}
+
+	pool := getThinPoolLv(t, "vol-gone")
+	if lv := pool.Spec.FindThinLv("thin-vol-gone"); lv != nil {
+		t.Errorf("stale thin LV spec entry survived: %+v", lv)
+	}
+	if lv := pool.Status.FindThinLv("thin-vol-gone"); lv != nil {
+		t.Errorf("stale thin LV status entry survived: %+v", lv)
+	}
+	if pool.DeletionTimestamp == nil {
+		t.Error("emptied ThinPoolLv must be marked for deletion")
+	}
+
+	// The reality probe is what unblocked the deletion; pin that it ran.
+	probed := false
+	for _, args := range fake.Calls("lvm") {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "lvs ") && strings.Contains(joined, "vg0/thin-vol-gone") {
+			probed = true
+		}
+	}
+	if !probed {
+		t.Error("expected an lvs reality probe for thin-vol-gone")
 	}
 }
 

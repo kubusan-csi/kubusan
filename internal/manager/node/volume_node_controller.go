@@ -5,9 +5,12 @@ package node
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,8 +76,15 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	}
 
 	sizeBytes := thinLvStatus.SizeBytes
+	// Remember whether the dm device survived into this reconcile: if it
+	// did not, either this is the first attach or the host rebooted and
+	// wiped the volatile device (NF-16, handled below).
+	devicePreExisted, _ := commands.PathExistsOnHost(dm.GetDevicePath(volume.Name))
 	if err := dm.Create(ctx, volume.Name, sizeBytes); err != nil {
 		return err
+	}
+	if !devicePreExisted {
+		clearStaleBlockStagingSymlink(ctx, volume.Name)
 	}
 
 	// Update the ThinPool activation claims.
@@ -91,6 +101,19 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 		if !isThinLvActiveOnLocalNode(thinPoolLv, thinLvName) {
 			return util.NewWatchPending("waiting for thinlv activation")
 		}
+		// NF-11 reality-sync: a crash during an online expansion can
+		// leave the thin LV smaller than the sizes recorded in the CRs
+		// (the resize success was recorded before it was durable).  A
+		// linear table that exceeds the backing LV makes "dmsetup
+		// resume" fail with EINVAL, wedging the SUSPENDED device and
+		// every consumer I/O forever, so correct reality first: grow
+		// the LV to the demanded size, the same manual step that healed
+		// the wedge in the power-loss spike (docs/4-power-failure-spike.md).
+		resumeSizeBytes, syncErr := ensureThinLvSize(ctx, volume.Spec.VgName, thinLvName, sizeBytes, volume.Spec.SizeBytes)
+		if syncErr != nil {
+			return syncErr
+		}
+		sizeBytes = resumeSizeBytes
 		device = devName(volume)
 	} else {
 		// Another node claimed activation rights, make sure there
@@ -253,6 +276,78 @@ func (r *VolumeNodeReconciler) reconcileThinNBDSetup(ctx context.Context, volume
 func isThinLvActiveOnLocalNode(thinPoolLv *v1alpha1.ThinPoolLv, name string) bool {
 	thinLvStatus := thinPoolLv.Status.FindThinLv(name)
 	return thinLvStatus != nil && thinPoolLv.Status.ActiveOnNode == config.LocalNodeName && thinLvStatus.State.Name == v1alpha1.ThinLvStatusStateNameActive
+}
+
+// ensureThinLvSize compares the actual size of the thin LV backing a
+// volume against the size its CRs demand and grows the LV when reality
+// lags behind the recorded state (finding NF-11). An unclean reboot in
+// the middle of an online expansion can leave the thin LV at the old
+// size while Volume.Status already reports the new one; loading a linear
+// table bigger than the backing LV fails with EINVAL, so the node
+// controller would loop "dmsetup resume -> Invalid argument" forever and
+// wedge every consumer I/O on the suspended device. Growing the LV
+// before the tables are (re)loaded lets the normal resume converge —
+// exactly the manual lvresize that healed the wedge in the power-loss
+// spike. An LV that is bigger than expected is never shrunk (that would
+// destroy data); we just keep exposing the smaller recorded size.
+// Returns the size the dm tables should be built for. Every repair is
+// logged loudly as the first step of the planned reality-sync feature.
+func ensureThinLvSize(ctx context.Context, vgName string, lvName string, recordedBytes int64, specBytes int64) (int64, error) {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName, "lv", vgName+"/"+lvName)
+
+	// Never resume with a table smaller than what the Volume CR demands;
+	// the recorded (status) size may itself lag behind spec.
+	desired := recordedBytes
+	if specBytes > desired {
+		desired = specBytes
+	}
+
+	actualBytes, err := commands.LvmSize(vgName, lvName)
+	if err != nil {
+		log.Error(err, "reality-sync: could not read backing LV size")
+		return 0, err
+	}
+
+	switch {
+	case actualBytes == desired:
+		return desired, nil
+	case actualBytes > desired:
+		// Bigger backing LV than recorded is safe: the smaller table
+		// still loads. Shrinking would destroy data, so only complain.
+		log.Error(fmt.Errorf("backing LV %s/%s is %d bytes but only %d bytes are recorded",
+			vgName, lvName, actualBytes, desired),
+			"reality-sync: AUTO-REPAIR backing LV is larger than recorded; keeping it and exposing the smaller recorded size",
+			"recordedBytes", recordedBytes, "specBytes", specBytes)
+		return desired, nil
+	}
+
+	// actualBytes < desired: grow the LV so that the linear table load can
+	// succeed. LvmLvExtendIdempotent tolerates "already large enough".
+	log.Error(fmt.Errorf("backing LV %s/%s is %d bytes but %d bytes are recorded",
+		vgName, lvName, actualBytes, desired),
+		"reality-sync: AUTO-REPAIR growing backing LV before loading dm tables",
+		"recordedBytes", recordedBytes, "specBytes", specBytes)
+	if _, err := commands.LvmLvExtendIdempotent(
+		"--devicesfile", vgName,
+		"--size", fmt.Sprintf("%db", desired),
+		vgName+"/"+lvName,
+	); err != nil {
+		log.Error(err, "reality-sync: AUTO-REPAIR failed to grow backing LV")
+		return 0, err
+	}
+
+	actualBytes, err = commands.LvmSize(vgName, lvName)
+	if err != nil {
+		return 0, err
+	}
+	if actualBytes < desired {
+		err := fmt.Errorf("backing LV %s/%s is still %d bytes after attempted grow to %d bytes",
+			vgName, lvName, actualBytes, desired)
+		log.Error(err, "reality-sync: AUTO-REPAIR incomplete")
+		return 0, err
+	}
+	log.Info("reality-sync: backing LV grown to recorded size", "sizeBytes", actualBytes)
+	return desired, nil
 }
 
 // Update Volume.Status.AttachedToNodes[] from the ThinPoolLv.
@@ -651,4 +746,56 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 func (r *VolumeNodeReconciler) statusUpdate(ctx context.Context, volume *v1alpha1.Volume) error {
 	volume.Status.ObservedGeneration = volume.Generation
 	return r.Status().Update(ctx, volume)
+}
+
+// defaultKubeletRoot is the host location of the kubelet's data directory.
+// The node controller manager container does not mount it, so access goes
+// through the host's root file system as visible via hostPID, the same way
+// commands.PathExistsOnHost reaches the host.
+const defaultKubeletRoot = "/var/lib/kubelet"
+
+// clearStaleBlockStagingSymlink deletes a stale block-volume staging symlink
+// left behind by a host reboot.
+//
+// NodeStageVolume stages a raw block volume by replacing kubelet's staging
+// directory with a symlink to the volatile /dev/mapper device.  After a host
+// reboot the dm device is gone but the symlink survives, so kubelet's
+// MkdirAll of the staging path fails with "not a directory" *before* it ever
+// calls NodeStageVolume again: the driver never gets a chance to re-stage and
+// the pod wedges forever.  Once this reconcile (re)builds the device, delete
+// the symlink that points at our own device path; kubelet's endless
+// SetUpDevice retries then recreate the directory and stage normally.
+// Anything else found at the staging path (nothing, a directory, a mount
+// point, or a symlink to another target) is left untouched.
+func clearStaleBlockStagingSymlink(ctx context.Context, volumeName string) {
+	// kubelet derives the staging directory name from the CSI volume
+	// handle, which is our Volume name.
+	hostStagingPath := filepath.Join(defaultKubeletRoot, "plugins/kubernetes.io/csi/volumeDevices/staging", volumeName)
+	containerStagingPath := filepath.Join("/proc/1/root", hostStagingPath)
+	clearStaleBlockStagingSymlinkAt(log.FromContext(ctx), containerStagingPath, dm.GetDevicePath(volumeName))
+}
+
+// clearStaleBlockStagingSymlinkAt is the testable core of
+// clearStaleBlockStagingSymlink: stagingPath is a path already reachable from
+// inside the container (e.g. via the /proc/1/root prefix).
+func clearStaleBlockStagingSymlinkAt(log logr.Logger, stagingPath, devicePath string) {
+	fileInfo, err := os.Lstat(stagingPath)
+	if err != nil {
+		return // nothing there, or unreadable: nothing safe to do
+	}
+	if fileInfo.Mode()&os.ModeSymlink == 0 {
+		return // kubelet's fresh directory or a mount point, leave alone
+	}
+	target, err := os.Readlink(stagingPath)
+	if err != nil {
+		return
+	}
+	if target != devicePath {
+		return // not our symlink, leave alone
+	}
+	if err := os.Remove(stagingPath); err != nil && !os.IsNotExist(err) {
+		log.Error(err, "failed to remove stale block staging symlink", "path", stagingPath)
+		return
+	}
+	log.Info("removed stale block staging symlink after device rebuild; kubelet will re-stage", "path", stagingPath)
 }
