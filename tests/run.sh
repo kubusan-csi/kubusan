@@ -333,12 +333,30 @@ __run() {
     for node in $(kubectl get node -l node-role.kubernetes.io/worker --output=name); do
         NODES+=( "${node#node/}" )
     done
+    if (( ${#NODES[@]} == 0 )); then
+        # Clusters without the legacy "worker" role label (k3s, kubeadm,
+        # OpenShift, ...): all nodes are expected to run workloads.
+        for node in $(kubectl get node --output=name); do
+            NODES+=( "${node#node/}" )
+        done
+    fi
     export NODE_INDICES=( "${!NODES[@]}" )
 
     # set current_cluster registry required to install kubesan and test image
     __get_${deploy_tool}_registry "${current_cluster}"
 
-    export TEST_IMAGE=${ksanregistry}/kubesan/test:test
+    if [[ -n "${ksanregistry}" ]]; then
+        export TEST_IMAGE=${ksanregistry}/kubesan/test:test
+    elif declare -F "__${deploy_tool}_image" > /dev/null; then
+        # Deployers without a registry can still name the image they
+        # deploy (external with --image); use it as the test image.
+        # Tests that need the dedicated test image declare it via
+        # 'ksan-requires-feature test-image' and are skipped.
+        TEST_IMAGE="$( "__${deploy_tool}_image" )"
+        export TEST_IMAGE
+    else
+        export TEST_IMAGE=${ksanregistry}/kubesan/test:test
+    fi
 
     # deployers that skip the local build have no locally built image to
     # upload either (they pull from a registry reachable by the cluster).
