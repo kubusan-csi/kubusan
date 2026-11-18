@@ -7,6 +7,11 @@ requires_external_tool=1
 requires_image_pull_policy_always=1
 support_sandbox=1
 support_snapshots=1
+# kcli builds the test image, creates test-vg1/test-vg2 on the nodes,
+# and gives tests a spare block device; see ksan-requires-feature.
+ksan_features="test-image second-vg test-vg1 spare-block-device"
+# kcli provides node SSH access (ksan-kcli-ssh-into-node).
+support_node_access=1
 
 __kcli() {
     kcli "$@"

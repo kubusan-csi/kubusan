@@ -2,6 +2,7 @@
 
 # Linear cannot resize an online image unless we add a dm-linear wrapper.
 ksan-supported-modes Thin
+ksan-requires-nodes 2 # multi-node RWX mounts need more than one node
 
 ksan-stage 'Provisioning volume...'
 
