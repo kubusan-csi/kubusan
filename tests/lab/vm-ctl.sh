@@ -71,7 +71,7 @@ start)
 	rm -f "${monitor}"
 	qemu-system-x86_64 \
 		-enable-kvm -machine q35 -cpu host -smp "${smp}" -m "${mem}" \
-		-drive "file=${disk},if=virtio,format=qcow2" \
+		-drive "file=${disk},if=virtio,format=qcow2,cache=none" \
 		-cdrom "${seed}" \
 		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:${ssh_port}-:22" \
 		-device virtio-net-pci,netdev=n0 \
