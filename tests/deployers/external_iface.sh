@@ -170,43 +170,20 @@ __external_install() {
     __log_cyan "Installing external-snapshotter %s (CRDs + snapshot-controller)..." \
         "${external_snapshotter_version}"
     local snapshotter_crds="https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=${external_snapshotter_version}"
-    # Re-applying unchanged CRDs with client-side apply may rewrite their
-    # last-applied annotation without changing the objects; compare the
-    # relevant content before and after to tell real updates from no-ops.
-    local snapshotter_crd_before snapshotter_crd_after
-    snapshotter_crd_before="$(
-        kubectl get customresourcedefinition --ignore-not-found \
-            volumesnapshotclasses.snapshot.storage.k8s.io \
-            volumesnapshotcontents.snapshot.storage.k8s.io \
-            volumesnapshots.snapshot.storage.k8s.io \
-            volumegroupsnapshotclasses.groupsnapshot.storage.k8s.io \
-            volumegroupsnapshotcontents.groupsnapshot.storage.k8s.io \
-            volumegroupsnapshots.groupsnapshot.storage.k8s.io \
-            -o 'jsonpath={.items[*].spec}{"\n"}{.items[*].metadata.annotations.controller-gen\.kubebuilder\.io/version}{"\n"}' \
-            2>/dev/null
-    )" || snapshotter_crd_before=""
     kubectl apply -k "${snapshotter_crds}"
-    snapshotter_crd_after="$(
-        kubectl get customresourcedefinition --ignore-not-found \
-            volumesnapshotclasses.snapshot.storage.k8s.io \
-            volumesnapshotcontents.snapshot.storage.k8s.io \
-            volumesnapshots.snapshot.storage.k8s.io \
-            volumegroupsnapshotclasses.groupsnapshot.storage.k8s.io \
-            volumegroupsnapshotcontents.groupsnapshot.storage.k8s.io \
-            volumegroupsnapshots.groupsnapshot.storage.k8s.io \
-            -o 'jsonpath={.items[*].spec}{"\n"}{.items[*].metadata.annotations.controller-gen\.kubebuilder\.io/version}{"\n"}'
-    )"
 
     kubectl apply \
         -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=${external_snapshotter_version}"
 
-    if [[ "${snapshotter_crd_before}" != "${snapshotter_crd_after}" ]] &&
-        kubectl --namespace kube-system get deployment snapshot-controller >/dev/null 2>&1; then
-        # Updated CRD schemas disconnect the watches of an already-running
-        # snapshot-controller; its informer caches have then been observed
-        # to go stale (e.g. it stops finding the default VolumeSnapshotClass).
-        # Restart it so it starts from clean caches.
-        __log_cyan "Snapshotter CRDs were updated, restarting snapshot-controller..."
+    # Always restart an already-running snapshot-controller: updated CRD
+    # schemas disconnect its watches, and its informer caches have been
+    # observed to go stale (e.g. it stops finding the default
+    # VolumeSnapshotClass when that one is deleted and recreated along
+    # with the driver during an undeploy/redeploy cycle). Restarting
+    # makes it start from clean caches; a stateless leader-elected
+    # controller, so this is harmless when nothing changed.
+    if kubectl --namespace kube-system get deployment snapshot-controller >/dev/null 2>&1; then
+        __log_cyan "Restarting snapshot-controller for clean informer caches..."
         kubectl --namespace kube-system rollout restart deployment/snapshot-controller
         kubectl --namespace kube-system rollout status deployment/snapshot-controller --timeout=180s
     fi
