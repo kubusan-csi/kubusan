@@ -24,6 +24,13 @@ support_snapshots=0
 # The image is expected to be available in a registry reachable by the
 # cluster (--image or --registry); do not build it locally.
 skip_local_build=1
+# There is no node SSH access in this mode.
+support_node_access=0
+# Nothing beyond a plain CSI cluster is advertised; in particular the
+# dedicated test image only when --registry is given (see
+# __check_options_external). Real clusters that provide more can extend
+# this list in the future.
+ksan_features=""
 
 # external-snapshotter version (CRDs + snapshot-controller) installed by
 # __external_install; keep in sync with kcli-post-ctl0.sh.
@@ -68,6 +75,12 @@ __check_options_external() {
     # verified directly here. It is checked implicitly as soon as the
     # first volume is provisioned; a wrong VG then shows up as a
     # provisioning failure with the driver's message.
+    if [[ -n "${ksanregistry}" ]]; then
+        # With --registry, the test image built alongside the driver
+        # image is assumed to be published there too (as
+        # <registry>/kubesan/test:test), like on kcli clusters.
+        ksan_features+="test-image "
+    fi
     __log_cyan "Using external cluster via '%s' (VG '%s' is assumed to exist on all nodes; a wrong VG will show up as provisioning failure)." \
         "${external_kubeconfig}" "${external_vg}"
 }
