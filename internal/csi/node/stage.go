@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/mount-utils"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"gitlab.com/kubesan/kubesan/api/v1alpha1"
 	"gitlab.com/kubesan/kubesan/internal/common/config"
@@ -147,10 +148,17 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// detach volume from local node
 
 	volume := &v1alpha1.Volume{}
+	var volumeGone bool
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := s.client.Get(ctx, namespacedName, volume); err != nil {
 			if errors.IsNotFound(err) {
-				return status.Error(codes.NotFound, "volume does not exist")
+				// The volume object is gone, so there is nothing left to
+				// detach. This must be success, not NotFound: kubelet
+				// retries NOT_FOUND from NodeUnstage forever (finding
+				// NF-12), and the CSI spec requires us to treat unknown
+				// volumes as already unstaged.
+				volumeGone = true
+				return nil
 			}
 			return err
 		}
@@ -167,6 +175,10 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	})
 	if err != nil {
 		return nil, err
+	}
+	if volumeGone {
+		log.FromContext(ctx).Info("NodeUnstageVolume: volume not found; treating as already detached", "volumeId", req.VolumeId)
+		return &csi.NodeUnstageVolumeResponse{}, nil
 	}
 
 	// wait until volume is detached from local node

@@ -258,11 +258,11 @@ func TestNodeUnstageVolumeValidation(t *testing.T) {
 		}
 	})
 
-	// Characterization: unlike DeleteVolume, unstaging an unknown volume
-	// currently surfaces NotFound instead of succeeding idempotently.
-	// kubelet retries forever on some error codes, so this behavior is
-	// worth pinning (candidate for a fix).
-	t.Run("unknown volume currently returns NotFound", func(t *testing.T) {
+	// NF-12: unlike NodeStageVolume, unstaging an unknown volume must
+	// succeed idempotently. kubelet retries NOT_FOUND (and several other
+	// codes) forever, which wedged pod teardown indefinitely (finding
+	// NF-12), and the CSI spec requires success for unknown volumes here.
+	t.Run("unknown volume succeeds idempotently", func(t *testing.T) {
 		s := newTestNodeServer(t)
 		dir := t.TempDir()
 		// Existing plain directory so the mount-point probe succeeds.
@@ -270,8 +270,21 @@ func TestNodeUnstageVolumeValidation(t *testing.T) {
 			VolumeId:          "pvc-missing",
 			StagingTargetPath: dir,
 		})
-		if err == nil || status.Code(err) != codes.NotFound {
-			t.Fatalf("expected NotFound (current behavior), got %v", err)
+		if err != nil {
+			t.Fatalf("expected success for unknown volume (NF-12), got %v", err)
+		}
+	})
+
+	t.Run("unknown volume succeeds with a plain existing staging path", func(t *testing.T) {
+		s := newTestNodeServer(t)
+		// A staging directory left behind by kubelet after the volume
+		// object was deleted: teardown must complete without error.
+		_, err := s.NodeUnstageVolume(context.Background(), &csi.NodeUnstageVolumeRequest{
+			VolumeId:          "pvc-missing",
+			StagingTargetPath: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("expected success for unknown volume with leftover staging dir, got %v", err)
 		}
 	})
 }
