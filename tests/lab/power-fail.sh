@@ -332,7 +332,7 @@ scenario_s4() {
 	sleep 3
 	power_kill
 	boot_and_wait
-	local rc=0 cap="" devsz
+	local rc=0 cap="" devsz pvname lower lstate
 	for _ in $(seq 36); do
 		[[ "$(v 'kubectl get pvc s4-block -o jsonpath={.status.capacity.storage} 2>/dev/null')" == 3Gi ]] && {
 			cap=1
@@ -346,20 +346,30 @@ scenario_s4() {
 		echo "S4-note: expansion did not converge to 3Gi within 180s"
 		rc=1
 	}
-	echo "--- dm linear devices backing kubesan volumes (table sectors):"
-	# shellcheck disable=SC2016  # awk program is expanded by the *remote* shell
-	v 'sudo dmsetup ls 2>/dev/null | awk "/kubesan/ {print \$1}" | while read -r n; do
-	     echo "\$n: $(sudo dmsetup table "$n" 2>/dev/null)"
-	   done; true'
+	echo "--- kubesan dm devices vs expected size (1 MiB sectors per GiB):"
+	# shellcheck disable=SC2016  # dmsetup loop runs on the remote host
+	v 'sudo dmsetup ls --columns --noheadings -o name,tables_used 2>/dev/null | grep kubesan-upper |
+	   while read -r n _; do sudo dmsetup table "$n" 2>/dev/null | sed "s|^|$n: |"; done; true'
 	wait_pod_running s4-app 36 || {
 		echo "S4-note: pod not remountable"
 		rc=1
 	}
-	[[ "$(v "kubectl exec s4-app -- dd if=/dev/xblk bs=1k count=1 2>/dev/null")" == "$marker" ]] || {
-		echo "S4-note: block data lost"
+	# the kubesan-lower dm device must not survive the crash SUSPENDED:
+	# a suspended device queues consumer I/O forever (D-state hang).
+	pvname=$(v 'kubectl get pvc s4-block -o jsonpath={.spec.volumeName} 2>/dev/null' || true)
+	lower="kubesan-lower-${pvname}"
+	lstate=$(v "sudo dmsetup info ${lower} 2>/dev/null | sed -n 's/^State:[[:space:]]*//p'" || true)
+	echo "--- ${lower}: suspend_state=${lstate}"
+	[[ "$lstate" == "runtime" || -z "$lstate" ]] || {
+		echo "S4-note: dm device SUSPENDED after boot — consumer I/O would hang"
 		rc=1
 	}
-	devsz=$(v "kubectl exec s4-app -- blockdev --getsize64 /dev/xblk 2>/dev/null")
+	# bounded read: on a suspended device an unbounded dd never returns
+	if ! v "timeout 20 kubectl exec s4-app -- dd if=/dev/xblk bs=1k count=1 2>/dev/null" | grep -q "$marker"; then
+		echo "S4-note: block read wrong or hung (expected suspended dm)"
+		rc=1
+	fi
+	devsz=$(v "timeout 20 kubectl exec s4-app -- blockdev --getsize64 /dev/xblk 2>/dev/null" || true)
 	echo "--- in-pod device size: ${devsz}"
 	((devsz >= 3221225472)) || {
 		echo "S4-note: device did not grow in pod"
@@ -374,8 +384,11 @@ scenario_s5() {
 	echo "--- source volume + 400 MiB of data + snapshot"
 	apply_pod s5-src s5-src 2Gi block
 	wait_pod_running s5-src || { verdict S5 1 "source never came up"; return 1; }
-	local marker="s5-$RANDOM$RANDOM"
-	v "kubectl exec s5-src -- sh -c 'echo ${marker} | dd of=/dev/xblk bs=1k count=1 conv=fsync 2>/dev/null; dd if=/dev/zero of=/dev/xblk bs=1M count=400 seek=64 oflag=direct 2>/dev/null || dd if=/dev/zero of=/dev/xblk bs=1M count=400 seek=64 conv=fsync 2>/dev/null'"
+	local marker="s5-$RANDOM$RANDOM" srcmd5
+	# random payload (NOT zeros): a half-written clone would be undetectable otherwise
+	v "kubectl exec s5-src -- sh -c 'echo ${marker} | dd of=/dev/xblk bs=1k count=1 conv=fsync 2>/dev/null; dd if=/dev/urandom of=/dev/xblk bs=1M count=400 seek=64 conv=fsync 2>/dev/null'"
+	srcmd5=$(v "kubectl exec s5-src -- dd if=/dev/xblk bs=1M skip=64 count=400 2>/dev/null | md5sum")
+	echo "--- source payload md5: ${srcmd5}"
 	v 'kubectl apply -f - <<EOT
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshot
@@ -414,10 +427,15 @@ EOT'
 	done
 	[[ -n "$bound" ]] || echo "S5-note: clone pvc not Bound within 240s"
 	wait_pod_running s5-clone 36 || echo "S5-note: clone pod not Running"
-	got=$(v "kubectl exec s5-clone -- dd if=/dev/xblk bs=1k count=1 2>/dev/null" 2>/dev/null || true)
+	got=$(v "timeout 20 kubectl exec s5-clone -- dd if=/dev/xblk bs=1k count=1 2>/dev/null" 2>/dev/null || true)
 	if [[ -n "$bound" ]]; then
 		[[ "$got" == "$marker" ]] || {
-			echo "S5-note: clone served WRONG data (half-written destination?): got='${got}'"
+			echo "S5-note: clone served WRONG head (half-written destination?): got='${got}'"
+			rc=1
+		}
+		clonemd5=$(v "timeout 120 kubectl exec s5-clone -- dd if=/dev/xblk bs=1M skip=64 count=400 2>/dev/null | md5sum" 2>/dev/null || true)
+		[[ "$clonemd5" == "$srcmd5" ]] || {
+			echo "S5-note: clone payload corrupt (half-written destination served?): got=${clonemd5} want=${srcmd5}"
 			rc=1
 		}
 	fi
