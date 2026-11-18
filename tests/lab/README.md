@@ -28,6 +28,29 @@ the host: `tests/lab/vm-ctl.sh ssh cat /etc/rancher/k3s/k3s.yaml` and
 point `server:` at `https://127.0.0.1:6443` after adding
 `ssh -L 6443:127.0.0.1:6443 -p 2222 lab@127.0.0.1 -N`.
 
+## Unattended e2e suite (all `tests/t` against the lab)
+
+With the tunnel from above up and running, fetch the kubeconfig and run
+the full `tests/t` suite against the lab in one unattended pass (it
+continues after failures and exits non-zero iff a test failed):
+
+```console
+$ tests/lab/vm-ctl.sh ssh cat /etc/rancher/k3s/k3s.yaml > /tmp/lab-kubeconfig.yaml
+$ tests/run.sh --use external --kubeconfig /tmp/lab-kubeconfig.yaml \
+      --vg kubesan --image localhost/kubesan:lab suite
+```
+
+The `--image` re-deploy is idempotent (same image tag already imported
+by `deploy.sh`, and `__external_install` scales the controller
+deployments to 1 replica on this single-node cluster). Multi-node and
+feature-specific tests skip themselves via their `ksan-requires-*`
+attributes; expect roughly 10 PASS and the rest SKIP. After every test
+the driver stays installed (add `--teardown` to uninstall it again).
+Reports: `artifacts/junit.xml` (also rewritten after each test, so an
+interrupted run leaves a usable report) and the
+`artifacts/kubesan-suite-diagnostics.tar.gz` log archive; see
+`tests/run.sh --help` for `--artifacts` and more.
+
 ## Lab facts
 
 * Base: Fedora Cloud Base 44 qcow2 (checksum-pinned in `vm-create.sh`),
