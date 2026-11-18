@@ -163,7 +163,7 @@ with it.
 Options:
    --artifacts <dir>       Directory for suite reports and log archives (default: ./artifacts).
    --fail-fast             Cancel remaining tests after a test fails.
-   --image <ref>           Image reference to deploy (default: ghcr.io/kubesan-csi/kubesan:latest) (only supported for external).
+   --image <ref>           Image reference to deploy (default: quay.io/kubesan/kubesan:latest) (only supported for external).
    --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
    --mode Thin|Linear      Select LVM LV type via StorageClass \"mode\" parameter (default: Thin).
    --nodes <n>             Number of nodes in the cluster (default: 2).
@@ -433,7 +433,7 @@ __run() {
 resources:
   - $(realpath --relative-to=${temp_dir} ${repo_root})/deploy/kubernetes
 images:
-  - name: ghcr.io/kubesan-csi/kubesan
+  - name: quay.io/kubesan/kubesan
     newName: ${ksanregistry}/kubesan/kubesan
     newTag: test
 patches:
