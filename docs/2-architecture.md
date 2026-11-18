@@ -68,6 +68,25 @@ zero (relevant after expansion — a test in `tests/t/resize-rwo.sh`
 depends on it), and the size visible to the upper layers can be updated
 atomically via `dmsetup suspend/loadtable/resume`.
 
+## Volume expansion
+
+`ControllerExpandVolume` grows the `Volume` spec; the cluster and node
+controllers then extend the LV and (for attached thin volumes) swap the
+`kubesan-lower/upper` tables to the new size, exactly the same machinery
+for both volume types.  What differs is the last step:
+
+- **Block** volumes are done there — consumers see the grown device
+  directly, so the controller answers `NodeExpansionRequired=false`.
+- **Filesystem** volumes additionally need the file system grown to the
+  device.  The controller answers `NodeExpansionRequired=true` and
+  kubelet calls `NodeExpandVolume` on the consuming node
+  (`internal/csi/node/expand.go`), which runs `resize2fs` on the
+  (mounted) device for ext2/3/4 or `xfs_growfs -d` against the staging
+  target for xfs.  The call is idempotent; while the node-side device
+  growth has not converged yet it fails so kubelet retries.  When a
+  filesystem volume is mounted *after* an offline expansion
+  (`resize-offline`), `NodeStageVolume`'s resize-on-mount covers it.
+
 ## NBD data path
 
 Thin volumes are active on exactly one node (where the pool is

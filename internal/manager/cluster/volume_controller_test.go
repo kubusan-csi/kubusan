@@ -254,10 +254,11 @@ func TestThinVolumeResizeWaitsForNode(t *testing.T) {
 	}
 }
 
-// Filesystem resize is not implemented yet (Phase 3 will change this
-// characterization test): the controller reports Abnormal instead of
-// touching the blob.
-func TestFilesystemVolumeResizeUnsupported(t *testing.T) {
+// Filesystem volumes resize through the same online thin machinery as
+// block volumes (the file system itself grows on the consuming node):
+// the controller raises the thin LV spec size, keeps the volume
+// Available, and reports the new size once the node does.
+func TestFilesystemVolumeResizeOnline(t *testing.T) {
 	volume := newThinVolume("vol-fs")
 	volume.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}}
 	mustCreate(t, volume)
@@ -271,13 +272,33 @@ func TestFilesystemVolumeResizeUnsupported(t *testing.T) {
 
 	resizeSpec(t, "vol-fs", 200*mib)
 	if err := reconcile(t, "vol-fs"); err != nil {
-		t.Fatal(err)
+		t.Fatalf("resize reconcile returned %v, want WatchPending swallowed as nil", err)
 	}
 
+	pool := getThinPoolLv(t, "vol-fs")
+	thinLv := pool.Spec.FindThinLv("thin-vol-fs")
+	if thinLv == nil || thinLv.SizeBytes != 200*mib {
+		t.Fatalf("thin LV spec = %+v, want size raised to 200 MiB", thinLv)
+	}
 	updated := getVolume(t, "vol-fs")
-	cond := meta.FindStatusCondition(updated.Status.Conditions, v1alpha1.VolumeConditionAbnormal)
-	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != "ResizeUnsupported" {
-		t.Errorf("Abnormal = %+v, want True/ResizeUnsupported for filesystem resize", cond)
+	if !meta.IsStatusConditionTrue(updated.Status.Conditions, v1alpha1.VolumeConditionAvailable) {
+		t.Error("thin filesystem resize is online-capable: Available must remain True")
+	}
+	if cond := meta.FindStatusCondition(updated.Status.Conditions, v1alpha1.VolumeConditionAbnormal); cond != nil && cond.Status == metav1.ConditionTrue {
+		t.Errorf("Abnormal = %+v, filesystem resize must not be reported as unsupported", cond)
+	}
+	if updated.Status.SizeBytes != 100*mib {
+		t.Errorf("status.sizeBytes = %d, must stay at the old size until the node reports growth", updated.Status.SizeBytes)
+	}
+
+	// Node realizes the bigger LV.
+	writeThinPoolLvStatus(t, "vol-fs", thinLvStatus("thin-vol-fs", 200*mib, v1alpha1.ThinLvStatusStateNameInactive))
+	if err := reconcile(t, "vol-fs"); err != nil {
+		t.Fatal(err)
+	}
+	updated = getVolume(t, "vol-fs")
+	if updated.Status.SizeBytes != 200*mib {
+		t.Errorf("status.sizeBytes = %d, want 200 MiB after node report", updated.Status.SizeBytes)
 	}
 }
 
