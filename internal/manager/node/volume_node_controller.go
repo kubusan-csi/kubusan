@@ -91,6 +91,19 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 		if !isThinLvActiveOnLocalNode(thinPoolLv, thinLvName) {
 			return util.NewWatchPending("waiting for thinlv activation")
 		}
+		// NF-11 reality-sync: a crash during an online expansion can
+		// leave the thin LV smaller than the sizes recorded in the CRs
+		// (the resize success was recorded before it was durable).  A
+		// linear table that exceeds the backing LV makes "dmsetup
+		// resume" fail with EINVAL, wedging the SUSPENDED device and
+		// every consumer I/O forever, so correct reality first: grow
+		// the LV to the demanded size, the same manual step that healed
+		// the wedge in the power-loss spike (docs/4-power-failure-spike.md).
+		resumeSizeBytes, syncErr := ensureThinLvSize(ctx, volume.Spec.VgName, thinLvName, sizeBytes, volume.Spec.SizeBytes)
+		if syncErr != nil {
+			return syncErr
+		}
+		sizeBytes = resumeSizeBytes
 		device = devName(volume)
 	} else {
 		// Another node claimed activation rights, make sure there
@@ -253,6 +266,78 @@ func (r *VolumeNodeReconciler) reconcileThinNBDSetup(ctx context.Context, volume
 func isThinLvActiveOnLocalNode(thinPoolLv *v1alpha1.ThinPoolLv, name string) bool {
 	thinLvStatus := thinPoolLv.Status.FindThinLv(name)
 	return thinLvStatus != nil && thinPoolLv.Status.ActiveOnNode == config.LocalNodeName && thinLvStatus.State.Name == v1alpha1.ThinLvStatusStateNameActive
+}
+
+// ensureThinLvSize compares the actual size of the thin LV backing a
+// volume against the size its CRs demand and grows the LV when reality
+// lags behind the recorded state (finding NF-11). An unclean reboot in
+// the middle of an online expansion can leave the thin LV at the old
+// size while Volume.Status already reports the new one; loading a linear
+// table bigger than the backing LV fails with EINVAL, so the node
+// controller would loop "dmsetup resume -> Invalid argument" forever and
+// wedge every consumer I/O on the suspended device. Growing the LV
+// before the tables are (re)loaded lets the normal resume converge —
+// exactly the manual lvresize that healed the wedge in the power-loss
+// spike. An LV that is bigger than expected is never shrunk (that would
+// destroy data); we just keep exposing the smaller recorded size.
+// Returns the size the dm tables should be built for. Every repair is
+// logged loudly as the first step of the planned reality-sync feature.
+func ensureThinLvSize(ctx context.Context, vgName string, lvName string, recordedBytes int64, specBytes int64) (int64, error) {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName, "lv", vgName+"/"+lvName)
+
+	// Never resume with a table smaller than what the Volume CR demands;
+	// the recorded (status) size may itself lag behind spec.
+	desired := recordedBytes
+	if specBytes > desired {
+		desired = specBytes
+	}
+
+	actualBytes, err := commands.LvmSize(vgName, lvName)
+	if err != nil {
+		log.Error(err, "reality-sync: could not read backing LV size")
+		return 0, err
+	}
+
+	switch {
+	case actualBytes == desired:
+		return desired, nil
+	case actualBytes > desired:
+		// Bigger backing LV than recorded is safe: the smaller table
+		// still loads. Shrinking would destroy data, so only complain.
+		log.Error(fmt.Errorf("backing LV %s/%s is %d bytes but only %d bytes are recorded",
+			vgName, lvName, actualBytes, desired),
+			"reality-sync: AUTO-REPAIR backing LV is larger than recorded; keeping it and exposing the smaller recorded size",
+			"recordedBytes", recordedBytes, "specBytes", specBytes)
+		return desired, nil
+	}
+
+	// actualBytes < desired: grow the LV so that the linear table load can
+	// succeed. LvmLvExtendIdempotent tolerates "already large enough".
+	log.Error(fmt.Errorf("backing LV %s/%s is %d bytes but %d bytes are recorded",
+		vgName, lvName, actualBytes, desired),
+		"reality-sync: AUTO-REPAIR growing backing LV before loading dm tables",
+		"recordedBytes", recordedBytes, "specBytes", specBytes)
+	if _, err := commands.LvmLvExtendIdempotent(
+		"--devicesfile", vgName,
+		"--size", fmt.Sprintf("%db", desired),
+		vgName+"/"+lvName,
+	); err != nil {
+		log.Error(err, "reality-sync: AUTO-REPAIR failed to grow backing LV")
+		return 0, err
+	}
+
+	actualBytes, err = commands.LvmSize(vgName, lvName)
+	if err != nil {
+		return 0, err
+	}
+	if actualBytes < desired {
+		err := fmt.Errorf("backing LV %s/%s is still %d bytes after attempted grow to %d bytes",
+			vgName, lvName, actualBytes, desired)
+		log.Error(err, "reality-sync: AUTO-REPAIR incomplete")
+		return 0, err
+	}
+	log.Info("reality-sync: backing LV grown to recorded size", "sizeBytes", actualBytes)
+	return desired, nil
 }
 
 // Update Volume.Status.AttachedToNodes[] from the ThinPoolLv.
