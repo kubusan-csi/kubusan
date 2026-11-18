@@ -13,6 +13,7 @@ package fakeexec
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -41,6 +42,22 @@ name="$(basename "$0")"
     printf '\n'
 } >> "$` + envLog + `"
 code=0
+if [ -f "$` + envDir + `/$name.queue" ]; then
+    # Sequenced responses: one "<exit>:<stdout>" line per invocation,
+    # the last line repeats once the queue is exhausted.
+    nfile="$` + envDir + `/$name.queue.n"
+    n=$(cat "$nfile" 2>/dev/null || echo 0)
+    printf '%d' "$((n+1))" > "$nfile"
+    line=$(sed -n "$((n+1))p" "$` + envDir + `/$name.queue")
+    if [ -z "$line" ]; then
+        total=$(grep -c . "$` + envDir + `/$name.queue")
+        line=$(sed -n "${total}p" "$` + envDir + `/$name.queue")
+    fi
+    code="${line%%:*}"
+    out="${line#*:}"
+    if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+    exit "$code"
+fi
 if [ -f "$` + envDir + `/$name.exit" ]; then code="$(cat "$` + envDir + `/$name.exit")"; fi
 if [ -f "$` + envDir + `/$name.out" ]; then cat "$` + envDir + `/$name.out"; fi
 exit "$code"
@@ -116,6 +133,34 @@ func (f *Fake) Add(name string, exitCode int, stdout string) {
 		return
 	}
 	f.write(out, []byte(stdout), 0o600)
+}
+
+// Result is one scripted response for a faked command.
+type Result struct {
+	ExitCode int
+	// Stdout is the single-line stdout for this invocation.
+	Stdout string
+}
+
+// AddSequence registers a fake command that answers successive calls
+// with the given results in order; the last result repeats once the
+// sequence is exhausted.  Use this where the production code re-reads
+// state after a mutation (e.g. `lvs` after `lvextend`).
+func (f *Fake) AddSequence(name string, results ...Result) {
+	f.t.Helper()
+
+	if len(results) == 0 {
+		f.t.Fatalf("AddSequence(%q): at least one result is required", name)
+	}
+	var sb strings.Builder
+	for _, r := range results {
+		if strings.Contains(r.Stdout, "\n") {
+			f.t.Fatalf("AddSequence(%q): stdout must be a single line, got %q", name, r.Stdout)
+		}
+		fmt.Fprintf(&sb, "%d:%s\n", r.ExitCode, r.Stdout)
+	}
+	f.write(filepath.Join(f.dir, name+".queue"), []byte(sb.String()), 0o600)
+	f.write(filepath.Join(f.binDir, name), []byte(f.stub), 0o755)
 }
 
 // Calls returns the recorded argument lists (excluding argv[0]) for all
