@@ -74,3 +74,25 @@ Multi-node NBD paths and iSCSI/lockd semantics need ≥2 nodes with a
 shared block device (kcli harness). Filesystem volume expansion is not
 implemented yet (Phase 3); the smoke test grows a **block** volume.
 
+## Power-failure spike (Tier T1, Phase 4)
+
+`tests/lab/power-fail.sh <s1..s7>` hard-kills the VM (`vm-ctl.sh kill`)
+at defined operation points and checks post-boot self-healing; findings
+in `docs/4-power-failure-spike.md`. Two environment requirements make
+the measurements truthful — both are already applied to the current
+`kubesan-lab` VM, but a **fresh `vm-create.sh` VM needs them again**:
+
+* `vm-ctl.sh` boots qemu with `cache=none`; the default writeback cache
+  loses writes that the guest already acknowledged (etcd WAL fsync
+  included), so a hard kill would be a lying experiment.
+* k3s defaults to the SQLite/Kine datastore whose `_synchronous=NORMAL`
+  setting loses acknowledged API writes on power loss. Power-failure
+  tests need embedded etcd:
+
+  ```console
+  $ vm-ctl.sh ssh 'sudo systemctl stop k3s && sudo rm -f /var/lib/rancher/k3s/server/db/state.db* \
+      && printf "cluster-init: true\n" | sudo tee /etc/rancher/k3s/config.yaml \
+      && sudo systemctl start k3s'
+  $ tests/lab/deploy.sh          # rebuilds driver + storage classes on the fresh cluster
+  ```
+
