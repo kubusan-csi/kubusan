@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ksan-supported-modes Linear Thin
+ksan-requires-feature second-vg # creates a second StorageClass on volume group test-vg2
 
 ksan-stage 'Creating second StorageClass'
 

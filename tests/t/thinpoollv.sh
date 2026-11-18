@@ -3,6 +3,8 @@
 # This test directly tests the ThinPoolLv CRD without using Volumes or
 # StorageClass at all.
 ksan-supported-modes Any
+ksan-requires-nodes 2          # moves pool activation between two nodes
+ksan-requires-feature test-vg1 # creates the pool directly in volume group test-vg1
 
 # delete_thin_lv <name> <index>
 # Deletes a thin LV with a given name and its index in the ThinLvs[] array.

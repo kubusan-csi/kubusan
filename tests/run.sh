@@ -31,10 +31,17 @@ pause_on_failure=0
 pause_on_stage=0
 use_cache=0
 refresh_cache=0
+suite=0
+teardown=0
+artifacts_dir=""
 tests_arg=()
 
 while (( $# > 0 )); do
     case "$1" in
+        --artifacts)
+            shift
+            artifacts_dir=$1
+            ;;
         --fail-fast)
             fail_fast=1
             ;;
@@ -72,6 +79,9 @@ while (( $# > 0 )); do
         --use)
             shift
             deploy_tool=$1
+            ;;
+        --teardown)
+            teardown=1
             ;;
         --use-cache)
             use_cache=1
@@ -123,6 +133,7 @@ Usage: $0 [<options...>] <tests...>
        $0 [<options...>] deploy
        $0 [<options...>] sandbox
        $0 [<options...>] sandbox-no-install
+       $0 [<options...>] suite [<tests...>]
        $0 [<options...>] undeploy
 
 Run each given test against a temporary cluster.
@@ -135,11 +146,22 @@ driver (plus external-snapshotter and StorageClasses) is respectively only
 installed or only removed on the existing cluster; no tests are run.
 This requires --use external.
 
+If invoked with a \`suite\` argument, the driver is installed once on the
+existing cluster and all .sh files under t/ are run sequentially in one
+unattended (non-interactive) run that continues after failures: each test's
+declarative attributes (ksan-supported-modes, ksan-requires-nodes,
+ksan-requires-feature) decide whether it runs or is skipped (with reason).
+A JUnit XML report, per-test logs and a diagnostics log archive are written
+under the --artifacts directory, a PASS/FAIL/SKIP summary is printed, and
+the exit code is non-zero if and only if a test failed. Test files may also
+be listed explicitly after \`suite\`. Requires --use external.
+
 If invoked with a single \`sandbox\` argument, no tests are actually run but a
 cluster is set up and an interactive shell is launched so you can play around
 with it.
 
 Options:
+   --artifacts <dir>       Directory for suite reports and log archives (default: ./artifacts).
    --fail-fast             Cancel remaining tests after a test fails.
    --image <ref>           Image reference to deploy (default: quay.io/kubesan/kubesan:latest) (only supported for external).
    --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
@@ -149,6 +171,7 @@ Options:
    --pause-on-failure      Launch an interactive shell after a test fails.
    --pause-on-stage        Launch an interactive shell before each stage in a test.
    --registry <registry>   Registry to pull the kubesan image from, i.e. <registry>/kubesan/kubesan:latest (only supported for external; may also be set via the ksanregistry environment variable).
+   --teardown              Suite only: uninstall KubeSAN again after the run (default: leave it deployed).
    --use <x>               Backend provider for k8s/openshift deployment (kcli|external|..., default: kcli).
    --use-cache             Use local cache when available (only supported for kcli).
    --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
@@ -183,6 +206,24 @@ elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = sandbox ]]; then
     install_kubesan=1
 elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = sandbox-no-install ]]; then
     sandbox=1
+elif (( "${#tests_arg[@]}" >= 1 )) && [[ "${tests_arg[0]}" = suite ]]; then
+    suite=1
+    install_kubesan=1
+    uninstall_kubesan="${teardown}"
+    tests_arg=( "${tests_arg[@]:1}" )
+    if (( "${#tests_arg[@]}" == 0 )); then
+        tests_arg=()
+        for f in "${script_dir}"/t/*.sh; do
+            tests_arg+=( "$f" )
+        done
+    fi
+
+    for test in "${tests_arg[@]}"; do
+        if [[ ! -e "${test}" ]]; then
+            >&2 echo "Test file does not exist: ${test}"
+            exit 1
+        fi
+    done
 else
     install_kubesan=1
     uninstall_kubesan=1
@@ -218,6 +259,17 @@ fi
 if (( deploy_only || undeploy_only )) && (( requires_local_deploy )); then
     >&2 echo "'deploy'/'undeploy' require --use external (an existing cluster)!"
     exit 1
+fi
+
+# 'suite' keeps one cluster up for the whole run; deployers that create
+# and delete a cluster per test (kcli) should keep using 'all'.
+if (( suite )) && (( requires_local_deploy )); then
+    >&2 echo "'suite' requires --use external (an existing cluster)!"
+    exit 1
+fi
+
+if (( suite )); then
+    artifacts_dir="$( realpath -m "${artifacts_dir:-${initial_working_dir}/artifacts}" )"
 fi
 
 tests=()
@@ -333,12 +385,30 @@ __run() {
     for node in $(kubectl get node -l node-role.kubernetes.io/worker --output=name); do
         NODES+=( "${node#node/}" )
     done
+    if (( ${#NODES[@]} == 0 )); then
+        # Clusters without the legacy "worker" role label (k3s, kubeadm,
+        # OpenShift, ...): all nodes are expected to run workloads.
+        for node in $(kubectl get node --output=name); do
+            NODES+=( "${node#node/}" )
+        done
+    fi
     export NODE_INDICES=( "${!NODES[@]}" )
 
     # set current_cluster registry required to install kubesan and test image
     __get_${deploy_tool}_registry "${current_cluster}"
 
-    export TEST_IMAGE=${ksanregistry}/kubesan/test:test
+    if [[ -n "${ksanregistry}" ]]; then
+        export TEST_IMAGE=${ksanregistry}/kubesan/test:test
+    elif declare -F "__${deploy_tool}_image" > /dev/null; then
+        # Deployers without a registry can still name the image they
+        # deploy (external with --image); use it as the test image.
+        # Tests that need the dedicated test image declare it via
+        # 'ksan-requires-feature test-image' and are skipped.
+        TEST_IMAGE="$( "__${deploy_tool}_image" )"
+        export TEST_IMAGE
+    else
+        export TEST_IMAGE=${ksanregistry}/kubesan/test:test
+    fi
 
     # deployers that skip the local build have no locally built image to
     # upload either (they pull from a registry reachable by the cluster).
@@ -523,6 +593,8 @@ elif (( deploy_only )); then
     test_name='<deploy>'
     __big_log 33 'Deploying KubeSAN on external cluster...'
     __run
+elif (( suite )); then
+    __suite_run
 else
     for (( test_i = 0; test_i < ${#tests[@]}; ++test_i )); do
 

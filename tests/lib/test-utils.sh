@@ -16,6 +16,50 @@ ksan-supported-modes() {
     exit 77
 }
 
+# Usage: ksan-requires-nodes <nodes>
+# Declare the minimum number of cluster nodes the test can run with.
+# Tests run by tests/run.sh's suite mode are skipped (with reason) when
+# the cluster is smaller; elsewhere this is a no-op assertion.
+ksan-requires-nodes() {
+    [[ $# == 1 ]] || { echo "usage: ksan-requires-nodes <nodes>"; return 2; }
+
+    if (( ${#NODES[@]} < $1 )); then
+        echo "SKIP: test requires ${1} nodes, cluster has ${#NODES[@]}" >&2
+        exit 77
+    fi
+}
+export -f ksan-requires-nodes
+
+# Usage: ksan-requires-feature <feature>
+# Declare a cluster/deployer capability the test needs beyond the plain
+# CSI interface. The deployer advertises its capabilities in the
+# ksan_features variable (see tests/deployers/*_iface.sh):
+#
+#   test-image            the dedicated KubeSAN test image with the
+#                         test helper binaries/scripts is reachable
+#   second-vg             a second volume group 'test-vg2' exists
+#   test-vg1              the first volume group is named 'test-vg1'
+#                         (tests inspecting LVM names directly)
+#   spare-block-device    an unused second block device /dev/vdc exists
+#
+# Tests run by tests/run.sh's suite mode are skipped (with reason) when
+# the feature is not advertised; elsewhere this is a no-op assertion.
+ksan-requires-feature() {
+    [[ $# == 1 ]] || { echo "usage: ksan-requires-feature <feature>"; return 2; }
+
+    local feature
+    for feature in ${ksan_features:-}; do
+        if [[ "${feature}" == "$1" ]]; then
+            return
+        fi
+    done
+
+    # shellcheck disable=SC2154  # deploy_tool is provided by run.sh
+    echo "SKIP: test requires feature \"$1\", not provided by deployer \"${deploy_tool}\"" >&2
+    exit 77
+}
+export -f ksan-requires-feature
+
 # Usage: ksan-stage <format> <args...>
 ksan-stage() {
     (
