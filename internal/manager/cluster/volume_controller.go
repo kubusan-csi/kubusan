@@ -228,50 +228,43 @@ func (r *VolumeReconciler) reconcileDeleting(ctx context.Context, blobMgr blobs.
 	return nil
 }
 
-// Prepare a Volume for expansion.
+// Prepare a Volume for expansion.  Filesystem and block volumes share
+// the same growth machinery; only blob managers that cannot expand
+// online (linear) need special handling: consumers must be gone and
+// the volume reports itself unavailable until the LV resize is done.
+// The file system of an expanded volume grows on the consuming node
+// (NodeExpandVolume) or via resize-on-mount in NodeStageVolume.
 func (r *VolumeReconciler) reconcilePrepareForResize(ctx context.Context, blobMgr blobs.BlobManager, volume *v1alpha1.Volume, online bool) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 	needsUpdate := false
 
-	if volume.Spec.Type.Filesystem != nil {
-		condition := metav1.Condition{
+	log.Info("resize needed")
+	if blobMgr.ExpansionMustBeOffline() {
+		if online {
+			return util.NewWatchPending("waiting for volume to be offline")
+		}
+		condition1 := metav1.Condition{
+			Type:    v1alpha1.VolumeConditionDataSourceCompleted,
+			Status:  metav1.ConditionFalse,
+			Reason:  "Resizing",
+			Message: "volume is unavailable while resizing",
+		}
+		condition2 := metav1.Condition{
+			Type:    v1alpha1.VolumeConditionAvailable,
+			Status:  metav1.ConditionFalse,
+			Reason:  "Resizing",
+			Message: "volume is unavailable while resizing",
+		}
+		condition3 := metav1.Condition{
 			Type:    v1alpha1.VolumeConditionAbnormal,
 			Status:  metav1.ConditionTrue,
-			Reason:  "ResizeUnsupported",
-			Message: "filesystem resize not implemented yet",
+			Reason:  "Resizing",
+			Message: "volume unavailable during expansion",
 		}
-		if meta.SetStatusCondition(&volume.Status.Conditions, condition) {
+		if meta.SetStatusCondition(&volume.Status.Conditions, condition1) ||
+			meta.SetStatusCondition(&volume.Status.Conditions, condition2) ||
+			meta.SetStatusCondition(&volume.Status.Conditions, condition3) {
 			needsUpdate = true
-		}
-	} else {
-		log.Info("resize needed")
-		if blobMgr.ExpansionMustBeOffline() {
-			if online {
-				return util.NewWatchPending("waiting for volume to be offline")
-			}
-			condition1 := metav1.Condition{
-				Type:    v1alpha1.VolumeConditionDataSourceCompleted,
-				Status:  metav1.ConditionFalse,
-				Reason:  "Resizing",
-				Message: "volume is unavailable while resizing",
-			}
-			condition2 := metav1.Condition{
-				Type:    v1alpha1.VolumeConditionAvailable,
-				Status:  metav1.ConditionFalse,
-				Reason:  "Resizing",
-				Message: "volume is unavailable while resizing",
-			}
-			condition3 := metav1.Condition{
-				Type:    v1alpha1.VolumeConditionAbnormal,
-				Status:  metav1.ConditionTrue,
-				Reason:  "Resizing",
-				Message: "volume unavailable during expansion",
-			}
-			if meta.SetStatusCondition(&volume.Status.Conditions, condition1) ||
-				meta.SetStatusCondition(&volume.Status.Conditions, condition2) ||
-				meta.SetStatusCondition(&volume.Status.Conditions, condition3) {
-				needsUpdate = true
-			}
 		}
 	}
 	if needsUpdate {

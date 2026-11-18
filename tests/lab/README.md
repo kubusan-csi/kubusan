@@ -17,7 +17,7 @@ $ tests/lab/vm-create.sh          # downloads base image once, builds disk + see
 $ tests/lab/vm-ctl.sh start       # first boot provisions k3s (~1 min)
 $ tests/lab/vm-ctl.sh ssh         # lab@127.0.0.1:2222
 $ tests/lab/deploy.sh             # build image in VM, deploy driver + storage classes
-$ tests/lab/smoke.sh              # provision / mount / write / snapshot / clone / block-expand
+$ tests/lab/smoke.sh              # provision / mount / write / snapshot / clone / block+fs expand
 $ tests/lab/vm-ctl.sh stop        # ACPI shutdown
 $ tests/lab/vm-ctl.sh kill        # simulated power loss (see Phase 4 recovery work)
 $ tests/lab/vm-create.sh --reset  # discard guest disk, keep base image
@@ -87,15 +87,18 @@ interrupted run leaves a usable report) and the
   `internal/common/dm/dm.go` "noflush" suspend comment). The smoke test
   snapshots **before** expansion and issues `sync` after writes; this is a
   real recovery-safety concern tracked for the power-loss/recovery work.
-* **Filesystem snapshots are Unimplemented upstream** (like expansion):
+* **Filesystem snapshots are Unimplemented upstream**:
   `CreateSnapshot` returns "filesystem snapshots not implemented yet", so
   snapshot/clone run against **block** volumes (matching `tests/t/`).
+  Filesystem *expansion* has since been implemented (ext4/xfs online
+  resize via `NodeExpandVolume`) and the smoke test exercises it.
 
 ## Not covered here (goes to Tier T2/T3)
 
 Multi-node NBD paths and iSCSI/lockd semantics need ≥2 nodes with a
-shared block device (kcli harness). Filesystem volume expansion is not
-implemented yet (Phase 3); the smoke test grows a **block** volume.
+shared block device (kcli harness). Filesystem volume expansion is
+covered for the online thin case (ext4); the smoke test grows both a
+**block** and a mounted **filesystem** volume.
 
 ## Power-failure spike (Tier T1, Phase 4)
 

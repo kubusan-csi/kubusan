@@ -280,8 +280,10 @@ func TestDeleteVolume(t *testing.T) {
 	})
 }
 
-// --- Characterization tests for ControllerExpandVolume before filesystem
-// --- expansion is implemented (project Phase 3 will update the fs case).
+// --- ControllerExpandVolume tests.  The filesystem case used to be a
+// --- characterization test of the Unimplemented gate; it now covers the
+// --- Phase 3 expansion path (node expansion is delegated to
+// --- NodeServer.NodeExpandVolume).
 
 func expandReq(id string, bytes int64) *csi.ControllerExpandVolumeRequest {
 	return &csi.ControllerExpandVolumeRequest{
@@ -297,13 +299,24 @@ func TestControllerExpandVolume(t *testing.T) {
 		requireCode(t, err, codes.NotFound)
 	})
 
-	t.Run("filesystem volumes are not expandable yet", func(t *testing.T) {
-		fsVol := makeVolume("pvc-fs", 100*mib, func(v *v1alpha1.Volume) {
+	t.Run("filesystem volumes grow and require node expansion", func(t *testing.T) {
+		// Status already at the requested size, so this exercises the
+		// response contract without a reconciler; the fs case and the
+		// block case share the exact same growth machinery.
+		fsVol := makeVolume("pvc-fs", 200*mib, func(v *v1alpha1.Volume) {
 			v.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}}
 		})
 		s := newServer(t, fsVol)
-		_, err := s.ControllerExpandVolume(context.Background(), expandReq("pvc-fs", 200*mib))
-		requireCode(t, err, codes.Unimplemented)
+		resp, err := s.ControllerExpandVolume(context.Background(), expandReq("pvc-fs", 200*mib))
+		if err != nil {
+			t.Fatalf("filesystem expansion should succeed, got %v", err)
+		}
+		if resp.CapacityBytes != 200*mib {
+			t.Errorf("CapacityBytes = %d, want 200 MiB", resp.CapacityBytes)
+		}
+		if !resp.NodeExpansionRequired {
+			t.Error("NodeExpansionRequired = false, want true for filesystem volumes")
+		}
 	})
 
 	t.Run("attached linear volume needs offline expansion", func(t *testing.T) {

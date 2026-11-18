@@ -740,10 +740,6 @@ func (s *ControllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 			return status.Error(codes.FailedPrecondition, "linear volume can only be expanded offline")
 		}
 
-		if volume.Spec.Type.Filesystem != nil {
-			return status.Error(codes.Unimplemented, "filesystem expansion not implemented yet")
-		}
-
 		if capacity > volume.Spec.SizeBytes {
 			volume.Spec.SizeBytes = capacity
 			if err := s.client.Update(ctx, volume); err != nil {
@@ -764,7 +760,11 @@ func (s *ControllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	}
 
 	return &csi.ControllerExpandVolumeResponse{
-		CapacityBytes:         volume.Status.SizeBytes,
-		NodeExpansionRequired: false,
+		CapacityBytes: volume.Status.SizeBytes,
+		// Filesystem volumes additionally need resize2fs/xfs_growfs on
+		// the consuming node, which kubelet triggers via
+		// NodeExpandVolume.  Block volumes are done: the consumer sees
+		// the grown device directly.
+		NodeExpansionRequired: volume.Spec.Type.Filesystem != nil,
 	}, nil
 }
