@@ -14,8 +14,8 @@ kind: Kustomization
 # Override this, either here or in another kustomization.yaml that
 # includes this one as a resource, so that images match this deploy.
 images:
-  - name: ghcr.io/kubesan-csi/kubesan
-    newName: ghcr.io/kubesan-csi/kubesan
+  - name: quay.io/kubesan/kubesan
+    newName: quay.io/kubesan/kubesan
     newTag: devel
 
 namespace: kubesan-devel

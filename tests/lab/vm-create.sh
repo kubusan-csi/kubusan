@@ -119,7 +119,7 @@ runcmd:
   - systemctl disable --now firewalld || true
   - systemctl enable --now kubesan-lun
   # Single-node k3s tuned for a 2 GiB guest.
-  - curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --disable=traefik --disable=servicelb --disable=metrics-server --write-kubeconfig-mode=644" sh -
+  - curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --cluster-init --disable=traefik --disable=servicelb --disable=metrics-server --write-kubeconfig-mode=644" sh -
 EOF
 
 xorriso -as mkisofs -quiet -o "${lab_dir}/seed.iso" \
