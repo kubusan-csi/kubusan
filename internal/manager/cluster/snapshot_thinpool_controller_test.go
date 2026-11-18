@@ -138,6 +138,11 @@ func TestSnapshotMissingSource(t *testing.T) {
 }
 
 func TestSnapshotDeletion(t *testing.T) {
+	// Snapshot removal also verifies LVM reality (NF-13): answer with
+	// the LV present so the state machine keeps waiting for the node.
+	fakeSnap := fakeexec.New(t)
+	fakeSnap.Add("lvm", 0, "104857600")
+
 	provision(t, "vol-snapdel")
 	mustCreate(t, newSnapshot("snap-del1", "vol-snapdel"))
 	r := snapshotReconciler()

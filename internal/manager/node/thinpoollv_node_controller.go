@@ -105,12 +105,14 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Workaround: deactivate the pool again.
 	// TODO Drop this for less lock churn once we depend on fixed lvm.
 	if thinPoolLv.Status.ActiveOnNode == "" {
-		if _, err := commands.Lvm(
+		if output, err := commands.Lvm(
 			"lvchange",
 			"--devicesfile", thinPoolLv.Spec.VgName,
 			"--activate", "n",
 			thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name,
-		); err != nil {
+		); err != nil && !strings.Contains(string(output.Combined), "ailed to find") {
+			// NF-13: a pool LV that is gone from storage cannot be
+			// deactivated and needs no lock-churn workaround either.
 			return ctrl.Result{}, err
 		}
 	}
@@ -121,6 +123,7 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // Activate or deactive the pool on the current node, if necessary.
 // Returns true if the reconciler should handle ThinLvs as well.
 func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) (bool, error) {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 	thinPoolIsActive, err := dm.IsLvmActive(ctx, thinPoolLv.Spec.VgName, thinPoolLv.Name)
 	if err != nil {
 		return false, err
@@ -193,14 +196,23 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 
 		// deactivate LVM thin pool LV
 
-		_, err := commands.Lvm(
+		output, err := commands.Lvm(
 			"lvchange",
 			"--devicesfile", thinPoolLv.Spec.VgName,
 			"--activate", "n",
 			thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name,
 		)
 		if err != nil {
-			return false, err
+			if !strings.Contains(string(output.Combined), "ailed to find") {
+				return false, err
+			}
+			// NF-13: the pool LV was removed from storage out-of-band
+			// (e.g. a manual lvremove). Nothing is left to deactivate;
+			// report reality so the node controller keeps managing the
+			// ThinPoolLv (and the Volume deletion finalizer can
+			// progress) instead of erroring out here forever.
+			log.Info("thin pool LV is already gone from storage; treating deactivation as complete",
+				"pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
 		}
 
 		condition := metav1.Condition{
