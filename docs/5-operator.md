@@ -1,0 +1,201 @@
+# KubeSAN operator bundle (OperatorHub / OLM)
+
+Status: **foundation** — an offline-validated, static-operand operator
+bundle exists; what is still missing for an OperatorHub pull request is
+listed at the bottom. Written for maintainers; user-facing install docs
+will live next to the catalog once published.
+
+## What exists
+
+| Path | What |
+|---|---|
+| `bundle/manifests/` | Generated CSV `kubesan-operator.vX.Y.Z` + the 4 owned CRDs. Never hand-edit. |
+| `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubesan-csi`, channel `stable`). |
+| `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
+| `config/operator/kustomization.yaml` | Rendering input: `deploy/kubernetes` with the image ref pinned for the bundle. |
+| `hack/generate-bundle.sh`, `hack/generate_bundle.py` | The generator (needs `kubectl`'s kustomize and `python3` + PyYAML). |
+| `deploy/operator/extras/` | Generated manifests OLM cannot install from a bundle; admins apply them (see its README). |
+| Makefile | `bundle`, `bundle-build`, `bundle-validate`, `operator-sdk` targets. |
+
+Regenerate after any change to `deploy/kubernetes/**`, and commit the
+result:
+
+```console
+$ make bundle             # or: hack/generate-bundle.sh --version 0.11.0
+$ make bundle-validate    # downloads operator-sdk to bin/, runs the OperatorHub validator
+$ make bundle-build       # podman build -t localhost/kubesan-bundle:v0.11.0 -f bundle.Dockerfile .
+```
+
+`createdAt` in the CSV defaults to the git committer date, so
+re-generation is deterministic (override with `BUNDLE_CREATED_AT`).
+
+## How it works (static operand style)
+
+KubeSAN has no operand CR: the driver works exactly as with plain
+`kubectl apply -k deploy/kubernetes`. The bundle therefore only
+re-packages the existing workloads; no operator reconcile loop was
+written and none is needed:
+
+* The **CSV install strategy** (`install.spec.deployments`) carries the
+  two controller Deployments (`cluster-controller-manager`,
+  `csi-controller-plugin`). OLM creates them together with the four
+  ServiceAccounts and their Role/RoleBinding and ClusterRoleBinding
+  objects. The `permissions`/`clusterPermissions` rules are derived
+  from the real RBAC in `deploy/kubernetes/rbac/` — merged per bound
+  ServiceAccount, e.g. `csi-controller-plugin` gets the union of the
+  csi-controller, leader-election, provisioner, snapshotter,
+  health-monitor and resizer rules.
+* **Env-var plumbing keeps it namespace-agnostic**: all workloads read
+  `WATCH_NAMESPACE` from `metadata.namespace`, so they run in whichever
+  namespace the OperatorGroup/Subscription targets.
+* `deploymentStrategy: deployment`; install modes OwnNamespace +
+  SingleNamespace + AllNamespaces (MultiNamespace false).
+* Owned CRDs: `Volume`, `Snapshot`, `ThinPoolLv`, `NBDExport`
+  (group `kubesan.gitlab.io`, v1alpha1), with `alm-examples` and
+  short descriptions for the OperatorHub CRD table.
+
+### Things the CSV deliberately does *not* contain
+
+OLM cannot create these from a bundle, so they are generated into
+`deploy/operator/extras/` for admins (`kubectl apply`-able, see the
+README there):
+
+* **The two node DaemonSets** (`csi-node-plugin`,
+  `node-controller-manager`). OLM install strategies only support
+  `Deployment`
+  ([operator-lifecycle-manager#1022](https://github.com/operator-framework/operator-lifecycle-manager/issues/1022)),
+  and `DaemonSet` is not on the
+  [bundle object allow-list](https://github.com/operator-framework/operator-registry/blob/main/pkg/lib/bundle/supported_resources.go)
+  either (`operator-sdk bundle validate` rejects it: "unsupported media
+  type registry+v1 for bundle object"). Putting the DaemonSet specs
+  into `install.spec.deployments` *would* validate, but OLM would
+  create them as single-replica Deployments — silently one node agent
+  per cluster instead of per node. Rejected for that reason.
+  Consequence: they must be applied after the subscription and
+  re-applied on upgrade (documented in `extras/daemonsets.yaml`).
+* `Namespace` (with the privileged PSA labels — the namespace the
+  subscription installs into needs these!).
+* The `CSIDriver` object, `VolumeSnapshotClass` and the
+  `aggregate-kubesan-view` ClusterRole (cluster-scoped; namespaced OLM
+  operators cannot own them).
+
+## Image references
+
+The CSV and the workloads it embeds point at
+`ghcr.io/kubesan-csi/kubesan:latest` (set in
+`config/operator/kustomization.yaml`). For a release, pin the tag there
+(and pass `BUNDLE_IMAGE=...:vX.Y.Z` / `BUNDLE_VERSION` to `make bundle`
+so the `containerImage` annotation and CSV version match), same
+procedure as for `deploy/kubernetes/kustomization.yaml`. The generator
+fails if any rendered image is neither the operand image nor a pinned
+`sig-storage` sidecar.
+
+## Live check in the mini-lab (2026-11-18)
+
+`install.spec.deployments` + `permissions`/`clusterPermissions` +
+`extras/daemonsets.yaml` were extracted from the generated CSV into
+plain YAMLs (`kubesan-operator-test` namespace, single-node replicas)
+and applied to the k3s mini-lab: **all four workloads came up Ready
+and `tests/lab/smoke.sh` printed `SMOKE PASSED`** (provision, mount,
+snapshot, clone, block+fs expand) with nothing changed in the specs
+except the image (`ghcr.io/kubesan-csi/kubesan:latest` was not pullable
+at test time → one-line sed to the lab image `localhost/kubesan:lab`).
+The lab was restored afterwards (`tests/lab/deploy.sh`, smoke green).
+
+A full OLM install (`operator-sdk run bundle localhost/kubesan-bundle:v0.11.0`,
+bundle image imported into k3s containerd) was started but not
+completed within the time budget: operator-sdk v1.42 has no
+`--install-olm` anymore (install upstream OLM first, see remaining
+task 4), and cleaning up after the manual render consumed the rest
+(see gotchas). The bundle image itself built fine (`bundle.Dockerfile`,
+~76 kB) and validated from a local registry.
+
+Lab gotchas found while testing (relevant for any driver cutover,
+including future OLM installs):
+
+* When the old and new `csi-node-plugin` overlap during a cutover, the
+  kubelet can end up with `CSINode.spec.drivers: null` although the
+  registrar logged `PluginRegistered:true` — a `kubectl rollout restart
+  ds/csi-node-plugin` on the surviving set re-registers cleanly.
+* Delete PVCs (and wait for their `Volume`s in the driver namespace to
+  finalize) **before** tearing down the driver or deleting its
+  namespace: with the controllers gone, `kubesan.gitlab.io/finalizer`
+  owners block namespace deletion, and you cannot restart the missing
+  controllers inside a terminating namespace (their leader-election
+  Lease cannot be created there either). Recovery used in the lab:
+  one-shot driver stack in a *different* namespace with
+  `WATCH_NAMESPACE` pinned at the dying namespace (minus
+  `--leader-elect`), or — last resort — manual LV teardown plus
+  stripping the finalizers, PVC/PV and orphaned dm devices.
+
+## Remaining until an OperatorHub PR
+
+Estimates assume one maintainer familiar with this doc.
+
+1. **Maintainer contact** — `hack/generate_bundle.py` uses the
+   placeholder `kubesan-csi@lists.example.invalid`; the community needs
+   a real address (5 min after that exists). OperatorHub PRs get closed
+   if maintainers don't answer CI/merges.
+2. **Icon** — a generated placeholder PNG (storage stack, 180x180) is
+   embedded so validation passes; replace with real artwork
+   (`make_icon_bytes()` or a committed file + generator read) (~1 h incl.
+   review).
+3. **community-operators PR structure** — the PR lives in
+   `operator-framework/community-operators`
+   (`operators/kubesan-csi/0.11.0/`): bundle + `tests/scorecard/`
+   config + `supersedes:`/`replaces:` empty for the first version, plus
+   an `OWNERS_ALIASES` PR. The pipeline also runs operator-scorecard;
+   budget debugging time (~1–2 d).
+4. **Catalog/FBC plumbing for testing before the PR** — build a file
+   catalog with `opm` (`opm alpha add bundle ... | opm alpha render
+   template semver` or `opm index`) and host it as an image so a
+   `CatalogSource` can serve it; also the target for CI (~2–4 h; our
+   lab attempt below covers the single-bundle case).
+5. **Privileged workloads** — node agents need
+   `privileged: true`, `hostPID: true` and bidirectional mount
+   propagation. Community Operators accepts storage drivers with
+   privileged node agents (with rationale in the CSV description, see
+   e.g. other CSI drivers), Red Hat *certification* likely will not →
+   plan for the community directory, not certified. Document the
+   rationale even more prominently (0.5 d).
+6. **Upgrading from plain kustomize installs** — Volumes/Snapshots CRs
+   survive, but OLM refuses to take over CRDs/workloads it doesn't own.
+   Write a migration recipe: `kubectl delete -k deploy/kubernetes`
+   (CRDs included? — CRs of owned CRDs must not be deleted; verify OLM
+   adopts the CRDs when they carry no owner references), install the
+   operator, apply extras (~0.5 d incl. lab test).
+7. **Multi-arch bundle** — the operand images are multi-arch already
+   (`make container-multiarch`); the bundle image is content-addressed
+   YAML in `scratch`, but build it with
+   `--platform=linux/amd64,linux/arm64,...` (or `--all-platforms`) when
+   publishing to ghcr so the index entry has no arch skew (~1 h).
+8. **CSIDriver/StorageClass UX** — extras are applied manually today;
+   optionally provide a small `kustomize` overlay (namespace
+   parameter) or document a Helm/Kustomize post-install hook (~2 h).
+9. **CI job** — `make bundle && git diff --exit-code` (drift guard) +
+   `make bundle-validate` in the existing workflow set (~1 h; note:
+   generator needs python3+PyYAML and kubectl).
+10. **Deprecation watch** — the `operatorhub` validator warns it is
+    deprecated in favor of `operatorhub/v2` +
+    `standardcapabilities/standardcategories`; switch when the
+    community CI does.
+
+## Gotchas
+
+* `operator-sdk bundle validate` can validate the `bundle/` directory
+  (that is what `make bundle-validate` does — no container tooling
+  needed). To validate an *image*, it must be pullable: a
+  `localhost:5000` registry container plus an insecure-registries
+  drop-in works offline:
+  `sudo podman run -d -p 127.0.0.1:5000:5000 registry:2` + push +
+  `operator-sdk bundle validate localhost:5000/kubesan-bundle:v0.11.0
+  --image-builder podman`.
+* Rootless podman in a container may fail on `newuidmap` ("Operation
+  not permitted"); run `sudo podman ...` there.
+* The generator fails loudly on unknown kinds/images in the render —
+  that is the drift alarm when `deploy/kubernetes` grows; teach
+  `hack/generate_bundle.py` the new object on purpose then.
+* KubeSAN node agents require kernel ≥ 5.14, lvmlockd+sanlock and the
+  external-snapshotter CRDs on the cluster regardless of install
+  method (see `docs/1-getting-started.md`); the CSV's `minKubeVersion`
+  is 1.31 (sidecar/CSI feature baseline).
