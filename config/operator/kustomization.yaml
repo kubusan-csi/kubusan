@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Rendering input for hack/generate-bundle.sh: renders the same manifests
+# as deploy/kubernetes, but with the image reference that the operator
+# bundle (and its CSV) should carry.
+#
+# Per release, pin the tag here (and in the CSV's containerImage
+# annotation, see hack/generate-bundle.sh --image), mirroring what
+# deploy/kubernetes/kustomization.yaml does for plain installs.
+#
+# Both image entries below are kept on purpose: the base kustomization
+# renames the bare "kubesan" image name to the registry path, and this
+# overlay renames that result; whichever registry path the base uses
+# must be listed here so the overlay keeps matching.
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../deploy/kubernetes
+
+images:
+  - name: kubesan
+    newName: ghcr.io/kubesan-csi/kubesan
+    newTag: latest
+  - name: quay.io/kubesan/kubesan
+    newName: ghcr.io/kubesan-csi/kubesan
+    newTag: latest
