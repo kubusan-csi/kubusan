@@ -37,10 +37,13 @@ Features:
 - Cloning
 - `ReadWriteMany` (RWX) support for `Block` volumes
 - Thin provisioning
+- Volume expansion: `Block` volumes online (Thin) or offline (Linear);
+  `Filesystem` volumes via online file-system resize (ext4, xfs) after
+  the controllers have grown the backing volume
 
 Roadmap:
 - [ ] Recovery after power failure. Currently requires manual intervention.
-- [ ] Volume expansion
+- [x] Volume expansion
 - [ ] Instant volume cloning via background copy
 
 ### Documentation
