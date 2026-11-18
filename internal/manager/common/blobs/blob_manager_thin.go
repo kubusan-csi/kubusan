@@ -6,8 +6,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"gitlab.com/kubesan/kubesan/api/v1alpha1"
+	"gitlab.com/kubesan/kubesan/internal/common/commands"
 	"gitlab.com/kubesan/kubesan/internal/common/config"
 	"gitlab.com/kubesan/kubesan/internal/common/dm"
 	"gitlab.com/kubesan/kubesan/internal/manager/common/thinpoollv"
@@ -148,6 +150,38 @@ func (m *ThinBlobManager) forgetRemovedThinLv(ctx context.Context, thinPoolLv *v
 	return nil // not found, treat as already deleted
 }
 
+// thinLvExistsOnStorage reports whether the given LV is still present in
+// the volume group. LVM metadata in a shared VG answers identically from
+// every node. Errors other than "LV (or its VG) not found" are
+// propagated: we must not guess about transient failures.
+func thinLvExistsOnStorage(vgName string, lvName string) (bool, error) {
+	_, err := commands.LvmSize(vgName, lvName)
+	if err == nil {
+		return true, nil
+	}
+	// Same "ailed to find" convention as LvmLvRemoveIdempotent: covers
+	// both "Failed to find logical volume" and a missing volume group.
+	if strings.Contains(err.Error(), "ailed to find") {
+		return false, nil
+	}
+	return false, err
+}
+
+// pruneThinLvStatus drops a stale Status.ThinLvs[] entry after the
+// reality check proved the LV is gone from storage (NF-13). Normally
+// only the node controller writes this status, but it can no longer
+// report a removal for an LV that never existed from its point of view,
+// and leaving the entry would wedge deletion of every owner forever.
+func (m *ThinBlobManager) pruneThinLvStatus(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv, name string) error {
+	for i := range thinPoolLv.Status.ThinLvs {
+		if thinPoolLv.Status.ThinLvs[i].Name == name {
+			thinPoolLv.Status.ThinLvs = slices.Delete(thinPoolLv.Status.ThinLvs, i, i+1)
+			return m.client.Status().Update(ctx, thinPoolLv)
+		}
+	}
+	return nil
+}
+
 // Create or expand a thin volume blob within the manager's pool.
 func (m *ThinBlobManager) CreateBlob(ctx context.Context, name string, binding string, sizeBytes int64, owner client.Object) error {
 	log := log.FromContext(ctx).WithValues("blobName", name, "nodeName", config.LocalNodeName)
@@ -277,7 +311,28 @@ func (m *ThinBlobManager) RemoveBlob(ctx context.Context, name string, owner cli
 	}
 
 	if !m.checkThinLvRemoved(thinPoolLv, thinLvName) {
-		return util.NewWatchPending("waiting for blob removal")
+		// NF-13 reality check: the thin LV may have been removed from
+		// the VG out-of-band (manual lvremove), in which case the node
+		// controller can never report the removal through
+		// Status.ThinLvs[] and the waiting owner (typically a Volume
+		// being deleted) would wedge here forever. "Already gone" is
+		// success: if LVM agrees the storage side is gone, prune the
+		// stale status entry (loudly) and finish the bookkeeping below.
+		exists, err := thinLvExistsOnStorage(m.vgName, thinLvName)
+		if err != nil {
+			log.Error(err, "RemoveBlob: could not verify backing LV against storage")
+			return err
+		}
+		if exists {
+			return util.NewWatchPending("waiting for blob removal")
+		}
+		log.Error(fmt.Errorf("thin LV %s/%s is missing from the volume group", m.vgName, thinLvName),
+			"RemoveBlob: AUTO-REPAIR storage side is already gone (LV removed out-of-band?); completing blob removal",
+			"thinLvName", thinLvName)
+		if err := m.pruneThinLvStatus(ctx, thinPoolLv, thinLvName); err != nil {
+			log.Error(err, "RemoveBlob: AUTO-REPAIR failed to prune stale ThinLv status")
+			return err
+		}
 	}
 
 	err = m.forgetRemovedThinLv(ctx, thinPoolLv, thinLvName)

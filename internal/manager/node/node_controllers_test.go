@@ -301,6 +301,44 @@ func TestPoolNodeDeactivatesPoolAssignedElsewhere(t *testing.T) {
 	}
 }
 
+// NF-13: the pool LV was removed from storage out-of-band while the
+// status still claims it is active here. Deactivation must tolerate the
+// missing LV and report reality (pool inactive) instead of erroring out
+// forever — otherwise the ThinPoolLv and its Volume owner never converge.
+func TestPoolNodeDeactivationToleratesGonePoolLv(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 1, "Failed to find logical volume vg0/pool-gone")
+	fake.Add("dmsetup", 0, "")
+
+	// Pool was active on this node, spec no longer wants it here.
+	createProvisionedPool(t, "pool-gone", true, nodeA)
+	pool := getPool(t, "pool-gone")
+	pool.Spec.ThinLvs[0].State.Name = v1alpha1.ThinLvSpecStateNameInactive
+	if err := apiClient.Update(context.Background(), pool); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reconcilePool(t, "pool-gone"); err != nil {
+		t.Fatalf("reconcile with gone pool LV: %v", err)
+	}
+
+	pool = getPool(t, "pool-gone")
+	if pool.Status.ActiveOnNode != "" {
+		t.Errorf("Status.ActiveOnNode = %q, want cleared", pool.Status.ActiveOnNode)
+	}
+	if meta.IsStatusConditionTrue(pool.Status.Conditions, v1alpha1.ThinPoolLvConditionActive) {
+		t.Error("Active condition must be False once the gone pool is 'deactivated'")
+	}
+	if lv := pool.Status.FindThinLv("thin-pool-gone"); lv == nil ||
+		lv.State.Name != v1alpha1.ThinLvStatusStateNameInactive {
+		t.Errorf("status thin LV = %+v, want Inactive", lv)
+	}
+	// And the gone-LV tolerance must not swallow unrelated failures.
+	if calls := joinCalls(fake, "lvm"); !strings.Contains(calls, "--activate n vg0/pool-gone") {
+		t.Errorf("expected pool deactivation attempt:\n%s", calls)
+	}
+}
+
 // --- Volume node reconciler (thin) --------------------------------------
 
 // Note: the ATTACH flow (reconcileThinAttaching) is exercised by the
