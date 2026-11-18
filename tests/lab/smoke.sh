@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Mini-lab smoke test (tier T1): full thin-volume lifecycle inside the
-# lab VM — provision, RWO mount, write, snapshot, clone, block
-# expansion. Prints SMOKE PASSED on success.
+# lab VM — provision, RWO mount, write, snapshot, clone, block and
+# filesystem expansion. Prints SMOKE PASSED on success.
 #
-# Note: snapshots and expansion of *filesystem* volumes are not
-# implemented upstream yet, so those legs run against block volumes
-# (same as tests/t/snapshot.sh and friends).
+# Note: snapshots of *filesystem* volumes are not implemented upstream
+# yet, so the snapshot/clone legs run against block volumes (same as
+# tests/t/snapshot.sh and friends).
 
 set -o errexit -o pipefail -o nounset
 
@@ -158,7 +158,7 @@ done
 kubectl exec clone-pod -- dd if=/dev/xblk bs=1k count=1 2>/dev/null | grep -q "${marker}" \
   || { echo "clone does not contain snapshot data"; exit 1; }
 
-# --- expansion (block; filesystem expansion lands in Phase 3) -----------
+# --- expansion: block ------------------------------------------------------
 kubectl patch pvc smoke-block -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"3Gi\"}}}}"
 for i in $(seq 60); do
   [[ "$(kubectl get pvc smoke-block -o jsonpath={.status.capacity.storage})" == 3Gi ]] && break
@@ -166,6 +166,36 @@ for i in $(seq 60); do
 done
 [[ "$(kubectl get pvc smoke-block -o jsonpath={.status.capacity.storage})" == 3Gi ]] || \
   { echo "block volume did not grow to 3Gi"; exit 1; }
+
+# --- expansion: filesystem -------------------------------------------------
+# The smoke pod still has smoke-thin mounted, so this drives the full
+# online chain: controller grows LV + dm tables, kubelet calls
+# NodeExpandVolume, resize2fs grows the ext4 of the running mount.
+# (The FileSystemResizeSuccessful PVC condition is transient — kubelet
+# removes it after success — so the reliable signal is the live mount
+# reporting the new size.)
+kubectl patch pvc smoke-thin -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"3Gi\"}}}}"
+for i in $(seq 60); do
+  [[ "$(kubectl get pvc smoke-thin -o jsonpath={.status.capacity.storage})" == 3Gi ]] && break
+  sleep 5
+done
+[[ "$(kubectl get pvc smoke-thin -o jsonpath={.status.capacity.storage})" == 3Gi ]] || \
+  { echo "filesystem volume did not grow to 3Gi"; exit 1; }
+for i in $(seq 60); do
+  fs_bytes=$(kubectl exec smoke -- df -B1 --output=size /data | tail -1)
+  [[ "${fs_bytes}" -ge 3220000000 ]] && break
+  sleep 5
+done
+[[ "${fs_bytes}" -ge 3220000000 ]] || \
+  { echo "filesystem only ${fs_bytes} bytes inside the pod after expansion"; \
+    kubectl get events --field-selector involvedObject.name=smoke-thin | tail -8; exit 1; }
+kubectl get events --field-selector involvedObject.name=smoke-thin | grep -i -E "resiz|expand" | tail -3
+# The live mount must show the new size with old data intact, and take
+# new writes (crash assumption 8: sync after writes).
+kubectl exec smoke -- cat /data/hello | grep -q "${marker}" || \
+  { echo "marker lost after filesystem expansion"; exit 1; }
+kubectl exec smoke -- sh -c "echo ${marker}-grown > /data/after; sync; cat /data/after" | grep -q "${marker}-grown" || \
+  { echo "new writes fail after filesystem expansion"; exit 1; }
 
 # --- cleanup ---------------------------------------------------------------
 kubectl delete pod blk-pod clone-pod --wait=true
