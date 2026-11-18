@@ -171,3 +171,37 @@ GOBIN=$(LOCALBIN) go install -mod=readonly $${package} ;\
 mv "$$(echo "$(1)" | sed "s/-$(3)$$//")" $(1) ;\
 }
 endef
+
+##@ Operator bundle (OperatorHub)
+
+# bundle/ is generated from deploy/kubernetes through the config/operator
+# overlay; see docs/5-operator.md before editing anything here.
+BUNDLE_VERSION ?= 0.11.0
+BUNDLE_IMAGE ?= ghcr.io/kubesan-csi/kubesan:latest
+BUNDLE_IMG ?= localhost/kubesan-bundle:v$(BUNDLE_VERSION)
+OPERATOR_SDK_VERSION ?= v1.42.3
+OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk-$(OPERATOR_SDK_VERSION)
+
+.PHONY: bundle
+bundle: ## Regenerate the OLM bundle and the cluster-scoped extras.
+	hack/generate-bundle.sh --version $(BUNDLE_VERSION) --image $(BUNDLE_IMAGE)
+
+.PHONY: bundle-build
+bundle-build: bundle ## Build the operator bundle image $(BUNDLE_IMG).
+	$(CONTAINER_TOOL) build -t $(BUNDLE_IMG) -f bundle.Dockerfile .
+
+.PHONY: bundle-validate
+bundle-validate: bundle $(OPERATOR_SDK) ## Validate the bundle against OperatorHub requirements.
+	$(OPERATOR_SDK) bundle validate bundle --select-optional name=operatorhub --optional-values k8s-version=1.31
+
+.PHONY: operator-sdk
+operator-sdk: $(OPERATOR_SDK) ## Download operator-sdk.
+$(OPERATOR_SDK): | $(LOCALBIN)
+	@[ -f $@ ] || { \
+	set -e; \
+	echo "Downloading operator-sdk $(OPERATOR_SDK_VERSION)" ;\
+	curl -fL --retry 3 "https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_linux_amd64" -o "$@.tmp" || { rm -f "$@.tmp" ; exit 1 ; } ;\
+	echo "887a3bb0d63ccc4ca47a522d0c8ffac56d9d5246f6a2bd886b4ed23eb2e2672f  $@.tmp" | sha256sum -c - ;\
+	chmod +x "$@.tmp" ;\
+	mv "$@.tmp" $@ ;\
+	}
