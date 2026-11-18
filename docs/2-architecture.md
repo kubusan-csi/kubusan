@@ -174,6 +174,14 @@ roadmap item "Recovery after power failure"):
     removed — the finalizer never resumes, so the LV is leaked until an
     operator strips the finalizer by hand.
 
+11. **Block-mode staging paths survive device rebuilds.** The node
+    plugin replaces kubelet's staging directory with a symlink to the
+    volatile `kubesan-upper` dm device; after a crash the device is gone
+    but the symlink persists, and kubelet's `MkdirAll` fails with "not a
+    directory" *before* `NodeStageVolume` is ever called, so the driver
+    cannot heal it (mini-lab finding NF-16; fixed by clearing the stale
+    symlink when the controller rebuilds that exact device).
+
 A recovery implementation should attack these one at a time, starting
 with a periodic reality-sync in the node controllers (see project plan).
 Findings from the systematic power-loss spike are tracked in
