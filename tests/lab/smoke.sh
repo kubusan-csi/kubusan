@@ -183,10 +183,13 @@ done
   { echo "filesystem volume did not grow to 3Gi"; exit 1; }
 for i in $(seq 60); do
   fs_bytes=$(kubectl exec smoke -- df -B1 --output=size /data | tail -1)
-  [[ "${fs_bytes}" -ge 3220000000 ]] && break
+  # The file system total is the device minus mkfs metadata (a few
+  # percent), so compare against the midpoint between the old (2 Gi)
+  # and new (3 Gi) sizes instead of the full device size.
+  [[ "${fs_bytes}" -ge 2500000000 ]] && break
   sleep 5
 done
-[[ "${fs_bytes}" -ge 3220000000 ]] || \
+[[ "${fs_bytes}" -ge 2500000000 ]] || \
   { echo "filesystem only ${fs_bytes} bytes inside the pod after expansion"; \
     kubectl get events --field-selector involvedObject.name=smoke-thin | tail -8; exit 1; }
 kubectl get events --field-selector involvedObject.name=smoke-thin | grep -i -E "resiz|expand" | tail -3
