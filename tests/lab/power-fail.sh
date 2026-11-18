@@ -359,8 +359,11 @@ scenario_s4() {
 	pvname=$(v 'kubectl get pvc s4-block -o jsonpath={.spec.volumeName} 2>/dev/null' || true)
 	lower="kubesan-lower-${pvname}"
 	lstate=$(v "sudo dmsetup info ${lower} 2>/dev/null | sed -n 's/^State:[[:space:]]*//p'" || true)
-	echo "--- ${lower}: suspend_state=${lstate}"
-	[[ "$lstate" == "runtime" || -z "$lstate" ]] || {
+	echo "--- ${lower}: state=${lstate}"
+	# dmsetup reports "ACTIVE" or "SUSPENDED"; only a suspended device is a
+	# failure (it would queue consumer I/O forever). Empty means the device is
+	# gone, which the read and size checks below catch on their own.
+	[[ "$lstate" == "ACTIVE" || -z "$lstate" ]] || {
 		echo "S4-note: dm device SUSPENDED after boot — consumer I/O would hang"
 		rc=1
 	}
