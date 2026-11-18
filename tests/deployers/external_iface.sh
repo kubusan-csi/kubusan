@@ -124,7 +124,7 @@ __external_image() {
     elif [[ -n "${ksanregistry}" ]]; then
         echo "${ksanregistry}/kubesan/kubesan:latest"
     else
-        echo "quay.io/kubesan/kubesan:latest"
+        echo "ghcr.io/kubesan-csi/kubesan:latest"
     fi
 }
 export -f __external_image
@@ -198,7 +198,7 @@ __external_install() {
     # deploy/kubernetes/kustomization.yaml rewrites 'image: kubesan' to the
     # upstream quay.io image; replace that reference with the requested one.
     kubectl kustomize "${repo_root}/deploy/kubernetes" |
-        sed "s#^\([[:space:]]*image: \)quay\.io/kubesan/kubesan.*#\1${image}#" |
+        sed "s#^\([[:space:]]*image:[[:space:]]*\)[^[:space:]]*kubesan[^[:space:]]*#\1${image}#" |
         kubectl apply -f -
 
     # The controller deployments default to 2 replicas for HA. A cluster
