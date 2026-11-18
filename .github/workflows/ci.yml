@@ -59,7 +59,7 @@ jobs:
       # it.  Local reproduction: make test-cover
       - name: Check coverage floor
         run: |
-          floor=28.0
+          floor=30.0
           total=$(go tool cover -func=cover.out | awk '/^total:/ {gsub("%", "", $3); print $3}')
           echo "total coverage ${total}% (floor ${floor}%)"
           awk -v t="$total" -v f="$floor" 'BEGIN { exit (t + 0 >= f + 0) ? 0 : 1 }' || {
