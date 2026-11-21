@@ -67,6 +67,11 @@ const (
 	// deferred waiting for a proportional amount.
 	MinMetadataGrowthBytes = 4 << 20
 
+	// SectorSizeBytes: lvm requires --size arguments of lvcreate/lvextend to
+	// be a multiple of the 512-byte sector size; planned sizes are rounded
+	// down to it.
+	SectorSizeBytes = 512
+
 	// ConditionExpandable is the status condition type maintained on
 	// ThinPoolLv objects by the autoextend manager.
 	ConditionExpandable = "Expandable"
@@ -312,6 +317,10 @@ func PlanData(cfg Config, usage *PoolUsage, vgFreeBytes int64) (extend bool, ful
 	if maxTotal := usage.SizeBytes + vgFreeBytes; newTotal > maxTotal {
 		newTotal = maxTotal
 	}
+	// lvm rejects --size values that are not a multiple of the 512-byte
+	// sector size ("Size is not a multiple of 512"), and the ceil above can
+	// produce one; round down (LVM would round to a PE multiple either way).
+	newTotal -= newTotal % SectorSizeBytes
 	if newTotal <= usage.SizeBytes {
 		return false, false, 0
 	}
@@ -332,6 +341,8 @@ func PlanMetadata(cfg Config, tmetaSizeBytes int64, vgFreeBytes int64) (extend b
 	if grow > vgFreeBytes {
 		grow = vgFreeBytes
 	}
+	// Same 512-byte sector alignment requirement as PlanData.
+	grow -= grow % SectorSizeBytes
 	if grow <= 0 {
 		return false, false, 0
 	}
