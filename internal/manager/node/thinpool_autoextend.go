@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"gitlab.com/kubesan/kubesan/api/v1alpha1"
+	"gitlab.com/kubesan/kubesan/internal/common/commands"
+	"gitlab.com/kubesan/kubesan/internal/manager/node/autoextend"
+)
+
+// lvmPoolOps implements autoextend.UsageReader and autoextend.Expander on top
+// of the shared lvm command executor.  Following repo convention, every lvm
+// invocation is scoped to the pool's volume group via --devicesfile; read-only
+// reports do not need --metadataprofile.
+type lvmPoolOps struct{}
+
+var (
+	_ autoextend.UsageReader = lvmPoolOps{}
+	_ autoextend.Expander    = lvmPoolOps{}
+)
+
+// ReadPoolUsage probes pool data/metadata usage with a single `lvs` call.
+// The JSON-report parsing pattern (usage fields are empty strings for
+// inactive pools) follows openshift/topolvm's lvmd (Apache-2.0), see
+// https://github.com/openshift/topolvm/blob/main/internal/lvmd/command/lvm.go
+func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*autoextend.PoolUsage, error) {
+	output, err := commands.Lvm(
+		"lvs",
+		"--devicesfile", vgName,
+		"--reportformat", "json",
+		"--nosuffix",
+		"--units", "b",
+		"--options", "lv_name,lv_size,data_percent,metadata_percent",
+		vgName+"/"+poolName,
+	)
+	if err != nil {
+		// NF-13 style: a pool LV that is gone from storage cannot be
+		// polled; treat it like the "no rows" report instead of erroring.
+		if strings.Contains(string(output.Combined), "ailed to find") {
+			log.FromContext(ctx).Info("thin pool LV not found on storage; skipping usage probe",
+				"pool", vgName+"/"+poolName)
+			//nolint:nilnil // "absent pool" is a valid probe result meaning skip
+			return nil, nil
+		}
+		return nil, err
+	}
+	return autoextend.ParsePoolUsage(output.Combined)
+}
+
+func (lvmPoolOps) ReadVGFreeBytes(ctx context.Context, vgName string) (int64, error) {
+	output, err := commands.Lvm(
+		"vgs",
+		"--devicesfile", vgName,
+		"--reportformat", "json",
+		"--nosuffix",
+		"--units", "b",
+		"--options", "vg_name,vg_free",
+		vgName,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return autoextend.ParseVGFree(output.Combined)
+}
+
+func (lvmPoolOps) ReadLVSizeBytes(ctx context.Context, vgName, lvName string) (int64, error) {
+	return commands.LvmSize(vgName, lvName)
+}
+
+// ExtendPoolData grows the pool (data LV) to an absolute new total size,
+// mirroring what `lvextend --use-policies` would do with the kubesan
+// metadataprofile.  The idempotent wrapper suppresses "matches existing
+// size", so racing with a host-side dmeventd is harmless.
+func (lvmPoolOps) ExtendPoolData(ctx context.Context, vgName, poolName string, newTotalBytes int64) error {
+	_, err := commands.LvmLvExtendIdempotent(
+		"--devicesfile", vgName,
+		"--autobackup", "y",
+		"--size", fmt.Sprintf("%db", newTotalBytes),
+		vgName+"/"+poolName,
+	)
+	return err
+}
+
+// ExtendPoolMetadata grows the pool's `_tmeta` LV by a relative amount.
+func (lvmPoolOps) ExtendPoolMetadata(ctx context.Context, vgName, poolName string, growBytes int64) error {
+	_, err := commands.LvmLvExtendIdempotent(
+		"--devicesfile", vgName,
+		"--autobackup", "y",
+		"--size", fmt.Sprintf("+%db", growBytes),
+		fmt.Sprintf("%s/%s_tmeta", vgName, poolName),
+	)
+	return err
+}
+
+// autoextend.Sink implementation on the reconciler: events go to the
+// ThinPoolLv object; the Expandable condition is merged into status and only
+// written when it changed.
+
+func (r *ThinPoolLvNodeReconciler) Eventf(pool *v1alpha1.ThinPoolLv, eventType, reason, messageFmt string, args ...interface{}) {
+	if r.recorder == nil {
+		// Defensive: unit tests may drive the reconciler without a manager.
+		log.FromContext(context.Background()).Info("ThinPoolLv event",
+			"type", eventType, "reason", reason, "message", fmt.Sprintf(messageFmt, args...))
+		return
+	}
+	r.recorder.Eventf(pool, eventType, reason, messageFmt, args...)
+}
+
+func (r *ThinPoolLvNodeReconciler) SetExpandable(ctx context.Context, pool *v1alpha1.ThinPoolLv, cond metav1.Condition) error {
+	if !meta.SetStatusCondition(&pool.Status.Conditions, cond) {
+		return nil // no change; avoid a status write every poll
+	}
+	return r.statusUpdate(ctx, pool)
+}

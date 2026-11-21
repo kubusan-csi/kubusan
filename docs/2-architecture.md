@@ -205,3 +205,81 @@ A recovery implementation should attack these one at a time, starting
 with a periodic reality-sync in the node controllers (see project plan).
 Findings from the systematic power-loss spike are tracked in
 `docs/4-power-failure-spike.md`.
+
+## Thin pool auto-expansion
+
+KubeSAN-managed thin pools must grow before they run out of data or
+metadata space; a fully allocated metadata LV (`_tmeta`) wedges the
+entire pool, and a full data LV blocks all new allocations and
+snapshots.  Upstream LVM solves this with the dmeventd `thin` plugin,
+which watches monitored pools and runs `lvextend --use-policies` when
+the `activation/thin_pool_autoextend_*` policy in the `kubesan`
+metadataprofile (threshold 95%, percent 20) is crossed.  **We cannot
+rely on dmeventd:** RHCOS — the base image of OpenShift nodes — ships
+lvm2 *without any event-processing plugins*, so even a correctly
+configured and monitored pool can never auto-extend there
+([issue #22](https://github.com/kubesan-csi/kubesan/issues/22)).
+
+Therefore the node controller performs the expansion itself
+(`internal/manager/node/autoextend`).  After the ThinPoolLv node
+reconciler has confirmed that the pool exists and is active on this
+node, it probes usage with a single read-only call:
+
+```
+lvs --devicesfile <vg> --reportformat json --nosuffix --units b \
+    -o lv_name,lv_size,data_percent,metadata_percent <vg>/<pool>
+```
+
+When `data_percent` or `metadata_percent` reaches the threshold, the
+driver performs the equivalent of `lvextend --use-policies` with
+explicit math, capped by the volume group's free space
+(`vgs ... -o vg_free`):
+
+* **data** — new total size `ceil(current * (1 + percent/100))`,
+  via `lvextend --devicesfile <vg> --autobackup y --size <new>b`.
+* **metadata** — preferred when both exceed (metadata exhaustion is
+  fatal), `lvextend --devicesfile <vg> -L +max(4 MiB,
+  current_tmeta * percent/100)b <vg>/<pool>_tmeta`.
+
+Polling continues via `ctrl.Result{RequeueAfter: <interval>}` only
+while the pool is active on this node; inactive pools generate no
+periodic work.  The `kubesan` metadataprofile is *not* changed: on
+hosts that do run dmeventd with the thin plugin, both mechanisms apply
+the same policy and running them concurrently is harmless (`lvextend`
+errors about an already-matching size are suppressed, so the operation
+is effectively idempotent).
+
+The usage-probe pattern (JSON report; usage fields reported as empty
+strings when the pool is inactive → skip) mirrors the proven approach
+in [openshift/topolvm](https://github.com/openshift/topolvm),
+`internal/lvmd/command` (Apache-2.0 licensed).
+
+### Configuration knobs (node pod environment)
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `KUBESAN_AUTOEXTEND_INTERVAL` | `30s` | poll interval for active pools (Go duration) |
+| `KUBESAN_AUTOEXTEND_THRESHOLD` | `95` | usage percent that triggers expansion |
+| `KUBESAN_AUTOEXTEND_PERCENT` | `20` | growth ratio per expansion |
+| `KUBESAN_AUTOEXTEND_DISABLED` | unset | `true` skips the whole feature (tests/debug) |
+
+Defaults mirror the `kubesan` metadataprofile so in-driver and
+dmeventd behaviour agree.
+
+### Operator-visible contract when the VG runs dry
+
+If usage crosses the threshold but the volume group has **no free
+space left**, lvextend cannot help; the pool is genuinely full.  The
+node controller then:
+
+* logs at error level naming the pool and volume group,
+* emits a Warning event `ThinPoolFull` on the ThinPoolLv object,
+  rate-limited to one per hour per pool, and
+* sets the ThinPoolLv status condition `Expandable` to
+  `False` (reason `VGFreeExhausted`) until capacity is added, after
+  which it returns to `True` (reason `VGFreeAvailable`).
+
+Successful expansions emit a Normal event `ThinPoolExtended` including
+the old and new size.  Operators should alert on `ThinPoolFull` /
+`Expandable=False` and grow the underlying volume group (e.g. by
+adding PVs) well before that point.
