@@ -215,9 +215,10 @@ type VolumeStatus struct {
 	Path string `json:"path,omitempty"`
 
 	// The name of any NBDExport serving this volume.
-	// + This is roughly two RFC 1123 label names.
+	// + The name is derived from the active node's name, which in clusters
+	// + such as OpenShift is an FQDN; dots must therefore be allowed.
 	// +kubebuilder:validation:MaxLength=128
-	// +kubebuilder:validation:Pattern="^[a-z0-9][-a-z0-9]*$"
+	// +kubebuilder:validation:Pattern="^[a-z0-9][-a-z0-9.]*$"
 	// +optional
 	NBDExport string `json:"nbdExport,omitempty"`
 }
