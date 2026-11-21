@@ -1,0 +1,1 @@
+Error from server (BadRequest): previous terminated container "qemu-storage-daemon" in pod "node-controller-manager-bscjt" not found

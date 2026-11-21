@@ -1,0 +1,4 @@
+[pod/san-attacher-kmk6j/nbd] Negotiation: ..size = 512000MB
+[pod/san-attacher-kmk6j/nbd] Connected /dev/nbd0
+[pod/san-attacher-kmk6j/nbd] Negotiation: ..size = 6144MB
+[pod/san-attacher-kmk6j/nbd] Connected /dev/nbd1

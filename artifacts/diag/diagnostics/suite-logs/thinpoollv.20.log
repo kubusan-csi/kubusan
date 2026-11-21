@@ -1,0 +1,131 @@
+[36m--- [1634.0] Waiting for KubeSAN pods to be created...[0m
+[36m--- [1634.5] Waiting for KubeSAN pods to be healthy...[0m
+[36m--- [1635.0] Starting test thinpoollv.sh...[0m
+++ dirname /home/thadden/Entwicklung/opencode/kubesan-assessment/kubesan/tests/t/thinpoollv.sh
++ cd /home/thadden/Entwicklung/opencode/kubesan-assessment/kubesan/tests/t
++ source /home/thadden/Entwicklung/opencode/kubesan-assessment/kubesan/tests/t/thinpoollv.sh
+++ ksan-supported-modes Any
+++ for allowed in "$@"
+++ [[ any == any ]]
+++ return
+++ ksan-requires-nodes 2
+++ [[ 1 == 1 ]]
+++ ((  3 < 2  ))
+++ ksan-requires-feature test-vg1
+++ [[ 1 == 1 ]]
+++ local feature
+++ for feature in ${ksan_features:-}
+++ [[ test-vg1 == test\-vg1 ]]
+++ return
+++ ksan-stage 'Creating empty ThinPoolLv...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1635.0] Creating empty ThinPoolLv...[0m
+++ kubectl create -f -
+thinpoollv.kubesan.gitlab.io/thinpoollv created
+++ ksan-poll 1 30 '[[ "$(ksan-get-condition thinpoollv thinpoollv Available)" == True ]]'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ ksan-stage 'Creating thin LV...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1636.2] Creating thin LV...[0m
++++ __ksan-get-node-name 0
++++ [[ ! 0 =~ ^[0-9]+$ ]]
++++ local __nodes
++++ __nodes=($(kubectl get nodes --output=jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'))
+++++ kubectl get nodes '--output=jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}'
++++ ((  0 < 3  ))
++++ echo iac-acm1.ocponbm2.infra-as-code.org
+++ kubectl patch --namespace kubesan-system thinpoollv thinpoollv --type merge --patch $'\nspec:\n  activeOnNode: iac-acm1.ocponbm2.infra-as-code.org\n  thinLvs:\n    - name: thinlv\n      contents:\n        contentsType: Empty\n      readOnly: false\n      sizeBytes: 67108864\n      state:\n        name: Inactive\n'
+thinpoollv.kubesan.gitlab.io/thinpoollv patched
+++ ksan-poll 1 30 '[[ -n "$(kubectl get --namespace kubesan-system -o=jsonpath='\''{.status.thinLvs[?(@.name=="thinlv")].name}'\'' thinpoollv thinpoollv)" ]]'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ ksan-stage 'Creating snapshot...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1639.3] Creating snapshot...[0m
+++ kubectl patch --namespace kubesan-system thinpoollv thinpoollv --type merge --patch $'\nspec:\n  thinLvs:\n    - name: thinlv\n      contents:\n        contentsType: Empty\n      readOnly: false\n      sizeBytes: 67108864\n      state:\n        name: Inactive\n    - name: snap\n      contents:\n        contentsType: Snapshot\n        snapshot:\n          sourceThinLvName: thinlv\n      readOnly: false\n      sizeBytes: 67108864\n      state:\n        name: Inactive\n'
+thinpoollv.kubesan.gitlab.io/thinpoollv patched
+++ ksan-poll 1 30 '[[ -n "$(kubectl get --namespace kubesan-system -o=jsonpath='\''{.status.thinLvs[?(@.name=="snap")]}'\'' thinpoollv thinpoollv)" ]]'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ check_active_on_node ''
+++ expected=
++++ kubectl get --namespace kubesan-system thinpoollv thinpoollv --output 'jsonpath={.status.activeOnNode}'
+++ [[ '' == '' ]]
+++ ksan-stage 'Activating thin LV...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1642.4] Activating thin LV...[0m
+++ kubectl patch --namespace kubesan-system thinpoollv thinpoollv --type json --patch $'\n[\n  {"op": "test", "path": "/spec/thinLvs/0/name", "value": "thinlv"},\n  {"op": "replace", "path": "/spec/thinLvs/0/state/name", "value": "Active"}\n]\n'
+thinpoollv.kubesan.gitlab.io/thinpoollv patched
++++ __ksan-get-node-name 0
++++ [[ ! 0 =~ ^[0-9]+$ ]]
++++ local __nodes
++++ __nodes=($(kubectl get nodes --output=jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'))
+++++ kubectl get nodes '--output=jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}'
++++ ((  0 < 3  ))
++++ echo iac-acm1.ocponbm2.infra-as-code.org
+++ ksan-poll 1 30 'check_active_on_node '\''iac-acm1.ocponbm2.infra-as-code.org'\'''
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ ksan-stage 'Switching the active node for the pool...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1644.1] Switching the active node for the pool...[0m
++++ __ksan-get-node-name 1
++++ [[ ! 1 =~ ^[0-9]+$ ]]
++++ local __nodes
++++ __nodes=($(kubectl get nodes --output=jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'))
+++++ kubectl get nodes '--output=jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}'
++++ ((  1 < 3  ))
++++ echo iac-acm2.ocponbm2.infra-as-code.org
+++ kubectl patch --namespace kubesan-system thinpoollv thinpoollv --type json --patch $'\n[\n  {"op": "replace", "path": "/spec/activeOnNode", "value": "iac-acm2.ocponbm2.infra-as-code.org"}\n]\n'
+thinpoollv.kubesan.gitlab.io/thinpoollv patched
++++ __ksan-get-node-name 1
++++ [[ ! 1 =~ ^[0-9]+$ ]]
++++ local __nodes
++++ __nodes=($(kubectl get nodes --output=jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'))
+++++ kubectl get nodes '--output=jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}'
++++ ((  1 < 3  ))
++++ echo iac-acm2.ocponbm2.infra-as-code.org
+++ ksan-poll 1 30 'check_active_on_node '\''iac-acm2.ocponbm2.infra-as-code.org'\'''
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ delete_thin_lv thinlv 0
+++ name=thinlv
+++ index=0
+++ ksan-stage 'Requesting deletion for thin LV "thinlv"...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1646.3] Requesting deletion for thin LV "thinlv"...[0m
+++ kubectl patch --namespace kubesan-system thinpoollv thinpoollv --type json --patch $'\n[\n  {"op": "test", "path": "/spec/thinLvs/0/name", "value": "thinlv"},\n  {"op": "replace", "path": "/spec/thinLvs/0/state/name", "value": "Removed"}\n]\n'
+thinpoollv.kubesan.gitlab.io/thinpoollv patched
+++ ksan-poll 1 30 '[[ -z "$(kubectl get --namespace kubesan-system -o=jsonpath='\''{.status.thinLvs[?(@.name=="thinlv")].name}'\'' thinpoollv thinpoollv)" ]]'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ ksan-stage 'Removing thin LV "thinlv" from Spec...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1648.9] Removing thin LV "thinlv" from Spec...[0m
+++ kubectl patch --namespace kubesan-system thinpoollv thinpoollv --type json --patch $'\n[\n  {"op": "test", "path": "/spec/thinLvs/0/name", "value": "thinlv"},\n  {"op": "remove", "path": "/spec/thinLvs/0"}\n]\n'
+thinpoollv.kubesan.gitlab.io/thinpoollv patched
+++ check_active_on_node ''
+++ expected=
++++ kubectl get --namespace kubesan-system thinpoollv thinpoollv --output 'jsonpath={.status.activeOnNode}'
+++ [[ '' == '' ]]
+++ delete_thin_lv snap 0
+++ name=snap
+++ index=0
+++ ksan-stage 'Requesting deletion for thin LV "snap"...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1649.9] Requesting deletion for thin LV "snap"...[0m
+++ kubectl patch --namespace kubesan-system thinpoollv thinpoollv --type json --patch $'\n[\n  {"op": "test", "path": "/spec/thinLvs/0/name", "value": "snap"},\n  {"op": "replace", "path": "/spec/thinLvs/0/state/name", "value": "Removed"}\n]\n'
+thinpoollv.kubesan.gitlab.io/thinpoollv patched
+++ ksan-poll 1 30 '[[ -z "$(kubectl get --namespace kubesan-system -o=jsonpath='\''{.status.thinLvs[?(@.name=="snap")].name}'\'' thinpoollv thinpoollv)" ]]'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ ksan-stage 'Removing thin LV "snap" from Spec...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1652.3] Removing thin LV "snap" from Spec...[0m
+++ kubectl patch --namespace kubesan-system thinpoollv thinpoollv --type json --patch $'\n[\n  {"op": "test", "path": "/spec/thinLvs/0/name", "value": "snap"},\n  {"op": "remove", "path": "/spec/thinLvs/0"}\n]\n'
+thinpoollv.kubesan.gitlab.io/thinpoollv patched
+++ ksan-stage 'Deleting ThinPoolLv...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1652.9] Deleting ThinPoolLv...[0m
+++ kubectl delete --namespace kubesan-system thinpoollv thinpoollv
+thinpoollv.kubesan.gitlab.io "thinpoollv" deleted from kubesan-system namespace
+++ ksan-poll 1 30 '! kubectl get --namespace kubesan-system thinpoollv thinpoollv'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+Error from server (NotFound): thinpoollvs.kubesan.gitlab.io "thinpoollv" not found
++ ksan-stage 'Finishing test...'
++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1654.0] Finishing test...[0m
