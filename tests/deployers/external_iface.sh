@@ -81,8 +81,26 @@ __check_options_external() {
         # <registry>/kubesan/test:test), like on kcli clusters.
         ksan_features+="test-image "
     fi
-    __log_cyan "Using external cluster via '%s' (VG '%s' is assumed to exist on all nodes; a wrong VG will show up as provisioning failure)." \
-        "${external_kubeconfig}" "${external_vg}"
+    # The driver addresses the volume group through an LVM devices file
+    # named after it (/etc/lvm/devices/<vg> on every node, holding the
+    # group's PVs); provisioning fails with "Devices file not found"
+    # otherwise. Say so in the assumptions line.
+    if [[ "${external_vg}" = test-vg1 ]]; then
+        # Tests that create resources directly in volume group test-vg1
+        # (thinpoollv) can run against the configured group itself.
+        ksan_features+="test-vg1 "
+    fi
+    # Declarative capability flags (e.g. second-vg when a volume group
+    # literally named test-vg2 exists on all nodes).
+    if [[ -n "${external_features}" ]]; then
+        # shellcheck disable=SC2206
+        local f
+        for f in ${external_features}; do
+            ksan_features+="${f} "
+        done
+    fi
+    __log_cyan "Using external cluster via '%s' (VG '%s' is assumed to exist on all nodes together with LVM devices file /etc/lvm/devices/%s; a wrong VG will show up as provisioning failure). Features:%s" \
+        "${external_kubeconfig}" "${external_vg}" "${external_vg}" "${ksan_features:+ ${ksan_features}}"
 }
 export -f __check_options_external
 
@@ -167,25 +185,52 @@ __external_install() {
     local image
     image="$( __external_image )"
 
-    __log_cyan "Installing external-snapshotter %s (CRDs + snapshot-controller)..." \
-        "${external_snapshotter_version}"
-    local snapshotter_crds="https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=${external_snapshotter_version}"
-    kubectl apply -k "${snapshotter_crds}"
+    # Clusters that already ship the CSI snapshot API (OpenShift's Cluster
+    # Storage operator installs the VolumeSnapshot CRDs and runs the
+    # snapshot controller) must not get the upstream external-snapshotter
+    # layered on top: applying foreign copies of operator-owned CRDs at
+    # best causes churn, at worst breaks the managing operator.
+    if kubectl get crd volumesnapshots.snapshot.storage.k8s.io >/dev/null 2>&1; then
+        __log_cyan "VolumeSnapshot CRDs already exist (managed snapshot controller assumed), skipping external-snapshotter..."
+    else
+        __log_cyan "Installing external-snapshotter %s (CRDs + snapshot-controller)..." \
+            "${external_snapshotter_version}"
+        local snapshotter_crds="https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=${external_snapshotter_version}"
+        kubectl apply -k "${snapshotter_crds}"
 
-    kubectl apply \
-        -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=${external_snapshotter_version}"
+        kubectl apply \
+            -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=${external_snapshotter_version}"
 
-    # Always restart an already-running snapshot-controller: updated CRD
-    # schemas disconnect its watches, and its informer caches have been
-    # observed to go stale (e.g. it stops finding the default
-    # VolumeSnapshotClass when that one is deleted and recreated along
-    # with the driver during an undeploy/redeploy cycle). Restarting
-    # makes it start from clean caches; a stateless leader-elected
-    # controller, so this is harmless when nothing changed.
-    if kubectl --namespace kube-system get deployment snapshot-controller >/dev/null 2>&1; then
-        __log_cyan "Restarting snapshot-controller for clean informer caches..."
-        kubectl --namespace kube-system rollout restart deployment/snapshot-controller
-        kubectl --namespace kube-system rollout status deployment/snapshot-controller --timeout=180s
+        # Always restart an already-running snapshot-controller: updated CRD
+        # schemas disconnect its watches, and its informer caches have been
+        # observed to go stale (e.g. it stops finding the default
+        # VolumeSnapshotClass when that one is deleted and recreated along
+        # with the driver during an undeploy/redeploy cycle). Restarting
+        # makes it start from clean caches; a stateless leader-elected
+        # controller, so this is harmless when nothing changed.
+        if kubectl --namespace kube-system get deployment snapshot-controller >/dev/null 2>&1; then
+            __log_cyan "Restarting snapshot-controller for clean informer caches..."
+            kubectl --namespace kube-system rollout restart deployment/snapshot-controller
+            kubectl --namespace kube-system rollout status deployment/snapshot-controller --timeout=180s
+        fi
+    fi
+
+    # SecurityContextConstraint clusters (OpenShift and derivatives) reject
+    # the privileged driver containers outright; grant the privileged SCC
+    # to the three service accounts that run them (the controller-manager
+    # deployments and the node plugin do host LVM/NBD work).
+    if kubectl api-resources --api-group=security.openshift.io 2>/dev/null |
+            grep -q '^securitycontextconstraints '; then
+        __log_cyan "SecurityContextConstraints detected, granting privileged SCC to the driver service accounts..."
+        local sa
+        for sa in cluster-controller-manager node-controller-manager csi-node-plugin csi-controller-plugin; do
+            local principal="system:serviceaccount:kubesan-system:${sa}"
+            if ! kubectl get securitycontextconstraints privileged \
+                    -o jsonpath='{.users}' | grep -qF "${principal}"; then
+                kubectl patch securitycontextconstraints privileged --type=json \
+                    -p "[{\"op\":\"add\",\"path\":\"/users/-\",\"value\":\"${principal}\"}]" >/dev/null
+            fi
+        done
     fi
 
     __log_cyan "Deploying KubeSAN driver (image '%s')..." "${image}"
@@ -245,6 +290,20 @@ export -f __external_install
 # manually (kubectl delete -k of the URLs in __external_install) if you
 # really want them gone. Idempotent.
 __external_uninstall() {
+    # Undo the privileged SCC grants from __external_install (no-op on
+    # clusters without SecurityContextConstraints).
+    local sa idx
+    for sa in cluster-controller-manager node-controller-manager csi-node-plugin csi-controller-plugin; do
+        local principal="system:serviceaccount:kubesan-system:${sa}"
+        idx="$( kubectl get securitycontextconstraints privileged \
+            -o jsonpath='{range .users[*]}{@}{"\n"}{end}' 2>/dev/null |
+            grep -nF "${principal}" | head -1 | cut -d: -f1 )" || true
+        if [[ -n "${idx}" ]]; then
+            kubectl patch securitycontextconstraints privileged --type=json \
+                -p "[{\"op\":\"remove\",\"path\":\"/users/$(( idx - 1 ))\"}]" >/dev/null
+        fi
+    done
+
     __log_cyan "Deleting KubeSAN StorageClasses..."
     kubectl delete --ignore-not-found storageclass kubesan-thin kubesan-linear
 
