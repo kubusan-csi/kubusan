@@ -54,6 +54,17 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, err
 	}
 
+	// Look the volume up before validating the remainder of the
+	// request: the CSI spec (and csi-sanity) require NOT_FOUND for an
+	// unknown volume regardless of other missing fields.
+	volume := &v1alpha1.Volume{}
+	if err := s.client.Get(ctx, namespacedName, volume); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, status.Error(codes.NotFound, "volume does not exist")
+		}
+		return nil, err
+	}
+
 	if req.StagingTargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify staging target path")
 	}
@@ -83,16 +94,6 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		// supported; resize2fs / xfs_growfs below
 	default:
 		return nil, status.Errorf(codes.Unimplemented, "resizing %q file systems is not supported (ext4 and xfs only)", fsType)
-	}
-
-	// lookup volume
-
-	volume := &v1alpha1.Volume{}
-	if err := s.client.Get(ctx, namespacedName, volume); err != nil {
-		if errors.IsNotFound(err) {
-			return nil, status.Error(codes.NotFound, "volume does not exist")
-		}
-		return nil, err
 	}
 
 	// Block volumes (however the request describes them) need no file
