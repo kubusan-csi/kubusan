@@ -3,6 +3,45 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.12.0 — 2026-11-22
+
+Focus: in-driver thin-pool auto-expansion (required on platforms whose
+LVM ships no dmeventd event plugins — RHEL CoreOS / OpenShift), plus fixes
+that made RWX volumes and online resize work on real OpenShift clusters.
+Validated end-to-end on a 3-node OpenShift 4.22 cluster with a real
+shared disk: full e2e suite **17 passed / 0 failed / 4 skipped**.
+
+### Added
+
+- Thin-pool usage monitor and automatic expansion in the driver's node
+  controller (`internal/manager/node/autoextend`): probes active pools via
+  `lvs --reportformat json` and grows the data LV — metadata LV first —
+  with dmeventd-equivalent `lvextend --use-policies` semantics (threshold
+  95 %, growth 20 %, capped at volume-group free space), emitting
+  `ThinPoolExtended`/`ThinPoolFull` events and an `Expandable` status
+  condition; tunable via `KUBESAN_AUTOEXTEND_*` environment variables.
+  Replaces reliance on the host dmeventd thin plugin, which RHEL CoreOS
+  does not ship (issue #22, PR #23; usage-probe pattern credited to
+  openshift/topolvm, Apache-2.0).
+- Test harness support for external OpenShift-style clusters: reuse of
+  pre-installed VolumeSnapshot CRDs, privileged SCC grants for all four
+  driver service accounts, cluster-internal registry images, and
+  repeatable `--feature` capability gating (PR #21).
+
+### Fixed
+
+- RWX volumes failed to attach on clusters with dotted (FQDN) node
+  names — i.e. every OpenShift cluster: `Volume.Status.NBDExport` CRD
+  validation rejected the export name, leaving secondary nodes waiting
+  for an NBD server forever (PR #24).
+- The autoextend loop could plan `lvextend` sizes that are not multiples
+  of the 512-byte sector size, which LVM rejects (PR #23).
+- The `node-controller-manager` service account lacked RBAC to create
+  Events, silently degrading the operator-facing event contract (PR #23).
+- Online expansion of RWX volumes regularly exceeded the external
+  resizer's default 10 s timeout (multi-node dm reloads); the resizer
+  now gets 60 s (PR #25, design follow-up tracked as issue #26).
+
 ## v0.11.0 — 2026-11-18
 
 First community release. Focus: filesystem expansion, crash recovery,
