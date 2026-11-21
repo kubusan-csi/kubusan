@@ -187,6 +187,12 @@ spec:
           image: k8s.gcr.io/sig-storage/csi-resizer:v1.12.0
           args:
             - --handle-volume-inuse-error=true # online resize fails for linear
+            # Expanding an RWX volume is synchronous across the nodes that
+            # have it mounted (LV/pool growth plus dm-table reloads, including
+            # the NBD-attached secondaries); on a 3-node cluster this can take
+            # longer than the 10s default, and each cancellation costs the
+            # sidecar a leader-election round.  Give it 60s.
+            - --timeout=60s
             - --leader-election
             - --http-endpoint=:8084
           ports:
