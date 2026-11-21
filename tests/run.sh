@@ -20,6 +20,7 @@ initial_working_dir="${PWD}"
 deploy_tool=kcli
 external_kubeconfig=""
 external_vg=""
+external_features=""
 image_override=""
 ksanregistry="${ksanregistry:-}"
 extregistry=""
@@ -93,6 +94,10 @@ while (( $# > 0 )); do
         --vg)
             shift
             external_vg=$1
+            ;;
+        --feature)
+            shift
+            external_features+=" $1"
             ;;
         --external-registry)
             shift
@@ -176,6 +181,7 @@ Options:
    --use-cache             Use local cache when available (only supported for kcli).
    --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
    --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
+   --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes).
    --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
 
 "
