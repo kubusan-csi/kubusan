@@ -62,6 +62,7 @@ func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 
 // +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=thinpoollvs,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
 // +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=thinpoollvs/status,verbs=get;update;patch,namespace=kubesan-system
+// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch,namespace=kubesan-system
 
 func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
