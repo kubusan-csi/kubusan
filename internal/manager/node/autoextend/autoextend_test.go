@@ -179,10 +179,18 @@ func TestPlanData(t *testing.T) {
 			wantExtend: true, wantNewTotal: 120 * giB,
 		},
 		{
-			name: "growth is rounded up",
-			// ceil(999 * 1.2) = ceil(1198.8) = 1199
+			name: "growth is rounded down to the 512-byte sector size",
+			// ceil(999 * 1.2) = ceil(1198.8) = 1199, floored to 1024
 			sizeBytes: 999, vgFreeBytes: giB,
-			wantExtend: true, wantNewTotal: 1199,
+			wantExtend: true, wantNewTotal: 1024,
+		},
+		{
+			name: "512Mi pool growth aligns to sector (OCP live repro)",
+			// 512Mi * 1.2 = 644245094.4 -> ceil 644245095 is NOT a multiple
+			// of 512 and was rejected by lvextend ("Size is not a multiple
+			// of 512"); must floor to 644244992.
+			sizeBytes: 512 * miB, vgFreeBytes: 100 * giB,
+			wantExtend: true, wantNewTotal: 644244992,
 		},
 		{
 			name:      "capped at vg free space",
@@ -234,9 +242,10 @@ func TestPlanMetadata(t *testing.T) {
 	}{
 		{
 			name: "proportional growth above the minimum",
-			// 1 GiB * 20% = 214748364.8 -> ceil = 214748365 >= 4 MiB
+			// 1 GiB * 20% = 214748364.8 -> ceil = 214748365 >= 4 MiB,
+			// then floored to the 512-byte sector size
 			tmetaBytes: giB, vgFreeBytes: 100 * giB,
-			wantExtend: true, wantGrow: 214748365,
+			wantExtend: true, wantGrow: 214748160,
 		},
 		{
 			name:       "minimum 4 MiB growth for small tmeta",
