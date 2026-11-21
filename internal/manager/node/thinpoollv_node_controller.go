@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -21,18 +22,32 @@ import (
 	"gitlab.com/kubesan/kubesan/internal/common/config"
 	"gitlab.com/kubesan/kubesan/internal/common/dm"
 	kubesanslices "gitlab.com/kubesan/kubesan/internal/common/slices"
+	"gitlab.com/kubesan/kubesan/internal/manager/node/autoextend"
 )
 
 type ThinPoolLvNodeReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	// recorder emits events on ThinPoolLv objects for the autoextend
+	// manager (Warning ThinPoolFull / Normal ThinPoolExtended).
+	recorder record.EventRecorder
+
+	// autoextend polls usage of thin pools active on this node and grows
+	// them in-driver instead of relying on the host's dmeventd thin plugin
+	// (which RHCOS does not ship). See the autoextend package docs.
+	autoextend *autoextend.Manager
 }
 
 func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 	r := &ThinPoolLvNodeReconciler{
-		Client: client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
-		Scheme: mgr.GetScheme(),
+		Client:   client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
+		Scheme:   mgr.GetScheme(),
+		recorder: mgr.GetEventRecorderFor("kubesan-thinpoollv-node"),
 	}
+
+	ops := lvmPoolOps{}
+	r.autoextend = autoextend.NewManager(autoextend.ConfigFromEnv(), ops, ops, r)
 
 	// KubeSAN VGs use their own LVM profile to avoid interfering with the
 	// system-wide lvm.conf configuration. This profile is hardcoded here and is
@@ -97,6 +112,20 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	err = r.reconcileThinLvDeletion(ctx, thinPoolLv)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+
+	// Thin pool usage monitoring + auto-expansion (replaces reliance on the
+	// host dmeventd thin plugin, absent on RHCOS). Requeue only while the
+	// pool is active and probed on this node; a poll interval of 0 (feature
+	// disabled) or an inactive pool stops the polling.
+	if thinPoolLv.DeletionTimestamp == nil {
+		requeue, err := r.autoextend.Check(ctx, thinPoolLv)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if requeue {
+			return ctrl.Result{RequeueAfter: r.autoextend.Cfg.Interval}, nil
+		}
 	}
 
 	// lvm v2.03.30 and earlier have a bug where an lvremove of a
