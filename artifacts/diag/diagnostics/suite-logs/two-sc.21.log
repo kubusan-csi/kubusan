@@ -1,0 +1,53 @@
+[36m--- [1659.0] Waiting for KubeSAN pods to be created...[0m
+[36m--- [1659.5] Waiting for KubeSAN pods to be healthy...[0m
+[36m--- [1660.0] Starting test two-sc.sh...[0m
+++ dirname /home/thadden/Entwicklung/opencode/kubesan-assessment/kubesan/tests/t/two-sc.sh
++ cd /home/thadden/Entwicklung/opencode/kubesan-assessment/kubesan/tests/t
++ source /home/thadden/Entwicklung/opencode/kubesan-assessment/kubesan/tests/t/two-sc.sh
+++ ksan-supported-modes Linear Thin
+++ for allowed in "$@"
+++ [[ linear == any ]]
+++ [[ thin == linear ]]
+++ for allowed in "$@"
+++ [[ thin == any ]]
+++ [[ thin == thin ]]
+++ return
+++ ksan-requires-feature second-vg
+++ [[ 1 == 1 ]]
+++ local feature
+++ for feature in ${ksan_features:-}
+++ [[ test-vg1 == second\-vg ]]
+++ for feature in ${ksan_features:-}
+++ [[ second-vg == second\-vg ]]
+++ return
+++ ksan-stage 'Creating second StorageClass'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1660.0] Creating second StorageClass[0m
+++ kubectl create -f -
+storageclass.storage.k8s.io/second created
+++ ksan-stage 'Provisioning volumes in each StorageClass...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1660.5] Provisioning volumes in each StorageClass...[0m
+++ make_pvc kubesan-thin
+++ local sc_name=kubesan-thin
+++ kubectl create -f -
+persistentvolumeclaim/test-pvc-kubesan-thin created
+++ make_pvc second
+++ local sc_name=second
+++ kubectl create -f -
+persistentvolumeclaim/test-pvc-second created
+++ ksan-wait-for-pvc-to-be-bound 60 test-pvc-kubesan-thin
+++ ksan-poll 1 60 '[[ "$( kubectl get pvc test-pvc-kubesan-thin -o=jsonpath='\''{.status.phase}'\'' )" = Bound ]]'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ ksan-wait-for-pvc-to-be-bound 60 test-pvc-second
+++ ksan-poll 1 60 '[[ "$( kubectl get pvc test-pvc-second -o=jsonpath='\''{.status.phase}'\'' )" = Bound ]]'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+++ ksan-stage 'Mounting both volumes read-write...'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[36m--- [1665.7] Mounting both volumes read-write...[0m
+++ kubectl create -f -
+pod/test-pod created
+++ ksan-wait-for-pod-to-start-running 60 test-pod
+++ ksan-poll 1 60 '[[ "$( kubectl get pod test-pod -o=jsonpath='\''{.status.phase}'\'' )" =~ ^Running|Succeeded|Failed$ ]]'
+++ set -o errexit -o pipefail -o nounset +o xtrace
+[31m--- [1753.8] Test tests/t/two-sc.sh failed.[0m

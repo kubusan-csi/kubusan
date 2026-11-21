@@ -1,0 +1,1 @@
+Error from server (BadRequest): previous terminated container "csi-snapshotter" in pod "csi-controller-plugin-5474f49bb7-9x4k7" not found
