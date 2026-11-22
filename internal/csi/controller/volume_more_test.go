@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller_test
+
+import (
+	"context"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/container-storage-interface/spec/lib/go/csi"
+	"google.golang.org/grpc/codes"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"gitlab.com/kubesan/kubesan/api/v1alpha1"
+	"gitlab.com/kubesan/kubesan/internal/common/config"
+	csiclient "gitlab.com/kubesan/kubesan/internal/csi/common/client"
+	"gitlab.com/kubesan/kubesan/internal/csi/controller"
+)
+
+// buildFakeClient and newControllerServer are shared helpers used across
+// the controller test files to spin up a fake-cluster-backed server.
+func buildFakeClient(t *testing.T, objects ...client.Object) client.Client {
+	t.Helper()
+	return crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(objects...).
+		WithStatusSubresource(&v1alpha1.Volume{}, &v1alpha1.Snapshot{}).
+		Build()
+}
+
+func newControllerServer(c client.Client) *controller.ControllerServer {
+	return controller.NewControllerServer(&csiclient.CsiK8sClient{Client: c})
+}
+
+func TestControllerGetCapabilities(t *testing.T) {
+	s := newServer(t)
+	resp, err := s.ControllerGetCapabilities(context.Background(), &csi.ControllerGetCapabilitiesRequest{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := map[csi.ControllerServiceCapability_RPC_Type]bool{}
+	for _, c := range resp.Capabilities {
+		if rpc := c.GetRpc(); rpc != nil {
+			got[rpc.Type] = true
+		}
+	}
+	for _, want := range []csi.ControllerServiceCapability_RPC_Type{
+		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
+		csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT,
+		csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS,
+		csi.ControllerServiceCapability_RPC_EXPAND_VOLUME,
+	} {
+		if !got[want] {
+			t.Errorf("capability %v missing", want)
+		}
+	}
+}
+
+// Capacity rounding/overflow edges surfaced through CreateVolume.
+func TestCreateVolumeCapacityEdges(t *testing.T) {
+	s := newServer(t)
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		rng  *csi.CapacityRange
+		want codes.Code
+	}{
+		{"minimum exceeds maximum", &csi.CapacityRange{RequiredBytes: 200 * mib, LimitBytes: 100 * mib}, codes.InvalidArgument},
+		{"limit smaller than one extent", &csi.CapacityRange{RequiredBytes: 1, LimitBytes: 2}, codes.OutOfRange},
+		{"overflow when rounding", &csi.CapacityRange{RequiredBytes: math.MaxInt64}, codes.OutOfRange},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := createReq("pvc-cap", 0)
+			req.CapacityRange = tc.rng
+			_, err := s.CreateVolume(ctx, req)
+			requireCode(t, err, tc.want)
+		})
+	}
+}
+
+// A request with only a limit (no required) must validate; creation then
+// waits on a reconciler that never runs in the fake, so it times out.
+func TestCreateVolumeLimitOnly(t *testing.T) {
+	fakeClient := buildFakeClient(t)
+	s := newControllerServer(fakeClient)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	req := createReq("pvc-limit", 0)
+	req.CapacityRange = &csi.CapacityRange{LimitBytes: 64 * mib}
+	if _, err := s.CreateVolume(ctx, req); err == nil {
+		t.Fatal("expected watch timeout, got success")
+	}
+}
+
+func snapshotSource(id string) *csi.VolumeContentSource {
+	return &csi.VolumeContentSource{Type: &csi.VolumeContentSource_Snapshot{
+		Snapshot: &csi.VolumeContentSource_SnapshotSource{SnapshotId: id},
+	}}
+}
+
+func volumeSource(id string) *csi.VolumeContentSource {
+	return &csi.VolumeContentSource{Type: &csi.VolumeContentSource_Volume{
+		Volume: &csi.VolumeContentSource_VolumeSource{VolumeId: id},
+	}}
+}
+
+func TestCreateVolumeContentSourceSnapshot(t *testing.T) {
+	ready := makeSnapshot("snapshot-a0000000-1111-2222-3333-444444444444", "pvc-src", nil)
+	wrongVG := makeSnapshot("snapshot-b0000000-1111-2222-3333-444444444444", "pvc-src", func(s *v1alpha1.Snapshot) {
+		s.Spec.VgName = "other-vg"
+	})
+	dying := makeSnapshot("snapshot-c0000000-1111-2222-3333-444444444444", "pvc-src", func(s *v1alpha1.Snapshot) {
+		now := metav1.Now()
+		s.DeletionTimestamp = &now
+		s.Finalizers = []string{config.Finalizer}
+	})
+	pending := makeSnapshot("snapshot-d0000000-1111-2222-3333-444444444444", "pvc-src", func(s *v1alpha1.Snapshot) {
+		s.Status.Conditions = nil
+	})
+	s := newServer(t, ready, wrongVG, dying, pending)
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		src  *csi.VolumeContentSource
+		mut  func(*csi.CreateVolumeRequest)
+		want codes.Code
+	}{
+		{"unknown snapshot", snapshotSource("snapshot-e0000000-1111-2222-3333-444444444444"), nil, codes.NotFound},
+		{"invalid snapshot id", snapshotSource("NOT AN ID"), nil, codes.InvalidArgument},
+		{"wrong volume group", snapshotSource(wrongVG.Name), nil, codes.InvalidArgument},
+		{"snapshot marked for deletion", snapshotSource(dying.Name), nil, codes.NotFound},
+		{"snapshot not ready", snapshotSource(pending.Name), nil, codes.NotFound},
+		{"filesystem cannot clone block", snapshotSource(ready.Name), func(r *csi.CreateVolumeRequest) {
+			r.VolumeCapabilities = []*csi.VolumeCapability{{
+				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "ext4"}},
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+			}}
+		}, codes.InvalidArgument},
+		{"source larger than limit", snapshotSource(ready.Name), func(r *csi.CreateVolumeRequest) {
+			r.CapacityRange = &csi.CapacityRange{RequiredBytes: 10 * mib, LimitBytes: 20 * mib}
+		}, codes.OutOfRange},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := createReq("pvc-clone", 100*mib)
+			req.VolumeContentSource = tc.src
+			if tc.mut != nil {
+				tc.mut(req)
+			}
+			_, err := s.CreateVolume(ctx, req)
+			requireCode(t, err, tc.want)
+		})
+	}
+}
+
+// A valid snapshot clone proceeds to Create and then waits for a
+// reconciler that never runs, so it times out after recording a
+// CloneSnapshot content type.
+func TestCreateVolumeSnapshotCloneRecordsContent(t *testing.T) {
+	src := makeSnapshot("snapshot-a0000000-1111-2222-3333-444444444444", "pvc-src", nil)
+	fakeClient := buildFakeClient(t, src)
+	s := newControllerServer(fakeClient)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	req := createReq("pvc-clone", 100*mib)
+	req.VolumeContentSource = snapshotSource(src.Name)
+	if _, err := s.CreateVolume(ctx, req); err == nil {
+		t.Fatal("expected watch timeout, got success")
+	}
+
+	created := &v1alpha1.Volume{}
+	// Find the single created volume by listing.
+	list := &v1alpha1.VolumeList{}
+	if err := fakeClient.List(ctx, list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("volumes = %d, want 1", len(list.Items))
+	}
+	created = &list.Items[0]
+	if created.Spec.Contents.ContentsType != v1alpha1.VolumeContentsTypeCloneSnapshot {
+		t.Errorf("ContentsType = %q, want CloneSnapshot", created.Spec.Contents.ContentsType)
+	}
+	if created.Spec.Contents.CloneSnapshot == nil || created.Spec.Contents.CloneSnapshot.SourceSnapshot != src.Name {
+		t.Errorf("CloneSnapshot = %+v, want source %s", created.Spec.Contents.CloneSnapshot, src.Name)
+	}
+}
+
+func TestCreateVolumeContentSourceVolume(t *testing.T) {
+	ready := makeVolume("pvc-ready", 100*mib, nil)
+	wrongVG := makeVolume("pvc-wrongvg", 100*mib, func(v *v1alpha1.Volume) { v.Spec.VgName = "other" })
+	linear := makeVolume("pvc-linear", 100*mib, func(v *v1alpha1.Volume) { v.Spec.Mode = v1alpha1.VolumeModeLinear })
+	fsSrc := makeVolume("pvc-fssrc", 100*mib, func(v *v1alpha1.Volume) {
+		v.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}}
+	})
+	dying := makeVolume("pvc-dying", 100*mib, func(v *v1alpha1.Volume) {
+		now := metav1.Now()
+		v.DeletionTimestamp = &now
+		v.Finalizers = []string{config.Finalizer}
+	})
+	pending := makeVolume("pvc-pending", 100*mib, func(v *v1alpha1.Volume) { v.Status.Conditions = nil })
+	s := newServer(t, ready, wrongVG, linear, fsSrc, dying, pending)
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		src  string
+		mut  func(*csi.CreateVolumeRequest)
+		want codes.Code
+	}{
+		{"unknown source volume", "pvc-absent", nil, codes.NotFound},
+		{"invalid source id", "NOT AN ID", nil, codes.InvalidArgument},
+		{"source deletion in progress", "pvc-dying", nil, codes.NotFound},
+		{"wrong volume group", "pvc-wrongvg", nil, codes.InvalidArgument},
+		{"clone linear volume", "pvc-linear", nil, codes.InvalidArgument},
+		{"clone from filesystem source", "pvc-fssrc", nil, codes.InvalidArgument},
+		{"filesystem from block source", "pvc-ready", func(r *csi.CreateVolumeRequest) {
+			r.VolumeCapabilities = []*csi.VolumeCapability{{
+				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "ext4"}},
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+			}}
+		}, codes.InvalidArgument},
+		{"source not ready", "pvc-pending", nil, codes.NotFound},
+		{"source larger than limit", "pvc-ready", func(r *csi.CreateVolumeRequest) {
+			r.CapacityRange = &csi.CapacityRange{RequiredBytes: 10 * mib, LimitBytes: 20 * mib}
+		}, codes.OutOfRange},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := createReq("pvc-clone", 200*mib)
+			req.VolumeContentSource = volumeSource(tc.src)
+			if tc.mut != nil {
+				tc.mut(req)
+			}
+			_, err := s.CreateVolume(ctx, req)
+			requireCode(t, err, tc.want)
+		})
+	}
+
+	t.Run("unsupported content source", func(t *testing.T) {
+		req := createReq("pvc-clone", 100*mib)
+		req.VolumeContentSource = &csi.VolumeContentSource{} // neither volume nor snapshot
+		_, err := s.CreateVolume(ctx, req)
+		requireCode(t, err, codes.InvalidArgument)
+	})
+}
+
+func TestListVolumes(t *testing.T) {
+	good := makeVolume("pvc-good", 100*mib, nil)
+	abnormal := makeVolume("pvc-bad", 100*mib, func(v *v1alpha1.Volume) {
+		v.Status.AttachedToNodes = []string{"node-a"}
+		meta.SetStatusCondition(&v.Status.Conditions, metav1.Condition{
+			Type: v1alpha1.VolumeConditionAbnormal, Status: metav1.ConditionTrue,
+			Reason: "Boom", Message: "disk on fire",
+		})
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		s := newServer(t)
+		resp, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(resp.Entries) != 0 || resp.NextToken != "" {
+			t.Errorf("entries=%d nextToken=%q, want empty", len(resp.Entries), resp.NextToken)
+		}
+	})
+
+	t.Run("lists volumes with condition", func(t *testing.T) {
+		s := newServer(t, good, abnormal)
+		resp, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(resp.Entries) != 2 {
+			t.Fatalf("entries = %d, want 2", len(resp.Entries))
+		}
+		var sawAbnormal bool
+		for _, e := range resp.Entries {
+			if e.Volume.VolumeId == "pvc-bad" {
+				sawAbnormal = true
+				if !e.Status.VolumeCondition.Abnormal || e.Status.VolumeCondition.Message != "disk on fire" {
+					t.Errorf("abnormal condition not reported: %+v", e.Status.VolumeCondition)
+				}
+			}
+		}
+		if !sawAbnormal {
+			t.Error("pvc-bad entry missing")
+		}
+	})
+
+	t.Run("pagination", func(t *testing.T) {
+		s := newServer(t, good, abnormal)
+		resp, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{MaxEntries: 1})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(resp.Entries) != 1 || resp.NextToken == "" {
+			t.Fatalf("entries=%d nextToken=%q, want 1 entry and a next token", len(resp.Entries), resp.NextToken)
+		}
+	})
+}
+
+func TestListVolumesErrors(t *testing.T) {
+	vol := makeVolume("pvc-good", 100*mib, nil)
+	s := newServer(t, vol)
+
+	tests := []struct {
+		name string
+		req  *csi.ListVolumesRequest
+		want codes.Code
+	}{
+		{"invalid starting token", &csi.ListVolumesRequest{StartingToken: "x"}, codes.Aborted},
+		{"starting token past end", &csi.ListVolumesRequest{StartingToken: "9"}, codes.Aborted},
+		{"negative max entries", &csi.ListVolumesRequest{MaxEntries: -1}, codes.InvalidArgument},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := s.ListVolumes(context.Background(), tc.req)
+			requireCode(t, err, tc.want)
+		})
+	}
+}
+
+func TestControllerGetVolume(t *testing.T) {
+	abnormal := makeVolume("pvc-bad", 100*mib, func(v *v1alpha1.Volume) {
+		v.Status.AttachedToNodes = []string{"node-a"}
+		meta.SetStatusCondition(&v.Status.Conditions, metav1.Condition{
+			Type: v1alpha1.VolumeConditionAbnormal, Status: metav1.ConditionTrue,
+			Reason: "Boom", Message: "disk on fire",
+		})
+	})
+	s := newServer(t, abnormal)
+
+	t.Run("ok", func(t *testing.T) {
+		resp, err := s.ControllerGetVolume(context.Background(), &csi.ControllerGetVolumeRequest{VolumeId: "pvc-bad"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if resp.Volume.VolumeId != "pvc-bad" || !resp.Status.VolumeCondition.Abnormal {
+			t.Errorf("unexpected response: %+v", resp)
+		}
+	})
+	t.Run("not found", func(t *testing.T) {
+		_, err := s.ControllerGetVolume(context.Background(), &csi.ControllerGetVolumeRequest{VolumeId: "pvc-absent"})
+		requireCode(t, err, codes.NotFound)
+	})
+	t.Run("invalid id", func(t *testing.T) {
+		_, err := s.ControllerGetVolume(context.Background(), &csi.ControllerGetVolumeRequest{VolumeId: "NOT AN ID"})
+		requireCode(t, err, codes.InvalidArgument)
+	})
+}
+
+func TestValidateVolumeCapabilities(t *testing.T) {
+	block := makeVolume("pvc-block", 100*mib, func(v *v1alpha1.Volume) {
+		v.Spec.AccessModes = []v1alpha1.VolumeAccessMode{
+			v1alpha1.VolumeAccessModeSingleNodeMultiWriter,
+			v1alpha1.VolumeAccessModeMultiNodeReaderOnly,
+			v1alpha1.VolumeAccessModeSingleNodeSingleWriter,
+			v1alpha1.VolumeAccessModeSingleNodeReaderOnly,
+			v1alpha1.VolumeAccessModeMultiNodeSingleWriter,
+			v1alpha1.VolumeAccessModeMultiNodeMultiWriter,
+		}
+	})
+	s := newServer(t, block)
+	ctx := context.Background()
+
+	t.Run("confirmed", func(t *testing.T) {
+		resp, err := s.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{
+			VolumeId:           "pvc-block",
+			VolumeCapabilities: blockCaps(),
+			Parameters:         map[string]string{"lvmVolumeGroup": vg},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if resp.Confirmed == nil {
+			t.Errorf("expected confirmation, got message %q", resp.Message)
+		}
+	})
+
+	// Every access mode maps through getVolumeAccessMode here without a
+	// watch, so a single volume listing all modes covers each branch.
+	t.Run("all access modes accepted", func(t *testing.T) {
+		modes := []csi.VolumeCapability_AccessMode_Mode{
+			csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+			csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY,
+			csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY,
+			csi.VolumeCapability_AccessMode_MULTI_NODE_SINGLE_WRITER,
+			csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER,
+			csi.VolumeCapability_AccessMode_SINGLE_NODE_SINGLE_WRITER,
+			csi.VolumeCapability_AccessMode_SINGLE_NODE_MULTI_WRITER,
+		}
+		for _, m := range modes {
+			resp, err := s.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{
+				VolumeId: "pvc-block",
+				VolumeCapabilities: []*csi.VolumeCapability{{
+					AccessType: &csi.VolumeCapability_Block{Block: &csi.VolumeCapability_BlockVolume{}},
+					AccessMode: &csi.VolumeCapability_AccessMode{Mode: m},
+				}},
+				Parameters: map[string]string{"lvmVolumeGroup": vg},
+			})
+			if err != nil {
+				t.Fatalf("mode %v: unexpected error %v", m, err)
+			}
+			if resp.Confirmed == nil {
+				t.Errorf("mode %v: expected confirmation, got %q", m, resp.Message)
+			}
+		}
+	})
+
+	t.Run("incompatible capabilities returns a message", func(t *testing.T) {
+		resp, err := s.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{
+			VolumeId: "pvc-block",
+			VolumeCapabilities: []*csi.VolumeCapability{{
+				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "ext4"}},
+				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+			}},
+			Parameters: map[string]string{"lvmVolumeGroup": vg},
+		})
+		if err != nil {
+			t.Fatalf("incompatible capabilities must not error, got %v", err)
+		}
+		if resp.Confirmed != nil || resp.Message == "" {
+			t.Errorf("expected a rejection message, got confirmed=%v msg=%q", resp.Confirmed, resp.Message)
+		}
+	})
+
+	t.Run("volume not found", func(t *testing.T) {
+		_, err := s.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{
+			VolumeId:           "pvc-absent",
+			VolumeCapabilities: blockCaps(),
+		})
+		requireCode(t, err, codes.NotFound)
+	})
+
+	badReqs := []struct {
+		name string
+		mut  func(*csi.ValidateVolumeCapabilitiesRequest)
+	}{
+		{"invalid id", func(r *csi.ValidateVolumeCapabilitiesRequest) { r.VolumeId = "NOT AN ID" }},
+		{"volume context rejected", func(r *csi.ValidateVolumeCapabilitiesRequest) { r.VolumeContext = map[string]string{"x": "y"} }},
+		{"missing capabilities", func(r *csi.ValidateVolumeCapabilitiesRequest) { r.VolumeCapabilities = nil }},
+		{"secrets rejected", func(r *csi.ValidateVolumeCapabilitiesRequest) { r.Secrets = map[string]string{"s": "x"} }},
+		{"mutable parameters rejected", func(r *csi.ValidateVolumeCapabilitiesRequest) { r.MutableParameters = map[string]string{"a": "b"} }},
+	}
+	for _, tc := range badReqs {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &csi.ValidateVolumeCapabilitiesRequest{
+				VolumeId:           "pvc-block",
+				VolumeCapabilities: blockCaps(),
+				Parameters:         map[string]string{"lvmVolumeGroup": vg},
+			}
+			tc.mut(req)
+			_, err := s.ValidateVolumeCapabilities(ctx, req)
+			requireCode(t, err, codes.InvalidArgument)
+		})
+	}
+}
