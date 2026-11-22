@@ -194,6 +194,35 @@ func (f *Fake) Calls(name string) [][]string {
 	return calls
 }
 
+// AllCalls returns every recorded invocation in strict global order,
+// each rendered as "<command> <arg> <arg> ...".  Unlike Calls, this
+// preserves interleavings across different faked commands, so tests can
+// assert cross-command ordering (e.g. lvextend before dmsetup remove).
+func (f *Fake) AllCalls() []string {
+	f.t.Helper()
+
+	file, err := os.Open(f.logPath)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+
+	var calls []string
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Split(scanner.Text(), sep)
+		if len(fields) < 2 || fields[0] != "CALL" {
+			continue
+		}
+		args := append([]string{filepath.Base(fields[1])}, fields[2:]...)
+		calls = append(calls, strings.Join(args, " "))
+	}
+	if err := scanner.Err(); err != nil {
+		f.t.Fatal(err)
+	}
+	return calls
+}
+
 func (f *Fake) write(path string, content []byte, mode os.FileMode) {
 	f.t.Helper()
 	if err := os.WriteFile(path, content, mode); err != nil {
