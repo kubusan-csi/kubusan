@@ -65,7 +65,12 @@ func blkidOutput(device, fsType string, sizeBytes int64) string {
 }
 
 func TestNodeExpandVolumeValidation(t *testing.T) {
-	s := newTestNodeServer(t)
+	// The volume lookup runs before the rest of the request validation
+	// (the CSI spec requires NOT_FOUND for an unknown volume regardless
+	// of other missing fields), so the validation cases below need a
+	// volume that exists in the cluster.
+	fsVol := fsVolume(t, "pvc-existing", nil)
+	s := newTestNodeServer(t, fsVol)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -74,6 +79,7 @@ func TestNodeExpandVolumeValidation(t *testing.T) {
 		want codes.Code
 	}{
 		{"invalid volume id", func(r *csi.NodeExpandVolumeRequest) { r.VolumeId = "not an id!" }, codes.InvalidArgument},
+		{"unknown volume", func(r *csi.NodeExpandVolumeRequest) { r.VolumeId = "pvc-unknown" }, codes.NotFound},
 		{"missing staging path", func(r *csi.NodeExpandVolumeRequest) { r.StagingTargetPath = "" }, codes.InvalidArgument},
 		{"missing capability", func(r *csi.NodeExpandVolumeRequest) { r.VolumeCapability = nil }, codes.InvalidArgument},
 		{"multi-node capability rejected", func(r *csi.NodeExpandVolumeRequest) {
@@ -86,12 +92,11 @@ func TestNodeExpandVolumeValidation(t *testing.T) {
 		{"unknown fsType", func(r *csi.NodeExpandVolumeRequest) {
 			r.VolumeCapability = mountCaps("btrfs")
 		}, codes.Unimplemented},
-		{"unknown volume", func(*csi.NodeExpandVolumeRequest) {}, codes.NotFound},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			req := expandVolReq("pvc-missing", 2*gib, "")
+			req := expandVolReq("pvc-existing", 2*gib, "")
 			tc.mut(req)
 			_, err := s.NodeExpandVolume(ctx, req)
 			if err == nil {
