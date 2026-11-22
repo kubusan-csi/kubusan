@@ -650,11 +650,22 @@ func (r *VolumeNodeReconciler) reconcileThin(ctx context.Context, volume *v1alph
 }
 
 func (r *VolumeNodeReconciler) reconcileLinear(ctx context.Context, volume *v1alpha1.Volume) error {
+	return r.reconcileLinearProbed(ctx, volume, commands.PathExistsOnHost)
+}
+
+// reconcileLinearProbed is reconcileLinear with the host device-tree probe
+// injected, so unprivileged unit tests can pretend the LV device is active
+// (PathExistsOnHost consults /proc/1/root and cannot see test fixtures).
+func (r *VolumeNodeReconciler) reconcileLinearProbed(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+	pathExists func(string) (bool, error),
+) error {
 	shouldBeActive := volume.DeletionTimestamp == nil && slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName)
 	isActiveInStatus := slices.Contains(volume.Status.AttachedToNodes, config.LocalNodeName)
 
 	path := fmt.Sprintf("/dev/%s/%s", volume.Spec.VgName, volume.Name)
-	isActuallyActive, err := commands.PathExistsOnHost(path)
+	isActuallyActive, err := pathExists(path)
 	if err != nil {
 		return err
 	}
@@ -675,14 +686,23 @@ func (r *VolumeNodeReconciler) reconcileLinear(ctx context.Context, volume *v1al
 	} else if !shouldBeActive && isActuallyActive {
 		// deactivate LVM LV from local node
 
-		_, err := commands.Lvm(
+		output, err := commands.Lvm(
 			"lvchange",
 			"--devicesfile", volume.Spec.VgName,
 			"--activate", "n",
 			fmt.Sprintf("%s/%s", volume.Spec.VgName, volume.Name),
 		)
 		if err != nil {
-			return err
+			if !lvmLvGone(err, output.Combined) {
+				return err
+			}
+			// NF-13: the LV was removed from storage out-of-band.
+			// There is nothing left to deactivate; report reality so
+			// Status.AttachedToNodes[] drains and a Volume waiting
+			// for it (typically deletion) can progress instead of
+			// erroring out here forever.
+			log.FromContext(ctx).Info("LV is already gone from storage; treating deactivation as complete",
+				"lv", fmt.Sprintf("%s/%s", volume.Spec.VgName, volume.Name))
 		}
 		isActuallyActive = false
 	}
