@@ -105,11 +105,29 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		binding = pvcNamespace + "/" + pvcName
 	}
 
+	// Record which PVC this provisioning was started for.  The cluster
+	// controller's abandoned-CR sweep needs the claim identity to tell a
+	// leaked CR (the provisioner died before it created the PV, then
+	// retried under a different name) from a volume somebody is still
+	// waiting for; spec.binding is not usable for that because it keeps the
+	// raw CSI volume name whenever the name had to be hashed.  Without both
+	// extra-create-metadata parameters there is nothing to record, and a CR
+	// without the annotation is never reclaimed.
+	var annotations map[string]string
+	pvcNamespace := req.Parameters["csi.storage.k8s.io/pvc/namespace"]
+	pvcName := req.Parameters["csi.storage.k8s.io/pvc/name"]
+	if pvcNamespace != "" && pvcName != "" {
+		annotations = map[string]string{
+			config.ClaimRefAnnotation: pvcNamespace + "/" + pvcName,
+		}
+	}
+
 	volume := &v1alpha1.Volume{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: config.Namespace,
-			Labels:    config.CommonLabels,
+			Name:        name,
+			Namespace:   config.Namespace,
+			Labels:      config.CommonLabels,
+			Annotations: annotations,
 		},
 		Spec: v1alpha1.VolumeSpec{
 			VgName:      lvmVolumeGroup,
