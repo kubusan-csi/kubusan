@@ -39,6 +39,16 @@ var (
 	CloneSourceLabel    = Domain + "/cloneSourcePool"
 	PopulationNodeLabel = Domain + "/populationNode"
 
+	// ClaimRefAnnotation records, on a Volume CR created by CreateVolume,
+	// the PersistentVolumeClaim that provisioning was started for, as
+	// "<namespace>/<name>".  It is the claim identity the cluster
+	// controller needs to recognise an abandoned provisioning (a CR with no
+	// PV and no PVC); spec.binding cannot serve that purpose because it
+	// also carries the raw CSI volume name when the name had to be hashed.
+	// CRs created before this annotation existed simply lack it and are
+	// never reclaimed.
+	ClaimRefAnnotation = Domain + "/claimRef"
+
 	CommonLabels = map[string]string{
 		AppNameLabel:    "kubesan",
 		AppVersionLabel: Version,

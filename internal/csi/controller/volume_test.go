@@ -186,6 +186,72 @@ func TestCreateVolumeNewVolumeWritesCorrectSpec(t *testing.T) {
 // produce such names: "pvc-<pv-uuid>").
 const safeName = "pvc-0b0b0b0b-1111-2222-3333-444444444444"
 
+// The claimRef annotation is what lets the cluster controller recognise an
+// abandoned provisioning (issue #39): CreateVolume must record the claiming
+// PVC whenever external-provisioner sends its extra-create-metadata, and
+// nothing at all when the metadata is missing — a CR without the annotation
+// is never reclaimed.
+func TestCreateVolumeRecordsClaimRef(t *testing.T) {
+	tests := []struct {
+		name   string
+		params map[string]string
+		want   string
+	}{
+		{
+			"provisioner metadata records ns/name",
+			map[string]string{
+				"csi.storage.k8s.io/pvc/namespace": "default",
+				"csi.storage.k8s.io/pvc/name":      "smoke-thin",
+			},
+			"default/smoke-thin",
+		},
+		{
+			"half metadata records nothing",
+			map[string]string{"csi.storage.k8s.io/pvc/name": "smoke-thin"},
+			"",
+		},
+		{
+			"no metadata records nothing",
+			nil,
+			"",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeClient := crfake.NewClientBuilder().
+				WithScheme(config.Scheme).
+				WithStatusSubresource(&v1alpha1.Volume{}, &v1alpha1.Snapshot{}).
+				Build()
+			s := controller.NewControllerServer(&csiclient.CsiK8sClient{Client: fakeClient})
+
+			req := createReq(safeName, 100*mib)
+			for k, v := range tc.params {
+				req.Parameters[k] = v
+			}
+
+			// Nobody reconciles the fake cluster, so the Available condition
+			// never arrives: the call returns via the watch timeout, but only
+			// after the CR was created.
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			if _, err := s.CreateVolume(ctx, req); err == nil {
+				t.Fatal("expected watch timeout error, got success")
+			}
+
+			volume := &v1alpha1.Volume{}
+			if err := fakeClient.Get(context.Background(),
+				client.ObjectKey{Name: safeName, Namespace: config.Namespace}, volume); err != nil {
+				t.Fatalf("Volume CR not found: %v", err)
+			}
+			if got := volume.Annotations[config.ClaimRefAnnotation]; got != tc.want {
+				t.Errorf("annotation %s = %q, want %q (annotations: %v)",
+					config.ClaimRefAnnotation, got, tc.want, volume.Annotations)
+			}
+		})
+	}
+}
+
 func TestCreateVolumeIdempotent(t *testing.T) {
 	existing := makeVolume(safeName, 100*mib, nil)
 	s := newServer(t, existing)
