@@ -75,7 +75,13 @@ __check_options_external() {
     # verified directly here. It is checked implicitly as soon as the
     # first volume is provisioned; a wrong VG then shows up as a
     # provisioning failure with the driver's message.
-    if [[ -n "${ksanregistry}" ]]; then
+    if [[ -n "${external_test_image}" ]]; then
+        # An explicit --test-image reference publishes the KubeSAN test
+        # image at a cluster-reachable path of our choosing (e.g. an
+        # OpenShift image stream tag, which cannot spell the
+        # <registry>/kubesan/test:test path).
+        ksan_features+="test-image "
+    elif [[ -n "${ksanregistry}" ]]; then
         # With --registry, the test image built alongside the driver
         # image is assumed to be published there too (as
         # <registry>/kubesan/test:test), like on kcli clusters.
