@@ -3,6 +3,79 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.13.0 — 2026-11-22
+
+Crash recovery and storage-leak reclamation: node-level reclamation of
+orphaned logical volumes, cluster-level GC of abandoned `Volume` CRs,
+rebuild of crash-wedged device-mapper targets, startup robustness and a
+refreshed OLM bundle.  Validated end-to-end in the single-node qemu/k3s
+mini-lab with power-failure scenarios (S1/S2/S4, including reproduction
+of the pre-fix wedge) and both reclamation events observed live.
+
+### Added
+
+- Orphaned-LV reclamation (PR #37, node controller): logical volumes
+  left behind by a provisioning that crashed before the `Volume` CR
+  (or `PersistentVolume`) existed used to survive forever.  A
+  throttled sweep deletes volume LVs that carry the
+  `kubesan.gitlab.io/managed` LVM tag, whose UUID matches no `Volume`
+  CR and no PV, that are older than a boot-anchored grace period, and
+  whose absence is re-checked immediately before deletion; it emits
+  the Warning event `ReclaimedOrphanLv`.  Untagged LVs are only
+  reported, never deleted.
+- Abandoned-`Volume`-CR reclamation (PR #42, issue #39, cluster
+  controller): when external-provisioner dies between a successful
+  `CreateVolume` and writing the `PersistentVolume`, the CR — named
+  after the intended PV — becomes unreachable garbage and pins its
+  storage forever.  `CreateVolume` now stamps a
+  `kubesan.gitlab.io/claimRef: ns/name` annotation; a throttled sweep
+  reclaims a CR only when it has a provisioned `pvc-<uuid>` name, the
+  annotation parses, its claiming PVC is gone, and no PV references
+  the volume or the claim (all re-checked right before `Delete`, a
+  15-minute grace period applies, and any API error means "keep").
+  Deletion rides the existing finalizer flow; the sweep emits
+  `ReclaimedAbandonedVolumeCr` and composes idempotently with the
+  LV sweep.
+- Reality sync (PR #37, node): at startup the node controller
+  rebuilds crash-wedged device-mapper targets (suspended or
+  zero-length devices whose LV exists) so re-attach converges instead
+  of hanging until the next reboot.
+- Tests: cross-node snapshot restore proof with copy-efficiency
+  measurements (PR #32); CSI server unit coverage raised to 84–100 %
+  per server (PR #35).
+
+### Fixed
+
+- The driver no longer panics at startup when its namespace cannot be
+  determined (PR #36); it exits with an explicit configuration error.
+- The mini-lab S2 orphan check now compares against `Volume` CRs at
+  all (PR #40, issue #38 — the combined query silently returned
+  nothing for the namespaced half).
+
+### Changed
+
+- All sidecar references migrated off the retired `k8s.gcr.io`
+  (PR #33, completing T0.5).
+- OLM bundle regenerated from current main (PR #41): picks up the
+  resizer `--timeout` (v0.12.1), the node-controller events RBAC and
+  the nbdExport CRD name pattern; `BUNDLE_IMAGE` is now pinned to the
+  release tag (`ghcr.io/kubesan-csi/kubesan:v$(BUNDLE_VERSION)`).
+  `make bundle-validate` is green (operator-sdk v1.42.3, operatorhub
+  validator, k8s 1.31).
+
+### Known limitations
+
+- `Volume` CRs leaked **before** this release have no claimRef
+  annotation and are not reclaimed automatically: verify no PVC/PV
+  refers to each leftover, then `kubectl -n kubesan-system delete
+  volume <pvc-…>` once.
+- LVs created **before** PR #37 lack the `kubesan.gitlab.io/managed`
+  tag; the node sweep reports them but deliberately never deletes
+  them.
+- Force-deleting a pod using an RWX block volume can leave a zombie
+  kubelet bind-mount until the kubelet restarts (NF-16, documented in
+  `docs/4-power-failure-spike.md`).
+
 ## v0.12.1 — 2026-11-22
 
 Patch release focused on CSI-spec conformance of volume expansion and
