@@ -584,6 +584,29 @@ func (r *VolumeNodeReconciler) reconcileThin(ctx context.Context, volume *v1alph
 		return errors.NewBadRequest("unexpected missing blob")
 	}
 	if err := r.reconcileThinNBDCleanup(ctx, volume, thinPoolLv, thinLvStatus.SizeBytes); err != nil {
+		// Online expansion of a volume with NBD clients (issue #26):
+		// the backing thin LV is already grown (thinLvStatus says so)
+		// and only the stale-size export still holds old-size clients.
+		// Their detach, the export recreate and this node's dm reload
+		// are watch-driven and idempotent, so do not make
+		// ControllerExpandVolume wait for them: publish the new size
+		// now.  Consumers tolerate the remaining window — kubelet's
+		// NodeExpandVolume retries until the local device has caught
+		// up (FailedPrecondition) — while the resizer's expansion
+		// operation completes without a deadline on secondary nodes.
+		_, pending := err.(*util.WatchPending)
+		if pending &&
+			volume.DeletionTimestamp == nil &&
+			slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName) &&
+			slices.Contains(volume.Status.AttachedToNodes, config.LocalNodeName) &&
+			thinLvStatus.SizeBytes > volume.Status.SizeBytes &&
+			isThinLvActiveOnLocalNode(thinPoolLv, thinLvName) {
+			log.FromContext(ctx).Info("publishing expanded size while NBD clients detach from the stale export",
+				"volume", volume.Name, "sizeBytes", thinLvStatus.SizeBytes)
+			if updateErr := r.updateStatusAttachedToNodes(ctx, volume, true, thinPoolLv); updateErr != nil {
+				return updateErr
+			}
+		}
 		return err
 	}
 
