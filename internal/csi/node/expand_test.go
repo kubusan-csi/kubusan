@@ -80,7 +80,6 @@ func TestNodeExpandVolumeValidation(t *testing.T) {
 	}{
 		{"invalid volume id", func(r *csi.NodeExpandVolumeRequest) { r.VolumeId = "not an id!" }, codes.InvalidArgument},
 		{"unknown volume", func(r *csi.NodeExpandVolumeRequest) { r.VolumeId = "pvc-unknown" }, codes.NotFound},
-		{"missing staging path", func(r *csi.NodeExpandVolumeRequest) { r.StagingTargetPath = "" }, codes.InvalidArgument},
 		{"missing capability", func(r *csi.NodeExpandVolumeRequest) { r.VolumeCapability = nil }, codes.InvalidArgument},
 		{"multi-node capability rejected", func(r *csi.NodeExpandVolumeRequest) {
 			r.VolumeCapability.GetAccessMode().Mode = csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER
@@ -222,6 +221,52 @@ func TestNodeExpandVolumeXfsHappyPath(t *testing.T) {
 	if len(fake.Calls("resize2fs")) != 0 {
 		t.Error("resize2fs must not run for xfs")
 	}
+}
+
+// The staging target path is optional: kubelet omits it when the
+// expansion arrives after NodePublishVolume (csi-sanity "should work
+// if node-expand is called after node-publish").  xfs then grows
+// through the device name of the mounted file system, ext through the
+// device as usual.
+func TestNodeExpandVolumeWithoutStagingPath(t *testing.T) {
+	t.Run("xfs", func(t *testing.T) {
+		vol := fsVolume(t, "pvc-fs", nil)
+		fake := fakeexec.New(t)
+		fake.Add("blockdev", 0, strconv.FormatInt(2*gib, 10))
+		fake.Add("blkid", 0, blkidOutput(vol.Status.Path, "xfs", 1*gib))
+		fake.Add("xfs_growfs", 0, "data blocks changed from 262144 to 524288")
+		s := newTestNodeServer(t, vol)
+		s.exec = exec.New()
+
+		req := expandVolReq("pvc-fs", 2*gib, "xfs")
+		req.StagingTargetPath = ""
+		if _, err := s.NodeExpandVolume(context.Background(), req); err != nil {
+			t.Fatalf("expansion without staging path should succeed, got %v", err)
+		}
+		calls := fake.Calls("xfs_growfs")
+		if len(calls) != 1 || calls[0][0] != "-d" || calls[0][1] != vol.Status.Path {
+			t.Errorf("xfs_growfs calls = %v, want [-d %s]", calls, vol.Status.Path)
+		}
+	})
+
+	t.Run("ext4", func(t *testing.T) {
+		vol := fsVolume(t, "pvc-fs", nil)
+		fake := fakeexec.New(t)
+		fake.Add("blockdev", 0, strconv.FormatInt(2*gib, 10))
+		fake.Add("blkid", 0, blkidOutput(vol.Status.Path, "ext4", 1*gib))
+		fake.Add("resize2fs", 0, "resize2fs 1.47.0 (5-Feb-2023)")
+		s := newTestNodeServer(t, vol)
+		s.exec = exec.New()
+
+		req := expandVolReq("pvc-fs", 2*gib, "ext4")
+		req.StagingTargetPath = ""
+		if _, err := s.NodeExpandVolume(context.Background(), req); err != nil {
+			t.Fatalf("expansion without staging path should succeed, got %v", err)
+		}
+		if calls := fake.Calls("resize2fs"); len(calls) != 1 || calls[0][0] != vol.Status.Path {
+			t.Errorf("resize2fs calls = %v, want [%s]", calls, vol.Status.Path)
+		}
+	})
 }
 
 // Idempotency: once the file system fills the device, a repeat call

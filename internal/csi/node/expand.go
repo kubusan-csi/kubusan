@@ -35,10 +35,15 @@ const (
 // attached device were swapped to the new size by the node
 // controllers.  What remains is the file system itself: ext2/3/4 are
 // grown online on the (mounted) device with resize2fs, xfs with
-// xfs_growfs against the staging target path that kubelet provides.
+// xfs_growfs against the staging target path that kubelet provides
+// (the path is optional and may be omitted after NodePublishVolume;
+// xfs then grows through the device name).
 // Raw block volumes have no file system and are completed entirely by
 // the controller path (which reports NodeExpansionRequired=false for
 // them).
+//
+// An unknown volume ID is reported as NOT_FOUND before any other
+// request validation, as the CSI spec requires.
 //
 // The call is idempotent: if the file system already fills the device
 // nothing is executed.  If the device is still smaller than requested
@@ -65,9 +70,10 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, err
 	}
 
-	if req.StagingTargetPath == "" {
-		return nil, status.Error(codes.InvalidArgument, "must specify staging target path")
-	}
+	// The staging target path is optional (CSI): kubelet omits it
+	// when the volume was published and expand is invoked through
+	// the published path.  Nothing below strictly needs it — ext
+	// grows on the device, xfs falls back to the device form.
 
 	if req.VolumeCapability == nil {
 		return nil, status.Error(codes.InvalidArgument, "must specify volume capability")
@@ -133,12 +139,19 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	// Grow the file system to the full device size.
 	switch fsType {
 	case fsTypeXfs:
-		// xfs can only be grown through its mount point; kubelet
-		// points us at the staging target (the global mount) where the
-		// file system is mounted on this node.
-		if output, err := s.exec.Command("xfs_growfs", "-d", req.StagingTargetPath).CombinedOutput(); err != nil {
+		// xfs grows the data section of a mounted file system,
+		// addressable through its mount point or its device name.
+		// kubelet normally points us at the staging target (the
+		// global mount); when it omits the optional staging path
+		// (expansion after NodePublishVolume), fall back to the
+		// device form.
+		growTarget := req.StagingTargetPath
+		if growTarget == "" {
+			growTarget = device
+		}
+		if output, err := s.exec.Command("xfs_growfs", "-d", growTarget).CombinedOutput(); err != nil {
 			return nil, status.Errorf(codes.Internal, "xfs_growfs failed for volume %s at %s: %v. xfs_growfs output: %s",
-				req.VolumeId, req.StagingTargetPath, err, output)
+				req.VolumeId, growTarget, err, output)
 		}
 	default: // ext2/3/4
 		// resize2fs grows a mounted ext file system online directly on
