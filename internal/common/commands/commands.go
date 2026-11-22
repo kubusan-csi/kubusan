@@ -437,8 +437,10 @@ func LvmListLVs(vgName string) ([]LvmLvInfo, error) {
 		if info.Pool == "-" {
 			info.Pool = ""
 		}
-		// lv_time has the fixed format "YYYY-MM-DD HH:MM:SS".
-		if created, err := time.Parse("2006-01-02 15:04:05", strings.TrimSpace(fields[4])); err == nil {
+		// lv_time comes as "YYYY-MM-DD HH:MM:SS +ZZZZ" (verified on a
+		// live host); an unparsable time leaves CreatedAt zero, which
+		// the orphan predicate treats as "keep".
+		if created, err := time.Parse("2006-01-02 15:04:05 -0700", strings.TrimSpace(fields[4])); err == nil {
 			info.CreatedAt = created
 		}
 		for _, tag := range strings.Split(fields[5], ",") {
