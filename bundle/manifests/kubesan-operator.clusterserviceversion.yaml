@@ -23,7 +23,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubesan-csi/kubesan:v0.13.0
-    createdAt: '2026-11-22T20:14:38Z'
+    createdAt: '2026-11-22T20:42:49Z'
     description: KubeSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -673,6 +673,33 @@ spec:
       description: An NbdExport coordinates one qemu-storage-daemon NBD export,
         so nodes other than the one holding a thin volume's LVM lock can attach
         it over the network. Internal plumbing, rarely hand-written.
+      specDescriptors:
+      - path: clients
+        displayName: Clients
+        description: The set of clients connecting to the export.
+      - path: export
+        displayName: Export
+        description: The short name of the LV (Volume or Snapshot) to export,
+          write-once at creation.
+      - path: host
+        displayName: Host
+        description: The node hosting the export. Write-once at creation.
+      - path: path
+        displayName: Path
+        description: The "/dev/..." path of the export, write-once at creation,
+          then cleared to trigger server stop.
+      - path: sizeBytes
+        displayName: Size Bytes
+        description: The size of the export. Write-once at creation.
+      resources:
+      - &id008
+        name: cluster-controller-manager
+        version: v1
+        kind: Deployment
+      - &id009
+        name: node-controller-manager
+        version: v1
+        kind: DaemonSet
     - name: snapshots.kubesan.gitlab.io
       version: v1alpha1
       kind: Snapshot
@@ -680,6 +707,19 @@ spec:
       description: A Snapshot is an LVM thin snapshot of one Volume, created on
         demand by the CSI external-snapshotter. It can be referenced as the contents
         source of a new Volume.
+      specDescriptors:
+      - path: binding
+        displayName: Binding
+        description: Should be set from creation and never updated, if available.
+      - path: sourceVolume
+        displayName: Source Volume
+        description: Should be set from creation and never updated.
+      - path: vgName
+        displayName: Vg Name
+        description: Should be set from creation and never updated.
+      resources:
+      - *id008
+      - *id009
     - name: thinpoollvs.kubesan.gitlab.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -687,6 +727,22 @@ spec:
       description: 'A ThinPoolLv describes one LVM thin pool on a shared VG: its
         size, the thin LVs it holds and the node the pool is active on. Normally
         only managed indirectly through Volumes.'
+      specDescriptors:
+      - path: activeOnNode
+        displayName: Active On Node
+        description: Name of node where activation is needed, or empty.
+      - path: sizeBytes
+        displayName: Size Bytes
+        description: Initial size of the thin pool. Must be a multiple of 512.
+      - path: thinLvs
+        displayName: Thin Lvs
+        description: May be updated at will.
+      - path: vgName
+        displayName: Vg Name
+        description: Should be set from creation and never updated.
+      resources:
+      - *id008
+      - *id009
     - name: volumes.kubesan.gitlab.io
       version: v1alpha1
       kind: Volume
@@ -695,6 +751,38 @@ spec:
         size, mode (thin or linear), access modes and desired contents (empty,
         cloned from a volume or snapshot). The KubeSAN controllers reconcile it
         into LVM logical volumes.'
+      specDescriptors:
+      - path: accessModes
+        displayName: Access Modes
+        description: Should be set from creation and never updated.
+      - path: attachToNodes
+        displayName: Attach To Nodes
+        description: May be updated at will.
+      - path: binding
+        displayName: Binding
+        description: Should be set from creation and never updated, if available.
+      - path: contents
+        displayName: Contents
+        description: Should be set from creation and never updated.
+      - path: mode
+        displayName: Mode
+        description: Should be set from creation and never updated.
+      - path: sizeBytes
+        displayName: Size Bytes
+        description: Must be positive and a multiple of 512. May be updated at
+          will, but the actual size will only ever increase.
+      - path: type
+        displayName: Type
+        description: Should be set from creation and never updated.
+      - path: vgName
+        displayName: Vg Name
+        description: Should be set from creation and never updated.
+      - path: wipePolicy
+        displayName: Wipe Policy
+        description: Should be set from creation and never updated.
+      resources:
+      - *id008
+      - *id009
     required: []
   apiservicedefinitions:
     owned: []
