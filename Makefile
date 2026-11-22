@@ -176,7 +176,7 @@ endef
 
 # bundle/ is generated from deploy/kubernetes through the config/operator
 # overlay; see docs/5-operator.md before editing anything here.
-BUNDLE_VERSION ?= 0.11.0
+BUNDLE_VERSION ?= 0.12.1
 BUNDLE_IMAGE ?= ghcr.io/kubesan-csi/kubesan:latest
 BUNDLE_IMG ?= localhost/kubesan-bundle:v$(BUNDLE_VERSION)
 OPERATOR_SDK_VERSION ?= v1.42.3
