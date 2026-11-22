@@ -75,7 +75,13 @@ __check_options_external() {
     # verified directly here. It is checked implicitly as soon as the
     # first volume is provisioned; a wrong VG then shows up as a
     # provisioning failure with the driver's message.
-    if [[ -n "${ksanregistry}" ]]; then
+    if [[ -n "${external_test_image}" ]]; then
+        # An explicit --test-image reference publishes the KubeSAN test
+        # image at a cluster-reachable path of our choosing (e.g. an
+        # OpenShift image stream tag, which cannot spell the
+        # <registry>/kubesan/test:test path).
+        ksan_features+="test-image "
+    elif [[ -n "${ksanregistry}" ]]; then
         # With --registry, the test image built alongside the driver
         # image is assumed to be published there too (as
         # <registry>/kubesan/test:test), like on kcli clusters.
@@ -270,9 +276,26 @@ __external_install() {
         return 1
     fi
 
-    __log_cyan "Waiting for KubeSAN pods to be ready..."
-    if ! kubectl wait --namespace kubesan-system --for=condition=Ready pod --all --timeout=300s; then
-        __log_red "KubeSAN pods not ready after timeout; current state:"
+    __log_cyan "Waiting for KubeSAN workloads to be ready..."
+    # Poll the workload status numbers instead of using kubectl wait:
+    # during a re-deploy `wait pod --all` fails on the pods the rollout
+    # deletes underneath it, and some clusters (OpenShift) do not
+    # populate the DaemonSet Ready condition at all.
+    if ! ksan-poll 5 60 '
+        ready=true  nds=0  ndep=0
+        for ds in $(kubectl get --namespace kubesan-system daemonset --output=name); do
+            read -r desired curready <<< "$(kubectl get --namespace kubesan-system "$ds" --output=jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")"
+            [[ -n "${desired:-}" && "$desired" == "$curready" ]] || ready=false
+            nds=$((nds + 1))
+        done
+        for dep in $(kubectl get --namespace kubesan-system deployment --output=name); do
+            read -r replicas available updated <<< "$(kubectl get --namespace kubesan-system "$dep" --output=jsonpath="{.status.replicas} {.status.availableReplicas} {.status.updatedReplicas}")"
+            [[ -n "${available:-}" && "$available" == "$updated" && "$available" == "$replicas" ]] || ready=false
+            ndep=$((ndep + 1))
+        done
+        $ready && [[ $nds -gt 0 && $ndep -gt 0 ]]
+    '; then
+        __log_red "KubeSAN workloads not ready after timeout; current state:"
         kubectl get pods --namespace kubesan-system --output wide || true
         return 1
     fi
