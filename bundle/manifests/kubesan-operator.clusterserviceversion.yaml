@@ -5,7 +5,7 @@
 apiVersion: operators.coreos.com/v1alpha1
 kind: ClusterServiceVersion
 metadata:
-  name: kubesan-operator.v0.11.0
+  name: kubesan-operator.v0.12.1
   namespace: placeholder
   annotations:
     alm-examples: '[{"apiVersion": "kubesan.gitlab.io/v1alpha1", "kind": "Volume",
@@ -23,7 +23,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubesan-csi/kubesan:latest
-    createdAt: '2026-11-18T19:00:13Z'
+    createdAt: '2026-11-22T17:24:57Z'
     description: KubeSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -70,7 +70,7 @@ spec:
   icon:
   - base64data: iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAB8UlEQVR42u3dsQ2DQBBFwevDnThyJ/Tp2N2QOCE3mRN2pYU7CdCsXgWfCU+itcH3eE4aV7vK+VTEAAEKFohggQgWGknErHyQwQcWOkjEfHyQwQcZ6uLDXnCQoYoPM/FBhoo+rAMHGSr6sIu2cRhFoQ+LaBuHORT6sIXgEBzqhcMQCn1YQXAIDsEhOASHTojDBIJDcAgOwSE4BIfgEByCQ3BIcAgOwSE4BIfg+Dd/F+XBITjggAMOOOCAAw444IADDjjggAMOOOCAAw7BAQcccMABBxxwwAEHHHDAAQcc3pAKDsEhOASH4BAcgkNwmEBwCA7BITgEh+AQHIVen7fy4BAccMABBxxwwAEHHHDAAQcccMABBxxwwAGH4IADDjjggAMOOOCAAw444IADDm9IBYfgEByCQ3AIDsEhOEwgOASH4BAcgkNwCI7Jn5r8qQkOOOCAAw444IADDjjggAMOOOAQHHDAAQcccMABBxxwwAEHHHDAAQcccMABh+CQN6SCQ3AIDsFhAsEhOASH4BAcgkNwCA7dHsd6VhAcgkNwCA7BITh0MRx8KJQBh+AQHOqLgw+FMuBQhoMPhTLgUIaDD7XkrAMHH6rL4IMMPrRXBhxw8KFdMvgggw8yDp8dseCDDD7IGHT2xQIRLBDBAhQgqvcDxh1tlyEvN6UAAAAASUVORK5CYII=
     mediatype: image/png
-  version: 0.11.0
+  version: 0.12.1
   minKubeVersion: 1.31.0
   installModes:
   - supported: true
@@ -316,6 +316,7 @@ spec:
                   name: socket-dir
               - args:
                 - --handle-volume-inuse-error=true
+                - --timeout=60s
                 - --leader-election
                 - --http-endpoint=:8084
                 image: registry.k8s.io/sig-storage/csi-resizer:v1.12.0
@@ -465,6 +466,13 @@ spec:
           - patch
       - serviceAccountName: node-controller-manager
         rules:
+        - apiGroups:
+          - ''
+          resources:
+          - events
+          verbs:
+          - create
+          - patch
         - *id005
         - *id006
         - *id007
