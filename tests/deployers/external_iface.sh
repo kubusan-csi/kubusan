@@ -276,9 +276,13 @@ __external_install() {
         return 1
     fi
 
-    __log_cyan "Waiting for KubeSAN pods to be ready..."
-    if ! kubectl wait --namespace kubesan-system --for=condition=Ready pod --all --timeout=300s; then
-        __log_red "KubeSAN pods not ready after timeout; current state:"
+    __log_cyan "Waiting for KubeSAN workloads to be ready..."
+    # Wait on the Deployment/DaemonSet conditions, not on individual
+    # pods: during a re-deploy kubectl wait would lose (and fail on)
+    # the pods the rollout deletes underneath it.
+    if ! kubectl wait --namespace kubesan-system --for=condition=Available deployment --all --timeout=300s ||
+        ! kubectl wait --namespace kubesan-system --for=condition=Ready daemonset --all --timeout=300s; then
+        __log_red "KubeSAN workloads not ready after timeout; current state:"
         kubectl get pods --namespace kubesan-system --output wide || true
         return 1
     fi
