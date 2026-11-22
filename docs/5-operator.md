@@ -21,9 +21,9 @@ Regenerate after any change to `deploy/kubernetes/**`, and commit the
 result:
 
 ```console
-$ make bundle             # or: hack/generate-bundle.sh --version 0.12.0
+$ make bundle             # or: hack/generate-bundle.sh --version 0.12.1
 $ make bundle-validate    # downloads operator-sdk to bin/, runs the OperatorHub validator
-$ make bundle-build       # podman build -t localhost/kubesan-bundle:v0.12.0 -f bundle.Dockerfile .
+$ make bundle-build       # podman build -t localhost/kubesan-bundle:v0.12.1 -f bundle.Dockerfile .
 ```
 
 `createdAt` in the CSV defaults to the git committer date, so
@@ -102,7 +102,7 @@ except the image (`ghcr.io/kubesan-csi/kubesan:latest` was not pullable
 at test time → one-line sed to the lab image `localhost/kubesan:lab`).
 The lab was restored afterwards (`tests/lab/deploy.sh`, smoke green).
 
-A full OLM install (`operator-sdk run bundle localhost/kubesan-bundle:v0.12.0`,
+A full OLM install (`operator-sdk run bundle localhost/kubesan-bundle:v0.12.1`,
 bundle image imported into k3s containerd) was started but not
 completed within the time budget: operator-sdk v1.42 has no
 `--install-olm` anymore (install upstream OLM first, see remaining
@@ -142,7 +142,7 @@ Estimates assume one maintainer familiar with this doc.
    review).
 3. **community-operators PR structure** — the PR lives in
    `operator-framework/community-operators`
-   (`operators/kubesan-csi/0.12.0/`): bundle + `tests/scorecard/`
+   (`operators/kubesan-csi/0.12.1/`): bundle + `tests/scorecard/`
    config + `supersedes:`/`replaces:` empty for the first version, plus
    an `OWNERS_ALIASES` PR. The pipeline also runs operator-scorecard;
    budget debugging time (~1–2 d).
@@ -188,7 +188,7 @@ Estimates assume one maintainer familiar with this doc.
   `localhost:5000` registry container plus an insecure-registries
   drop-in works offline:
   `sudo podman run -d -p 127.0.0.1:5000:5000 registry:2` + push +
-  `operator-sdk bundle validate localhost:5000/kubesan-bundle:v0.12.0
+  `operator-sdk bundle validate localhost:5000/kubesan-bundle:v0.12.1
   --image-builder podman`.
 * Rootless podman in a container may fail on `newuidmap` ("Operation
   not permitted"); run `sudo podman ...` there.
