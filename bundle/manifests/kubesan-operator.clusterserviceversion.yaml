@@ -5,7 +5,7 @@
 apiVersion: operators.coreos.com/v1alpha1
 kind: ClusterServiceVersion
 metadata:
-  name: kubesan-operator.v0.12.1
+  name: kubesan-operator.v0.13.0
   namespace: placeholder
   annotations:
     alm-examples: '[{"apiVersion": "kubesan.gitlab.io/v1alpha1", "kind": "Volume",
@@ -22,8 +22,8 @@ metadata:
     capabilities: Basic Install
     categories: Storage
     certified: 'false'
-    containerImage: ghcr.io/kubesan-csi/kubesan:latest
-    createdAt: '2026-11-22T17:24:57Z'
+    containerImage: ghcr.io/kubesan-csi/kubesan:v0.13.0
+    createdAt: '2026-11-22T20:14:38Z'
     description: KubeSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -70,7 +70,7 @@ spec:
   icon:
   - base64data: iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAB8UlEQVR42u3dsQ2DQBBFwevDnThyJ/Tp2N2QOCE3mRN2pYU7CdCsXgWfCU+itcH3eE4aV7vK+VTEAAEKFohggQgWGknErHyQwQcWOkjEfHyQwQcZ6uLDXnCQoYoPM/FBhoo+rAMHGSr6sIu2cRhFoQ+LaBuHORT6sIXgEBzqhcMQCn1YQXAIDsEhOASHTojDBIJDcAgOwSE4BIfgEByCQ3BIcAgOwSE4BIfg+Dd/F+XBITjggAMOOOCAAw444IADDjjggAMOOOCAAw7BAQcccMABBxxwwAEHHHDAAQcc3pAKDsEhOASH4BAcgkNwmEBwCA7BITgEh+AQHIVen7fy4BAccMABBxxwwAEHHHDAAQcccMABBxxwwAGH4IADDjjggAMOOOCAAw444IADDm9IBYfgEByCQ3AIDsEhOEwgOASH4BAcgkNwCI7Jn5r8qQkOOOCAAw444IADDjjggAMOOOAQHHDAAQcccMABBxxwwAEHHHDAAQcccMABh+CQN6SCQ3AIDsFhAsEhOASH4BAcgkNwCA7dHsd6VhAcgkNwCA7BITh0MRx8KJQBh+AQHOqLgw+FMuBQhoMPhTLgUIaDD7XkrAMHH6rL4IMMPrRXBhxw8KFdMvgggw8yDp8dseCDDD7IGHT2xQIRLBDBAhQgqvcDxh1tlyEvN6UAAAAASUVORK5CYII=
     mediatype: image/png
-  version: 0.12.1
+  version: 0.13.0
   minKubeVersion: 1.31.0
   installModes:
   - supported: true
@@ -477,6 +477,16 @@ spec:
         - *id006
         - *id007
       clusterPermissions:
+      - serviceAccountName: cluster-controller-manager
+        rules:
+        - apiGroups:
+          - ''
+          resources:
+          - persistentvolumeclaims
+          - persistentvolumes
+          verbs:
+          - get
+          - list
       - serviceAccountName: csi-controller-plugin
         rules:
         - apiGroups:
