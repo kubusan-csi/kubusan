@@ -323,6 +323,17 @@ came up (k3s definitely not Ready); boot.
   (`_synchronous=NORMAL`) both lose *acknowledged* writes across a hard
   kill; power-loss testing requires `cache=none` + embedded etcd (fixed
   in the lab; new VMs need the migration — see lab README).
+* **NF-16 — force-deleted RWX block pod leaves a zombie bind mount**:
+  `kubectl delete pod --force --grace-period=0` for a pod that had a
+  raw-block RWX volume skips `NodeUnpublishVolume`, so kubelet's bind
+  mount of `/var/lib/kubelet/.../volume-device` onto the
+  `kubesan-upper-*` device survives; the driver's cleanup then cannot
+  remove the dm device (device busy) and re-attaching the volume to
+  another node stalls until the stale mount is removed — only a node
+  reboot or hand-patching the pod object away clears it.  Recovery
+  should reconcile kubelet's device/bind-mount state (or detect
+  force-deletion via the `node.kubernetes.io/out-of-service` taint).
+  (observed on a 3-node OpenShift cluster)
 
 ## Recommendations for the recovery implementation
 
