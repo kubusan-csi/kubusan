@@ -92,12 +92,12 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		// create symlink to device for NodePublishVolume() (block volumes only)
 		err = os.Remove(req.StagingTargetPath)
 		if err != nil && !os.IsNotExist(err) {
-			return nil, err
+			return nil, status.Errorf(codes.Internal, "failed to clear staging path %s for volume %s: %v", req.StagingTargetPath, req.VolumeId, err)
 		}
 
 		err = os.Symlink(volume.Status.Path, req.StagingTargetPath)
 		if err != nil {
-			return nil, err
+			return nil, status.Errorf(codes.Internal, "failed to symlink device %s to staging path %s for volume %s: %v", volume.Status.Path, req.StagingTargetPath, req.VolumeId, err)
 		}
 	}
 
@@ -140,7 +140,7 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 			err = os.Remove(req.StagingTargetPath)
 
 			if err != nil {
-				return nil, err
+				return nil, status.Errorf(codes.Internal, "failed to remove staging symlink %s for volume %s: %v", req.StagingTargetPath, req.VolumeId, err)
 			}
 		}
 	}
