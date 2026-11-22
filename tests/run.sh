@@ -21,6 +21,7 @@ deploy_tool=kcli
 external_kubeconfig=""
 external_vg=""
 external_features=""
+external_test_image=""
 image_override=""
 ksanregistry="${ksanregistry:-}"
 extregistry=""
@@ -98,6 +99,10 @@ while (( $# > 0 )); do
         --feature)
             shift
             external_features+=" $1"
+            ;;
+        --test-image)
+            shift
+            external_test_image=$1
             ;;
         --external-registry)
             shift
@@ -182,6 +187,7 @@ Options:
    --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
    --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
    --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes).
+   --test-image <ref>      Reference of the KubeSAN test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
    --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
 
 "
@@ -403,7 +409,13 @@ __run() {
     # set current_cluster registry required to install kubesan and test image
     __get_${deploy_tool}_registry "${current_cluster}"
 
-    if [[ -n "${ksanregistry}" ]]; then
+    if [[ -n "${external_test_image}" ]]; then
+        # An explicit --test-image wins (registries whose image naming
+        # cannot express <registry>/kubesan/test:test, e.g. OpenShift
+        # image streams, can point at any suitable test image).  The
+        # deployer declares the 'test-image' feature for it.
+        export TEST_IMAGE=${external_test_image}
+    elif [[ -n "${ksanregistry}" ]]; then
         export TEST_IMAGE=${ksanregistry}/kubesan/test:test
     elif declare -F "__${deploy_tool}_image" > /dev/null; then
         # Deployers without a registry can still name the image they
