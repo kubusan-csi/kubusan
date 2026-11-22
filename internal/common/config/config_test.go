@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestGetNamespaceFromEnv(t *testing.T) {
+	t.Setenv("WATCH_NAMESPACE", "my-ns")
+
+	ns, err := getNamespace()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ns != "my-ns" {
+		t.Fatalf("got %q, want %q", ns, "my-ns")
+	}
+}
+
+func TestGetNamespaceFromServiceAccountFile(t *testing.T) {
+	t.Setenv("WATCH_NAMESPACE", "")
+	// t.Setenv above makes LookupEnv report present; remove again for the
+	// fallback path while keeping cleanup.
+	os.Unsetenv("WATCH_NAMESPACE") //nolint:errcheck // restored by t.Cleanup
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "namespace")
+	if err := os.WriteFile(path, []byte("sa-ns"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := serviceAccountNamespaceFile
+	serviceAccountNamespaceFile = path
+	t.Cleanup(func() { serviceAccountNamespaceFile = old })
+
+	ns, err := getNamespace()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ns != "sa-ns" {
+		t.Fatalf("got %q, want %q", ns, "sa-ns")
+	}
+}
+
+func TestGetNamespaceMissingReportsErrorNotPanic(t *testing.T) {
+	t.Setenv("WATCH_NAMESPACE", "")
+	os.Unsetenv("WATCH_NAMESPACE") //nolint:errcheck // restored by t.Cleanup
+
+	old := serviceAccountNamespaceFile
+	serviceAccountNamespaceFile = filepath.Join(t.TempDir(), "absent")
+	t.Cleanup(func() { serviceAccountNamespaceFile = old })
+
+	ns, err := getNamespace()
+	if !errors.Is(err, ErrCannotDetermineNamespace) {
+		t.Fatalf("got (%q, %v), want error wrapping ErrCannotDetermineNamespace", ns, err)
+	}
+	if ns != "" {
+		t.Fatalf("got namespace %q, want empty", ns)
+	}
+}
+
+// TestInitContract pins the invariant established when init() stopped
+// panicking: either a namespace was determined, or NamespaceErr explains
+// why — never a panic at package load.
+func TestInitContract(t *testing.T) {
+	if (Namespace == "") == (NamespaceErr == nil) {
+		t.Fatalf("Namespace=%q and NamespaceErr=%v must be mutually exclusive", Namespace, NamespaceErr)
+	}
+}
