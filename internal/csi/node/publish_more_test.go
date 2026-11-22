@@ -189,12 +189,41 @@ func TestNodePublishVolumeBindMountFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the mount error to be surfaced")
 	}
-	// The error is returned verbatim (not wrapped in a gRPC status).
-	if got := status.Code(err); got != codes.Unknown {
-		t.Errorf("code = %v, want Unknown (raw error surfaced)", got)
+	// Characterization test from PR #35: it pinned the then-current
+	// behavior of surfacing the raw error (status code Unknown). The
+	// behavior was intentionally changed so that filesystem failures are
+	// reported as codes.Internal (gRPC error-code hygiene).
+	if got := status.Code(err); got != codes.Internal {
+		t.Errorf("code = %v, want Internal (wrapped filesystem failure)", got)
 	}
 	if _, statErr := os.Lstat(target); !os.IsNotExist(statErr) {
 		t.Errorf("target %q should have been removed after a failed mount (err=%v)", target, statErr)
+	}
+}
+
+// A block publish that cannot clear an unexpected non-empty directory at
+// the target path must fail with codes.Internal, not a raw (Unknown) error.
+func TestNodePublishVolumeBlockTargetFailure(t *testing.T) {
+	vol := newVolume(t, "pvc-block", func(v *v1alpha1.Volume) {
+		v.Spec.AttachToNodes = []string{stageNode}
+	})
+	s := newTestNodeServer(t, vol)
+
+	target := t.TempDir() // a non-empty directory cannot be replaced by a symlink
+	if err := os.WriteFile(filepath.Join(target, "in-use"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.NodePublishVolume(context.Background(), &csi.NodePublishVolumeRequest{
+		VolumeId:          "pvc-block",
+		TargetPath:        target,
+		StagingTargetPath: filepath.Join(t.TempDir(), "stage"),
+		VolumeCapability:  blockCapability(),
+	})
+	if err == nil {
+		t.Fatal("expected the target-clearing failure to be surfaced")
+	}
+	if got := status.Code(err); got != codes.Internal {
+		t.Errorf("code = %v, want Internal (wrapped filesystem failure)", got)
 	}
 }
 

@@ -72,13 +72,13 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 		err := os.MkdirAll(req.TargetPath, 0750)
 		if err != nil {
-			return nil, err
+			return nil, status.Errorf(codes.Internal, "failed to create target path %s for volume %s: %v", req.TargetPath, req.VolumeId, err)
 		}
 
 		err = s.mounter.Mount(req.StagingTargetPath, req.TargetPath, "none", []string{"bind"})
 		if err != nil {
 			_ = os.Remove(req.TargetPath)
-			return nil, err
+			return nil, status.Errorf(codes.Internal, "failed to bind-mount %s at %s for volume %s: %v", req.StagingTargetPath, req.TargetPath, req.VolumeId, err)
 		}
 	} else {
 		// create symlink to device for Kubernetes (replace if there is a file, empty dir, or symlink in its place;
@@ -86,12 +86,12 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 		err := os.Remove(req.TargetPath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, status.Errorf(codes.Internal, "failed to clear target path %s for volume %s: %v", req.TargetPath, req.VolumeId, err)
 		}
 
 		err = os.Symlink(req.StagingTargetPath, req.TargetPath)
 		if err != nil {
-			return nil, err
+			return nil, status.Errorf(codes.Internal, "failed to symlink %s to %s for volume %s: %v", req.StagingTargetPath, req.TargetPath, req.VolumeId, err)
 		}
 	}
 
@@ -122,14 +122,14 @@ func (s *NodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 
 		err := mount.CleanupMountPoint(req.TargetPath, s.mounter, true)
 		if err != nil {
-			return nil, err
+			return nil, status.Errorf(codes.Internal, "failed to clean up mount point %s for volume %s: %v", req.TargetPath, req.VolumeId, err)
 		}
 	} else {
 		// remove symlink created by NodePublishVolume for a Block volume
 
 		err := os.Remove(req.TargetPath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, status.Errorf(codes.Internal, "failed to remove target path %s for volume %s: %v", req.TargetPath, req.VolumeId, err)
 		}
 	}
 
