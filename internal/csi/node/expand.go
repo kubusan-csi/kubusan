@@ -35,10 +35,17 @@ const (
 // attached device were swapped to the new size by the node
 // controllers.  What remains is the file system itself: ext2/3/4 are
 // grown online on the (mounted) device with resize2fs, xfs with
-// xfs_growfs against the staging target path that kubelet provides.
+// xfs_growfs against the staging target path that kubelet provides
+// (the path is optional and may be omitted after NodePublishVolume;
+// xfs then grows through the device name).  A request without any
+// volume capability — also omitted after NodePublishVolume — picks
+// the tool for the file system actually found on the device.
 // Raw block volumes have no file system and are completed entirely by
 // the controller path (which reports NodeExpansionRequired=false for
 // them).
+//
+// An unknown volume ID is reported as NOT_FOUND before any other
+// request validation, as the CSI spec requires.
 //
 // The call is idempotent: if the file system already fills the device
 // nothing is executed.  If the device is still smaller than requested
@@ -54,15 +61,31 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, err
 	}
 
-	if req.StagingTargetPath == "" {
-		return nil, status.Error(codes.InvalidArgument, "must specify staging target path")
+	// Look the volume up before validating the remainder of the
+	// request: the CSI spec (and csi-sanity) require NOT_FOUND for an
+	// unknown volume regardless of other missing fields.
+	volume := &v1alpha1.Volume{}
+	if err := s.client.Get(ctx, namespacedName, volume); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, status.Error(codes.NotFound, "volume does not exist")
+		}
+		return nil, err
 	}
 
-	if req.VolumeCapability == nil {
-		return nil, status.Error(codes.InvalidArgument, "must specify volume capability")
-	}
-	if err := validate.ValidateVolumeCapability(req.VolumeCapability); err != nil {
-		return nil, err
+	// The staging target path is optional (CSI): kubelet omits it
+	// when the volume was published and expand is invoked through
+	// the published path.  Nothing below strictly needs it — ext
+	// grows on the device, xfs falls back to the device form.
+
+	// The volume capability is optional (CSI): kubelet omits it when
+	// the expansion arrives through a path it already published.
+	// Without it the file system type is learned from the device
+	// below; a provided capability must still be one the driver
+	// supports.
+	if req.VolumeCapability != nil {
+		if err := validate.ValidateVolumeCapability(req.VolumeCapability); err != nil {
+			return nil, err
+		}
 	}
 
 	capacityRange := req.GetCapacityRange()
@@ -74,25 +97,22 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		return nil, status.Error(codes.InvalidArgument, "must specify a positive capacity range")
 	}
 
-	fsType := req.VolumeCapability.GetMount().GetFsType()
-	if fsType == "" {
-		fsType = defaultFsType
-	}
-	switch fsType {
-	case "ext2", "ext3", defaultFsType, fsTypeXfs:
-		// supported; resize2fs / xfs_growfs below
-	default:
-		return nil, status.Errorf(codes.Unimplemented, "resizing %q file systems is not supported (ext4 and xfs only)", fsType)
-	}
-
-	// lookup volume
-
-	volume := &v1alpha1.Volume{}
-	if err := s.client.Get(ctx, namespacedName, volume); err != nil {
-		if errors.IsNotFound(err) {
-			return nil, status.Error(codes.NotFound, "volume does not exist")
+	// A provided capability names the wanted file system (a mount type
+	// without fsType defaults to ext4, as NodeStageVolume does).  When
+	// kubelet omits the capability entirely the file system is learned
+	// from the device below.
+	fsType := ""
+	if mount := req.VolumeCapability.GetMount(); mount != nil {
+		fsType = mount.GetFsType()
+		if fsType == "" {
+			fsType = defaultFsType
 		}
-		return nil, err
+		switch fsType {
+		case "ext2", "ext3", defaultFsType, fsTypeXfs:
+			// supported; resize2fs / xfs_growfs below
+		default:
+			return nil, status.Errorf(codes.Unimplemented, "resizing %q file systems is not supported (ext4 and xfs only)", fsType)
+		}
 	}
 
 	// Block volumes (however the request describes them) need no file
@@ -124,20 +144,48 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	// fills the device there is nothing to do at all.  A failure to
 	// measure the file system (unsupported blkid fields, ...) simply
 	// falls through to the tools, which check for themselves.
-	if fsBytes, err := s.fileSystemSize(device); err == nil && fsBytes >= deviceBytes {
+	fsBytes, deviceFsType, err := s.fileSystemSize(device)
+	if err == nil && fsBytes >= deviceBytes {
 		log.Info("NodeExpandVolume: file system already fills the device", "volumeId", req.VolumeId, "device", device, "sizeBytes", fsBytes)
 		return &csi.NodeExpandVolumeResponse{CapacityBytes: deviceBytes}, nil
+	}
+
+	if fsType == "" {
+		// The request carried no capability: pick the tool that fits
+		// the file system actually on the device.  If it cannot be
+		// determined the call is retriable — better than silently
+		// leaving a file system ungrown.
+		if err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"cannot determine the file system on %s for volume %s: %v", device, req.VolumeId, err)
+		}
+		switch deviceFsType {
+		case "ext2", "ext3", defaultFsType:
+			fsType = deviceFsType
+		case fsTypeXfs:
+			fsType = fsTypeXfs
+		default:
+			return nil, status.Errorf(codes.Unimplemented,
+				"resizing %q file systems is not supported (ext4 and xfs only)", deviceFsType)
+		}
 	}
 
 	// Grow the file system to the full device size.
 	switch fsType {
 	case fsTypeXfs:
-		// xfs can only be grown through its mount point; kubelet
-		// points us at the staging target (the global mount) where the
-		// file system is mounted on this node.
-		if output, err := s.exec.Command("xfs_growfs", "-d", req.StagingTargetPath).CombinedOutput(); err != nil {
+		// xfs grows the data section of a mounted file system,
+		// addressable through its mount point or its device name.
+		// kubelet normally points us at the staging target (the
+		// global mount); when it omits the optional staging path
+		// (expansion after NodePublishVolume), fall back to the
+		// device form.
+		growTarget := req.StagingTargetPath
+		if growTarget == "" {
+			growTarget = device
+		}
+		if output, err := s.exec.Command("xfs_growfs", "-d", growTarget).CombinedOutput(); err != nil {
 			return nil, status.Errorf(codes.Internal, "xfs_growfs failed for volume %s at %s: %v. xfs_growfs output: %s",
-				req.VolumeId, req.StagingTargetPath, err, output)
+				req.VolumeId, growTarget, err, output)
 		}
 	default: // ext2/3/4
 		// resize2fs grows a mounted ext file system online directly on
@@ -168,14 +216,15 @@ func (s *NodeServer) deviceSize(device string) (int64, error) {
 }
 
 // fileSystemSize reports the size of the file system currently on the
-// device in bytes, or an error if it cannot be determined (unformatted
-// devices included).  blkid's export format provides what we need for
-// ext and xfs: block_count*block_size and the total xfs data area.
-func (s *NodeServer) fileSystemSize(device string) (int64, error) {
+// device in bytes together with its type, or an error if it cannot be
+// determined (unformatted devices included).  blkid's export format
+// provides what we need for ext and xfs: block_count*block_size and
+// the total xfs data area.
+func (s *NodeServer) fileSystemSize(device string) (int64, string, error) {
 	output, err := s.exec.Command("blkid", "-o", "export", device).CombinedOutput()
 	if err != nil {
 		// blkid also exits non-zero for unrecognized content.
-		return 0, fmt.Errorf("blkid %s failed: %v. blkid output: %s", device, err, output)
+		return 0, "", fmt.Errorf("blkid %s failed: %v. blkid output: %s", device, err, output)
 	}
 
 	fields := make(map[string]string)
@@ -185,19 +234,20 @@ func (s *NodeServer) fileSystemSize(device string) (int64, error) {
 		}
 	}
 
-	switch fields["TYPE"] {
+	fsType := fields["TYPE"]
+	switch fsType {
 	case "ext2", "ext3", defaultFsType:
 		blockCount, err := strconv.ParseInt(fields["BLOCK_COUNT"], 10, 64)
 		if err == nil {
 			blockSize, err := strconv.ParseInt(fields["BLOCK_SIZE"], 10, 64)
 			if err == nil && blockCount > 0 && blockSize > 0 {
-				return blockCount * blockSize, nil
+				return blockCount * blockSize, fsType, nil
 			}
 		}
 	case fsTypeXfs:
 		if fsSize, err := strconv.ParseInt(fields["FSSIZE"], 10, 64); err == nil && fsSize > 0 {
-			return fsSize, nil
+			return fsSize, fsType, nil
 		}
 	}
-	return 0, fmt.Errorf("blkid did not report a known file system size for %s: %q", device, output)
+	return 0, fsType, fmt.Errorf("blkid did not report a known file system size for %s: %q", device, output)
 }
