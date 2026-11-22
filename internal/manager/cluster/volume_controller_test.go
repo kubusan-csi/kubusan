@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -468,4 +469,50 @@ func TestThinVolumeReconcileInputValidation(t *testing.T) {
 			t.Errorf("reconcile err = %v, want BadRequest", err)
 		}
 	})
+}
+
+// Issue #39: the Volume reconciler also sweeps abandoned Volume CRs, judging
+// each one against its claim and its PersistentVolume through a client that is
+// not restricted to the driver namespace. Against the real API server that
+// extra pass must not disturb an ordinary provisioning: it lists Volumes and
+// PersistentVolumes, keeps everything inside the grace period, and leaves the
+// volume flow to its own devices.
+//
+// The reclaim itself is pinned in volume_gc_test.go with a frozen clock: the
+// API server always stamps creationTimestamp with the current time, so nothing
+// created inside envtest can ever be old enough to look abandoned.
+func TestThinVolumeReconcilesWithAbandonedCrSweep(t *testing.T) {
+	volume := newThinVolume("pvc-30429fac-9f77-480c-8b6d-3c3c5da072dc")
+	volume.Annotations = map[string]string{config.ClaimRefAnnotation: "default/smoke-thin"}
+	mustCreate(t, volume)
+	t.Cleanup(func() {
+		if err := apiClient.Get(context.Background(),
+			client.ObjectKeyFromObject(volume), &v1alpha1.Volume{}); err != nil {
+			t.Errorf("Volume %s vanished during the sweep: %v", volume.Name, err)
+		}
+	})
+
+	recorder := record.NewFakeRecorder(16)
+	r := &cluster.VolumeReconciler{
+		Client:        apiClient,
+		Scheme:        config.Scheme,
+		ClusterClient: apiClient,
+		Recorder:      recorder,
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: volume.Name, Namespace: config.Namespace},
+	}); err != nil {
+		t.Fatalf("reconcile with the abandoned-CR sweep enabled: %v", err)
+	}
+
+	// The ordinary provisioning ran.
+	if pool := getThinPoolLv(t, volume.Name); pool.Spec.VgName != testVg {
+		t.Errorf("ThinPoolLv.Spec.VgName = %q, want %q", pool.Spec.VgName, testVg)
+	}
+
+	select {
+	case event := <-recorder.Events:
+		t.Errorf("the sweep reclaimed a Volume CR inside the grace period: %s", event)
+	default:
+	}
 }
