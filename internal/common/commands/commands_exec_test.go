@@ -5,6 +5,7 @@ package commands_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"gitlab.com/kubesan/kubesan/internal/common/commands"
 	"gitlab.com/kubesan/kubesan/internal/common/config"
@@ -149,8 +150,22 @@ func TestLvmLvCreateIdempotent(t *testing.T) {
 			t.Fatalf("recorded %d calls, want 1", len(calls))
 		}
 		wantTag := config.Domain + "/binding=ns/pvc-1"
-		if !containsSeq(calls[0], "lvcreate", "--addtag", wantTag, "-n", "lv1") {
-			t.Errorf("call = %v, want lvcreate with binding tag %q", calls[0], wantTag)
+		if !containsSeq(calls[0], "lvcreate", "--addtag", commands.ManagedTag, "--addtag", wantTag, "-n", "lv1") {
+			t.Errorf("call = %v, want lvcreate with managed tag %q and binding tag %q", calls[0], commands.ManagedTag, wantTag)
+		}
+	})
+
+	t.Run("managed tag is stamped even without a binding", func(t *testing.T) {
+		fake.Add("lvm", 0, "")
+		if _, err := commands.LvmLvCreateIdempotent("", "-n", "lv1", "vg0"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		calls := fake.Calls("lvm")
+		if len(calls) != 2 {
+			t.Fatalf("recorded %d calls, want 2", len(calls))
+		}
+		if !containsSeq(calls[1], "lvcreate", "--addtag", commands.ManagedTag, "-n", "lv1") {
+			t.Errorf("call = %v, want lvcreate stamped with %q", calls[1], commands.ManagedTag)
 		}
 	})
 
@@ -167,6 +182,64 @@ func TestLvmLvCreateIdempotent(t *testing.T) {
 			t.Error("expected error to be propagated")
 		}
 	})
+}
+
+func TestLvmListLVs(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0,
+		"pvc-aaa|thin_pool|-|3225411584|2026-11-22 09:00:00 +0000|kubesan.gitlab.io/managed\n"+
+			"thin-pvc-aaa|thin|pvc-aaa|3221225472|2026-11-22 09:00:01 +0000|kubesan.gitlab.io/managed,kubesan.gitlab.io/binding=ns/pvc-aaa\n"+
+			"pvc-bbb|thick|-|1073741824|2026-11-22 09:02:03 +0000|-\n")
+
+	lvs, err := commands.LvmListLVs("vg0")
+	if err != nil {
+		t.Fatalf("LvmListLVs: %v", err)
+	}
+	if len(lvs) != 3 {
+		t.Fatalf("listed %d LVs, want 3: %+v", len(lvs), lvs)
+	}
+
+	pool := lvs[0]
+	if !pool.IsThinPool() || pool.IsThin() || pool.Name != "pvc-aaa" || pool.SizeBytes != 3225411584 {
+		t.Errorf("pool entry = %+v", pool)
+	}
+	if len(pool.Tags) != 1 || pool.Tags[0] != commands.ManagedTag {
+		t.Errorf("pool tags = %v, want [%s]", pool.Tags, commands.ManagedTag)
+	}
+	if want := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC); !pool.CreatedAt.Equal(want) {
+		t.Errorf("pool created at %v, want %v", pool.CreatedAt, want)
+	}
+
+	thin := lvs[1]
+	if !thin.IsThin() || thin.Pool != "pvc-aaa" {
+		t.Errorf("thin entry = %+v", thin)
+	}
+	if len(thin.Tags) != 2 {
+		t.Errorf("thin tags = %v, want managed + binding", thin.Tags)
+	}
+
+	thick := lvs[2]
+	if thick.IsThin() || thick.IsThinPool() || len(thick.Tags) != 0 {
+		t.Errorf("thick entry = %+v, want no pool and no tags", thick)
+	}
+
+	calls := fake.Calls("lvm")
+	if len(calls) != 1 || !containsSeq(calls[0], "lvs", "--devicesfile", "vg0", "vg0") {
+		t.Errorf("lvs call = %v", calls)
+	}
+}
+
+func TestLvmListLVsUnparseableTimeIsZero(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "pvc-ccc|thick|-|1048576||\n")
+
+	lvs, err := commands.LvmListLVs("vg0")
+	if err != nil {
+		t.Fatalf("LvmListLVs: %v", err)
+	}
+	if len(lvs) != 1 || !lvs[0].CreatedAt.IsZero() {
+		t.Fatalf("want one LV with zero creation time, got %+v", lvs)
+	}
 }
 
 func TestDmsetupIdempotentWrappers(t *testing.T) {

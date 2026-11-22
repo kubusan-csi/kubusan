@@ -80,6 +80,20 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// did not, either this is the first attach or the host rebooted and
 	// wiped the volatile device (NF-16, handled below).
 	devicePreExisted, _ := commands.PathExistsOnHost(dm.GetDevicePath(volume.Name))
+
+	// NF-11 crash recovery: if a previous crash wedged the existing lower
+	// device (SUSPENDED or zero placeholder table), grow the backing LV
+	// and tear it down here so the create/resume flow below rebuilds it
+	// from LVM reality.  Runs before dm.Create: a create against the
+	// wedged device would be a no-op, leaving the wedge in place.
+	tornDown, syncErr := realitySyncLower(ctx, volume, thinLvName, sizeBytes)
+	if syncErr != nil {
+		return syncErr
+	}
+	if tornDown {
+		devicePreExisted = false
+	}
+
 	if err := dm.Create(ctx, volume.Name, sizeBytes); err != nil {
 		return err
 	}
@@ -636,11 +650,22 @@ func (r *VolumeNodeReconciler) reconcileThin(ctx context.Context, volume *v1alph
 }
 
 func (r *VolumeNodeReconciler) reconcileLinear(ctx context.Context, volume *v1alpha1.Volume) error {
+	return r.reconcileLinearProbed(ctx, volume, commands.PathExistsOnHost)
+}
+
+// reconcileLinearProbed is reconcileLinear with the host device-tree probe
+// injected, so unprivileged unit tests can pretend the LV device is active
+// (PathExistsOnHost consults /proc/1/root and cannot see test fixtures).
+func (r *VolumeNodeReconciler) reconcileLinearProbed(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+	pathExists func(string) (bool, error),
+) error {
 	shouldBeActive := volume.DeletionTimestamp == nil && slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName)
 	isActiveInStatus := slices.Contains(volume.Status.AttachedToNodes, config.LocalNodeName)
 
 	path := fmt.Sprintf("/dev/%s/%s", volume.Spec.VgName, volume.Name)
-	isActuallyActive, err := commands.PathExistsOnHost(path)
+	isActuallyActive, err := pathExists(path)
 	if err != nil {
 		return err
 	}
@@ -661,14 +686,23 @@ func (r *VolumeNodeReconciler) reconcileLinear(ctx context.Context, volume *v1al
 	} else if !shouldBeActive && isActuallyActive {
 		// deactivate LVM LV from local node
 
-		_, err := commands.Lvm(
+		output, err := commands.Lvm(
 			"lvchange",
 			"--devicesfile", volume.Spec.VgName,
 			"--activate", "n",
 			fmt.Sprintf("%s/%s", volume.Spec.VgName, volume.Name),
 		)
 		if err != nil {
-			return err
+			if !lvmLvGone(err, output.Combined) {
+				return err
+			}
+			// NF-13: the LV was removed from storage out-of-band.
+			// There is nothing left to deactivate; report reality so
+			// Status.AttachedToNodes[] drains and a Volume waiting
+			// for it (typically deletion) can progress instead of
+			// erroring out here forever.
+			log.FromContext(ctx).Info("LV is already gone from storage; treating deactivation as complete",
+				"lv", fmt.Sprintf("%s/%s", volume.Spec.VgName, volume.Name))
 		}
 		isActuallyActive = false
 	}

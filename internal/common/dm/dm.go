@@ -226,6 +226,90 @@ func GetSize(ctx context.Context, name string) (int64, error) {
 	return 512 * sectors, nil
 }
 
+// DeviceStatus is the on-host runtime state of a kubesan device-mapper
+// wrapper, as observed through "dmsetup status".
+type DeviceStatus struct {
+	// Exists is true when the device is present in the kernel.
+	Exists bool
+	// Suspended is true when the device's queue is suspended; consumer
+	// I/O against it blocks until a resume (docs/4-power-failure-spike.md
+	// S4: a crash mid-expansion leaves the lower device SUSPENDED with a
+	// zero table and every read hangs forever).
+	Suspended bool
+	// ZeroTable is true when the active table is a "zero" placeholder
+	// rather than the linear mapping onto the backing LV.
+	ZeroTable bool
+}
+
+// GetStatus reports the runtime state of a volume's lower dm device.  A
+// device that does not (yet) exist is reported with a zero-value status
+// and no error: the normal provisioning flow creates it, and the zero
+// placeholder table is correct behavior until the first Resume().
+func GetStatus(ctx context.Context, name string) (DeviceStatus, error) {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	output, err := commands.Dmsetup("status", lowerName(name))
+	if err != nil {
+		if dmDeviceAbsent(output.Combined) {
+			return DeviceStatus{}, nil // device absent
+		}
+		log.Error(err, "dm lower status failed")
+		return DeviceStatus{}, err
+	}
+
+	status := DeviceStatus{Exists: true}
+	// "dmsetup status <dev>" prefixes the state with "<dev>: "; the name
+	// itself can never contain ':'.
+	line := string(output.Combined)
+	if i := strings.IndexByte(line, ':'); i >= 0 {
+		line = line[i+1:]
+	}
+	fields := strings.Fields(line)
+	switch {
+	case len(fields) == 0:
+		// present but unparseable: leave as plain "exists"
+	case fields[0] == "suspended":
+		status.Suspended = true
+	case len(fields) >= 3 && fields[2] == "zero":
+		// "<start> <sectors> zero"
+		status.ZeroTable = true
+	}
+
+	// "dmsetup status" succeeds even for a queue-suspended device and
+	// only shows the table; the suspend flag lives in "dmsetup info"
+	// ("State: [SUSPENDED]").  Verified against a live host: status on a
+	// suspended zero-table device prints the table with exit 0.
+	if !status.Suspended {
+		infoOut, infoErr := commands.Dmsetup("info", lowerName(name))
+		if infoErr != nil {
+			if dmDeviceAbsent(infoOut.Combined) {
+				return DeviceStatus{}, nil // vanished between status and info
+			}
+			log.Error(infoErr, "dm lower info failed")
+			return DeviceStatus{}, infoErr
+		}
+		for _, l := range strings.Split(string(infoOut.Combined), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(l), "State:") &&
+				strings.Contains(l, "SUSPENDED") {
+				status.Suspended = true
+				break
+			}
+		}
+	}
+
+	return status, nil
+}
+
+// dmDeviceAbsent recognizes dmsetup's several phrasings for "no such
+// device": "not found" from the device list, and "Device does not
+// exist." / "No such device or address" from direct queries.
+func dmDeviceAbsent(output []byte) bool {
+	s := string(output)
+	return strings.Contains(s, "not found") ||
+		strings.Contains(s, "does not exist") ||
+		strings.Contains(s, "No such device")
+}
+
 // Determine if the given VG/LV device is active on the current node.
 // Querying via dmsetup is faster than using lvs, because it does not
 // require any coordination with lvmlockd.
