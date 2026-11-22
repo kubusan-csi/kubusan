@@ -123,9 +123,11 @@ func wedgedVolume() *v1alpha1.Volume {
 
 func TestRealitySyncLowerRebuildSequence(t *testing.T) {
 	fake := fakeexec.New(t)
-	// dm: status says SUSPENDED, then the two removes succeed.
+	// dm: status shows the zero table (a suspended device still prints
+	// its table), info reveals the queue is SUSPENDED, then two removes.
 	fake.AddSequence("dmsetup",
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: suspended"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
 		fakeexec.Result{ExitCode: 0},
 		fakeexec.Result{ExitCode: 0},
 	)
@@ -175,6 +177,7 @@ func TestRealitySyncLowerRebuildWithoutResizeWhenSizeOk(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddSequence("dmsetup",
 		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "State: [ACTIVE]"},
 		fakeexec.Result{ExitCode: 0},
 		fakeexec.Result{ExitCode: 0},
 	)
@@ -197,7 +200,10 @@ func TestRealitySyncLowerRebuildWithoutResizeWhenSizeOk(t *testing.T) {
 
 func TestRealitySyncLowerWaitsWhenLvGone(t *testing.T) {
 	fake := fakeexec.New(t)
-	fake.Add("dmsetup", 0, "kubesan-lower-pvc-1: suspended")
+	fake.AddSequence("dmsetup",
+		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
+	)
 	fake.Add("lvm", 1, "Failed to find logical volume vg0/thin-pvc-1")
 
 	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib)
@@ -224,6 +230,20 @@ func TestRealitySyncLowerAbsentDeviceIsNormalCreate(t *testing.T) {
 	// The provisioning fast path must not consult LVM at all.
 	if calls := joinLvmCalls(fake); calls != "" {
 		t.Errorf("no lvm calls expected before the device exists:\n%s", calls)
+	}
+}
+
+// Regression: on live hosts dmsetup status fails with "Device does not
+// exist." (not "not found") for unknown devices; treating that as an
+// error aborted every fresh attach.
+func TestRealitySyncLowerAbsentDeviceDoesNotExistPhrasing(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 1, "Device does not exist.")
+	fake.Add("lvm", 0, "3221225472")
+
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib)
+	if err != nil || tornDown {
+		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil)", tornDown, err)
 	}
 }
 

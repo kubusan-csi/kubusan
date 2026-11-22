@@ -250,7 +250,7 @@ func GetStatus(ctx context.Context, name string) (DeviceStatus, error) {
 
 	output, err := commands.Dmsetup("status", lowerName(name))
 	if err != nil {
-		if strings.Contains(string(output.Combined), "not found") {
+		if dmDeviceAbsent(output.Combined) {
 			return DeviceStatus{}, nil // device absent
 		}
 		log.Error(err, "dm lower status failed")
@@ -274,7 +274,40 @@ func GetStatus(ctx context.Context, name string) (DeviceStatus, error) {
 		// "<start> <sectors> zero"
 		status.ZeroTable = true
 	}
+
+	// "dmsetup status" succeeds even for a queue-suspended device and
+	// only shows the table; the suspend flag lives in "dmsetup info"
+	// ("State: [SUSPENDED]").  Verified against a live host: status on a
+	// suspended zero-table device prints the table with exit 0.
+	if !status.Suspended {
+		infoOut, infoErr := commands.Dmsetup("info", lowerName(name))
+		if infoErr != nil {
+			if dmDeviceAbsent(infoOut.Combined) {
+				return DeviceStatus{}, nil // vanished between status and info
+			}
+			log.Error(infoErr, "dm lower info failed")
+			return DeviceStatus{}, infoErr
+		}
+		for _, l := range strings.Split(string(infoOut.Combined), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(l), "State:") &&
+				strings.Contains(l, "SUSPENDED") {
+				status.Suspended = true
+				break
+			}
+		}
+	}
+
 	return status, nil
+}
+
+// dmDeviceAbsent recognizes dmsetup's several phrasings for "no such
+// device": "not found" from the device list, and "Device does not
+// exist." / "No such device or address" from direct queries.
+func dmDeviceAbsent(output []byte) bool {
+	s := string(output)
+	return strings.Contains(s, "not found") ||
+		strings.Contains(s, "does not exist") ||
+		strings.Contains(s, "No such device")
 }
 
 // Determine if the given VG/LV device is active on the current node.
