@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,13 +39,35 @@ type VolumeNodeReconciler struct {
 	client.Client
 	Scheme  *runtime.Scheme
 	workers *workers.Workers
+
+	// ClusterClient is an uncached, cluster-scoped client used by the
+	// stale-attach sweep (issue #44) to read pods in all namespaces and to
+	// re-read Volume CRs without cache lag; the manager cache only covers
+	// the driver namespace.  Nil disables the sweep (unit tests).
+	ClusterClient client.Client
+
+	// recorder emits the Warning ReclaimedStaleAttach events on Volume CRs.
+	recorder record.EventRecorder
 }
 
 func SetUpVolumeNodeReconciler(mgr ctrl.Manager) error {
+	// The stale-attach sweep (issue #44) must judge spec.attachToNodes
+	// against pods scheduled on this node in namespaces the driver does not
+	// own, which the namespace-scoped manager cache cannot serve.  A
+	// dedicated uncached client covers it with point-in-time List calls, so
+	// no cross-namespace watch (and no memory cost) is added — the same
+	// pattern as the cluster Volume reconciler's ClusterClient.
+	clusterClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme()})
+	if err != nil {
+		return err
+	}
+
 	r := &VolumeNodeReconciler{
-		Client:  client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
-		Scheme:  mgr.GetScheme(),
-		workers: workers.NewWorkers(),
+		Client:        client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
+		Scheme:        mgr.GetScheme(),
+		workers:       workers.NewWorkers(),
+		ClusterClient: clusterClient,
+		recorder:      mgr.GetEventRecorderFor("kubesan-volume-node"),
 	}
 
 	b := ctrl.NewControllerManagedBy(mgr).
@@ -735,6 +758,19 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
+	// NF-16 / issue #44: piggyback the stale-attach sweep on this reconcile.
+	// It runs at most once per staleAttachScanInterval per node and never
+	// fails the volume reconcile.  When it still has pending observations it
+	// returns how long until the next pass is due, so a wedged volume gets
+	// its confirming second look even when nothing else generates events.
+	nextSweep := maybeSweepStaleAttach(ctx, r.Client, r.ClusterClient, r.recorder)
+	withSweepRequeue := func(res ctrl.Result, err error) (ctrl.Result, error) {
+		if err == nil && res.RequeueAfter == 0 && nextSweep > 0 {
+			res.RequeueAfter = nextSweep
+		}
+		return res, err
+	}
+
 	// perform data population
 
 	labels := volume.GetLabels()
@@ -755,9 +791,9 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err != nil || volume.DeletionTimestamp != nil {
 			if watch, ok := err.(*util.WatchPending); ok {
 				log.Info("reconcile waiting for Watch during data population", "why", watch.Why)
-				return ctrl.Result{}, nil // wait until Watch triggers
+				return withSweepRequeue(ctrl.Result{}, nil) // wait until Watch triggers
 			}
-			return ctrl.Result{}, err
+			return withSweepRequeue(ctrl.Result{}, err)
 		}
 
 		// signal to the cluster controller that data population is done
@@ -770,7 +806,7 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		if meta.SetStatusCondition(&volume.Status.Conditions, condition) {
 			if err := r.statusUpdate(ctx, volume); err != nil {
-				return ctrl.Result{}, err
+				return withSweepRequeue(ctrl.Result{}, err)
 			}
 		}
 	}
@@ -778,7 +814,7 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// check if ready for operation
 
 	if !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionAvailable) {
-		return ctrl.Result{}, nil
+		return withSweepRequeue(ctrl.Result{}, nil)
 	}
 
 	var err error
@@ -794,10 +830,10 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	if watch, ok := err.(*util.WatchPending); ok {
 		log.Info("reconcile waiting for Watch", "why", watch.Why)
-		return ctrl.Result{}, nil // wait until Watch triggers
+		return withSweepRequeue(ctrl.Result{}, nil) // wait until Watch triggers
 	}
 
-	return ctrl.Result{}, err
+	return withSweepRequeue(ctrl.Result{}, err)
 }
 
 func (r *VolumeNodeReconciler) statusUpdate(ctx context.Context, volume *v1alpha1.Volume) error {
