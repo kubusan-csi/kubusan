@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 
+	"gitlab.com/kubesan/kubesan/internal/common/config"
 	"gitlab.com/kubesan/kubesan/internal/csi"
 	"gitlab.com/kubesan/kubesan/internal/manager"
 )
@@ -22,6 +23,13 @@ func badUsage() {
 func main() {
 	if len(os.Args) < 2 {
 		badUsage()
+	}
+
+	// Every flavor needs the watch namespace.  config.init() no longer
+	// panics (so importing the package from tests is safe); fail loudly
+	// here instead, before any controller or gRPC server starts.
+	if config.NamespaceErr != nil {
+		log.Fatalf("unable to determine namespace: %v", config.NamespaceErr)
 	}
 
 	var err error

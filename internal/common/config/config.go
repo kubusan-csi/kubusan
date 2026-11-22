@@ -4,7 +4,6 @@ package config
 
 import (
 	"errors"
-	"io"
 	"os"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -51,6 +50,12 @@ var (
 
 	Namespace string
 
+	// NamespaceErr records why Namespace could not be determined during
+	// package initialization.  Binaries must fail fast when it is set
+	// (see cmd/main.go); importing code — most importantly tests — must
+	// not panic, so init() never does.
+	NamespaceErr error
+
 	Scheme = runtime.NewScheme()
 
 	MaxConcurrentReconciles int
@@ -59,7 +64,7 @@ var (
 )
 
 func init() {
-	Namespace = getNamespace()
+	Namespace, NamespaceErr = getNamespace()
 
 	utilruntime.Must(clientgoscheme.AddToScheme(Scheme))
 
@@ -67,26 +72,20 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
-func getNamespace() string {
+// serviceAccountNamespaceFile is a variable so tests can point it at a
+// temporary file.
+var serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+func getNamespace() (string, error) {
 	namespace, present := os.LookupEnv("WATCH_NAMESPACE")
 	if present {
-		return namespace
+		return namespace, nil
 	}
 
-	fi, err := os.Open("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
+	data, err := os.ReadFile(serviceAccountNamespaceFile)
 	if err != nil {
-		panic(errors.Join(ErrCannotDetermineNamespace, err))
-	}
-	defer func(fi *os.File) {
-		if err := fi.Close(); err != nil {
-			panic(errors.Join(ErrCannotDetermineNamespace, err))
-		}
-	}(fi)
-
-	data, err := io.ReadAll(fi)
-	if err != nil {
-		panic(errors.Join(ErrCannotDetermineNamespace, err))
+		return "", errors.Join(ErrCannotDetermineNamespace, err)
 	}
 
-	return string(data)
+	return string(data), nil
 }
