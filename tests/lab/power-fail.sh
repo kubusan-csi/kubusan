@@ -267,8 +267,13 @@ EOT"
 	# each thin volume owns 4 LVs (thin-pvc-X, pvc-X, _tdata, _tmeta) — counting
 	# totals is meaningless, compare UUIDs against PVs (and Volume CRs, which
 	# cover snapshot LVs) instead.
+	# PVs are cluster-scoped; Volume CRs live in the driver namespace —
+	# a combined "kubectl get pv,volumes..." would silently omit the CRs
+	# (issue #38).
 	orphans=$(v 'comm -23 <(sudo lvs --devicesfile kubesan -a --noheadings -o lv_name 2>/dev/null |
-		grep -oE "(thin-)?pvc-[0-9a-f-]{36}" | sed "s/^thin-//" | sort -u) <(kubectl get pv,volumes.kubesan.gitlab.io -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}" 2>/dev/null | sort -u)') || true
+		grep -oE "(thin-)?pvc-[0-9a-f-]{36}" | sed "s/^thin-//" | sort -u) <(
+		{ kubectl get pv -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}";
+		  kubectl -n kubesan-system get volumes.kubesan.gitlab.io -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}"; } 2>/dev/null | sort -u)') || true
 	if [[ -n "$orphans" ]]; then
 		echo "S2-note: orphan LVs without PV/Volume object:"
 		echo "$orphans"
