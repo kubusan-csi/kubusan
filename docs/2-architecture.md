@@ -68,6 +68,35 @@ zero (relevant after expansion — a test in `tests/t/resize-rwo.sh`
 depends on it), and the size visible to the upper layers can be updated
 atomically via `dmsetup suspend/loadtable/resume`.
 
+## Snapshots and restores
+
+A snapshot of a thin volume is a read-only LVM thin snapshot LV inside
+the source volume's pool — i.e. its bits live on the shared storage,
+not on any node, and it exists independently of whether the source is
+attached.  Like any thin LV it can only be *active* where its pool is
+active (dm-thin metadata does not support concurrent activation; this
+is also why multi-node access uses NBD).
+
+Restoring (`Volume.spec.contents.cloneSnapshot` / `cloneVolume`) does
+not pin the new volume to the snapshot's node: the controller creates a
+temporary snapshot of the snapshot, activates the destination pool
+transiently on the source pool's node, and populates the destination
+with `dd conv=sparse` (`tests/t/snapshot-cross-node.sh` proves the
+end-to-end cross-node flow).  Afterwards the destination activates
+wherever its consumer runs.
+
+Copy efficiency follows from thin provisioning: `dd conv=sparse` seeks
+past all-zero blocks, so regions the source never wrote (they read as
+zero) are neither copied nor provisioned in the destination pool.
+Data of *deleted* files, however, is still "written" and is copied;
+issuing discards before snapshotting (mount option `discard` or
+periodic `fstrim`, in a VM also its guest fstrim) unmaps those blocks
+in the pool so they read as zero and are skipped as well.  A true
+O(1) clone would require volumes to share one thin pool (snapshot LV
+instead of copy); KubeSAN's pools are per volume for isolation and
+quota accounting, so the copy remains O(written data) with
+O(source size) sequential reads.
+
 ## Volume expansion
 
 `ControllerExpandVolume` grows the `Volume` spec; the cluster and node
