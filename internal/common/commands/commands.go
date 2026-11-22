@@ -413,8 +413,9 @@ func LvmListLVs(vgName string) ([]LvmLvInfo, error) {
 		return nil, err
 	}
 
-	var listed []LvmLvInfo
-	for _, line := range strings.Split(string(output.Combined), "\n") {
+	lines := strings.Split(string(output.Combined), "\n")
+	listed := make([]LvmLvInfo, 0, len(lines))
+	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
