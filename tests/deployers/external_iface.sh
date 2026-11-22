@@ -277,11 +277,24 @@ __external_install() {
     fi
 
     __log_cyan "Waiting for KubeSAN workloads to be ready..."
-    # Wait on the Deployment/DaemonSet conditions, not on individual
-    # pods: during a re-deploy kubectl wait would lose (and fail on)
-    # the pods the rollout deletes underneath it.
-    if ! kubectl wait --namespace kubesan-system --for=condition=Available deployment --all --timeout=300s ||
-        ! kubectl wait --namespace kubesan-system --for=condition=Ready daemonset --all --timeout=300s; then
+    # Poll the workload status numbers instead of using kubectl wait:
+    # during a re-deploy `wait pod --all` fails on the pods the rollout
+    # deletes underneath it, and some clusters (OpenShift) do not
+    # populate the DaemonSet Ready condition at all.
+    if ! ksan-poll 5 60 '
+        ready=true  nds=0  ndep=0
+        for ds in $(kubectl get --namespace kubesan-system daemonset --output=name); do
+            read -r desired curready <<< "$(kubectl get --namespace kubesan-system "$ds" --output=jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")"
+            [[ -n "${desired:-}" && "$desired" == "$curready" ]] || ready=false
+            nds=$((nds + 1))
+        done
+        for dep in $(kubectl get --namespace kubesan-system deployment --output=name); do
+            read -r replicas available updated <<< "$(kubectl get --namespace kubesan-system "$dep" --output=jsonpath="{.status.replicas} {.status.availableReplicas} {.status.updatedReplicas}")"
+            [[ -n "${available:-}" && "$available" == "$updated" && "$available" == "$replicas" ]] || ready=false
+            ndep=$((ndep + 1))
+        done
+        $ready && [[ $nds -gt 0 && $ndep -gt 0 ]]
+    '; then
         __log_red "KubeSAN workloads not ready after timeout; current state:"
         kubectl get pods --namespace kubesan-system --output wide || true
         return 1
