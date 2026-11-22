@@ -3,6 +3,42 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.12.1 — 2026-11-22
+
+Patch release focused on CSI-spec conformance of volume expansion and
+asynchronous (deadline-free) online expansion of RWX volumes.
+Validated end-to-end on a 3-node OpenShift 4.22 cluster with a real
+shared disk: csi-sanity **66 passed / 0 failed**, resize-rwo/rwx/
+offline all green.
+
+### Fixed
+
+- `NodeExpandVolume` CSI conformance (PR #28, found by live csi-sanity):
+  an unknown volume ID now returns NOT_FOUND before any other request
+  validation; the request's optional staging target path and optional
+  volume capability are accepted — kubelet omits both when expanding
+  a volume it already published.  xfs falls back to
+  `xfs_growfs -d <device>` without a staging path; without a
+  capability the file system type is learned from the device (blkid),
+  undetectable file systems stay a retriable FailedPrecondition.
+- Online expansion of RWX volumes no longer waits for NBD clients to
+  detach from the stale-size export before publishing the expanded
+  size (PR #29, issue #26): `ControllerExpandVolume` returns as soon
+  as the thin-LV growth is durable on the primary node (measured
+  < 1 s on a 3-node cluster, previously repeated external-resizer
+  deadline failures); the export teardown, its recreation and the
+  per-node device reloads converge asynchronously and idempotently.
+
+### Changed
+
+- Test harness for external clusters (PR #30): new `--test-image <ref>`
+  option enables the test-image-gated tests on registries that cannot
+  express the conventional `<registry>/kubesan/test:test` path (e.g.
+  OpenShift image streams); deployment readiness now polls the
+  numeric DaemonSet/Deployment status instead of `kubectl wait` on
+  pods (which raced rollouts) or on DaemonSet conditions (which
+  OpenShift does not populate).
+
 ## v0.12.0 — 2026-11-22
 
 Focus: in-driver thin-pool auto-expansion (required on platforms whose
