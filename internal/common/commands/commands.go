@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -195,9 +196,15 @@ func munge(input string) string {
 	return sb.String()
 }
 
+// ManagedTag is stamped onto every logical volume the driver creates.
+// Crash recovery (docs/4-power-failure-spike.md NF-14) requires it as proof
+// of KubeSAN ownership before orphan LVs are reclaimed; LVs predating the
+// tag fall back to the binding tag or report-only handling.
+var ManagedTag = config.Domain + "/managed"
+
 // Call lvcreate, and filter out errors if device already exists.
 func LvmLvCreateIdempotent(binding string, args ...string) (Output, error) {
-	prefixArgs := []string{"lvcreate"}
+	prefixArgs := []string{"lvcreate", "--addtag", ManagedTag}
 	if binding != "" {
 		prefixArgs = append(prefixArgs, "--addtag", config.Domain+"/binding="+munge(binding))
 	}
@@ -363,6 +370,84 @@ func LvmSize(vgName string, lvName string) (int64, error) {
 		return 0, err
 	}
 	return strconv.ParseInt(strings.TrimSpace(string(output.Combined)), 10, 64)
+}
+
+// LvmLvInfo describes one logical volume as reported by lvs.
+type LvmLvInfo struct {
+	Name      string
+	Role      string // lv_role: "thin", "thin_pool", "thick", ...
+	Pool      string // thin pool of a thin LV or snapshot; empty otherwise
+	SizeBytes int64
+	// CreatedAt is the LV creation time (lv_time).  It is the zero time
+	// when LVM did not report a parseable value, so age-based decisions
+	// can skip such LVs gracefully.
+	CreatedAt time.Time
+	Tags      []string
+}
+
+// IsThin reports whether the LV is a thin LV or a snapshot of one.
+func (i LvmLvInfo) IsThin() bool {
+	return i.Pool != ""
+}
+
+// IsThinPool reports whether the LV is itself a thin pool.
+func (i LvmLvInfo) IsThinPool() bool {
+	return strings.Contains(i.Role, "thin_pool")
+}
+
+// List the logical volumes of a volume group.  LVM's default report hides
+// internal LVs (thin pool metadata, outer LVs of raids); they disappear
+// together with their parent and must never be handled individually.
+func LvmListLVs(vgName string) ([]LvmLvInfo, error) {
+	output, err := Lvm(
+		"lvs",
+		"--devicesfile", vgName,
+		vgName,
+		"--options", "lv_name,lv_role,pool_lv,lv_size,lv_time,lv_tags",
+		"--separator", "|",
+		"--noheadings",
+		"--nosuffix",
+		"--units", "b",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var listed []LvmLvInfo
+	for _, line := range strings.Split(string(output.Combined), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "|")
+		if len(fields) < 6 {
+			return nil, fmt.Errorf("unexpected lvs output line %q", line)
+		}
+		size, err := strconv.ParseInt(strings.TrimSpace(fields[3]), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("could not parse LV size in %q: %w", line, err)
+		}
+		info := LvmLvInfo{
+			Name:      strings.TrimSpace(fields[0]),
+			Role:      strings.TrimSpace(fields[1]),
+			Pool:      strings.TrimSpace(fields[2]),
+			SizeBytes: size,
+		}
+		if info.Pool == "-" {
+			info.Pool = ""
+		}
+		// lv_time has the fixed format "YYYY-MM-DD HH:MM:SS".
+		if created, err := time.Parse("2006-01-02 15:04:05", strings.TrimSpace(fields[4])); err == nil {
+			info.CreatedAt = created
+		}
+		for _, tag := range strings.Split(fields[5], ",") {
+			if tag = strings.TrimSpace(tag); tag != "" && tag != "-" {
+				info.Tags = append(info.Tags, tag)
+			}
+		}
+		listed = append(listed, info)
+	}
+	return listed, nil
 }
 
 // Run a command with nbd-client.
