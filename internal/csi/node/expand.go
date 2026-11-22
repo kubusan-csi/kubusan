@@ -23,6 +23,8 @@ import (
 // through to mount-utils, which defaults to ext4.
 const (
 	defaultFsType = "ext4"
+	fsTypeExt2    = "ext2"
+	fsTypeExt3    = "ext3"
 	fsTypeXfs     = "xfs"
 )
 
@@ -108,7 +110,7 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 			fsType = defaultFsType
 		}
 		switch fsType {
-		case "ext2", "ext3", defaultFsType, fsTypeXfs:
+		case fsTypeExt2, fsTypeExt3, defaultFsType, fsTypeXfs:
 			// supported; resize2fs / xfs_growfs below
 		default:
 			return nil, status.Errorf(codes.Unimplemented, "resizing %q file systems is not supported (ext4 and xfs only)", fsType)
@@ -160,7 +162,7 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 				"cannot determine the file system on %s for volume %s: %v", device, req.VolumeId, err)
 		}
 		switch deviceFsType {
-		case "ext2", "ext3", defaultFsType:
+		case fsTypeExt2, fsTypeExt3, defaultFsType:
 			fsType = deviceFsType
 		case fsTypeXfs:
 			fsType = fsTypeXfs
@@ -236,7 +238,7 @@ func (s *NodeServer) fileSystemSize(device string) (int64, string, error) {
 
 	fsType := fields["TYPE"]
 	switch fsType {
-	case "ext2", "ext3", defaultFsType:
+	case fsTypeExt2, fsTypeExt3, defaultFsType:
 		blockCount, err := strconv.ParseInt(fields["BLOCK_COUNT"], 10, 64)
 		if err == nil {
 			blockSize, err := strconv.ParseInt(fields["BLOCK_SIZE"], 10, 64)
