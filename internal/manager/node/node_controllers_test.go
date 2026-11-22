@@ -505,3 +505,106 @@ func TestNBDExportNodeDeletionWaitsForClients(t *testing.T) {
 		t.Error("finalizer must be kept while clients remain")
 	}
 }
+
+// --- Online expansion while NBD clients hold the stale export -----------
+
+// createLiveExport wires up the export a running RWX attach leaves
+// behind: served by nodeA, connected by nodeB, at the given size.
+func createLiveExport(t *testing.T, name, volumeName string, sizeBytes int64) *v1alpha1.NBDExport {
+	t.Helper()
+	export := &v1alpha1.NBDExport{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
+		Spec: v1alpha1.NBDExportSpec{
+			Host: nodeA, Export: volumeName,
+			Path: "/dev/" + testVg + "/" + thinpoollvName(volumeName), SizeBytes: sizeBytes,
+			Clients: []string{nodeB},
+		},
+	}
+	mustCreate(t, export)
+	return export
+}
+
+func getExport(t *testing.T, name string) *v1alpha1.NBDExport {
+	t.Helper()
+	got := &v1alpha1.NBDExport{}
+	if err := apiClient.Get(context.Background(),
+		types.NamespacedName{Name: name, Namespace: config.Namespace}, got); err != nil {
+		t.Fatalf("get NBDExport %s: %v", name, err)
+	}
+	return got
+}
+
+// Issue #26: an online expansion must not keep ControllerExpandVolume
+// waiting for NBD clients to detach from the stale-size export.  As
+// soon as the thin LV is grown (pool status), the primary publishes
+// the new Volume size even while the export teardown is pending.
+func TestVolumeNodeExpansionPublishesSizeDuringExportTeardown(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "")
+	fake.Add("dmsetup", 0, "")
+
+	mustCreate(t, newVolume("vol-exp", []string{nodeA, nodeB}))
+	markVolumeAvailable(t, "vol-exp", 100*mib)
+	setVolumeStatus(t, "vol-exp", func(v *v1alpha1.Volume) {
+		v.Status.AttachedToNodes = []string{nodeA, nodeB}
+		v.Status.NBDExport = nodeA + "-thin-vol-exp"
+	})
+	createProvisionedPool(t, "vol-exp", true, nodeA)
+	createLiveExport(t, nodeA+"-thin-vol-exp", "vol-exp", 100*mib)
+
+	// ControllerExpandVolume requested 200 MiB and the thinpoollv node
+	// controller grew the thin LV (status) accordingly.
+	setVolumeSpec(t, "vol-exp", func(v *v1alpha1.Volume) { v.Spec.SizeBytes = 200 * mib })
+	setPoolStatus(t, "vol-exp", func(p *v1alpha1.ThinPoolLv) {
+		p.Status.ThinLvs[0].SizeBytes = 200 * mib
+	})
+
+	if err := reconcileVolume(t, "vol-exp"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if v := getVolume(t, "vol-exp"); v.Status.SizeBytes != 200*mib {
+		t.Errorf("status.SizeBytes = %d, want %d published while clients detach",
+			v.Status.SizeBytes, 200*mib)
+	}
+	// The teardown itself started (stopping flag) but the export stays
+	// until node-b releases it; recreate happens in a later reconcile.
+	if e := getExport(t, nodeA+"-thin-vol-exp"); e.Spec.Path != "" {
+		t.Errorf("export.Spec.Path = %q, want \"\" (stopping)", e.Spec.Path)
+	}
+}
+
+// The same pending teardown WITHOUT a size increase (here: degraded
+// export) must not touch the volume status.
+func TestVolumeNodeTeardownWithoutExpansionKeepsSize(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "")
+	fake.Add("dmsetup", 0, "")
+
+	mustCreate(t, newVolume("vol-teardown", []string{nodeA, nodeB}))
+	markVolumeAvailable(t, "vol-teardown", 100*mib)
+	setVolumeStatus(t, "vol-teardown", func(v *v1alpha1.Volume) {
+		v.Status.AttachedToNodes = []string{nodeA, nodeB}
+		v.Status.NBDExport = nodeA + "-thin-vol-teardown"
+	})
+	createProvisionedPool(t, "vol-teardown", true, nodeA)
+	export := createLiveExport(t, nodeA+"-thin-vol-teardown", "vol-teardown", 100*mib)
+
+	// Degraded: was serving (URI set) but is no longer Available.
+	export = getExport(t, export.Name)
+	export.Status.URI = "nbd://1.2.3.4:10809/exp"
+	meta.SetStatusCondition(&export.Status.Conditions, metav1.Condition{
+		Type: v1alpha1.NBDExportConditionAvailable, Status: metav1.ConditionFalse, Reason: "Test",
+	})
+	if err := apiClient.Status().Update(context.Background(), export); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reconcileVolume(t, "vol-teardown"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if v := getVolume(t, "vol-teardown"); v.Status.SizeBytes != 100*mib {
+		t.Errorf("status.SizeBytes = %d, want unchanged 100 MiB", v.Status.SizeBytes)
+	}
+}
