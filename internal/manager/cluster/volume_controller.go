@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,12 +28,35 @@ import (
 type VolumeReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	// ClusterClient reads and deletes objects the reconciler's own
+	// namespaced client cannot address: PVCs in the consumer's namespace and
+	// cluster-scoped PersistentVolumes, both needed to judge whether a Volume
+	// CR is abandoned.  Production wiring uses an uncached client so the
+	// sweep sees the API server's current state; when it is nil the sweep
+	// does not run.
+	ClusterClient client.Client
+
+	// Recorder hosts the Warning events of the abandoned-CR sweep on the
+	// reclaimed Volume CR.
+	Recorder record.EventRecorder
 }
 
 func SetUpVolumeReconciler(mgr ctrl.Manager) error {
+	// The abandoned-CR sweep must look outside the driver namespace, and it
+	// must not be fed a cache that could report a PVC or PV as absent before
+	// the create that saved it landed.  A dedicated uncached client covers
+	// both; the ordinary volume flow keeps using the cached, namespaced one.
+	clusterClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme()})
+	if err != nil {
+		return err
+	}
+
 	r := &VolumeReconciler{
-		Client: client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
-		Scheme: mgr.GetScheme(),
+		Client:        client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
+		Scheme:        mgr.GetScheme(),
+		ClusterClient: clusterClient,
+		Recorder:      mgr.GetEventRecorderFor("kubesan-volume-cluster"),
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -45,6 +69,11 @@ func SetUpVolumeReconciler(mgr ctrl.Manager) error {
 // +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
 // +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
 // +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=volumes/finalizers,verbs=update,namespace=kubesan-system
+// The abandoned-CR sweep (issue #39) judges a Volume CR against its claim and
+// its PersistentVolume.  Those live outside the driver namespace, so they need
+// cluster-scoped rules; see deploy/kubernetes/rbac/cluster_controller_clusterrole.yaml.
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get;list
 
 func (r *VolumeReconciler) newBlobManager(volume *v1alpha1.Volume) (blobs.BlobManager, error) {
 	switch volume.Spec.Mode {
@@ -399,6 +428,17 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	volume := &v1alpha1.Volume{}
 	if err := r.Get(ctx, req.NamespacedName, volume); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	// Issue #39: piggyback the abandoned-Volume-CR sweep on this reconcile.
+	// It runs at most once per volumeCrGcInterval, never fails the volume
+	// reconcile, and skips CRs already on their way out.
+	if volume.DeletionTimestamp == nil {
+		if reclaimed := maybeSweepAbandonedVolumeCrs(ctx, r.ClusterClient, r.Recorder); reclaimed[req.Name] {
+			// This CR is exactly what the sweep just reclaimed: stop here and
+			// let the resulting delete event drive the normal teardown.
+			return ctrl.Result{}, nil
+		}
 	}
 
 	blobMgr, err := r.newBlobManager(volume)
