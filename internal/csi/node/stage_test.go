@@ -177,6 +177,35 @@ func TestNodeStageVolumeBlockSymlink(t *testing.T) {
 	}
 }
 
+// A block stage whose staging path cannot be cleared (here: a non-empty
+// directory, so os.Remove fails with ENOTEMPTY) must surface codes.Internal.
+// The equivalent failure used to escape as a raw error (status code
+// Unknown); the behavior was intentionally changed for gRPC error-code
+// hygiene.
+func TestNodeStageVolumeBlockSymlinkFailure(t *testing.T) {
+	volume := newVolume(t, "pvc-block", func(v *v1alpha1.Volume) {
+		v.Status.AttachedToNodes = []string{stageNode}
+	})
+	s := newTestNodeServer(t, volume)
+
+	staging := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staging, "in-use"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := s.NodeStageVolume(context.Background(), &csi.NodeStageVolumeRequest{
+		VolumeId:          "pvc-block",
+		StagingTargetPath: staging,
+		VolumeCapability:  blockCapability(),
+	})
+	if err == nil {
+		t.Fatal("expected the staging-path failure to be surfaced")
+	}
+	if got := status.Code(err); got != codes.Internal {
+		t.Errorf("code = %v, want Internal (wrapped filesystem failure)", got)
+	}
+}
+
 func TestNodeStageVolumeDeletionInProgress(t *testing.T) {
 	volume := newVolume(t, "pvc-dying", func(v *v1alpha1.Volume) {
 		now := metav1.Now()
