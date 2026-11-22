@@ -80,7 +80,6 @@ func TestNodeExpandVolumeValidation(t *testing.T) {
 	}{
 		{"invalid volume id", func(r *csi.NodeExpandVolumeRequest) { r.VolumeId = "not an id!" }, codes.InvalidArgument},
 		{"unknown volume", func(r *csi.NodeExpandVolumeRequest) { r.VolumeId = "pvc-unknown" }, codes.NotFound},
-		{"missing capability", func(r *csi.NodeExpandVolumeRequest) { r.VolumeCapability = nil }, codes.InvalidArgument},
 		{"multi-node capability rejected", func(r *csi.NodeExpandVolumeRequest) {
 			r.VolumeCapability.GetAccessMode().Mode = csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER
 		}, codes.InvalidArgument},
@@ -265,6 +264,67 @@ func TestNodeExpandVolumeWithoutStagingPath(t *testing.T) {
 		}
 		if calls := fake.Calls("resize2fs"); len(calls) != 1 || calls[0][0] != vol.Status.Path {
 			t.Errorf("resize2fs calls = %v, want [%s]", calls, vol.Status.Path)
+		}
+	})
+}
+
+// A request without any volume capability (also omitted by kubelet in
+// the after-publish case) learns the file system from the device.
+func TestNodeExpandVolumeWithoutCapability(t *testing.T) {
+	t.Run("ext4 device grows with resize2fs", func(t *testing.T) {
+		vol := fsVolume(t, "pvc-fs", nil)
+		fake := fakeexec.New(t)
+		fake.Add("blockdev", 0, strconv.FormatInt(2*gib, 10))
+		fake.Add("blkid", 0, blkidOutput(vol.Status.Path, "ext4", 1*gib))
+		fake.Add("resize2fs", 0, "resize2fs 1.47.0 (5-Feb-2023)")
+		s := newTestNodeServer(t, vol)
+		s.exec = exec.New()
+
+		req := expandVolReq("pvc-fs", 2*gib, "")
+		req.VolumeCapability = nil
+		req.StagingTargetPath = ""
+		if _, err := s.NodeExpandVolume(context.Background(), req); err != nil {
+			t.Fatalf("expansion without capability should succeed, got %v", err)
+		}
+		if calls := fake.Calls("resize2fs"); len(calls) != 1 || calls[0][0] != vol.Status.Path {
+			t.Errorf("resize2fs calls = %v, want [%s]", calls, vol.Status.Path)
+		}
+	})
+
+	t.Run("xfs device grows with xfs_growfs -d device", func(t *testing.T) {
+		vol := fsVolume(t, "pvc-fs", nil)
+		fake := fakeexec.New(t)
+		fake.Add("blockdev", 0, strconv.FormatInt(2*gib, 10))
+		fake.Add("blkid", 0, blkidOutput(vol.Status.Path, "xfs", 1*gib))
+		fake.Add("xfs_growfs", 0, "data blocks changed from 262144 to 524288")
+		s := newTestNodeServer(t, vol)
+		s.exec = exec.New()
+
+		req := expandVolReq("pvc-fs", 2*gib, "")
+		req.VolumeCapability = nil
+		req.StagingTargetPath = ""
+		if _, err := s.NodeExpandVolume(context.Background(), req); err != nil {
+			t.Fatalf("expansion without capability should succeed, got %v", err)
+		}
+		calls := fake.Calls("xfs_growfs")
+		if len(calls) != 1 || calls[0][0] != "-d" || calls[0][1] != vol.Status.Path {
+			t.Errorf("xfs_growfs calls = %v, want [-d %s]", calls, vol.Status.Path)
+		}
+	})
+
+	t.Run("unreadable file system is retriable", func(t *testing.T) {
+		vol := fsVolume(t, "pvc-fs", nil)
+		fake := fakeexec.New(t)
+		fake.Add("blockdev", 0, strconv.FormatInt(2*gib, 10))
+		fake.Add("blkid", 1, "")
+		s := newTestNodeServer(t, vol)
+		s.exec = exec.New()
+
+		req := expandVolReq("pvc-fs", 2*gib, "")
+		req.VolumeCapability = nil
+		_, err := s.NodeExpandVolume(context.Background(), req)
+		if status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("expected FailedPrecondition for an undetectable file system, got %v", err)
 		}
 	})
 }
