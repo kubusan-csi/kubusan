@@ -80,6 +80,20 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// did not, either this is the first attach or the host rebooted and
 	// wiped the volatile device (NF-16, handled below).
 	devicePreExisted, _ := commands.PathExistsOnHost(dm.GetDevicePath(volume.Name))
+
+	// NF-11 crash recovery: if a previous crash wedged the existing lower
+	// device (SUSPENDED or zero placeholder table), grow the backing LV
+	// and tear it down here so the create/resume flow below rebuilds it
+	// from LVM reality.  Runs before dm.Create: a create against the
+	// wedged device would be a no-op, leaving the wedge in place.
+	tornDown, syncErr := realitySyncLower(ctx, volume, thinLvName, sizeBytes)
+	if syncErr != nil {
+		return syncErr
+	}
+	if tornDown {
+		devicePreExisted = false
+	}
+
 	if err := dm.Create(ctx, volume.Name, sizeBytes); err != nil {
 		return err
 	}
