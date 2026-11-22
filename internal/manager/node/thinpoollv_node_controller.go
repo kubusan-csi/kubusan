@@ -115,6 +115,15 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
+	// NF-14: piggyback the per-VG orphan LV reality scan on this
+	// reconcile. It runs at most once per orphanScanInterval per VG,
+	// starting with the very first pass after process start (the
+	// post-crash boot where the leaked provisioning shows up), and never
+	// fails the pool reconcile.
+	if thinPoolLv.DeletionTimestamp == nil {
+		maybeScanOrphans(ctx, r.Client, r.recorder, thinPoolLv.Spec.VgName, thinPoolLv)
+	}
+
 	// Thin pool usage monitoring + auto-expansion (replaces reliance on the
 	// host dmeventd thin plugin, absent on RHCOS). Requeue only while the
 	// pool is active and probed on this node; a poll interval of 0 (feature
