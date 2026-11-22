@@ -318,7 +318,7 @@ spec:
                 - --handle-volume-inuse-error=true
                 - --leader-election
                 - --http-endpoint=:8084
-                image: k8s.gcr.io/sig-storage/csi-resizer:v1.12.0
+                image: registry.k8s.io/sig-storage/csi-resizer:v1.12.0
                 livenessProbe:
                   failureThreshold: 1
                   httpGet:
