@@ -13,6 +13,7 @@ rules:
   resources:
   - persistentvolumeclaims
   - persistentvolumes
+  - pods
   verbs:
   - get
   - list
