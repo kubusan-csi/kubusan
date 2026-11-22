@@ -1,12 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The ClusterRole "manager-role" (generated into role.yaml from the
-# cluster-scoped kubebuilder markers) lets the cluster controller judge a
-# Volume CR against objects outside the driver namespace: the claiming
-# PersistentVolumeClaim and any PersistentVolume that uses the volume.  That
-# is all the abandoned-Volume-CR sweep (issue #39) reads; it never writes
-# outside kubesan-system, and it reads through an uncached client, so it needs
-# no watch.
+# cluster-scoped kubebuilder markers) grants read-only access to objects
+# outside the driver namespace:
+#
+# - cluster-controller-manager uses it to judge a Volume CR against the
+#   claiming PersistentVolumeClaim and any PersistentVolume that uses the
+#   volume (the abandoned-Volume-CR sweep, issue #39);
+# - node-controller-manager uses it to judge spec.attachToNodes against the
+#   pods scheduled on its node (the stale-attach sweep, issue #44): pods are
+#   namespaced objects living in namespaces the driver does not own, and no
+#   RBAC scope narrower than cluster-wide expresses "only pods on my node"
+#   (the spec.nodeName field selector restricts what is ever requested, not
+#   what is granted).  The sweep reads through an uncached client, so it
+#   needs no watch, and never writes outside kubesan-system.
+#
+# Neither controller ever writes outside kubesan-system; the Role half of
+# manager-role (also in role.yaml) stays namespace-scoped.
 
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -19,4 +29,7 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: cluster-controller-manager
+  namespace: kubesan-system
+- kind: ServiceAccount
+  name: node-controller-manager
   namespace: kubesan-system

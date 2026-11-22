@@ -49,6 +49,15 @@ var (
 	// never reclaimed.
 	ClaimRefAnnotation = Domain + "/claimRef"
 
+	// StaleAttachSinceAnnotation records, on a Volume CR whose
+	// spec.attachToNodes still names a node that no pod uses (issue #44),
+	// the RFC3339 time the node controller first observed that state.  It
+	// anchors the reclamation grace period across node-controller restarts
+	// and is written exclusively by the stale-attach sweep in
+	// internal/manager/node/attach_reclaim.go; the sweep removes it when
+	// the volume comes back into use or when it reclaims the stale entry.
+	StaleAttachSinceAnnotation = Domain + "/staleAttachSince"
+
 	CommonLabels = map[string]string{
 		AppNameLabel:    "kubesan",
 		AppVersionLabel: Version,
