@@ -92,11 +92,11 @@ func newVolume(name string, attachTo []string) *v1alpha1.Volume {
 }
 
 // markVolumeAvailable fills the status the cluster controller would
-// have produced for a provisioned volume.
-func markVolumeAvailable(t *testing.T, name string, sizeBytes int64) {
+// have produced for a provisioned 100 MiB volume.
+func markVolumeAvailable(t *testing.T, name string) {
 	t.Helper()
 	volume := getVolume(t, name)
-	volume.Status.SizeBytes = sizeBytes
+	volume.Status.SizeBytes = 100 * mib
 	meta.SetStatusCondition(&volume.Status.Conditions, metav1.Condition{
 		Type: v1alpha1.VolumeConditionAvailable, Status: metav1.ConditionTrue, Reason: "Test",
 	})
@@ -366,7 +366,7 @@ func TestVolumeNodeMissingPoolReportsError(t *testing.T) {
 	fake.Add("lvm", 0, "")
 	fake.Add("dmsetup", 0, "")
 	mustCreate(t, newVolume("vol-nopool", []string{nodeA}))
-	markVolumeAvailable(t, "vol-nopool", 100*mib)
+	markVolumeAvailable(t, "vol-nopool")
 
 	err := reconcileVolume(t, "vol-nopool")
 	if !errors.IsNotFound(err) {
@@ -381,7 +381,7 @@ func TestVolumeNodeDetachWaitsThenReleases(t *testing.T) {
 
 	// Attached and staged on this node.
 	mustCreate(t, newVolume("vol-det", []string{nodeA}))
-	markVolumeAvailable(t, "vol-det", 100*mib)
+	markVolumeAvailable(t, "vol-det")
 	setVolumeStatus(t, "vol-det", func(v *v1alpha1.Volume) {
 		v.Status.AttachedToNodes = []string{nodeA}
 	})
@@ -544,7 +544,7 @@ func TestVolumeNodeExpansionPublishesSizeDuringExportTeardown(t *testing.T) {
 	fake.Add("dmsetup", 0, "")
 
 	mustCreate(t, newVolume("vol-exp", []string{nodeA, nodeB}))
-	markVolumeAvailable(t, "vol-exp", 100*mib)
+	markVolumeAvailable(t, "vol-exp")
 	setVolumeStatus(t, "vol-exp", func(v *v1alpha1.Volume) {
 		v.Status.AttachedToNodes = []string{nodeA, nodeB}
 		v.Status.NBDExport = nodeA + "-thin-vol-exp"
@@ -582,7 +582,7 @@ func TestVolumeNodeTeardownWithoutExpansionKeepsSize(t *testing.T) {
 	fake.Add("dmsetup", 0, "")
 
 	mustCreate(t, newVolume("vol-teardown", []string{nodeA, nodeB}))
-	markVolumeAvailable(t, "vol-teardown", 100*mib)
+	markVolumeAvailable(t, "vol-teardown")
 	setVolumeStatus(t, "vol-teardown", func(v *v1alpha1.Volume) {
 		v.Status.AttachedToNodes = []string{nodeA, nodeB}
 		v.Status.NBDExport = nodeA + "-thin-vol-teardown"
