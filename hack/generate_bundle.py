@@ -36,6 +36,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import struct
 import sys
 import zlib
@@ -99,6 +100,55 @@ CRD_DISPLAY_NAMES = {
     "thinpoollvs.kubesan.gitlab.io": "Thin Pool LV",
     "nbdexports.kubesan.gitlab.io": "NBD Export",
 }
+
+# The workloads that reconcile the owned CRs, listed in every CRD's
+# `resources` (Scorecard's olm-crds-have-resources test requires it, and
+# OperatorHub renders it as "related Kubernetes objects").  The node
+# DaemonSets are named although they ship in extras/ - they are the ones
+# reconciling volumes/thinpoollvs/nbdexports on the nodes.
+CRD_RESOURCES = [
+    {"name": "cluster-controller-manager", "version": "v1", "kind": "Deployment"},
+    {"name": "node-controller-manager", "version": "v1", "kind": "DaemonSet"},
+]
+
+
+def humanize(key):
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key[0].upper() + key[1:])
+
+
+def spec_descriptors(crd):
+    """One CSV specDescriptor per top-level `spec` field of the CRD schema.
+
+    Scorecard's olm-spec-descriptors test requires a descriptor for every
+    field present in the alm-examples CRs; deriving the full set from the
+    schema is stricter but regeneration-safe - new API fields are covered
+    automatically, and descriptions come from the CRD schema itself.
+    """
+    version = next(v for v in crd["spec"]["versions"] if v.get("storage"))
+    properties = (
+        version.get("schema", {})
+        .get("openAPIV3Schema", {})
+        .get("properties", {})
+        .get("spec", {})
+        .get("properties", {})
+        or {}
+    )
+    descriptors = []
+    for key in sorted(properties):
+        schema = properties[key] or {}
+        description = " ".join((schema.get("description") or "").split())
+        if not description:
+            description = f"{humanize(key)} (no description in the CRD schema)."
+        # Scorecard's olm-spec-descriptors test (operator-sdk v1.42,
+        # internal/scorecard/tests/olm.go checkOwnedCSVSpecDescriptors)
+        # compares Descriptor.Path against the bare top-level spec field
+        # name, not the "{.spec.<field>}" jsonpath form.
+        descriptors.append({
+            "path": key,
+            "displayName": humanize(key),
+            "description": description,
+        })
+    return descriptors
 
 ONE_LINE_DESCRIPTION = (
     "KubeSAN CSI turns a shared SAN LUN into a pool of LVM-backed "
@@ -345,6 +395,8 @@ def build_csv(args, split, permissions, cluster_permissions):
             "kind": crd["spec"]["names"]["kind"],
             "displayName": CRD_DISPLAY_NAMES.get(name, crd["spec"]["names"]["kind"]),
             "description": CRD_DESCRIPTIONS.get(name, ""),
+            "specDescriptors": spec_descriptors(crd),
+            "resources": list(CRD_RESOURCES),
         })
 
     return {
