@@ -175,7 +175,7 @@ func TestHasKubesanOwnershipTag(t *testing.T) {
 // first, then the now-empty pool — and leave everything else alone.
 func TestScanOrphanLvsReclaimsS2StyleLeak(t *testing.T) {
 	fake := fakeexec.New(t)
-	old := oldTime().Format("2006-01-02 15:04:05")
+	old := oldTime().Format("2006-01-02 15:04:05 -0700")
 	const (
 		orphaned = "pvc-30429fac-9f77-480c-8b6d-3c3c5da072dc"
 		retried  = "pvc-d8c26159-1d02-4f57-9f92-39cfb32cd7a0"

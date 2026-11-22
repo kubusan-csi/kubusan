@@ -187,9 +187,9 @@ func TestLvmLvCreateIdempotent(t *testing.T) {
 func TestLvmListLVs(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("lvm", 0,
-		"pvc-aaa|thin_pool|-|3225411584|2026-11-22 09:00:00|kubesan.gitlab.io/managed\n"+
-			"thin-pvc-aaa|thin|pvc-aaa|3221225472|2026-11-22 09:00:01|kubesan.gitlab.io/managed,kubesan.gitlab.io/binding=ns/pvc-aaa\n"+
-			"pvc-bbb|thick|-|1073741824|2026-11-22 09:02:03|-\n")
+		"pvc-aaa|thin_pool|-|3225411584|2026-11-22 09:00:00 +0000|kubesan.gitlab.io/managed\n"+
+			"thin-pvc-aaa|thin|pvc-aaa|3221225472|2026-11-22 09:00:01 +0000|kubesan.gitlab.io/managed,kubesan.gitlab.io/binding=ns/pvc-aaa\n"+
+			"pvc-bbb|thick|-|1073741824|2026-11-22 09:02:03 +0000|-\n")
 
 	lvs, err := commands.LvmListLVs("vg0")
 	if err != nil {
