@@ -27,17 +27,69 @@ node_of() { # <kind/name> <ns>
     k get "$1" -n "$2" -o jsonpath='{.spec.nodeName}' 2>/dev/null
 }
 
-crash_node() { # <node> — hard reboot via sysrq, debug pod dies with the node
-    log "crashing node $1 (sysrq-b)"
-    k debug "node/$1" -- chroot /host sh -c \
-        'echo 1 > /proc/sys/kernel/sysrq; sync; echo b > /proc/sysrq-trigger' \
-        >/dev/null 2>&1 || true
+CRASH_IMAGE="${CRASH_IMAGE:-quay.io/fedora/fedora-minimal:44}"
+OLD_BOOTID=""
+
+node_bootid() { kubectl --kubeconfig "$K" get node "$1" -o jsonpath='{.status.nodeInfo.bootID}' 2>/dev/null; }
+
+ensure_priv_scc() {
+    k create serviceaccount pfe-crash --dry-run=client -o yaml | k apply -f - >/dev/null 2>&1 || true
+    k adm policy add-scc-to-user privileged -z pfe-crash >/dev/null 2>&1 || true
 }
 
-wait_node_ready() { # <node> [timeout]
-    local t="${2:-600}"
-    log "waiting for node $1 Ready (<=${t}s)"
-    timeout "$t" kubectl --kubeconfig "$K" wait --for=condition=Ready "node/$1" >/dev/null
+crash_node() { # <node> — hard reboot via sysrq, executor pod dies with the node
+    OLD_BOOTID=$(node_bootid "$1")
+    log "crashing node $1 (sysrq-b, bootID $OLD_BOOTID)"
+    ensure_priv_scc
+    # A plain privileged pod (oc debug / kubectl debug do not differ here:
+    # kubectl lacks the privileged + /host plumbing oc's plugin injects).
+    k apply -f - <<EOF >/dev/null
+apiVersion: v1
+kind: Pod
+metadata: { name: pfe-crash, labels: { app: pfe-crash } }
+spec:
+  serviceAccountName: pfe-crash
+  nodeName: $1
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 0
+  containers:
+  - name: crash
+    image: $CRASH_IMAGE
+    command: [chroot, /host, sh, -c,
+      "echo 1 > /proc/sys/kernel/sysrq; sync; sleep 3; echo b > /proc/sysrq-trigger"]
+    securityContext: { privileged: true }
+    volumeMounts: [{ name: host, mountPath: /host }]
+  volumes: [{ name: host, hostPath: { path: / } }]
+EOF
+    # The pod object survives the node death (orphaned on the gone node);
+    # clean_crash() removes leftovers once the node is back.
+}
+
+clean_crash() {
+    k delete pod -l app=pfe-crash --ignore-not-found --wait=false >/dev/null 2>&1 || true
+}
+
+wait_node_ready() { # <node> [timeout] — requires OBSERVED reboot
+    local n="$1" t saw_down=0 deadline cond b
+    t="${2:-600}"
+    deadline=$(( SECONDS + t ))
+    log "waiting for node $n to reboot and return Ready (<=${t}s)"
+    while (( SECONDS < deadline )); do
+        cond=$(k get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+        [[ "$cond" == False ]] && saw_down=1
+        b=$(node_bootid "$n")
+        if [[ -n "$OLD_BOOTID" && -n "$b" && "$b" != "$OLD_BOOTID" ]]; then
+            log "node $n rebooted (bootID $b)"
+            saw_down=1
+        fi
+        if (( saw_down )) && [[ "$cond" == True ]]; then
+            sleep 10
+            return 0
+        fi
+        sleep 3
+    done
+    echo "node $n showed NO reboot evidence (NotReady or bootID change) within ${t}s — crash did not take effect" >&2
+    return 1
 }
 
 wait_pvc_bound() { # <pvc> [ns]
@@ -79,6 +131,17 @@ spec:
 EOF
 }
 
+wait_writer_running() { # poll after a crash: remount/attach needs minutes
+    local deadline=$(( SECONDS + ${1:-240} )) phase=""
+    while (( SECONDS < deadline )); do
+        phase=$(k get pod pfi-writer -o jsonpath='{.status.phase}' 2>/dev/null || true)
+        [[ "$phase" == Running ]] && return 0
+        sleep 5
+    done
+    echo "pfi-writer phase=$phase after ${1:-240}s" >&2
+    return 1
+}
+
 checksum_of() { # <pvc> — read counter via a fresh reader pod on any node
     local out
     k delete pod pfi-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
@@ -104,12 +167,14 @@ EOF
 }
 
 cleanup() {
+    clean_crash
     k delete pod pfi-writer pfi-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
     k delete pvc pfi-data pfi-big --ignore-not-found --wait=true >/dev/null 2>&1 || true
 }
 
 require_driver_ready() {
-    k -n "$NS" wait --for=condition=Ready pod -l app=csi-node-plugin --timeout=300s \
+    k -n "$NS" wait --for=condition=Ready pod \
+        -l app.kubernetes.io/component=csi-node-plugin --timeout=300s \
         >/dev/null 2>&1 || true
     log "driver pods: $(k -n "$NS" get pods --no-headers | wc -l)"
 }
@@ -130,7 +195,7 @@ scenario_s1() {
     # force reschedule (do not wait for the 5-min eviction timer)
     k delete pod pfi-writer --ignore-not-found --wait=true >/dev/null 2>&1
     start_writer pfi-data >/dev/null
-    sleep 12
+    wait_writer_running 240 || true
     local phase; phase=$(k get pod pfi-writer -o jsonpath='{.status.phase}')
     local sum; sum=$(checksum_of pfi-data)
     log "rescheduled phase=$phase counter='$sum'"
@@ -222,7 +287,7 @@ scenario_s7() {
     local victim; victim=$(node_of pod/pfi-writer default)
     crash_node "$victim"
     # second crash before drivers on that node are Ready
-    sleep 20
+    sleep 45
     k get nodes >/dev/null 2>&1 || true
     crash_node "$victim" || true
     wait_node_ready "$victim" 900 || { echo "S7 RESULT: FAIL (node did not rejoin after 2nd crash)"; return 1; }
@@ -230,7 +295,7 @@ scenario_s7() {
     require_driver_ready
     k delete pod pfi-writer --ignore-not-found --wait=true >/dev/null 2>&1
     start_writer pfi-data >/dev/null
-    sleep 12
+    wait_writer_running 240 || true
     local sum; sum=$(checksum_of pfi-data)
     local phase; phase=$(k get pod pfi-writer -o jsonpath='{.status.phase}')
     if [[ "$phase" == Running && "$sum" == cycle* ]]; then
@@ -257,7 +322,7 @@ scenario_s4() {
     # the mounted writer pod may need a nudge (kubelet remount after reboot)
     k delete pod pfi-writer --ignore-not-found --wait=true >/dev/null 2>&1
     start_writer pfi-data >/dev/null
-    sleep 15
+    wait_writer_running 240 || true
     local cap phase
     cap=$(k get pvc pfi-data -o jsonpath='{.status.capacity.storage}')
     phase=$(k get pod pfi-writer -o jsonpath='{.status.phase}')
