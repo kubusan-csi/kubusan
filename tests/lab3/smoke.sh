@@ -140,20 +140,25 @@ kubectl exec rwx-1 -- sh -c "printf '%s' ${m1} > /tmp/d; truncate -s 64k /tmp/d;
 kubectl exec rwx-2 -- sh -c "printf '%s' ${m2} > /tmp/d; truncate -s 64k /tmp/d;
 	dd if=/tmp/d of=/dev/xblk bs=64k seek=1 count=1 oflag=direct 2>/dev/null"
 # O_DIRECT reads on the raw device are coherent once the volume
-# controllers have wired the consumer's dm layers onto the NBD export;
-# on this lab that takes up to a few minutes after a fresh cross-attach
-# (observed ~216 s both directions).  grep MUST read the full 64k
-# block: grep -q would exit early, SIGPIPE the pipe and - with pipefail
-# - report failure even on a match.
+# controllers have wired the consumer's dm layers onto the NBD export.
+# Measured with a clean cluster: 1 s.  Directly after tearing down the
+# previous test's volume the controller path is busy and convergence
+# took 3.5-9+ min in practice — so loop patiently (~15 min) and report
+# wall time.  grep MUST read the full 64k block: grep -q would exit
+# early, SIGPIPE the pipe and - with pipefail - report failure even on
+# a match.
+t0=$(date +%s)
 seen=0
-for round in $(seq 90); do
+for round in $(seq 150); do
   ok1=no ok2=no
   kubectl exec rwx-2 -- dd if=/dev/xblk bs=64k skip=0 count=1 iflag=direct 2>/dev/null |
     grep -q "${m1}" && ok1=yes
   kubectl exec rwx-1 -- dd if=/dev/xblk bs=64k skip=1 count=1 iflag=direct 2>/dev/null |
     grep -q "${m2}" && ok2=yes
-  [[ "${ok1}" == yes && "${ok2}" == yes ]] && { seen=1; echo "--- converged after $((round * 4))s"; break; }
-  (( round % 8 == 0 )) && echo "--- rwX wait ${round} (agent2 sees m1: ${ok1}, agent1 sees m2: ${ok2})"
+  [[ "${ok1}" == yes && "${ok2}" == yes ]] &&
+    { seen=1; echo "--- converged after $(( $(date +%s) - t0 ))s"; break; }
+  (( round % 16 == 0 )) &&
+    echo "--- rwX wait $(( $(date +%s) - t0 ))s (agent2 sees m1: ${ok1}, agent1 sees m2: ${ok2})"
   sleep 4
 done
 if [[ "${seen}" != 1 ]]; then
