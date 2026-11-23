@@ -22,7 +22,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubesan-csi/kubesan:v0.14.0
-    createdAt: '2026-11-23T08:01:07Z'
+    createdAt: '2026-11-23T08:16:06Z'
     description: KubeSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -57,7 +57,7 @@ spec:
   - nbd
   maintainers:
   - name: KubeSAN CSI Community
-    email: kubesan-csi@lists.example.invalid
+    email: kubesan-csi@kubesan.io
   provider:
     name: KubeSAN CSI Community
     url: https://github.com/kubesan-csi
