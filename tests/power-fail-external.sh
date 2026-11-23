@@ -37,12 +37,16 @@ crash_node() { # <node> — hard reboot via sysrq, debug pod dies with the node
 wait_node_ready() { # <node> [timeout]
     local t="${2:-600}"
     log "waiting for node $1 Ready (<=${t}s)"
-    timeout "$t" k wait --for=condition=Ready "node/$1" >/dev/null
+    timeout "$t" kubectl --kubeconfig "$K" wait --for=condition=Ready "node/$1" >/dev/null
 }
 
 wait_pvc_bound() { # <pvc> [ns]
-    timeout 180 k get pvc "$1" -n "${2:-default}" \
-        -o jsonpath='{.status.phase}' | grep -q Bound
+    local deadline=$(( SECONDS + ${PVC_WAIT:-180} ))
+    until kubectl --kubeconfig "$K" get pvc "$1" -n "${2:-default}" \
+            -o jsonpath='{.status.phase}' 2>/dev/null | grep -q Bound; do
+        (( SECONDS < deadline )) || { echo "pvc $1 never bound" >&2; return 1; }
+        sleep 2
+    done
 }
 
 start_writer() { # <pvc> — pod with fsync loop, prints writes; returns pod name
@@ -81,7 +85,7 @@ checksum_of() { # <pvc> — read counter via a fresh reader pod on any node
     k run pfi-reader --image=quay.io/fedora/fedora-minimal:44 \
         --restart=Never --overrides="{\"spec\":{\"containers\":[{\"name\":\"pfi-reader\",\"image\":\"quay.io/fedora/fedora-minimal:44\",\"command\":[\"cat\",\"/data/counter.txt\"],\"volumeMounts\":[{\"name\":\"d\",\"mountPath\":\"/data\"}]}],\"volumes\":[{\"name\":\"d\",\"persistentVolumeClaim\":{\"claimName\":\"$1\"}}]}}" \
         >/dev/null 2>&1 || true
-    timeout 180 k wait --for=jsonpath='{.status.phase}'=Succeeded pod/pfi-reader >/dev/null 2>&1 || true
+    timeout 180 kubectl --kubeconfig "$K" wait --for=jsonpath='{.status.phase}'=Succeeded pod/pfi-reader >/dev/null 2>&1 || true
     out=$(k logs pfi-reader 2>/dev/null || true)
     k delete pod pfi-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
     echo "$out"
