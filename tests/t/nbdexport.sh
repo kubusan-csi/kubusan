@@ -12,7 +12,7 @@ ksan-stage "Creating NBDExport..."
 # Manually create an NBDExport CR. Most users will never do this directly,
 # but instead rely on KubeSAN to do it automatically based on CSI actions.
 kubectl create -f - <<EOF
-apiVersion: kubesan.gitlab.io/v1alpha1
+apiVersion: kubesan.io/v1alpha1
 kind: NBDExport
 metadata:
   name: export

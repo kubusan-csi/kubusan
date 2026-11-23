@@ -160,7 +160,7 @@ func TestHasKubesanOwnershipTag(t *testing.T) {
 	if !hasKubesanOwnershipTag([]string{config.Domain + "/binding=ns/x"}) {
 		t.Error("legacy binding tag must prove ownership")
 	}
-	if hasKubesanOwnershipTag([]string{"other", "kubesan.gitlab.io/something"}) {
+	if hasKubesanOwnershipTag([]string{"other", "kubesan.io/something"}) {
 		t.Error("unrelated tags must not prove ownership")
 	}
 	if hasKubesanOwnershipTag(nil) {

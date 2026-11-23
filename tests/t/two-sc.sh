@@ -12,7 +12,7 @@ metadata:
   name: second
   annotations:
     storageclass.kubernetes.io/is-default-class: "false"
-provisioner: kubesan.gitlab.io
+provisioner: kubesan.io
 parameters:
   lvmVolumeGroup: test-vg2
   mode: ${mode^}
