@@ -38,8 +38,10 @@ ssh_base_port="${KUBESAN_LAB3_SSH_BASE_PORT:-2322}"
 
 # --- topology -------------------------------------------------------------
 nodes=(server agent1 agent2)
-declare -A node_mem=([server]=3072 [agent1]=2048 [agent2]=2048)
-node_smp="${KUBESAN_LAB3_SMP:-2}"
+declare -A node_mem=([server]=4096 [agent1]=2048 [agent2]=2048)
+# The server runs apiserver+kine+both controller deployments; with 2 vCPU
+# it saturates and the driver's CR-driven flows miss kubelet's deadlines.
+declare -A node_smp=([server]="${KUBESAN_LAB3_SMP_SERVER:-4}" [agent1]="${KUBESAN_LAB3_SMP:-3}" [agent2]="${KUBESAN_LAB3_SMP:-3}")
 
 node_index() {
 	local i

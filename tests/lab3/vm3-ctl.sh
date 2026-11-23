@@ -77,7 +77,7 @@ vm_start() { # <node>
 	# power-fail.sh makes).
 	local try=0
 	until qemu-system-x86_64 \
-		-enable-kvm -machine q35 -cpu host -smp "${node_smp}" -m "${node_mem[$node]}" \
+		-enable-kvm -machine q35 -cpu host -smp "${node_smp[$node]}" -m "${node_mem[$node]}" \
 		-drive "file=${disk},if=none,id=root,format=qcow2,cache=none" \
 		-device virtio-blk-pci,drive=root,bootindex=1 \
 		-drive "file=${ovmf_code},if=pflash,format=raw,unit=0,readonly=on" \
