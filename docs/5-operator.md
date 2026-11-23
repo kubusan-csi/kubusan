@@ -190,10 +190,11 @@ Estimates assume one maintainer familiar with this doc.
    address in `hack/generate_bundle.py` (CSV maintainers/support).
    Answer CI/merge requests on it promptly; unanswered maintainers get
    OperatorHub PRs closed.
-2. **Icon** — a generated placeholder PNG (storage stack, 180x180) is
-   embedded so validation passes; replace with real artwork
-   (`make_icon_bytes()` or a committed file + generator read) (~1 h incl.
-   review).
+2. **Icon** — settled: the "Kubu" mascot (a hippo whose body is a SAN
+   storage array, 512x512 transparent PNG) is committed at
+   `hack/icon.png` and embedded base64 by `make_icon_bytes()`.
+   Provenance/licensing of the artwork should be confirmed before the
+   public OperatorHub PR.
 3. **community-operators PR structure** — the PR lives in
    `operator-framework/community-operators`
    (`operators/kubesan-csi/0.13.0/`): bundle + `tests/scorecard/`
