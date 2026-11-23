@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/commands"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	"gitlab.com/kubesan/kubesan/internal/common/dm"
-	"gitlab.com/kubesan/kubesan/internal/manager/common/thinpoollv"
-	"gitlab.com/kubesan/kubesan/internal/manager/common/util"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/commands"
+	"kubesan.io/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/common/dm"
+	"kubesan.io/kubesan/internal/manager/common/thinpoollv"
+	"kubesan.io/kubesan/internal/manager/common/util"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"

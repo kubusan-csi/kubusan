@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/manager/common/util"
-	"gitlab.com/kubesan/kubesan/internal/testutil/fakeexec"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/manager/common/util"
+	"kubesan.io/kubesan/internal/testutil/fakeexec"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )

@@ -7,9 +7,9 @@ import (
 	"log"
 	"os"
 
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	"gitlab.com/kubesan/kubesan/internal/csi"
-	"gitlab.com/kubesan/kubesan/internal/manager"
+	"kubesan.io/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/csi"
+	"kubesan.io/kubesan/internal/manager"
 )
 
 func badUsage() {

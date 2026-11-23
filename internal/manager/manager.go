@@ -10,10 +10,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	"gitlab.com/kubesan/kubesan/internal/common/commands"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	clustercontrollers "gitlab.com/kubesan/kubesan/internal/manager/cluster"
-	nodecontrollers "gitlab.com/kubesan/kubesan/internal/manager/node"
+	"kubesan.io/kubesan/internal/common/commands"
+	"kubesan.io/kubesan/internal/common/config"
+	clustercontrollers "kubesan.io/kubesan/internal/manager/cluster"
+	nodecontrollers "kubesan.io/kubesan/internal/manager/node"
 )
 
 var (
