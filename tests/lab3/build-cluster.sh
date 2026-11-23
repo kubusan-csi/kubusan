@@ -79,7 +79,7 @@ done
 if ((vg_ok == 0)); then
 	echo "--- vgimportdevices path failed; pushing the server's devices file"
 	for node in agent1 agent2; do
-		lab3_scp "${node}" "${lab3_dir}/devices-kubesan" ~/devices-kubesan
+		lab3_scp "${node}" "${lab3_dir}/devices-kubesan" "lab@127.0.0.1:~/devices-kubesan"
 		lab3_ssh "${node}" 'sudo install -m 644 ~/devices-kubesan /etc/lvm/devices/kubesan'
 	done
 fi
