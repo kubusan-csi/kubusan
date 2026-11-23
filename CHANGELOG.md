@@ -3,6 +3,48 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.14.0 — 2026-11-23
+
+### Breaking
+
+- **The project identity moved to the `kubesan.io` domain** (PR #49):
+  the Kubernetes API group, the CSI driver name and every derived
+  metadata key changed from `kubesan.gitlab.io` to `kubesan.io` — CRDs
+  (`volumes.kubesan.io`, ...), CSIDriver, StorageClass `provisioner`,
+  VolumeSnapshotClass `driver`, the finalizer, the `managed`/`binding`
+  LVM tags, the `claimRef` and `staleAttachSince` annotations, and the
+  Go module path (`kubesan.io/kubesan`).  **There is no in-place
+  upgrade**: the CSI driver name is recorded immutably in every
+  provisioned PV.  Existing clusters keep running on v0.13.x; v0.14.0
+  is for new installations.  Data migration routes (snapshot/restore
+  across the two installations, or raw copy) are documented in
+  `docs/1-getting-started.md` and are manual.
+
+### Added
+
+- Reclamation of stale `spec.attachToNodes` entries (PR #46,
+  issue #44): a pod force-deleted (or skipped by kubelet, NF-16) left
+  the node's staging record behind forever, wedging `DeleteVolume` with
+  "volume is still staged" and pinning the storage.  A node-level sweep
+  now proves idleness via pods→PVCs→PVs on the local node, waits two
+  sweeps plus a 10-minute annotation grace, cleans the stale kubelet
+  mounts host-side and strips only the local entry; Warning event
+  `ReclaimedStaleAttach`.  The node controller gained read-only pod
+  access (cluster `manager-role`).
+
+### Changed
+
+- Bundle: the driver image is now pinned to the release tag in the CSV
+  install strategy and the extras DaemonSets, not just the
+  `containerImage` annotation (PR #47; found by the live OLM install
+  test).
+- `docs/5-operator.md` records the verified full OLM flow:
+  configMap catalog (legacy camelCase list format) → Subscription →
+  CSV `Succeeded` → extras DaemonSets → smoke, including the
+  OLM-v0.46-specific quirks.
+- Removed `artifacts/` (127 MB of logs accidentally committed in the
+  v0.12.0 release); the directory is now gitignored.
+
 ## v0.13.0 — 2026-11-22
 
 Crash recovery and storage-leak reclamation: node-level reclamation of
