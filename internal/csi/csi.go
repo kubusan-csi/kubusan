@@ -18,11 +18,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	csiclient "gitlab.com/kubesan/kubesan/internal/csi/common/client"
-	"gitlab.com/kubesan/kubesan/internal/csi/controller"
-	"gitlab.com/kubesan/kubesan/internal/csi/identity"
-	"gitlab.com/kubesan/kubesan/internal/csi/node"
+	"kubesan.io/kubesan/internal/common/config"
+	csiclient "kubesan.io/kubesan/internal/csi/common/client"
+	"kubesan.io/kubesan/internal/csi/controller"
+	"kubesan.io/kubesan/internal/csi/identity"
+	"kubesan.io/kubesan/internal/csi/node"
 )
 
 func RunControllerPlugin() error {

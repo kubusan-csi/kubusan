@@ -13,9 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/dm"
-	"gitlab.com/kubesan/kubesan/internal/csi/common/validate"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/dm"
+	"kubesan.io/kubesan/internal/csi/common/validate"
 )
 
 // Returns statistics for a given volume from this node's perspective.

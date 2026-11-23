@@ -6,8 +6,8 @@ import (
 	"context"
 	"testing"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/config"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 

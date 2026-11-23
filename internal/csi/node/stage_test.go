@@ -19,9 +19,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	csiclient "gitlab.com/kubesan/kubesan/internal/csi/common/client"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/config"
+	csiclient "kubesan.io/kubesan/internal/csi/common/client"
 )
 
 // Node staging tests use a fake Kubernetes client and a fake mounter.

@@ -10,7 +10,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/api/v1alpha1"
 )
 
 const (

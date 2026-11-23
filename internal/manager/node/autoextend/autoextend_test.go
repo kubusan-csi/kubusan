@@ -11,7 +11,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/api/v1alpha1"
 )
 
 const miB = int64(1 << 20)

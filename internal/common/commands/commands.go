@@ -17,7 +17,7 @@ import (
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"gitlab.com/kubesan/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/common/config"
 )
 
 type Output struct {
@@ -517,7 +517,7 @@ func NBDClientDisconnect(uri, device string) error {
 	}
 	// TODO: Once the kernel and nbd-client support it, we should pass
 	// --identifier uri to the disconnect call for even more safety.
-	// See https://gitlab.com/kubesan/kubesan/-/issues/88
+	// See upstream project issue #88.
 	_, err := nbdClient("--disconnect", "/dev/"+device)
 	return err
 }
