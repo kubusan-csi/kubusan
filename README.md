@@ -1,5 +1,8 @@
 # The KubeSAN CSI Plugin
 
+<img src="hack/icon.png" align="right" width="128"
+     alt="Kubu, the KubeSAN mascot: a hippo whose body is a SAN storage array">
+
 > **This is a community fork.** It continues development of the original
 > [KubeSAN project] hosted by Red Hat at [gitlab.com/kubesan/kubesan],
 > which is not actively developed. The fork is being worked towards a
@@ -57,6 +60,14 @@ Roadmap:
 Please [create an issue] in this repository. For the upstream project,
 issues were tracked at [gitlab.com/kubesan/kubesan/-/issues] or via
 afaria@redhat.com.
+
+### The mascot
+
+Meet **Kubu** — a hippo whose body is a SAN storage array.  *Kube* +
+*SAN*, sturdy enough to carry your volumes.  The artwork
+([hack/kubu.svg](hack/kubu.svg)) is original to this project, under the
+same Apache 2.0 license; please don't reuse it outside the project
+without attribution.
 
 ### License
 
