@@ -107,7 +107,7 @@ vm_start() { # <node>
 vm_stop() { # <node>
 	local node=$1
 	vm_running "${node}" || { echo "${node}: not running"; return 0; }
-	monitor_cmd "$(node_monitor "${node}")" system_powerdown
+	monitor_cmd "$(node_monitor "${node}")" system_powerdown >/dev/null 2>&1 || true
 	for _ in $(seq 60); do
 		vm_running "${node}" || { echo "${node}: stopped"; return 0; }
 		sleep 2
