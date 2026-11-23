@@ -91,6 +91,23 @@ The driver is Ready within ~1 minute on a 2 GiB VM; recovery features
 that re-check reality "some seconds after boot" will land inside that
 window.
 
+## T3 matrix results (ocp4bm, 2026-11-23, driver main@cef6c23, kubesan.io)
+
+Executed with `tests/power-fail-external.sh` on the 3-node bare-metal
+OCP cluster with real shared-LUN SAN storage (node crashes via
+`oc debug node/... -- chroot /host` + sysrq-b; data integrity through
+reader pods):
+
+| scenario | result | note |
+|---|---|---|
+| S1  crash node with mounted, fsync-writing volume | **PASS** | rejoined, pod rescheduled, counter survived |
+| S2  crash controller node mid CreateVolume (150 Gi) | **PASS** | PVC converged to Bound after rejoin |
+| S4  crash node mid expansion of a mounted volume | deferred | blocked by issue #58 (secondary block-RWX resize regression); rerun after that fix |
+| S6  driver pod kill under load (no reboot) | **PASS** | fsync loop continued after plugin restart |
+| S7  double crash before drivers Ready | **PASS** | healed after second crash |
+
+(The single-node T1 runs above remain the reference for S3/S5.)
+
 ## S1 — crash with a mounted, actively (fsync-)written volume — PASS
 
 Setup: 2 Gi thin volume mounted in a pod; a durable marker written +
