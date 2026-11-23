@@ -83,6 +83,9 @@ packages:
   - lvm2
   - git
 write_files:
+  # Stable names from the second boot on; the first boot still shows
+  # firmware names, so kubesan-set-flannel-iface resolves the cluster
+  # NIC by MAC and rewrites k3s' flannel-iface on every start.
   - path: /etc/systemd/network/60-lab3-wan.link
     permissions: '0644'
     content: |
@@ -97,6 +100,33 @@ write_files:
       MACAddress=$(node_mac_lan "${node}")
       [Link]
       Name=lan0
+  - path: /usr/local/sbin/kubesan-set-flannel-iface
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -o errexit -o pipefail
+      lan=""
+      for d in /sys/class/net/*; do
+        [[ -e "\${d}/address" ]] || continue
+        [[ "\$(cat "\${d}/address")" == 52:54:00:1a:3d:* ]] && lan=\$(basename "\${d}")
+      done
+      [[ -n "\${lan}" ]] || { echo "cluster NIC (52:54:00:1a:3d:*) missing" >&2; exit 1; }
+      f=/etc/rancher/k3s/config.yaml
+      if grep -q "^flannel-iface:" "\${f}"; then
+        sed -i "s|^flannel-iface:.*|flannel-iface: \${lan}|" "\${f}"
+      else
+        printf 'flannel-iface: %s\\n' "\${lan}" >>"\${f}"
+      fi
+  - path: /etc/systemd/system/k3s.service.d/10-flannel-iface.conf
+    permissions: '0644'
+    content: |
+      [Service]
+      ExecStartPre=/usr/local/sbin/kubesan-set-flannel-iface
+  - path: /etc/systemd/system/k3s-agent.service.d/10-flannel-iface.conf
+    permissions: '0644'
+    content: |
+      [Service]
+      ExecStartPre=/usr/local/sbin/kubesan-set-flannel-iface
 EOF
 }
 
@@ -115,11 +145,21 @@ ethernets:
 EOF
 }
 
-make_seed() { # <node> <user-data-file> <network-config-file>
-	local node=$1 ud=$2 nc=$3
+make_seed() { # <node> <user-data-content-file> <network-config-content-file>
+	local node=$1 ud=$2 nc=$3 sd
+	sd="$(mktemp -d)"
+	cp "${ud}" "${sd}/user-data"
+	cp "${nc}" "${sd}/network-config"
+	# stable instance-id: fresh (reset) disks re-provision, existing ones
+	# do not re-run runcmd when seeds are regenerated.
+	cat >"${sd}/meta-data" <<EOF
+instance-id: kubesan-lab3-${node}
+local-hostname: ${node}
+EOF
 	xorriso -as mkisofs -quiet -o "$(node_seed "${node}")" \
 		-volid CIDATA -joliet -rock \
-		"${ud}" "${nc}"
+		"${sd}/user-data" "${sd}/meta-data" "${sd}/network-config"
+	rm -rf "${sd}"
 }
 
 gen_server_seed() {

@@ -64,6 +64,19 @@ node_pid()     { echo "${lab3_dir}/$1.pid"; }
 node_monitor() { echo "${lab3_dir}/$1-monitor.sock"; }
 node_console() { echo "${lab3_dir}/$1-console.log"; }
 
+# --- VM firmware -----------------------------------------------------------
+# SeaBIOS on this (nested) KVM host hangs in POST whenever a VM has any
+# second disk besides root+cdrom, so the lab boots via OVMF (UEFI),
+# which handles multi-device + hotplug cleanly. Each VM gets its own
+# OVMF_VARS copy; the pinned-code file is read-only.
+ovmf_code="/usr/share/edk2/ovmf/OVMF_CODE.fd"
+node_vars() { echo "${lab3_dir}/$1-vars.fd"; }
+ensure_vars() { # <node>
+	local v
+	v=$(node_vars "$1")
+	[[ -f "${v}" ]] || cp /usr/share/edk2/ovmf/OVMF_VARS.fd "${v}"
+}
+
 # --- ssh -------------------------------------------------------------------
 lab3_ssh() { # <node> <command-string...>
 	local node port
@@ -92,7 +105,7 @@ lab3_scp() { # <node> <src> <dst>
 wait_ssh() { # <node> [rounds]
 	local node=$1 rounds="${2:-90}" _
 	for _ in $(seq "${rounds}"); do
-		if timeout 12 lab3_ssh "${node}" true 2>/dev/null; then return 0; fi
+		if lab3_ssh "${node}" true 2>/dev/null; then return 0; fi
 		sleep 5
 	done
 	echo "FATAL: ssh to ${node} not up after $((rounds * 5))s" >&2
@@ -134,12 +147,14 @@ ensure_lun() {
 		qemu-img create -f raw "${lab3_dir}/lun0.raw" "${lun_size}" >/dev/null
 	fi
 	if qsd_alive; then return 0; fi
-	echo "starting qemu-storage-daemon NBD export on 127.0.0.1:${lun_port}"
-	qemu-storage-daemon --daemonize --pid-file "${qsd_pid}" \
-		--nbd-server "addr.type=inet,addr.host=127.0.0.1,addr.port=${lun_port}" \
-		--blockdev "driver=file,node-name=base,filename=${lab3_dir}/lun0.raw" \
-		--blockdev "driver=raw,node-name=disk,file=base" \
-		--export "nbd,id=exp0,node-name=disk,name=${lun_export},writable=on"
+	echo "starting NBD LUN server (qemu-nbd) on 127.0.0.1:${lun_port}"
+	# qemu-nbd daemonizes properly (setsid-fork) and serves multiple
+	# simultaneous clients; the VMs connect as nbd clients.
+	qemu-nbd --fork --persistent --shared=8 --format=raw \
+		--port="${lun_port}" --bind=127.0.0.1 \
+		--export-name="${lun_export}" --pid-file="${qsd_pid}" \
+		"${lab3_dir}/lun0.raw" >"${lab3_dir}/qsd.log" 2>&1
+	qsd_alive || { echo "FATAL: NBD server did not start:" >&2; tail -5 "${lab3_dir}/qsd.log" >&2; return 1; }
 }
 
 qsd_stop() {
