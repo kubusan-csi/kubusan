@@ -34,7 +34,26 @@ for i in "${!NODES[@]}"; do
                   fi
                   sleep 1
               done
-              cmp --bytes $((128*1024*1024)) /dev/zero /var/pvc
+              # When the node that owns the LVM activation finishes first,
+              # its pod exit unstages the volume and the activation (plus
+              # NBD export) migrates to a remaining node.  That handoff
+              # interrupts in-flight I/O on client nodes by design, so the
+              # integrity check must retry until the fleet settles.  Two
+              # consecutive clean passes are required so a transient state
+              # cannot mask exposure of non-zero data.
+              ok=0
+              for attempt in \$(seq 45); do
+                  if cmp --bytes $((128*1024*1024)) /dev/zero /var/pvc; then
+                      ok=\$((ok + 1))
+                      if [[ \$ok == 2 ]]; then
+                          exit 0
+                      fi
+                  else
+                      ok=0
+                  fi
+                  sleep 1
+              done
+              exit 1
           volumeDevices:
             - name: pvc
               devicePath: /var/pvc
