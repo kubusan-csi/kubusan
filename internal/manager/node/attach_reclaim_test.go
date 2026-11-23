@@ -183,10 +183,10 @@ func TestStaleKubeletMounts(t *testing.T) {
 		// globalmount (+ a submount below it) and a zombie pod bind of
 		// the volume's device (253:7), plus an unrelated device and a
 		// manual mount outside the kubelet root.
-		"101 22 253:7 / /var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.gitlab.io/hash123/globalmount rw - ext4 /dev/mapper/x rw",
-		"102 101 253:7 / /var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.gitlab.io/hash123/globalmount/sub rw - ext4 /dev/mapper/x rw",
+		"101 22 253:7 / /var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.io/hash123/globalmount rw - ext4 /dev/mapper/x rw",
+		"102 101 253:7 / /var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.io/hash123/globalmount/sub rw - ext4 /dev/mapper/x rw",
 		"103 22 253:7 / /var/lib/kubelet/pods/uid-1/volumes/kubernetes.io~csi/pvc-a/mount rw - ext4 /dev/mapper/x rw",
-		"104 22 253:9 / /var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.gitlab.io/other/globalmount rw - ext4 /dev/mapper/y rw",
+		"104 22 253:9 / /var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.io/other/globalmount rw - ext4 /dev/mapper/y rw",
 		"105 22 253:7 / /mnt/manual rw - ext4 /dev/mapper/x rw",
 		"malformed line",
 	}, "\n")
@@ -197,15 +197,15 @@ func TestStaleKubeletMounts(t *testing.T) {
 	}
 	// Descendants before ancestors, so unmounts take the submount before
 	// the global mount it holds busy.
-	sub := "/var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.gitlab.io/hash123/globalmount/sub"
-	global := "/var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.gitlab.io/hash123/globalmount"
+	sub := "/var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.io/hash123/globalmount/sub"
+	global := "/var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.io/hash123/globalmount"
 	if slices.Index(got, sub) > slices.Index(got, global) {
 		t.Errorf("submount must be unmounted before its ancestor: %v", got)
 	}
 	if !slices.Contains(got, "/var/lib/kubelet/pods/uid-1/volumes/kubernetes.io~csi/pvc-a/mount") {
 		t.Errorf("zombie pod bind missing from %v", got)
 	}
-	for _, unwanted := range []string{"/mnt/manual", "/var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.gitlab.io/other/globalmount"} {
+	for _, unwanted := range []string{"/mnt/manual", "/var/lib/kubelet/plugins/kubernetes.io/csi/kubesan.io/other/globalmount"} {
 		if slices.Contains(got, unwanted) {
 			t.Errorf("unrelated mount %s not filtered out of %v", unwanted, got)
 		}
@@ -359,7 +359,7 @@ func TestScanStaleAttachReclaimsDeletingCr(t *testing.T) {
 	// Wedged-DeleteVolume case: deletion in progress (finalizer holds the
 	// object), attachToNodes still names this node.
 	vol := sweepTestVolume("pvc-deleting", []string{config.LocalNodeName}, nil)
-	vol.Finalizers = []string{"kubesan.gitlab.io/test"}
+	vol.Finalizers = []string{"kubesan.io/test"}
 	if err := c.Create(ctx, vol); err != nil {
 		t.Fatal(err)
 	}

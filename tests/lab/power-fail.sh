@@ -273,7 +273,7 @@ EOT"
 	orphans=$(v 'comm -23 <(sudo lvs --devicesfile kubesan -a --noheadings -o lv_name 2>/dev/null |
 		grep -oE "(thin-)?pvc-[0-9a-f-]{36}" | sed "s/^thin-//" | sort -u) <(
 		{ kubectl get pv -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}";
-		  kubectl -n kubesan-system get volumes.kubesan.gitlab.io -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}"; } 2>/dev/null | sort -u)') || true
+		  kubectl -n kubesan-system get volumes.kubesan.io -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}"; } 2>/dev/null | sort -u)') || true
 	if [[ -n "$orphans" ]]; then
 		echo "S2-note: orphan LVs without PV/Volume object:"
 		echo "$orphans"
@@ -532,8 +532,8 @@ scenario_s7() {
 	}
 	v "kubectl exec s7-app -- sh -c 'echo x >> /data/hello; sync'" 2>/dev/null || rc=1
 	echo "--- driver CR state:"
-	v 'kubectl get volumes.kubesan.gitlab.io -A --no-headers 2>/dev/null | wc -l
-	   kubectl get thinpoollvs.kubesan.gitlab.io -A -o wide 2>/dev/null | head -3; true'
+	v 'kubectl get volumes.kubesan.io -A --no-headers 2>/dev/null | wc -l
+	   kubectl get thinpoollvs.kubesan.io -A -o wide 2>/dev/null | head -3; true'
 	verdict S7 "$rc" "double crash recovers, k3s+data intact (notes above)"
 }
 
