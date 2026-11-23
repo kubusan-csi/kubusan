@@ -161,18 +161,23 @@ spec:
   resources: { requests: { storage: "150Gi" } }
 EOF
     sleep 1
-    # resolve the provisioner leader: lease holderIdentity -> pod -> node
-    local holder victim
-    holder=$(k -n "$NS" get leases -o json | python3 -c '
-import json,sys
-for it in json.load(sys.stdin)["items"]:
-    if "provisioner" not in it["metadata"]["name"]:
-        continue
-    h=it.get("spec",{}).get("holderIdentity","")
-    if h:
-        print(h.split("_")[0]); break')
-    if [[ -n "$holder" ]]; then victim=$(node_of "pod/$holder" "$NS"); else victim=""; fi
-    [[ -n "$victim" ]] || { echo "S2 RESULT: FAIL (no leader resolved)"; k delete pvc pfi-big --ignore-not-found >/dev/null 2>&1; k delete sc kubesan-thin-large --ignore-not-found >/dev/null 2>&1; return 1; }
+    # The csi-provisioner lease identity is random (no pod mapping), so
+    # find the replica that actually handled CreateVolume in its logs.
+    local victim="" p
+    sleep 2
+    for p in $(k -n "$NS" get pods -l app.kubernetes.io/component=csi-controller-plugin \
+            -o jsonpath='{.items[*].metadata.name}'); do
+        if k -n "$NS" logs "$p" -c csi-provisioner --since=15s 2>/dev/null \
+                | grep -q 'pfi-big\|pvc-'; then
+            victim=$(node_of "pod/$p" "$NS"); break
+        fi
+    done
+    if [[ -z "$victim" ]]; then
+        p=$(k -n "$NS" get pods -l app.kubernetes.io/component=csi-controller-plugin \
+            -o jsonpath='{.items[0].metadata.name}')
+        victim=$(node_of "pod/$p" "$NS")
+    fi
+    [[ -n "$victim" ]] || { echo "S2 RESULT: FAIL (no controller pod resolved)"; k delete pvc pfi-big --ignore-not-found >/dev/null 2>&1; k delete sc kubesan-thin-large --ignore-not-found >/dev/null 2>&1; return 1; }
     log "crashing controller-leader node $victim mid CreateVolume"
     crash_node "$victim"
     wait_node_ready "$victim" || { echo "S2 RESULT: FAIL (node did not rejoin)"; return 1; }
@@ -197,7 +202,8 @@ scenario_s6() {
     start_writer pfi-data >/dev/null
     sleep 6
     local nodeds; nodeds=$(node_of pod/pfi-writer default)
-    local podname; podname=$(k -n "$NS" get pods -l app=csi-node-plugin \
+    local podname; podname=$(k -n "$NS" get pods \
+        -l app.kubernetes.io/component=csi-node-plugin \
         --field-selector "spec.nodeName=$nodeds" -o jsonpath='{.items[0].metadata.name}')
     log "killing csi-node-plugin $podname on $nodeds (no reboot)"
     k -n "$NS" delete pod "$podname" --wait=false
