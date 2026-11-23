@@ -37,9 +37,7 @@ import base64
 import json
 import os
 import re
-import struct
 import sys
-import zlib
 from datetime import datetime, timezone
 
 import yaml
@@ -224,49 +222,17 @@ ALM_EXAMPLES = [
 
 
 def make_icon_bytes():
-    """Return a tiny hand-drawn 180x180 PNG (storage-stack glyph).
+    """Return the bytes of the committed project icon (hack/icon.png).
 
-    Pure-python (zlib only, no PIL): rounded dark-blue square with three
-    light "layer" bars and one teal bar. Deterministic, so the generated
-    CSV stays reproducible.
+    "Kubu", the hippo whose body is a SAN storage array, is a 512x512
+    transparent PNG committed alongside this script and embedded
+    base64-encoded in the CSV.  Reading a fixed file (instead of drawing
+    the glyph per run) keeps bundle regeneration reproducible.
     """
-    size = 180
-    bg = (27, 58, 95)      # dark blue
-    bar = (235, 240, 245)  # off-white
-    accent = (64, 196, 186)  # teal
-    radius = 32
-
-    def in_rounded(x, y):
-        if radius <= x <= size - radius or radius <= y <= size - radius:
-            return radius <= x <= size - radius or radius <= y <= size - radius
-        dx = min(abs(x - radius), abs(x - (size - radius)))
-        dy = min(abs(y - radius), abs(y - (size - radius)))
-        return dx * dx + dy * dy <= radius * radius
-
-    rows = []
-    for y in range(size):
-        row = bytearray()
-        for x in range(size):
-            if not in_rounded(x, y):
-                row += b"\x00\x00\x00"
-                continue
-            color = bg
-            for i, top in enumerate((48, 82, 116)):
-                if top <= y <= top + 18 and 42 <= x <= 138:
-                    color = accent if i == 1 else bar
-            row += bytes(color)
-        rows.append(b"\x00" + bytes(row))
-    raw = b"".join(rows)
-
-    def chunk(tag, data):
-        c = struct.pack(">I", len(data)) + tag + data
-        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-    png = b"\x89PNG\r\n\x1a\n"
-    png += chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(raw, 9))
-    png += chunk(b"IEND", b"")
-    return png
+    icon = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "icon.png")
+    with open(icon, "rb") as fh:
+        return fh.read()
 
 
 def rule_key(rule):
