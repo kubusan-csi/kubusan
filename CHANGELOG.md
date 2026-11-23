@@ -18,7 +18,7 @@ of the pre-fix wedge) and both reclamation events observed live.
   left behind by a provisioning that crashed before the `Volume` CR
   (or `PersistentVolume`) existed used to survive forever.  A
   throttled sweep deletes volume LVs that carry the
-  `kubesan.gitlab.io/managed` LVM tag, whose UUID matches no `Volume`
+  `kubesan.io/managed` LVM tag, whose UUID matches no `Volume`
   CR and no PV, that are older than a boot-anchored grace period, and
   whose absence is re-checked immediately before deletion; it emits
   the Warning event `ReclaimedOrphanLv`.  Untagged LVs are only
@@ -28,7 +28,7 @@ of the pre-fix wedge) and both reclamation events observed live.
   `CreateVolume` and writing the `PersistentVolume`, the CR — named
   after the intended PV — becomes unreachable garbage and pins its
   storage forever.  `CreateVolume` now stamps a
-  `kubesan.gitlab.io/claimRef: ns/name` annotation; a throttled sweep
+  `kubesan.io/claimRef: ns/name` annotation; a throttled sweep
   reclaims a CR only when it has a provisioned `pvc-<uuid>` name, the
   annotation parses, its claiming PVC is gone, and no PV references
   the volume or the claim (all re-checked right before `Delete`, a
@@ -69,7 +69,7 @@ of the pre-fix wedge) and both reclamation events observed live.
   annotation and are not reclaimed automatically: verify no PVC/PV
   refers to each leftover, then `kubectl -n kubesan-system delete
   volume <pvc-…>` once.
-- LVs created **before** PR #37 lack the `kubesan.gitlab.io/managed`
+- LVs created **before** PR #37 lack the `kubesan.io/managed`
   tag; the node sweep reports them but deliberately never deletes
   them.
 - Force-deleting a pod using an RWX block volume can leave a zombie
