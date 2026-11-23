@@ -216,7 +216,9 @@ spec:
   source:
     persistentVolumeClaimName: smoke-src
 EOF
-for _ in $(seq 60); do
+# Snapshot creation behind a busy controller queue took >5 min once;
+# give it 10.
+for _ in $(seq 120); do
   [[ "$(kubectl get volumesnapshot smoke-snap -o jsonpath={.status.readyToUse} 2>/dev/null)" == true ]] && break
   sleep 5
 done
