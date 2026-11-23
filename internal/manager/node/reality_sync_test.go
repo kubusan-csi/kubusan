@@ -100,6 +100,33 @@ func TestDecideLowerSync(t *testing.T) {
 			},
 			want: actionProceed,
 		},
+		{
+			// Issue #58: on an NBD client node the suspended zero table
+			// is the driver's own stale-export transition; the attach
+			// flow reconnects and reloads the tables in place.
+			name: "NBD client transition: suspended/zero is designed, leave in place",
+			in: lowerSyncInput{
+				DeviceExists: true, Suspended: true, ZeroTable: true,
+				LvPresent: true, LvSizeBytes: 3 * gib,
+				RecordedBytes: 3 * gib, SpecBytes: 3 * gib,
+				NbdClient: true,
+			},
+			want: actionProceed,
+		},
+		{
+			// Issue #58: rebuilding over an expansion that still
+			// converges through the watch-driven flow is a race; the
+			// normal path's resize + in-place reload heals on the same
+			// reconcile.
+			name: "expansion pending: no rebuild, proceed with in-place reload",
+			in: lowerSyncInput{
+				DeviceExists: true, Suspended: true,
+				LvPresent: true, LvSizeBytes: 3 * gib,
+				RecordedBytes: 3 * gib, SpecBytes: 3 * gib,
+				ExpansionPending: true,
+			},
+			want: actionProceed,
+		},
 	}
 
 	for _, tc := range tests {
@@ -140,7 +167,7 @@ func TestRealitySyncLowerRebuildSequence(t *testing.T) {
 		fakeexec.Result{ExitCode: 0, Stdout: "3221225472"},
 	)
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib)
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil {
 		t.Fatalf("realitySyncLower: %v", err)
 	}
@@ -186,14 +213,14 @@ func TestRealitySyncLowerRebuildWithoutResizeWhenSizeOk(t *testing.T) {
 		fakeexec.Result{ExitCode: 0, Stdout: "3221225472"},
 	)
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib)
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil || !tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (true, nil)", tornDown, err)
 	}
 	if calls := joinLvmCalls(fake); strings.Contains(calls, "lvextend") {
 		t.Errorf("no grow expected when the LV already meets the spec:\n%s", calls)
 	}
-	if dm := joinCallsByName(fake, "dmsetup"); !strings.Contains(dm, "remove kubesan-lower-pvc-1") {
+	if dm := joinDmsetupCalls(fake); !strings.Contains(dm, "remove kubesan-lower-pvc-1") {
 		t.Errorf("expected lower teardown:\n%s", dm)
 	}
 }
@@ -206,14 +233,14 @@ func TestRealitySyncLowerWaitsWhenLvGone(t *testing.T) {
 	)
 	fake.Add("lvm", 1, "Failed to find logical volume vg0/thin-pvc-1")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib)
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if tornDown {
 		t.Error("must not tear down over a missing LV")
 	}
 	if _, ok := err.(*util.WatchPending); !ok {
 		t.Fatalf("err = %v, want WatchPending", err)
 	}
-	if calls := joinCallsByName(fake, "dmsetup"); strings.Contains(calls, "remove") {
+	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
 		t.Errorf("no teardown allowed while the LV is gone:\n%s", calls)
 	}
 }
@@ -223,7 +250,7 @@ func TestRealitySyncLowerAbsentDeviceIsNormalCreate(t *testing.T) {
 	fake.Add("dmsetup", 1, "Device kubesan-lower-pvc-1 not found.")
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib)
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil || tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) for normal create", tornDown, err)
 	}
@@ -241,16 +268,16 @@ func TestRealitySyncLowerAbsentDeviceDoesNotExistPhrasing(t *testing.T) {
 	fake.Add("dmsetup", 1, "Device does not exist.")
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib)
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil || tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil)", tornDown, err)
 	}
 }
 
-// joinCallsByName flattens the recorded argument lists of any fake command.
-func joinCallsByName(fake *fakeexec.Fake, name string) string {
+// joinDmsetupCalls flattens the recorded argument lists of the fake dmsetup.
+func joinDmsetupCalls(fake *fakeexec.Fake) string {
 	var sb strings.Builder
-	for _, args := range fake.Calls(name) {
+	for _, args := range fake.Calls("dmsetup") {
 		sb.WriteString(strings.Join(args, " "))
 		sb.WriteString("\n")
 	}
@@ -262,11 +289,86 @@ func TestRealitySyncLowerHealthyDeviceUntouched(t *testing.T) {
 	fake.Add("dmsetup", 0, "kubesan-lower-pvc-1: 0 6291456 linear /dev/mapper/vg0-thin--pvc--1 0")
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib)
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil || tornDown {
-		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil)", tornDown, err)
+		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) for a healthy device", tornDown, err)
 	}
-	if calls := joinCallsByName(fake, "dmsetup"); strings.Contains(calls, "remove") {
+	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
 		t.Errorf("steady-state device must not be removed:\n%s", calls)
+	}
+}
+
+// Issue #58: on an NBD client node the suspended zero-table device is the
+// driver's own stale-export transition (suspend + NBD disconnect, then
+// reconnect + in-place table reload).  AUTO-REPAIR must leave it alone —
+// and may not even consult the local LVM, because the backing LV is
+// activated on another node.
+func TestRealitySyncLowerNbdClientLeavesTransitionInPlace(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddSequence("dmsetup",
+		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 512 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
+	)
+	fake.Add("lvm", 0, "3221225472")
+
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib,
+		realitySyncOptions{NbdClient: true})
+	if err != nil || tornDown {
+		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) during the NBD client transition", tornDown, err)
+	}
+	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
+		t.Errorf("the transition device must not be removed (live consumers cannot be re-bound):\n%s", calls)
+	}
+	if calls := joinLvmCalls(fake); calls != "" {
+		t.Errorf("no LVM consultation expected on an NBD client node:\n%s", calls)
+	}
+}
+
+// Issue #58: while an online expansion converges (thin LV status already
+// grew past the published Volume status), reality-sync must not rebuild
+// over the pending watch-driven in-place reload.
+func TestRealitySyncLowerExpansionPendingNoRebuild(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddSequence("dmsetup",
+		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
+	)
+	fake.Add("lvm", 0, "3221225472")
+
+	volume := wedgedVolume()
+	volume.Status.SizeBytes = 2 * gib // status lags the grown recorded blob size
+
+	tornDown, err := realitySyncLower(context.Background(), volume, "thin-pvc-1", 3*gib,
+		realitySyncOptions{ExpansionPending: true})
+	if err != nil || tornDown {
+		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) while the expansion converges", tornDown, err)
+	}
+	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
+		t.Errorf("no teardown allowed while an expansion is in flight:\n%s", calls)
+	}
+}
+
+// Issue #58 fallback: a live block consumer pins the dm stack, so even a
+// genuine rebuild must not loop on a failing remove.  The backing LV is
+// already grown at that point, and the caller's create/resume flow reloads
+// the linear tables in place.
+func TestRealitySyncLowerBusyRemoveFallsBackToInPlaceReload(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddSequence("dmsetup",
+		// status + info show the wedge
+		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
+		// the upper device is held open by the consuming pod
+		fakeexec.Result{ExitCode: 1, Stdout: "device-mapper: remove ioctl on kubesan-upper-pvc-1 failed: Device or resource busy"},
+	)
+	// LV reality already matches the demanded size: no grow needed.
+	fake.Add("lvm", 0, "3221225472")
+
+	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	if err != nil {
+		t.Fatalf("a busy device must not wedge the reconcile: %v", err)
+	}
+	if tornDown {
+		t.Error("remove failed, so the device must not be reported as torn down")
 	}
 }
