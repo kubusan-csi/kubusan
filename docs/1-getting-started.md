@@ -209,20 +209,19 @@ $ sudo vgchange --devicesfile my-vg --lock-start
   compatibility matrix recommended by Kubernetes.
 
 **BREAKING in v0.14.0: the Kubernetes API group and the CSI driver
-name changed from the old GitLab-hosted name to `kubesan.io`** (the
-maintainer now owns the kubesan.io domain).  This covers the CRDs
-(`volumes.kubesan.io` etc.), the CSIDriver, StorageClass and
-VolumeSnapshotClass objects, and every metadata key derived from the
-old group — finalizer, `managed` and `binding` LVM tags, `claimRef`
-and `staleAttachSince` annotations.  Existing clusters installed
-under the old name **cannot be upgraded in place**: the CSI driver
-name is recorded immutably in every provisioned PersistentVolume
-(`.spec.csi.driver`), and a driver registering as `kubesan.io` can
-neither see nor manage the old group's CRs, finalizers or LVM tags.
-Stay on v0.13.x on such clusters; use v0.14.0 or newer for all new
-installations.  Note that the example kustomization URLs below, pinned
-to a tag before v0.14.0, still install the old GitLab-hosted
-identity.
+name changed from `kubesan.gitlab.io` (the old GitLab-hosted name) to
+`kubesan.io`** (the maintainer now owns the kubesan.io domain).  This
+covers the CRDs (`volumes.kubesan.io` etc.), the CSIDriver,
+StorageClass and VolumeSnapshotClass objects, and every metadata key
+derived from the old group — finalizer, `managed` and `binding` LVM
+tags, `claimRef` and `staleAttachSince` annotations.  Existing clusters
+installed under `kubesan.gitlab.io` **cannot be upgraded in place**:
+the CSI driver name is recorded immutably in every provisioned
+PersistentVolume (`.spec.csi.driver`), and a driver registering as
+`kubesan.io` can neither see nor manage the old group's CRs, finalizers
+or LVM tags.  Stay on v0.13.x on such clusters; use v0.14.0 or newer
+for all new installations.  Note that the example kustomization URLs
+below, pinned to a tag before v0.14.0, still install the old identity.
 
 Moving existing data to a cluster running the renamed driver is manual
 and **not automated**: the two practical routes are a volume
