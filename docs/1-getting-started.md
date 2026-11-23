@@ -233,6 +233,22 @@ filesystems) into freshly provisioned PVCs.  Either way, plan a
 maintenance window and verify the copies before decommissioning the
 old cluster's volumes.
 
+Reinstalling on a cluster that previously ran any KubeSAN driver
+(cutover, lab reuse, or a failed attempt) requires removing the old
+installation's cluster-scoped objects **first**.  A `StorageClass`
+rejects any change to its `provisioner` (immutable) and a
+`VolumeSnapshotClass` to its `driver`, so applying the new manifests
+over old ones fails with `field is immutable`; a stale `CSIDriver`
+object can also block registration.  Delete the old `StorageClass`es,
+`VolumeSnapshotClass`es and `CSIDriver` object, and for pre-v0.14.0
+leftovers also the old-group CRDs (`*.kubesan.gitlab.io`).  Check for
+`VolumeSnapshotContent` objects stuck in `Terminating` — their
+finalizer is removed by the old driver's controller, so they need the
+old controller running once more, or manual finalizer removal.  Leftover
+LVM volumes tagged by the old driver are invisible to the new one;
+remove them explicitly (`lvs`/`lvremove` in the shared VG) if the VG is
+meant to start clean.
+
 If you are using OpenShift:
 
 ```console
