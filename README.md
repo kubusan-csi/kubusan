@@ -11,9 +11,11 @@
 > upstream project are associated with their respective owners; this fork
 > is not affiliated with Red Hat.
 >
-> **Fork status: actively developed.** Development happens on
-> [github.com/kubesan-csi/kubesan]; the API group will move to a
-> fork-owned domain before v1.0.
+> **Fork status: actively developed, released.** Development happens on
+> [github.com/kubesan-csi/kubesan].  Since v0.14.0 the project identity
+> is the fork-owned `kubesan.io` domain (API group, CSI driver name,
+> derived metadata keys); releases ship plain kustomize manifests and an
+> OLM operator bundle.
 
 [KubeSAN project]: https://gitlab.com/kubesan/kubesan
 
@@ -38,22 +40,37 @@ Features:
 - Dynamic provisioning of `Block` and `Filesystem` volumes
 - Snapshots
 - Cloning
-- `ReadWriteMany` (RWX) support for `Block` volumes
-- Thin provisioning
+- `ReadWriteMany` (RWX) support for `Block` volumes (shared LUN + NBD
+  exports across nodes, no external services)
+- Thin provisioning, with automatic pool extension in the driver itself
+  (dmeventd semantics without any OS daemon — works unmodified on
+  RHCOS/OpenShift nodes)
 - Volume expansion: `Block` volumes online (Thin) or offline (Linear);
   `Filesystem` volumes via online file-system resize (ext4, xfs) after
   the controllers have grown the backing volume
+- Self-healing after node crashes and driver restarts: crash-wedged
+  device-mapper state is rebuilt from LVM reality at startup, stale
+  attachments and orphaned logical volumes are reclaimed
+- Installation as plain manifests (kustomize) or as an OLM operator
+  bundle
 
 Roadmap:
-- [ ] Recovery after power failure. Currently requires manual intervention.
+- [x] Recovery after power failure ([scenario matrix, validated on real
+      3-node SAN hardware](docs/4-power-failure-spike.md))
 - [x] Volume expansion
+- [ ] Graceful RWX activation hand-off (interrupting in-flight client
+      I/O during activation migration; [issue #60])
 - [ ] Instant volume cloning via background copy
+
+[issue #60]: https://github.com/kubesan-csi/kubesan/issues/60
 
 ### Documentation
 
 1. [Getting started](docs/1-getting-started.md)
 2. [Architecture](docs/2-architecture.md)
 3. [Development](docs/3-development.md)
+4. [Power-failure recovery: design spike & validation matrix](docs/4-power-failure-spike.md)
+5. [OLM operator (bundle, scorecard, OpenShift)](docs/5-operator.md)
 
 ### Reporting issues
 
