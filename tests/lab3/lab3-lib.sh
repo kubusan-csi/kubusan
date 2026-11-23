@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash disable=SC2034  # this is a library: "unused" vars are used by the sourcing scripts
 #
 # Shared configuration and helpers for the KubeSAN multi-node lab
 # (Tier T2). Sourced by vm3-create.sh, vm3-ctl.sh, build-cluster.sh,

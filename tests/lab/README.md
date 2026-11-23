@@ -104,7 +104,9 @@ documented in `docs/5-operator.md`, not here.
 ## Not covered here (goes to Tier T2/T3)
 
 Multi-node NBD paths and iSCSI/lockd semantics need ≥2 nodes with a
-shared block device (kcli harness). Filesystem volume expansion is
+shared block device — see `tests/lab3/` for the multi-node qemu lab
+(shared NBD LUN, 3-node k3s, cross-node smoke + power-fail) — or the
+kcli harness. Filesystem volume expansion is
 covered for the online thin case (ext4); the smoke test grows both a
 **block** and a mounted **filesystem** volume.
 

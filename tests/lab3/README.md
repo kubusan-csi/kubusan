@@ -11,13 +11,13 @@ under I/O and verifies cluster + data recovery.
 
 | node     | RAM  | vCPU | cluster IP | ssh (host)      |
 |----------|------|------|------------|-----------------|
-| server   | 3 GiB| 2    | 10.88.0.1  | 127.0.0.1:2322  |
-| agent1   | 2 GiB| 2    | 10.88.0.2  | 127.0.0.1:2323  |
-| agent2   | 2 GiB| 2    | 10.88.0.3  | 127.0.0.1:2324  |
+| server   | 4 GiB| 4    | 10.88.0.1  | 127.0.0.1:2322  |
+| agent1   | 2 GiB| 3    | 10.88.0.2  | 127.0.0.1:2323  |
+| agent2   | 2 GiB| 3    | 10.88.0.3  | 127.0.0.1:2324  |
 
 State dir `~/.local/share/kubesan-lab3` — strictly separate from the
 T1 lab (`~/.local/share/kubesan-lab`); both can run side by side
-(host RAM budget for lab3: ~7 GiB + qemu overhead, 6 vCPU,
+(host budget for lab3: ~8 GiB RAM, 10 vCPU,
 `df` cost = base image 584 MB + per-VM overlays + 20 GiB *sparse* LUN).
 
 ## Design decisions (and why)
@@ -102,15 +102,13 @@ but keeps base image, seeds and LUN.
 
 ## Known caveats (relevant for future P4c matrix runs)
 
-* **RWX fresh-attach convergence.** With both consumers just scheduled,
-  cross-node direct-IO reads can return stale (zero) content for
-  several minutes until the driver's volume controllers converge; the
-  steady state is coherent (sub-second propagation, verified both
-  directions). `smoke.sh` loops patiently and prints the convergence
-  time. Upstream `mount-rwx-helper.sh` similarly has no local deadline.
-  Suspected interaction with the thin-pool controller (`thinpoollvs ...
-  object has been modified` reconcile churn observed in
-  `kubesan-system` logs); worth a dedicated look before P4c.
+* **RWX is coherent cross-node within seconds** (verified both
+  directions with O_DIRECT, including right after fresh attach). An
+  apparent "several-minute staleness window" during bring-up turned
+  out to be a test bug: `dd | head -c | grep -q` under
+  `set -o pipefail` reports failure on a *match* because `grep -q`
+  SIGPIPEs `dd`. When writing convergence loops, let grep drain the
+  pipe (no `head -c`), or capture the block into a variable first.
 * **k3s kine flake.** SQLite/kine occasionally dies with
   `Transaction commit failed: sql: transaction has already been
   committed or rolled back` (fatal, auto-restart, ~30 s API outage)
