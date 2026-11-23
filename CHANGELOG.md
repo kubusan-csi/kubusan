@@ -3,6 +3,41 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.14.1 — 2026-11-23
+
+### Fixed
+
+- **Online expansion of block-mode RWX volumes converges on every node
+  again** (PR #59, issue #58).  Regression since v0.13.0: the
+  reality-sync pass (PR #37) misread the driver's own stale-export
+  transition (suspend → zero table → reconnect) as a crash wedge on NBD
+  client nodes and raced `dmsetup remove --force` against it — a race
+  it can never win against live block consumers, because kubelet never
+  re-binds a published block device.  Secondary nodes kept
+  old-size devices forever while `NodeExpandVolume` reported success
+  unchecked.  Now reality-sync leaves those transition windows alone
+  (`NbdClient`/`ExpansionPending` guards, EBUSY falls back to the
+  in-place table reload), clients that inherited a pre-expansion
+  connection reconnect at the exported size, and `NodeExpandVolume`
+  verifies the local device size before claiming success.
+
+### Added
+
+- `tests/power-fail-external.sh` (PRs #57, #61): P4c-T3
+  power-failure scenario runner for external clusters.  Node crashes
+  run sysrq-b from a privileged executor pod and every crash scenario
+  requires observed reboot evidence (node `bootID` change or a NotReady
+  phase) before it can pass.  The T3 matrix on a 3-node bare-metal
+  OpenShift cluster with real shared-LUN SAN storage passes
+  S1/S2/S4/S6/S7 — including the fork's first crash-mid-resize proof
+  (`docs/4-power-failure-spike.md`).
+
+### Changed
+
+- Operator bundle: the Kubu mascot is now the project icon (PR #52),
+  the maintainer e-mail corrected (PR #51), and the scorecard test
+  image pinned by digest (PR #55).
+
 ## v0.14.0 — 2026-11-23
 
 ### Breaking
