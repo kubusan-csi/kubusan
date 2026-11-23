@@ -102,13 +102,14 @@ but keeps base image, seeds and LUN.
 
 ## Known caveats (relevant for future P4c matrix runs)
 
-* **RWX is coherent cross-node within seconds** (verified both
-  directions with O_DIRECT, including right after fresh attach). An
-  apparent "several-minute staleness window" during bring-up turned
-  out to be a test bug: `dd | head -c | grep -q` under
-  `set -o pipefail` reports failure on a *match* because `grep -q`
-  SIGPIPEs `dd`. When writing convergence loops, let grep drain the
-  pipe (no `head -c`), or capture the block into a variable first.
+* **RWX fresh-attach convergence.** O_DIRECT cross-node reads are
+  coherent once the volume controllers have wired the consumer's dm
+  layers onto the NBD export; after a fresh cross-attach that took
+  ~216 s (then sub-second both directions). An apparent "never
+  converges" during bring-up was a test bug: `dd | head -c | grep -q`
+  under `set -o pipefail` reports failure on a *match* because
+  `grep -q` SIGPIPEs `dd`. When writing convergence loops, let grep
+  drain the pipe (no `head -c`), or capture output first.
 * **k3s kine flake.** SQLite/kine occasionally dies with
   `Transaction commit failed: sql: transaction has already been
   committed or rolled back` (fatal, auto-restart, ~30 s API outage)
