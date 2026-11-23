@@ -220,8 +220,8 @@ the CSI driver name is recorded immutably in every provisioned
 PersistentVolume (`.spec.csi.driver`), and a driver registering as
 `kubesan.io` can neither see nor manage the old group's CRs, finalizers
 or LVM tags.  Stay on v0.13.x on such clusters; use v0.14.0 or newer
-for all new installations.  Note that the example kustomization URLs
-below, pinned to a tag before v0.14.0, still install the old identity.
+for all new installations.  (Releases before v0.14.0, and their example
+kustomization URLs, install the old identity.)
 
 Moving existing data to a cluster running the renamed driver is manual
 and **not automated**: the two practical routes are a volume
@@ -236,13 +236,13 @@ old cluster's volumes.
 If you are using OpenShift:
 
 ```console
-$ kubectl apply -k https://github.com/kubesan-csi/kubesan//deploy/openshift?ref=v0.12.1
+$ kubectl apply -k https://github.com/kubesan-csi/kubesan//deploy/openshift?ref=v0.14.0
 ```
 
 Otherwise use the vanilla Kubernetes kustomization:
 
 ```console
-$ kubectl apply -k https://github.com/kubesan-csi/kubesan//deploy/kubernetes?ref=v0.12.1
+$ kubectl apply -k https://github.com/kubesan-csi/kubesan//deploy/kubernetes?ref=v0.14.0
 ```
 
 Next, create a `StorageClass` that uses the KubeSAN CSI plugin and
