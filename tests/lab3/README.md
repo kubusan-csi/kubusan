@@ -105,12 +105,14 @@ but keeps base image, seeds and LUN.
 
 * **RWX fresh-attach convergence.** O_DIRECT cross-node reads are
   coherent once the volume controllers have wired the consumer's dm
-  layers onto the NBD export; after a fresh cross-attach that took
-  ~216 s (then sub-second both directions). An apparent "never
-  converges" during bring-up was a test bug: `dd | head -c | grep -q`
-  under `set -o pipefail` reports failure on a *match* because
-  `grep -q` SIGPIPEs `dd`. When writing convergence loops, let grep
-  drain the pipe (no `head -c`), or capture output first.
+  layers onto the NBD export.  Measured on the current driver: **1 s**
+  on an otherwise idle cluster, **~300 s** (216–344 s) when scheduled
+  right after the previous test volume tore down — the controllers are
+  busy then.  `smoke.sh` therefore allows 15 min and prints wall time.
+  An apparent "never converges" during bring-up was a test bug:
+  `dd | head -c | grep -q` under `set -o pipefail` reports failure on
+  a *match* because `grep -q` SIGPIPEs `dd`.  When writing convergence
+  loops, let grep drain the pipe (no `head -c`), or capture first.
 * **k3s kine flake.** SQLite/kine occasionally dies with
   `Transaction commit failed: sql: transaction has already been
   committed or rolled back` (fatal, auto-restart, ~30 s API outage)
@@ -125,10 +127,12 @@ but keeps base image, seeds and LUN.
   `tests/t-data/test-image/scripts/mount-rwx-helper.sh`; smoke.sh
   follows it.
 * **No takeover from a dead node (yet).** With the victim's VM stayed
-  dead, `pf-thin` refused to attach on the surviving agent for the whole
-  probe window — the cluster controller keeps the LV pinned until the
-  dead node's own node-controller releases it (consistent with docs/4
-  T3, where recovery happens by remount after the victim rejoins).
+  dead, the volume refused to attach on the surviving agent for the
+  whole probe window (240 s measured on driver b1237eb; an earlier
+  480 s attempt on the pre-rename build likewise) — the cluster
+  controller keeps the LV pinned until the dead node's own
+  node-controller releases it (consistent with docs/4 T3, where
+  recovery happens by remount after the victim rejoins).
   `power-fail.sh` measures and reports this window but passes on the
   rejoin+integrity verdict. Revisit when fencing/takeover lands.
 * k3s is pinned to the same channel as the T1 lab
