@@ -196,7 +196,6 @@ v "kubectl exec pf-app -- sh -c 'echo survived > /data/after-crash; sync; cat /d
 	grep -q survived || fail "writes fail on ${victim} after rejoin"
 echo "--- volume reattached on ${victim}, checksum intact"
 
-v "kubectl -n kubesan-system get pods -o wide --no-headers | awk -v n='${victim}' '$7==n'"
 v 'kubectl get nodes --no-headers'
-
+v "kubectl -n kubesan-system get pods -o wide --no-headers | grep ${victim}" || true
 echo "POWER-FAIL PASSED"
