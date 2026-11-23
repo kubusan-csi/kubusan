@@ -70,11 +70,19 @@ vm_start() { # <node>
 		return 0
 	fi
 	ensure_lun
+	ensure_vars "${node}"
 	rm -f "${mon}"
-	qemu-system-x86_64 \
+	# A SIGKILLed qemu can leave the kernel holding the qcow2 write lock
+	# for a moment; retry instead of failing (same accommodation tests/lab
+	# power-fail.sh makes).
+	local try=0
+	until qemu-system-x86_64 \
 		-enable-kvm -machine q35 -cpu host -smp "${node_smp}" -m "${node_mem[$node]}" \
-		-drive "file=${disk},if=virtio,format=qcow2,cache=none" \
-		-blockdev "driver=nbd,node-name=lun0,server.type=tcp,server.host=127.0.0.1,server.port=${lun_port},export=${lun_export}" \
+		-drive "file=${disk},if=none,id=root,format=qcow2,cache=none" \
+		-device virtio-blk-pci,drive=root,bootindex=1 \
+		-drive "file=${ovmf_code},if=pflash,format=raw,unit=0,readonly=on" \
+		-drive "file=$(node_vars "${node}"),if=pflash,format=raw,unit=1" \
+		-blockdev "driver=nbd,node-name=lun0,server.type=inet,server.host=127.0.0.1,server.port=${lun_port},export=${lun_export}" \
 		-device virtio-scsi-pci,id=scsi0 \
 		-device "scsi-hd,drive=lun0,bus=scsi0.0,serial=KUBESAN-LAB3,wwn=${lun_wwn}" \
 		-cdrom "${seed}" \
@@ -85,7 +93,14 @@ vm_start() { # <node>
 		-device virtio-rng-pci \
 		-serial "file:$(node_console "${node}")" \
 		-monitor "unix:${mon},server,nowait" \
-		-display none -daemonize -pidfile "$(node_pid "${node}")"
+		-display none -daemonize -pidfile "$(node_pid "${node}")" 2>"${lab3_dir}/${node}-start.err"; do
+		((++try >= 15)) && {
+			echo "FATAL: ${node} did not start:" >&2
+			cat "${lab3_dir}/${node}-start.err" >&2
+			return 1
+		}
+		sleep 3
+	done
 	echo "${node}: started (pid $(cat "$(node_pid "${node}")"), ${node_mem[$node]} MiB)"
 }
 
