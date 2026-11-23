@@ -190,11 +190,13 @@ Estimates assume one maintainer familiar with this doc.
    address in `hack/generate_bundle.py` (CSV maintainers/support).
    Answer CI/merge requests on it promptly; unanswered maintainers get
    OperatorHub PRs closed.
-2. **Icon** — settled: the "Kubu" mascot (a hippo whose body is a SAN
-   storage array, 512x512 transparent PNG) is committed at
-   `hack/icon.png` and embedded base64 by `make_icon_bytes()`.
-   Provenance/licensing of the artwork should be confirmed before the
-   public OperatorHub PR.
+2. **Icon** — settled: "Kubu", the hippo whose body is a SAN storage
+   array, is original project artwork: hand-drawn vector geometry in
+   `hack/kubu.svg` (Apache-2.0, copyright the KubeSAN CSI Community —
+   no third-party or traced material; an early reference image was
+   fully replaced).  `hack/icon.png` is the 512x512 transparent render
+   embedded base64 by `make_icon_bytes()`; regenerate it with the
+   cairosvg command in the SVG header comment after design changes.
 3. **community-operators PR structure** — the PR lives in
    `operator-framework/community-operators`
    (`operators/kubesan-csi/0.13.0/`): bundle + `tests/scorecard/`
