@@ -17,9 +17,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/commands"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/commands"
+	"kubesan.io/kubesan/internal/common/config"
 )
 
 // Orphan LV reclamation (docs/4-power-failure-spike.md NF-14 / AC-S2).
@@ -34,8 +34,8 @@ import (
 //
 //   - only in KubeSAN volume groups, known through the ThinPoolLv CRs the
 //     node reconciler handles;
-//   - only LVs with proof of KubeSAN ownership: the kubesan.gitlab.io/managed
-//     tag stamped on every lvcreate, or the legacy kubesan.gitlab.io/binding=
+//   - only LVs with proof of KubeSAN ownership: the kubesan.io/managed
+//     tag stamped on every lvcreate, or the legacy kubesan.io/binding=
 //     tag. LVs with neither are only reported, never deleted (they may
 //     predate the tag or belong to someone else);
 //   - only LVs whose owning CR is absent, re-checked immediately before the

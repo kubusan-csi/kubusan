@@ -24,15 +24,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/commands"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	"gitlab.com/kubesan/kubesan/internal/common/dm"
-	"gitlab.com/kubesan/kubesan/internal/common/nbd"
-	kubesanslices "gitlab.com/kubesan/kubesan/internal/common/slices"
-	"gitlab.com/kubesan/kubesan/internal/manager/common/thinpoollv"
-	"gitlab.com/kubesan/kubesan/internal/manager/common/util"
-	"gitlab.com/kubesan/kubesan/internal/manager/common/workers"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/commands"
+	"kubesan.io/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/common/dm"
+	"kubesan.io/kubesan/internal/common/nbd"
+	kubesanslices "kubesan.io/kubesan/internal/common/slices"
+	"kubesan.io/kubesan/internal/manager/common/thinpoollv"
+	"kubesan.io/kubesan/internal/manager/common/util"
+	"kubesan.io/kubesan/internal/manager/common/workers"
 )
 
 type VolumeNodeReconciler struct {
@@ -79,8 +79,8 @@ func SetUpVolumeNodeReconciler(mgr ctrl.Manager) error {
 	return b.Complete(r)
 }
 
-// +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubesan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubesan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
 
 // Ensure that the volume is attached to this node.
 // May fail with WatchPending if another reconcile will trigger progress.

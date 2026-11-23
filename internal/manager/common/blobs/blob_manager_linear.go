@@ -9,8 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"gitlab.com/kubesan/kubesan/internal/common/commands"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/common/commands"
+	"kubesan.io/kubesan/internal/common/config"
 )
 
 // Per-reconcile invocation state

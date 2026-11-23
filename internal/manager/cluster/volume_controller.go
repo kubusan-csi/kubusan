@@ -18,11 +18,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	kubesanslices "gitlab.com/kubesan/kubesan/internal/common/slices"
-	"gitlab.com/kubesan/kubesan/internal/manager/common/blobs"
-	"gitlab.com/kubesan/kubesan/internal/manager/common/util"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/config"
+	kubesanslices "kubesan.io/kubesan/internal/common/slices"
+	"kubesan.io/kubesan/internal/manager/common/blobs"
+	"kubesan.io/kubesan/internal/manager/common/util"
 )
 
 type VolumeReconciler struct {
@@ -66,9 +66,9 @@ func SetUpVolumeReconciler(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubesan.gitlab.io,resources=volumes/finalizers,verbs=update,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubesan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubesan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubesan.io,resources=volumes/finalizers,verbs=update,namespace=kubesan-system
 // The abandoned-CR sweep (issue #39) judges a Volume CR against its claim and
 // its PersistentVolume.  Those live outside the driver namespace, so they need
 // cluster-scoped rules; see deploy/kubernetes/rbac/cluster_controller_clusterrole.yaml.

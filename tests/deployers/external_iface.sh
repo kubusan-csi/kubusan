@@ -354,7 +354,7 @@ __external_uninstall() {
                     --type=merge -p '{"metadata":{"finalizers":null}}' || true
             done < <(
                 kubectl get --namespace kubesan-system \
-                    "${kind}.kubesan.gitlab.io" --output name 2>/dev/null
+                    "${kind}.kubesan.io" --output name 2>/dev/null
             )
         done
         kubectl wait --for=delete namespace/kubesan-system --timeout=180s

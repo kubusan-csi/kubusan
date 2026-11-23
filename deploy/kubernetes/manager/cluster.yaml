@@ -38,7 +38,7 @@ spec:
             - --leader-elect
           env:
             - name: KUBESAN_GROUP
-              value: kubesan.gitlab.io
+              value: kubesan.io
             - name: NODE_NAME
               valueFrom:
                 fieldRef:

@@ -2,58 +2,58 @@
 # This file is used to track the info used to scaffold your project
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
-domain: kubesan.gitlab.io
+domain: kubesan.io
 layout:
 - go.kubebuilder.io/v4
 projectName: kubesan
-repo: gitlab.com/kubesan/kubesan
+repo: kubesan.io/kubesan
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.gitlab.io
+  domain: kubesan.io
   kind: FatBlob
-  path: gitlab.com/kubesan/kubesan/api/v1alpha1
+  path: kubesan.io/kubesan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.gitlab.io
+  domain: kubesan.io
   kind: LinearLv
-  path: gitlab.com/kubesan/kubesan/api/v1alpha1
+  path: kubesan.io/kubesan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.gitlab.io
+  domain: kubesan.io
   kind: NBDExport
-  path: gitlab.com/kubesan/kubesan/api/v1alpha1
+  path: kubesan.io/kubesan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.gitlab.io
+  domain: kubesan.io
   kind: Snapshot
-  path: gitlab.com/kubesan/kubesan/api/v1alpha1
+  path: kubesan.io/kubesan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.gitlab.io
+  domain: kubesan.io
   kind: ThinPoolLv
-  path: gitlab.com/kubesan/kubesan/api/v1alpha1
+  path: kubesan.io/kubesan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.gitlab.io
+  domain: kubesan.io
   kind: Volume
-  path: gitlab.com/kubesan/kubesan/api/v1alpha1
+  path: kubesan.io/kubesan/api/v1alpha1
   version: v1alpha1
 version: "3"

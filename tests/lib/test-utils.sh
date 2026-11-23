@@ -200,7 +200,7 @@ kind: VolumeSnapshot
 metadata:
   name: $snapshot
 spec:
-  volumeSnapshotClassName: kubesan.gitlab.io
+  volumeSnapshotClassName: kubesan.io
   source:
     persistentVolumeClaimName: $volume
 EOF

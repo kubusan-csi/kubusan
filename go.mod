@@ -1,4 +1,4 @@
-module gitlab.com/kubesan/kubesan
+module kubesan.io/kubesan
 
 go 1.24.0
 

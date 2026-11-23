@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"gitlab.com/kubesan/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/common/config"
 )
 
 // Note: importing the config package requires WATCH_NAMESPACE to be set

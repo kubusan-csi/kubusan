@@ -12,10 +12,10 @@ import (
 	"k8s.io/client-go/tools/record"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/commands"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	"gitlab.com/kubesan/kubesan/internal/testutil/fakeexec"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/commands"
+	"kubesan.io/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/testutil/fakeexec"
 )
 
 func oldTime() time.Time { return processStart.Add(-time.Hour) }
@@ -160,7 +160,7 @@ func TestHasKubesanOwnershipTag(t *testing.T) {
 	if !hasKubesanOwnershipTag([]string{config.Domain + "/binding=ns/x"}) {
 		t.Error("legacy binding tag must prove ownership")
 	}
-	if hasKubesanOwnershipTag([]string{"other", "kubesan.gitlab.io/something"}) {
+	if hasKubesanOwnershipTag([]string{"other", "kubesan.io/something"}) {
 		t.Error("unrelated tags must not prove ownership")
 	}
 	if hasKubesanOwnershipTag(nil) {

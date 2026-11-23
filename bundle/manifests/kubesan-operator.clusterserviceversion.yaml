@@ -8,22 +8,21 @@ metadata:
   name: kubesan-operator.v0.13.0
   namespace: placeholder
   annotations:
-    alm-examples: '[{"apiVersion": "kubesan.gitlab.io/v1alpha1", "kind": "Volume",
-      "metadata": {"name": "example-volume"}, "spec": {"vgName": "kubesan", "sizeBytes":
-      1073741824, "accessModes": ["ReadWriteOnce"], "mode": "Thin", "type": {"filesystem":
+    alm-examples: '[{"apiVersion": "kubesan.io/v1alpha1", "kind": "Volume", "metadata":
+      {"name": "example-volume"}, "spec": {"vgName": "kubesan", "sizeBytes": 1073741824,
+      "accessModes": ["ReadWriteOnce"], "mode": "Thin", "type": {"filesystem":
       {"fsType": "ext4"}}, "contents": {"contentsType": "Empty"}}}, {"apiVersion":
-      "kubesan.gitlab.io/v1alpha1", "kind": "Snapshot", "metadata": {"name": "example-snapshot"},
+      "kubesan.io/v1alpha1", "kind": "Snapshot", "metadata": {"name": "example-snapshot"},
       "spec": {"vgName": "kubesan", "sourceVolume": "example-volume"}}, {"apiVersion":
-      "kubesan.gitlab.io/v1alpha1", "kind": "ThinPoolLv", "metadata": {"name":
-      "example-pool"}, "spec": {"vgName": "kubesan", "sizeBytes": 10737418240}},
-      {"apiVersion": "kubesan.gitlab.io/v1alpha1", "kind": "NBDExport", "metadata":
-      {"name": "example-export"}, "spec": {"export": "example-volume", "host":
-      "node1", "sizeBytes": 1073741824}}]'
+      "kubesan.io/v1alpha1", "kind": "ThinPoolLv", "metadata": {"name": "example-pool"},
+      "spec": {"vgName": "kubesan", "sizeBytes": 10737418240}}, {"apiVersion":
+      "kubesan.io/v1alpha1", "kind": "NBDExport", "metadata": {"name": "example-export"},
+      "spec": {"export": "example-volume", "host": "node1", "sizeBytes": 1073741824}}]'
     capabilities: Basic Install
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubesan-csi/kubesan:v0.13.0
-    createdAt: '2026-11-22T21:09:23Z'
+    createdAt: '2026-11-23T07:49:15Z'
     description: KubeSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -108,7 +107,7 @@ spec:
                 - --leader-elect
                 env:
                 - name: KUBESAN_GROUP
-                  value: kubesan.gitlab.io
+                  value: kubesan.io
                 - name: NODE_NAME
                   valueFrom:
                     fieldRef:
@@ -181,7 +180,7 @@ spec:
                 - csi-controller-plugin
                 env:
                 - name: KUBESAN_GROUP
-                  value: kubesan.gitlab.io
+                  value: kubesan.io
                 - name: NODE_NAME
                   valueFrom:
                     fieldRef:
@@ -391,7 +390,7 @@ spec:
           - patch
         - &id005
           apiGroups:
-          - kubesan.gitlab.io
+          - kubesan.io
           resources:
           - nbdexports
           - snapshots
@@ -407,7 +406,7 @@ spec:
           - watch
         - &id006
           apiGroups:
-          - kubesan.gitlab.io
+          - kubesan.io
           resources:
           - nbdexports/finalizers
           - snapshots/finalizers
@@ -417,7 +416,7 @@ spec:
           - update
         - &id007
           apiGroups:
-          - kubesan.gitlab.io
+          - kubesan.io
           resources:
           - nbdexports/status
           - snapshots/status
@@ -430,7 +429,7 @@ spec:
       - serviceAccountName: csi-controller-plugin
         rules:
         - apiGroups:
-          - kubesan.gitlab.io
+          - kubesan.io
           resources:
           - volumes
           verbs:
@@ -441,7 +440,7 @@ spec:
           - update
           - delete
         - apiGroups:
-          - kubesan.gitlab.io
+          - kubesan.io
           resources:
           - snapshots
           verbs:
@@ -455,7 +454,7 @@ spec:
       - serviceAccountName: csi-node-plugin
         rules:
         - apiGroups:
-          - kubesan.gitlab.io
+          - kubesan.io
           resources:
           - volumes
           verbs:
@@ -479,11 +478,13 @@ spec:
       clusterPermissions:
       - serviceAccountName: cluster-controller-manager
         rules:
-        - apiGroups:
+        - &id008
+          apiGroups:
           - ''
           resources:
           - persistentvolumeclaims
           - persistentvolumes
+          - pods
           verbs:
           - get
           - list
@@ -664,9 +665,12 @@ spec:
           verbs:
           - update
           - patch
+      - serviceAccountName: node-controller-manager
+        rules:
+        - *id008
   customresourcedefinitions:
     owned:
-    - name: nbdexports.kubesan.gitlab.io
+    - name: nbdexports.kubesan.io
       version: v1alpha1
       kind: NBDExport
       displayName: NBD Export
@@ -692,15 +696,15 @@ spec:
         displayName: Size Bytes
         description: The size of the export. Write-once at creation.
       resources:
-      - &id008
+      - &id009
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id009
+      - &id010
         name: node-controller-manager
         version: v1
         kind: DaemonSet
-    - name: snapshots.kubesan.gitlab.io
+    - name: snapshots.kubesan.io
       version: v1alpha1
       kind: Snapshot
       displayName: Snapshot
@@ -718,9 +722,9 @@ spec:
         displayName: Vg Name
         description: Should be set from creation and never updated.
       resources:
-      - *id008
       - *id009
-    - name: thinpoollvs.kubesan.gitlab.io
+      - *id010
+    - name: thinpoollvs.kubesan.io
       version: v1alpha1
       kind: ThinPoolLv
       displayName: Thin Pool LV
@@ -741,9 +745,9 @@ spec:
         displayName: Vg Name
         description: Should be set from creation and never updated.
       resources:
-      - *id008
       - *id009
-    - name: volumes.kubesan.gitlab.io
+      - *id010
+    - name: volumes.kubesan.io
       version: v1alpha1
       kind: Volume
       displayName: Volume
@@ -781,8 +785,8 @@ spec:
         displayName: Wipe Policy
         description: Should be set from creation and never updated.
       resources:
-      - *id008
       - *id009
+      - *id010
     required: []
   apiservicedefinitions:
     owned: []
