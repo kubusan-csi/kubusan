@@ -91,20 +91,29 @@ The driver is Ready within ~1 minute on a 2 GiB VM; recovery features
 that re-check reality "some seconds after boot" will land inside that
 window.
 
-## T3 matrix results (ocp4bm, 2026-11-23, driver main@cef6c23, kubesan.io)
+## T3 matrix results (ocp4bm, 2026-11-23, driver 7e8cab0 incl. #58 fix, kubesan.io)
 
 Executed with `tests/power-fail-external.sh` on the 3-node bare-metal
-OCP cluster with real shared-LUN SAN storage (node crashes via
-`oc debug node/... -- chroot /host` + sysrq-b; data integrity through
-reader pods):
+OCP cluster with real shared-LUN SAN storage; data integrity through
+reader pods. Node crashes run sysrq-b from a privileged executor pod
+(kubectl debug has no privileged//host plumbing) and every crash
+scenario is only accepted with **observed reboot evidence** (node
+`bootID` change and/or a NotReady phase before the Ready rejoin):
 
 | scenario | result | note |
 |---|---|---|
-| S1  crash node with mounted, fsync-writing volume | **PASS** | rejoined, pod rescheduled, counter survived |
+| S1  crash node with mounted, fsync-writing volume | **PASS** | rejoined, pod remounted, counter survived |
 | S2  crash controller node mid CreateVolume (150 Gi) | **PASS** | PVC converged to Bound after rejoin |
-| S4  crash node mid expansion of a mounted volume | deferred | blocked by issue #58 (secondary block-RWX resize regression); rerun after that fix |
+| S4  crash node mid expansion of a mounted volume | **PASS** | expansion converged (cap 4Gi) and the writer remounted after the crash; first crash-mid-resize proof for the fork (T1 had failed S4 deterministically pre-#37) |
 | S6  driver pod kill under load (no reboot) | **PASS** | fsync loop continued after plugin restart |
 | S7  double crash before drivers Ready | **PASS** | healed after second crash |
+
+Honesty note: an earlier run the same day reported S1/S2/S7 PASS while
+the crashes had in fact never fired — `kubectl debug node/...` failed
+`chroot /host` (`Operation not permitted`) and the error was swallowed;
+the "Ready" wait then trivially passed. S6 (no crash needed) was valid.
+The executor-pod crash mechanism and the bootID proof requirement above
+close that fake-PASS channel.
 
 (The single-node T1 runs above remain the reference for S3/S5.)
 
