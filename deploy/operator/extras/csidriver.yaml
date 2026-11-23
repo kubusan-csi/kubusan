@@ -8,6 +8,6 @@ metadata:
   labels:
     app.kubernetes.io/name: kubesan
     app.kubernetes.io/version: latest
-  name: kubesan.gitlab.io
+  name: kubesan.io
 spec:
   attachRequired: false

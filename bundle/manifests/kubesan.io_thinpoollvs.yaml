@@ -10,9 +10,9 @@ metadata:
   labels:
     app.kubernetes.io/name: kubesan
     app.kubernetes.io/version: latest
-  name: thinpoollvs.kubesan.gitlab.io
+  name: thinpoollvs.kubesan.io
 spec:
-  group: kubesan.gitlab.io
+  group: kubesan.io
   names:
     categories:
     - kubesan
