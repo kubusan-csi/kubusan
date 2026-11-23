@@ -50,6 +50,10 @@ dead.  `git fsck` in the mirror before pushing; GH support can run
   must return the manifest, not 401/DENIED.
 * Re-tag/re-push the current release images if any package version
   was private-only.
+* Set the repository **social preview** (the icon GitHub shows before
+  the repo name and in link unfurling): Settings → General → *Social
+  preview* → upload `hack/icon.png` (Kubu). The section only appears
+  once the repository is public; it cannot be set via the API.
 
 ## Step 3 — Quay bundle image *(user)*
 
