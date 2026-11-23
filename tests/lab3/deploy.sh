@@ -43,6 +43,26 @@ lab3_ssh server "cd ~/kubesan-min && k3s kubectl kustomize deploy/kubernetes > /
 	sed -E -i 's#^([[:space:]]*image:[[:space:]]*)[^[:space:]]*kubesan[^[:space:]]*#\1${image}#' /tmp/deploy.yaml &&
 	grep -q 'image: ${image}' /tmp/deploy.yaml &&
 	kubectl apply -f /tmp/deploy.yaml &&
+	# Classes are immutable in provisioner/driver: if the driver API group
+	# changed under us (kubesan.gitlab.io -> kubesan.io), drop stale ones.
+	prov=\$(sed -n 's/^provisioner: //p' tests/t-data/storage-class.yaml | head -1) &&
+	kubectl get sc -o jsonpath='{range .items[*]}{.metadata.name} {.provisioner}{\"\n\"}{end}' |
+	while read -r name p; do
+		[[ \"\${p}\" == kubesan.* && \"\${p}\" != \"\${prov}\" ]] && kubectl delete sc \"\${name}\" || true
+	done &&
+	kubectl get volumesnapshotclass -o jsonpath='{range .items[*]}{.metadata.name} {.driver}{\"\n\"}{end}' |
+	while read -r name d; do
+		[[ \"\${d}\" == kubesan.* && \"\${d}\" != \"\${prov}\" ]] && kubectl delete volumesnapshotclass \"\${name}\" || true
+	done &&
+	for crd in volumes thinpoollvs nbdexports snapshots; do
+		old=\${crd}.kubesan.gitlab.io
+		kubectl get crd \${old} >/dev/null 2>&1 || continue
+		if [[ \"\$(kubectl get \${old} -A --no-headers 2>/dev/null | wc -l)\" == 0 ]]; then
+			echo \"removing stale CRD \${old}\" && kubectl delete crd \${old}
+		else
+			echo \"WARNING: CRs still exist under \${old}; not deleting\"
+		fi
+	done &&
 	sed 's/test-vg1/kubesan/' tests/t-data/storage-class.yaml | kubectl apply -f -"
 
 echo "==> waiting for driver rollouts"
