@@ -13,8 +13,8 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/utils/exec"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/testutil/fakeexec"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/testutil/fakeexec"
 )
 
 // NodeExpandVolume tests drive the request handling and the decision

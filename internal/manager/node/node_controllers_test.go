@@ -16,10 +16,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	"gitlab.com/kubesan/kubesan/internal/manager/node"
-	"gitlab.com/kubesan/kubesan/internal/testutil/fakeexec"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/manager/node"
+	"kubesan.io/kubesan/internal/testutil/fakeexec"
 )
 
 const (

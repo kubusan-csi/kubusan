@@ -148,10 +148,10 @@ __suite_collect_artifacts() {
     __suite_dump pods get pods --all-namespaces -o wide --show-labels
     __suite_dump pvcs get persistentvolumeclaims --all-namespaces -o wide
     __suite_dump pvs get persistentvolumes -o wide
-    __suite_dump volumes get volumes.kubesan.gitlab.io --namespace kubesan-system -o wide
-    __suite_dump snapshots get snapshots.kubesan.gitlab.io --namespace kubesan-system -o wide
-    __suite_dump thinpoollvs get thinpoollvs.kubesan.gitlab.io --namespace kubesan-system -o wide
-    __suite_dump nbdexports get nbdexports.kubesan.gitlab.io --namespace kubesan-system -o wide
+    __suite_dump volumes get volumes.kubesan.io --namespace kubesan-system -o wide
+    __suite_dump snapshots get snapshots.kubesan.io --namespace kubesan-system -o wide
+    __suite_dump thinpoollvs get thinpoollvs.kubesan.io --namespace kubesan-system -o wide
+    __suite_dump nbdexports get nbdexports.kubesan.io --namespace kubesan-system -o wide
     __suite_dump volumesnapshotclasses get volumesnapshotclasses.snapshot.storage.k8s.io -o wide
     __suite_dump volumesnapshotcontents get volumesnapshotcontents.snapshot.storage.k8s.io -o wide
     __suite_dump volumesnapshots get volumesnapshots.snapshot.storage.k8s.io --all-namespaces -o wide

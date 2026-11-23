@@ -11,9 +11,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
-	"gitlab.com/kubesan/kubesan/internal/testutil/fakeexec"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/testutil/fakeexec"
 )
 
 func TestThinBlobManagerPathAndPolicies(t *testing.T) {

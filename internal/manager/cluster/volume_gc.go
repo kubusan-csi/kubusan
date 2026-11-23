@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"gitlab.com/kubesan/kubesan/api/v1alpha1"
-	"gitlab.com/kubesan/kubesan/internal/common/config"
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/config"
 )
 
 // Abandoned Volume CR reclamation (issue #39).
@@ -43,7 +43,7 @@ import (
 //   - its name is a provisioner name, i.e. pvc-<uuid> as external-provisioner
 //     (and validate.SafeName) produce them; hashed "kubesan-pvc-…" names and
 //     anything a human or test created are never touched;
-//   - it carries the kubesan.gitlab.io/claimRef annotation, i.e. the driver
+//   - it carries the kubesan.io/claimRef annotation, i.e. the driver
 //     knew which PVC it was provisioning for.  CRs from older drivers lack it
 //     and stay;
 //   - the annotated PVC does not exist.  Any API error other than NotFound

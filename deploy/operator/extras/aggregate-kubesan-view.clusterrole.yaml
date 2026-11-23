@@ -12,7 +12,7 @@ metadata:
   name: aggregate-kubesan-view
 rules:
 - apiGroups:
-  - kubesan.gitlab.io
+  - kubesan.io
   resources:
   - volumes
   - snapshots
