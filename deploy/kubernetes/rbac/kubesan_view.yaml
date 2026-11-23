@@ -11,6 +11,6 @@ metadata:
   labels:
     rbac.authorization.k8s.io/aggregate-to-view: "true"
 rules:
-  - apiGroups: [kubesan.gitlab.io]
+  - apiGroups: [kubesan.io]
     resources: [volumes, snapshots, thinpoollvs, nbdexports]
     verbs: [get, list, watch]

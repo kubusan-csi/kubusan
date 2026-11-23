@@ -32,7 +32,7 @@ rules:
   - create
   - patch
 - apiGroups:
-  - kubesan.gitlab.io
+  - kubesan.io
   resources:
   - nbdexports
   - snapshots
@@ -47,7 +47,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - kubesan.gitlab.io
+  - kubesan.io
   resources:
   - nbdexports/finalizers
   - snapshots/finalizers
@@ -56,7 +56,7 @@ rules:
   verbs:
   - update
 - apiGroups:
-  - kubesan.gitlab.io
+  - kubesan.io
   resources:
   - nbdexports/status
   - snapshots/status

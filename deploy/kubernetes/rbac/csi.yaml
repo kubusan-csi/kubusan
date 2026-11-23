@@ -8,10 +8,10 @@ metadata:
   name: kubesan-csi-controller
   namespace: kubesan-system
 rules:
-  - apiGroups: [kubesan.gitlab.io]
+  - apiGroups: [kubesan.io]
     resources: [volumes]
     verbs: [get, list, watch, create, update, delete]
-  - apiGroups: [kubesan.gitlab.io]
+  - apiGroups: [kubesan.io]
     resources: [snapshots]
     verbs: [get, list, watch, create, delete]
 
@@ -208,7 +208,7 @@ metadata:
   name: kubesan-csi-node
   namespace: kubesan-system
 rules:
-  - apiGroups: [kubesan.gitlab.io]
+  - apiGroups: [kubesan.io]
     resources: [volumes]
     verbs: [get, list, watch, update, patch]
 

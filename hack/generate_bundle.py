@@ -70,23 +70,23 @@ DAEMONSETS_INTRO = (
 # scope name. Deliberately maintained here (and not in the generated
 # CRD YAMLs) because deploy/kubernetes/crd/ is controller-gen output.
 CRD_DESCRIPTIONS = {
-    "volumes.kubesan.gitlab.io": (
+    "volumes.kubesan.io": (
         "A Volume is the cluster-side representation of one CSI volume: "
         "size, mode (thin or linear), access modes and desired contents "
         "(empty, cloned from a volume or snapshot). The KubeSAN "
         "controllers reconcile it into LVM logical volumes."
     ),
-    "snapshots.kubesan.gitlab.io": (
+    "snapshots.kubesan.io": (
         "A Snapshot is an LVM thin snapshot of one Volume, created on "
         "demand by the CSI external-snapshotter. It can be referenced "
         "as the contents source of a new Volume."
     ),
-    "thinpoollvs.kubesan.gitlab.io": (
+    "thinpoollvs.kubesan.io": (
         "A ThinPoolLv describes one LVM thin pool on a shared VG: its "
         "size, the thin LVs it holds and the node the pool is active "
         "on. Normally only managed indirectly through Volumes."
     ),
-    "nbdexports.kubesan.gitlab.io": (
+    "nbdexports.kubesan.io": (
         "An NbdExport coordinates one qemu-storage-daemon NBD export, "
         "so nodes other than the one holding a thin volume's LVM lock "
         "can attach it over the network. Internal plumbing, rarely "
@@ -95,10 +95,10 @@ CRD_DESCRIPTIONS = {
 }
 
 CRD_DISPLAY_NAMES = {
-    "volumes.kubesan.gitlab.io": "Volume",
-    "snapshots.kubesan.gitlab.io": "Snapshot",
-    "thinpoollvs.kubesan.gitlab.io": "Thin Pool LV",
-    "nbdexports.kubesan.gitlab.io": "NBD Export",
+    "volumes.kubesan.io": "Volume",
+    "snapshots.kubesan.io": "Snapshot",
+    "thinpoollvs.kubesan.io": "Thin Pool LV",
+    "nbdexports.kubesan.io": "NBD Export",
 }
 
 # The workloads that reconcile the owned CRs, listed in every CRD's
@@ -186,7 +186,7 @@ StorageClasses; OperatorHub subscriptions cannot create those kinds.
 
 ALM_EXAMPLES = [
     {
-        "apiVersion": "kubesan.gitlab.io/v1alpha1",
+        "apiVersion": "kubesan.io/v1alpha1",
         "kind": "Volume",
         "metadata": {"name": "example-volume"},
         "spec": {
@@ -199,19 +199,19 @@ ALM_EXAMPLES = [
         },
     },
     {
-        "apiVersion": "kubesan.gitlab.io/v1alpha1",
+        "apiVersion": "kubesan.io/v1alpha1",
         "kind": "Snapshot",
         "metadata": {"name": "example-snapshot"},
         "spec": {"vgName": "kubesan", "sourceVolume": "example-volume"},
     },
     {
-        "apiVersion": "kubesan.gitlab.io/v1alpha1",
+        "apiVersion": "kubesan.io/v1alpha1",
         "kind": "ThinPoolLv",
         "metadata": {"name": "example-pool"},
         "spec": {"vgName": "kubesan", "sizeBytes": 10737418240},
     },
     {
-        "apiVersion": "kubesan.gitlab.io/v1alpha1",
+        "apiVersion": "kubesan.io/v1alpha1",
         "kind": "NBDExport",
         "metadata": {"name": "example-export"},
         "spec": {

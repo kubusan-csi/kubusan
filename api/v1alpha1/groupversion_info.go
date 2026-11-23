@@ -3,7 +3,7 @@
 // Package v1alpha1 contains API Schema definitions for the v1alpha1 API group
 // +kubebuilder:object:generate=true
 // +kubebuilder:validation:Required
-// +groupName=kubesan.gitlab.io
+// +groupName=kubesan.io
 package v1alpha1
 
 import (
@@ -29,7 +29,7 @@ var (
 func getGroup() string {
 	group := os.Getenv("KUBESAN_GROUP")
 	if group == "" {
-		group = "kubesan.gitlab.io"
+		group = "kubesan.io"
 	}
 	return group
 }
