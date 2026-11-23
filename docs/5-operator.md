@@ -184,7 +184,9 @@ user gets, minus the public catalog. Quirks found with OLM v0.46:
 
 ## Remaining until an OperatorHub PR
 
-Estimates assume one maintainer familiar with this doc.
+Estimates assume one maintainer familiar with this doc.  The ordered
+end-to-end procedure (history purge → visibility flip → Quay → PRs)
+is in [6-public-migration.md](6-public-migration.md).
 
 1. **Maintainer contact** — settled: `kubesan-csi@kubesan.io` is the
    address in `hack/generate_bundle.py` (CSV maintainers/support).
