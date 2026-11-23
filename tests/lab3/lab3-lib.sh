@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Shared configuration and helpers for the KubeSAN multi-node lab
+# (Tier T2). Sourced by vm3-create.sh, vm3-ctl.sh, build-cluster.sh,
+# deploy.sh, smoke.sh, power-fail.sh and teardown.sh; callers must set
+# errexit/pipefail/nounset themselves.
+#
+# The lab is a 3-node k3s cluster (1 server, 2 agents) on plain qemu
+# with a shared 20 GiB "SAN LUN" served over NBD by a host
+# qemu-storage-daemon. State lives in ~/.local/share/kubesan-lab3,
+# strictly separate from the single-node T1 lab's ~/.local/share/kubesan-lab.
+
+lab3_dir="${KUBESAN_LAB3_DIR:-$HOME/.local/share/kubesan-lab3}"
+
+base_image="Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2"
+base_sha256="28680fe5b371a5a82ebf43a31926e086a168e59949d03969c5093e7071f90b7f"
+base_url="https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/${base_image}"
+
+# Same channel the T1 lab runs (see tests/lab); override to test others.
+k3s_version="${KUBESAN_LAB3_K3S_VERSION:-v1.37.2+k3s1}"
+
+# --- shared LUN (host qemu-storage-daemon NBD export) -------------------
+lun_size="${KUBESAN_LAB3_LUN_SIZE:-20G}"
+lun_port="${KUBESAN_LAB3_LUN_PORT:-10888}"
+lun_export="lun0"
+# Explicit scsi-hd wwn so every VM sees the LUN with the same NAA id,
+# mirroring one real multi-initiator SAN LUN.
+lun_wwn="0x6001405f30000001"
+lun_wwid="naa.6001405f30000001"
+lun_byid="/dev/disk/by-id/scsi-36001405f30000001"
+
+# --- networking ----------------------------------------------------------
+# Inter-VM interconnect: qemu socket netdev joined on a loopback multicast
+# group (acts as a shared hub, no root needed). Each VM gets a second
+# user-net NIC for outbound internet + SSH port-forwarding.
+mcast="${KUBESAN_LAB3_MCAST:-230.0.0.1:1243}"
+ssh_base_port="${KUBESAN_LAB3_SSH_BASE_PORT:-2322}"
+
+# --- topology -------------------------------------------------------------
+nodes=(server agent1 agent2)
+declare -A node_mem=([server]=3072 [agent1]=2048 [agent2]=2048)
+node_smp="${KUBESAN_LAB3_SMP:-2}"
+
+node_index() {
+	local i
+	for i in "${!nodes[@]}"; do
+		[[ ${nodes[i]} == "$1" ]] && { echo "$i"; return 0; }
+	done
+	echo "unknown node '$1' (have: ${nodes[*]})" >&2
+	return 1
+}
+
+# Fixed inter-VM IPs: server=10.88.0.1, agent1=10.88.0.2, agent2=10.88.0.3
+node_ip() { echo "10.88.0.$(($(node_index "$1") + 1))"; }
+node_ssh_port() { echo "$((ssh_base_port + $(node_index "$1")))"; }
+# wan = user-net (outbound + ssh), lan = mcast interconnect
+node_mac_wan() { printf '52:54:00:12:3d:0%s' "$(node_index "$1")"; }
+node_mac_lan() { printf '52:54:00:1a:3d:0%s' "$(node_index "$1")"; }
+
+# Paths per VM
+node_disk()    { echo "${lab3_dir}/$1-disk.qcow2"; }
+node_seed()    { echo "${lab3_dir}/$1-seed.iso"; }
+node_pid()     { echo "${lab3_dir}/$1.pid"; }
+node_monitor() { echo "${lab3_dir}/$1-monitor.sock"; }
+node_console() { echo "${lab3_dir}/$1-console.log"; }
+
+# --- ssh -------------------------------------------------------------------
+lab3_ssh() { # <node> <command-string...>
+	local node port
+	node=$1
+	shift
+	port=$(node_ssh_port "${node}")
+	ssh -i "${lab3_dir}/id_ed25519" -p "${port}" \
+		-o StrictHostKeyChecking=accept-new \
+		-o UserKnownHostsFile="${lab3_dir}/known_hosts" \
+		-o ConnectTimeout=10 \
+		lab@127.0.0.1 "$@"
+}
+
+lab3_scp() { # <node> <src> <dst>
+	local node port
+	node=$1
+	shift
+	port=$(node_ssh_port "${node}")
+	scp -i "${lab3_dir}/id_ed25519" -P "${port}" \
+		-o StrictHostKeyChecking=accept-new \
+		-o UserKnownHostsFile="${lab3_dir}/known_hosts" \
+		"$@"
+}
+
+# Wait until ssh into a VM works.
+wait_ssh() { # <node> [rounds]
+	local node=$1 rounds="${2:-90}" _
+	for _ in $(seq "${rounds}"); do
+		if timeout 12 lab3_ssh "${node}" true 2>/dev/null; then return 0; fi
+		sleep 5
+	done
+	echo "FATAL: ssh to ${node} not up after $((rounds * 5))s" >&2
+	return 1
+}
+
+# Wait until the k3s node object is Ready again *after a fresh boot*
+# (a crashed node's stored Ready condition is stale until the kubelet
+# re-registers, so match on the live boot id like tests/lab does).
+wait_node_ready() { # <node> [rounds]
+	local node=$1 rounds="${2:-90}" want now _ hostname
+	hostname="${node}"
+	for _ in $(seq 20); do
+		want=$(lab3_ssh "${node}" 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null) &&
+			[[ -n "${want}" ]] && break
+		sleep 3
+	done
+	for _ in $(seq "${rounds}"); do
+		now=$(lab3_ssh server \
+			"kubectl get node ${hostname} -o jsonpath={.status.nodeInfo.bootID} 2>/dev/null") || true
+		[[ -n "${want}" && "${now}" == "${want}" ]] && return 0
+		sleep 5
+	done
+	echo "FATAL: node ${node} did not (re-)register after boot" >&2
+	return 1
+}
+
+# --- shared LUN: host qemu-storage-daemon ----------------------------------
+qsd_pid="${lab3_dir}/qsd.pid"
+
+qsd_alive() {
+	[[ -f "${qsd_pid}" ]] && kill -0 "$(cat "${qsd_pid}")" 2>/dev/null
+}
+
+ensure_lun() {
+	mkdir -p "${lab3_dir}"
+	if [[ ! -f "${lab3_dir}/lun0.raw" ]]; then
+		echo "creating shared LUN image (${lun_size} sparse)"
+		qemu-img create -f raw "${lab3_dir}/lun0.raw" "${lun_size}" >/dev/null
+	fi
+	if qsd_alive; then return 0; fi
+	echo "starting qemu-storage-daemon NBD export on 127.0.0.1:${lun_port}"
+	qemu-storage-daemon --daemonize --pid-file "${qsd_pid}" \
+		--nbd-server "addr.type=inet,addr.host=127.0.0.1,addr.port=${lun_port}" \
+		--blockdev "driver=file,node-name=base,filename=${lab3_dir}/lun0.raw" \
+		--blockdev "driver=raw,node-name=disk,file=base" \
+		--export "nbd,id=exp0,node-name=disk,name=${lun_export},writable=on"
+}
+
+qsd_stop() {
+	qsd_alive || return 0
+	kill "$(cat "${qsd_pid}")" 2>/dev/null || true
+	rm -f "${qsd_pid}"
+}
