@@ -1,0 +1,151 @@
+# KubeSAN mini-lab, multi-node (Tier T2)
+
+Three-VM k3s cluster on plain qemu (no libvirt) with a **shared block
+LUN under the same WWID on every node** — the topology the driver
+expects from a real shared-LUN SAN. Runs the driver from this worktree
+unmodified; `smoke.sh` proves the cross-node features that the
+single-node T1 lab (`tests/lab`) cannot, `power-fail.sh` crashes a node
+under I/O and verifies cluster + data recovery.
+
+## Layout
+
+| node     | RAM  | vCPU | cluster IP | ssh (host)      |
+|----------|------|------|------------|-----------------|
+| server   | 4 GiB| 4    | 10.88.0.1  | 127.0.0.1:2322  |
+| agent1   | 2 GiB| 3    | 10.88.0.2  | 127.0.0.1:2323  |
+| agent2   | 2 GiB| 3    | 10.88.0.3  | 127.0.0.1:2324  |
+
+State dir `~/.local/share/kubesan-lab3` — strictly separate from the
+T1 lab (`~/.local/share/kubesan-lab`); both can run side by side
+(host budget for lab3: ~8 GiB RAM, 10 vCPU,
+`df` cost = base image 584 MB + per-VM overlays + 20 GiB *sparse* LUN).
+
+## Design decisions (and why)
+
+* **Shared LUN: qemu-nbd server on the host, `wwn=` pinned.**
+  The preferred route (LIO/targetcli iSCSI) is **not available in this
+  dev container**: `modprobe target_core_mod/iscsi_target_mod` fails with
+  "Function not implemented" and `/sys/kernel/config/target` cannot be
+  created inside the LXC. Fallback per plan: a 20 GiB sparse raw file
+  exported by `qemu-nbd --fork --persistent --shared=8` on
+  `127.0.0.1:10888`, attached to every VM as
+  `-blockdev driver=nbd,... -device virtio-scsi-pci -device scsi-hd,wwn=0x6001405f30000001`.
+  The pinned `wwn` makes all three guests report the same NAA id
+  (`naa.6001405f30000001`, `/dev/disk/by-id/scsi-36001405f30000001`) —
+  verified in `build-cluster.sh`, and `smoke.sh` proves coherent
+  cross-node access. Single path per VM (no multipath), like the driver's
+  assumption. The NBD server never dies during the power-fail scenario
+  (only agent VMs are killed), which is exactly how a real SAN survives
+  a host crash.
+* **Firmware: OVMF (UEFI), not SeaBIOS.** On this nested-KVM host
+  (dev machine is an LXC container on an AMD-KVM host) SeaBIOS hangs in
+  POST at the moment a VM has any second disk beyond root+cdrom —
+  reproduced with virtio-blk, virtio-scsi and AHCI alike, i440fx and
+  q35, with local and NBD-backed files; the vCPU sits HLTed at
+  `0xf000:b78c` with zero console output. OVMF boots multi-device VMs
+  fine; each VM gets its own `*-vars.fd` copy of `OVMF_VARS.fd`
+  (package `edk2-ovmf`).
+* **Networking: qemu socket-mcast hub + user-net.** The cluster NIC is
+  a `-netdev socket,mcast=230.0.0.1:1243,localaddr=127.0.0.1` shared
+  medium (needs no privileges; behaves like a hub, handles VM
+  kill/rejoin gracefully — unlike listen/connect topologies). Static
+  IPs 10.88.0.0/24 via cloud-init network-config, matched **by MAC**
+  (`.link` files name the NICs `wan0`/`lan0` from the second boot on;
+  a k3s `ExecStartPre` drop-in resolves the cluster NIC by MAC and
+  rewrites `flannel-iface` on every start, so the first boot works too).
+  A second `-netdev user` NIC per VM provides outbound internet (k3s
+  install, snapshotter manifests, registry pulls) and the SSH
+  port-forwards. k3s registers `node-ip` 10.88.0.x; flannel overlay
+  runs over the mcast link.
+* **VG lifecycle.** The server provisions the shared VG once
+  (`pvcreate/vgcreate --devicesfile kubesan`, same convention as
+  `tests/lab`). Agents never touch the metadata: a boot unit runs
+  `lvm vgimportdevices --devicesfile kubesan kubesan` to import the PV
+  (found by its pinned wwid) into their own `/etc/lvm/devices/kubesan`
+  (`build-cluster.sh` falls back to copying the server's devices file
+  if that ever fails).
+* **Image once, distributed.** `deploy.sh` builds `localhost/kubesan:lab3`
+  on the host (rootful podman — rootless userns is blocked here), saves
+  a docker-archive, `scp`s it to all three VMs and imports via
+  `k3s ctr images import`. Same external-snapshotter + manifests +
+  StorageClass flow as `tests/lab/deploy.sh`, minus the single-node
+  replica scaling: both controller replicas run (on different nodes).
+
+## Workflow
+
+```console
+$ tests/lab3/build-cluster.sh    # LUN + server + 2 agents, waits for 3x Ready
+$ tests/lab3/deploy.sh           # build once on host, import everywhere, deploy
+$ tests/lab3/smoke.sh            # RWO 3-node handoff, RWX cross-node, snapshot
+                                 # A->clone B, expand while mounted -> SMOKE PASSED
+$ tests/lab3/power-fail.sh       # kill agent1 under fsync I/O; probe (informative)
+                                 # cross-node takeover while it stays dead; reboot,
+                                 # verify rejoin + checksum intact -> POWER-FAIL PASSED
+$ tests/lab3/vm3-ctl.sh all status|start|stop|kill
+$ tests/lab3/vm3-ctl.sh server ssh
+$ tests/lab3/teardown.sh         # ACPI shutdown + NBD server; --kill; --all = rm state
+```
+
+Idempotent where it matters: `build-cluster.sh` boots what is down and
+waits; `deploy.sh` re-imports the image (containerd refuses in-place
+replacement, so it removes first); `smoke.sh`/`power-fail.sh` clean
+their own resources first. `vm3-create.sh --reset` discards guest disks
+but keeps base image, seeds and LUN.
+
+## Environment requirements
+
+* `/dev/kvm`, qemu-system ≥ 10 (tested 10.2.2), qemu-storage-daemon /
+  qemu-nbd, xorriso, podman (rootful), ssh/scp, python3 (monitor
+  console helper).
+* Host `sudo` works without a password for the podman/NBD bits.
+* iSCSI/LIO is *optional* and unused (see design); nothing in the lab
+  needs libvirt.
+
+## Known caveats (relevant for future P4c matrix runs)
+
+* **RWX fresh-attach convergence.** O_DIRECT cross-node reads are
+  coherent once the volume controllers have wired the consumer's dm
+  layers onto the NBD export.  Measured on the current driver: **1 s**
+  on an otherwise idle cluster, **~300 s** (216–344 s) when scheduled
+  right after the previous test volume tore down — the controllers are
+  busy then.  `smoke.sh` therefore allows 15 min and prints wall time.
+  An apparent "never converges" during bring-up was a test bug:
+  `dd | head -c | grep -q` under `set -o pipefail` reports failure on
+  a *match* because `grep -q` SIGPIPEs `dd`.  When writing convergence
+  loops, let grep drain the pipe (no `head -c`), or capture first.
+* **k3s kine flake.** SQLite/kine occasionally dies with
+  `Transaction commit failed: sql: transaction has already been
+  committed or rolled back` (fatal, auto-restart, ~30 s API outage)
+  under heavy CRUD churn. Observed once during smoke. If it recurs,
+  switch the server to embedded etcd (`--cluster-init`) like the T1
+  power-fail notes recommend.
+* **qcow2 lock leak on SIGKILL.** After `vm3-ctl.sh kill`, the kernel
+  may hold the qcow2 write lock briefly; `vm_start` retries 15×3 s
+  (same accommodation as `tests/lab/power-fail.sh`).
+* **Cross-node raw block data movement needs O_DIRECT** (page caches
+  are not coherent over the shared LUN) — same contract as
+  `tests/t-data/test-image/scripts/mount-rwx-helper.sh`; smoke.sh
+  follows it.
+* **No takeover from a dead node (yet).** With the victim's VM stayed
+  dead, the volume refused to attach on the surviving agent for the
+  whole probe window (240 s measured on driver b1237eb; an earlier
+  480 s attempt on the pre-rename build likewise) — the cluster
+  controller keeps the LV pinned until the dead node's own
+  node-controller releases it (consistent with docs/4 T3, where
+  recovery happens by remount after the victim rejoins).
+  `power-fail.sh` measures and reports this window but passes on the
+  rejoin+integrity verdict. Revisit when fencing/takeover lands.
+* k3s is pinned to the same channel as the T1 lab
+  (`KUBESAN_LAB3_K3S_VERSION`, default `v1.37.2+k3s1`).
+
+## Teardown (complete)
+
+```console
+$ tests/lab3/teardown.sh --all
+```
+
+stops/kills the three VMs, stops the NBD server and deletes
+`~/.local/share/kubesan-lab3`. Nothing else is left behind (the base
+image copy lives inside that directory too; the T1 lab's copy is
+untouched). `pgrep qemu-system-x86` should then list at most the T1
+lab's VM.
