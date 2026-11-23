@@ -139,17 +139,18 @@ kubectl exec rwx-1 -- sh -c "printf '%s' ${m1} > /tmp/d; truncate -s 64k /tmp/d;
 	dd if=/tmp/d of=/dev/xblk bs=64k seek=0 count=1 oflag=direct 2>/dev/null"
 kubectl exec rwx-2 -- sh -c "printf '%s' ${m2} > /tmp/d; truncate -s 64k /tmp/d;
 	dd if=/tmp/d of=/dev/xblk bs=64k seek=1 count=1 oflag=direct 2>/dev/null"
-# Fresh cross-node attaches converge only after both volume controllers
-# settled; on this platform the first cross-read may fail for several
-# minutes (upstream mount-rwx-helper.sh similarly loops without a local
-# deadline). Poll up to ~12 min, reporting progress every 30s.
+# O_DIRECT reads on the raw device are coherent (dm layers are plain
+# linear tables onto the shared thin LV), so convergence is normally
+# immediate; loop briefly anyway for controller settling.  grep MUST
+# read the full 64k block: grep -q would exit early, SIGPIPE the pipe
+# and - with pipefail - report failure even on a match.
 seen=0
-for round in $(seq 180); do
+for round in $(seq 60); do
   ok1=no ok2=no
   kubectl exec rwx-2 -- dd if=/dev/xblk bs=64k skip=0 count=1 iflag=direct 2>/dev/null |
-    head -c ${#m1} | grep -q "${m1}" && ok1=yes
+    grep -q "${m1}" && ok1=yes
   kubectl exec rwx-1 -- dd if=/dev/xblk bs=64k skip=1 count=1 iflag=direct 2>/dev/null |
-    head -c ${#m2} | grep -q "${m2}" && ok2=yes
+    grep -q "${m2}" && ok2=yes
   [[ "${ok1}" == yes && "${ok2}" == yes ]] && { seen=1; echo "--- converged after $((round * 4))s"; break; }
   (( round % 8 == 0 )) && echo "--- rwX wait ${round} (agent2 sees m1: ${ok1}, agent1 sees m2: ${ok2})"
   sleep 4
