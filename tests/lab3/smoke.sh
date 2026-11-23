@@ -139,13 +139,14 @@ kubectl exec rwx-1 -- sh -c "printf '%s' ${m1} > /tmp/d; truncate -s 64k /tmp/d;
 	dd if=/tmp/d of=/dev/xblk bs=64k seek=0 count=1 oflag=direct 2>/dev/null"
 kubectl exec rwx-2 -- sh -c "printf '%s' ${m2} > /tmp/d; truncate -s 64k /tmp/d;
 	dd if=/tmp/d of=/dev/xblk bs=64k seek=1 count=1 oflag=direct 2>/dev/null"
-# O_DIRECT reads on the raw device are coherent (dm layers are plain
-# linear tables onto the shared thin LV), so convergence is normally
-# immediate; loop briefly anyway for controller settling.  grep MUST
-# read the full 64k block: grep -q would exit early, SIGPIPE the pipe
-# and - with pipefail - report failure even on a match.
+# O_DIRECT reads on the raw device are coherent once the volume
+# controllers have wired the consumer's dm layers onto the NBD export;
+# on this lab that takes up to a few minutes after a fresh cross-attach
+# (observed ~216 s both directions).  grep MUST read the full 64k
+# block: grep -q would exit early, SIGPIPE the pipe and - with pipefail
+# - report failure even on a match.
 seen=0
-for round in $(seq 60); do
+for round in $(seq 90); do
   ok1=no ok2=no
   kubectl exec rwx-2 -- dd if=/dev/xblk bs=64k skip=0 count=1 iflag=direct 2>/dev/null |
     grep -q "${m1}" && ok1=yes
