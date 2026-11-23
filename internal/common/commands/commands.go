@@ -372,6 +372,16 @@ func LvmSize(vgName string, lvName string) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(output.Combined)), 10, 64)
 }
 
+// BlockDeviceSize reports the current size of a block device path on the
+// host, in bytes.
+func BlockDeviceSize(devicePath string) (int64, error) {
+	output, err := RunOnHost("blockdev", "--getsize64", devicePath)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(output.Combined)), 10, 64)
+}
+
 // LvmLvInfo describes one logical volume as reported by lvs.
 type LvmLvInfo struct {
 	Name      string

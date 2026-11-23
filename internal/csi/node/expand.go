@@ -42,9 +42,12 @@ const (
 // xfs then grows through the device name).  A request without any
 // volume capability — also omitted after NodePublishVolume — picks
 // the tool for the file system actually found on the device.
-// Raw block volumes have no file system and are completed entirely by
-// the controller path (which reports NodeExpansionRequired=false for
-// them).
+// Raw block volumes have no file system: the controller path already
+// grew the device, and this call only verifies that the expansion has
+// converged on the local node (issue #58) — a device that is still
+// smaller than required fails with FailedPrecondition so kubelet's
+// retries track the node-side convergence instead of declaring a stale
+// device resized.
 //
 // An unknown volume ID is reported as NOT_FOUND before any other
 // request validation, as the CSI spec requires.
@@ -117,11 +120,30 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		}
 	}
 
-	// Block volumes (however the request describes them) need no file
-	// system work; the controller path already grew the device.
+	// Block volumes have no file system to grow, but the local device
+	// must already have reached the requested size on this node.  That
+	// growth is asynchronous here too (issue #58: NBD clients reconnect
+	// to a recreated export and reload their dm tables in place), so
+	// verify reality instead of claiming success: while the local device
+	// is smaller, report FailedPrecondition and let kubelet's retries
+	// drive (and truthfully report) convergence.
 	if volume.Spec.Type.Block != nil || req.VolumeCapability.GetBlock() != nil {
-		log.Info("NodeExpandVolume: block volume needs no file system resize", "volumeId", req.VolumeId)
-		return &csi.NodeExpandVolumeResponse{CapacityBytes: requiredBytes}, nil
+		device := volume.Status.Path
+		if device == "" {
+			return nil, status.Errorf(codes.FailedPrecondition, "volume %s has no device path; it is not staged on this node", req.VolumeId)
+		}
+		deviceBytes, err := s.deviceSize(device)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to determine the size of %s for volume %s: %v", device, req.VolumeId, err)
+		}
+		if deviceBytes < requiredBytes {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"block device %s for volume %s is only %d bytes, %d were requested; device growth has not converged on this node yet",
+				device, req.VolumeId, deviceBytes, requiredBytes)
+		}
+		log.Info("NodeExpandVolume: block volume device already meets the requested size",
+			"volumeId", req.VolumeId, "device", device, "deviceBytes", deviceBytes)
+		return &csi.NodeExpandVolumeResponse{CapacityBytes: deviceBytes}, nil
 	}
 
 	device := volume.Status.Path

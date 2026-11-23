@@ -75,6 +75,20 @@ func (a lowerSyncAction) String() string {
 	return fmt.Sprintf("lowerSyncAction(%d)", int(a))
 }
 
+// realitySyncOptions carries the reconcile context that reality-sync must
+// respect: who owns the backing LV right now, and whether an expansion is
+// mid-flight.  Both are issue #58 guards against AUTO-REPAIR racing the
+// driver's own in-place reload mechanisms.
+type realitySyncOptions struct {
+	// NbdClient is true when another node owns the backing LV activation
+	// and this node consumes the volume through an NBD client.
+	NbdClient bool
+
+	// ExpansionPending is true while the recorded blob size (thin LV
+	// status) has grown past what the Volume status publishes.
+	ExpansionPending bool
+}
+
 // lowerSyncInput captures everything the decision needs; all fields are
 // observations (dmsetup status + lvs + CR sizes). The function performs no
 // I/O so it can be exercised with a table.
@@ -91,6 +105,15 @@ type lowerSyncInput struct {
 	// sizes the CRs demand: thinPoolLv status + Volume spec
 	RecordedBytes int64
 	SpecBytes     int64
+
+	// NbdClient is true when the backing LV is activated on another node
+	// and this node consumes it through an NBD client (issue #58).
+	NbdClient bool
+
+	// ExpansionPending is true while the recorded blob size has grown
+	// past what the Volume status publishes: an online expansion is
+	// still converging through the watch-driven flow (issue #58).
+	ExpansionPending bool
 }
 
 // decideLowerSync is the pure decision core of the reality-sync pass.
@@ -112,11 +135,30 @@ func decideLowerSync(in lowerSyncInput) lowerSyncAction {
 		// Nothing to reconcile: the normal create path (zero placeholder
 		// until the resume at the end of this reconcile) is correct.
 		return actionProceed
+	case in.NbdClient && (in.Suspended || in.ZeroTable):
+		// Issue #58: on an NBD client node a suspended or zero-table
+		// lower device is the driver's own stale-export transition:
+		// reconcileThinNBDCleanup suspends the stack and drops the NBD
+		// connection, and the attach flow below reconnects and reloads
+		// the tables in place (dmsetup load/resume works on the live
+		// device).  Tearing down is wrong here: a live block consumer
+		// pins the dm stack (kubelet never re-binds a published block
+		// device), so the remove fails EBUSY and AUTO-REPAIR fights the
+		// pending watch-driven reload in a tight loop.
+		return actionProceed
 	case (in.Suspended || in.ZeroTable) && !in.LvPresent:
 		// Wedged device but no backing LV to rebuild from: refuse to
 		// tear down over missing storage and wait for the next pass.
 		return actionWait
 	case in.Suspended || in.ZeroTable:
+		if in.ExpansionPending {
+			// Issue #58: the online expansion still converges through
+			// the watch-driven flow (export recreate, client reconnect,
+			// in-place dm reload).  Rebuilding over the top of it races
+			// that flow; the normal path's ensureThinLvSize + Resume
+			// reload the correct linear table on this same reconcile.
+			return actionProceed
+		}
 		// Crash-wedged state (docs/4 S4): explicit LV-reality rebuild.
 		// This also covers "LV at (or above) spec size with a stale
 		// zero/suspended table": the rebuild reloads the correct linear
@@ -152,6 +194,7 @@ func realitySyncLower(
 	volume *v1alpha1.Volume,
 	thinLvName string,
 	recordedBytes int64,
+	opts realitySyncOptions,
 ) (tornDown bool, err error) {
 	log := log.FromContext(ctx).WithValues(
 		"nodeName", config.LocalNodeName, "lv", volume.Spec.VgName+"/"+thinLvName)
@@ -169,6 +212,19 @@ func realitySyncLower(
 		// still guarantees resize-before-table for an online expansion.
 		return false, nil
 	}
+	if opts.NbdClient {
+		// Issue #58: on an NBD client node a suspended or zero-table
+		// lower device is the driver's own stale-export transition
+		// (reconcileThinNBDCleanup suspends the stack and drops the NBD
+		// connection; the attach flow below reconnects and reloads the
+		// tables in place, which works even with live block consumers).
+		// Do not even consult the local LVM: the backing LV is activated
+		// on another node, and AUTO-REPAIR here only races the reload —
+		// and fails EBUSY against pods kubelet will never re-bind.
+		log.Info("reality-sync: leaving suspended/zero dm device in place; this node is an NBD client and the attach flow reloads the tables in place after reconnecting",
+			"suspended", status.Suspended, "zeroTable", status.ZeroTable)
+		return false, nil
+	}
 
 	// The device is wedged.  Read LV reality to decide between rebuilding
 	// on top of it and waiting for it to appear.
@@ -183,16 +239,28 @@ func realitySyncLower(
 	}
 
 	action := decideLowerSync(lowerSyncInput{
-		DeviceExists:  status.Exists,
-		Suspended:     status.Suspended,
-		ZeroTable:     status.ZeroTable,
-		LvPresent:     lvPresent,
-		LvSizeBytes:   lvSize,
-		RecordedBytes: recordedBytes,
-		SpecBytes:     volume.Spec.SizeBytes,
+		DeviceExists:     status.Exists,
+		Suspended:        status.Suspended,
+		ZeroTable:        status.ZeroTable,
+		LvPresent:        lvPresent,
+		LvSizeBytes:      lvSize,
+		RecordedBytes:    recordedBytes,
+		SpecBytes:        volume.Spec.SizeBytes,
+		NbdClient:        opts.NbdClient,
+		ExpansionPending: opts.ExpansionPending,
 	})
 
 	switch action {
+	case actionProceed:
+		// Loud about the transition we are deliberately leaving alone
+		// (issue #58), so a real wedge is never silently ignored.
+		if opts.ExpansionPending {
+			log.Info("reality-sync: leaving suspended/zero dm device in place; an online expansion is still converging and will reload the tables in place",
+				"suspended", status.Suspended, "zeroTable", status.ZeroTable,
+				"recordedBytes", recordedBytes, "statusBytes", volume.Status.SizeBytes)
+		}
+		return false, nil
+
 	case actionWait:
 		log.Info("reality-sync: dm device is wedged but the backing LV is gone; waiting",
 			"suspended", status.Suspended, "zeroTable", status.ZeroTable)
@@ -213,8 +281,15 @@ func realitySyncLower(
 			return false, err
 		}
 		if err := dm.Remove(ctx, volume.Name); err != nil {
-			log.Error(err, "reality-sync: AUTO-REPAIR failed to remove wedged dm device")
-			return false, err
+			// Issue #58: a live consumer can pin the dm stack (kubelet
+			// never re-binds a published block volume), so the teardown
+			// may legitimately fail with EBUSY.  The removal is only a
+			// convenience: the backing LV has just been grown, and the
+			// caller's create/resume flow loads the correct linear table
+			// onto the existing device in place, which heals the wedge
+			// without disturbing anyone holding it open.
+			log.Error(err, "reality-sync: AUTO-REPAIR could not remove the wedged dm device; reloading its tables in place instead")
+			return false, nil
 		}
 		return true, nil
 

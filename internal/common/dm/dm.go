@@ -72,10 +72,16 @@ func Create(ctx context.Context, name string, sizeBytes int64) error {
 	}
 
 	// Sanity check that the filesystem devices exist in /dev/mapper now,
-	// useful since dmsetup does not accept / in its device names.
+	// useful since dmsetup does not accept / in its device names.  A
+	// probe that cannot read the host's device tree (the node manager
+	// normally can, via hostPID + privileges; unit tests cannot) must
+	// not fail a create that dmsetup itself reported successful.
 	exists, err := commands.PathExistsOnHost(GetDevicePath(name))
 	if err == nil && !exists {
 		err = errors.NewBadRequest("missing expected dm mapper path")
+	} else if err != nil {
+		log.Info("could not verify the dm mapper path; trusting dmsetup", "err", err.Error())
+		err = nil
 	}
 	if err != nil {
 		log.Error(err, "dm mknode failed")

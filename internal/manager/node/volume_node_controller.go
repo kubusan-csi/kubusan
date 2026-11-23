@@ -104,12 +104,28 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// wiped the volatile device (NF-16, handled below).
 	devicePreExisted, _ := commands.PathExistsOnHost(dm.GetDevicePath(volume.Name))
 
+	// The node that owns LV activation: the first interested node, the
+	// same claim written to the ThinPoolLv below.
+	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
+
 	// NF-11 crash recovery: if a previous crash wedged the existing lower
 	// device (SUSPENDED or zero placeholder table), grow the backing LV
 	// and tear it down here so the create/resume flow below rebuilds it
 	// from LVM reality.  Runs before dm.Create: a create against the
 	// wedged device would be a no-op, leaving the wedge in place.
-	tornDown, syncErr := realitySyncLower(ctx, volume, thinLvName, sizeBytes)
+	//
+	// Issue #58 guards: on an NBD client node a suspended/zero lower
+	// device is the driver's own stale-export transition (suspend +
+	// disconnect above, reconnect + in-place reload below), and while
+	// thinLvStatus has outgrown Volume.Status an online expansion is
+	// still converging through the watch-driven flow.  Reality-sync must
+	// not tear down over either window: live block consumers pin the dm
+	// stack and kubelet never re-binds them, so a remove can never
+	// deliver a new size — only the in-place table reload below can.
+	tornDown, syncErr := realitySyncLower(ctx, volume, thinLvName, sizeBytes, realitySyncOptions{
+		NbdClient:        nodes[0] != config.LocalNodeName,
+		ExpansionPending: thinLvStatus.SizeBytes > volume.Status.SizeBytes,
+	})
 	if syncErr != nil {
 		return syncErr
 	}
@@ -125,7 +141,7 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	}
 
 	// Update the ThinPool activation claims.
-	thinPoolLv.Spec.ActiveOnNode = thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)[0]
+	thinPoolLv.Spec.ActiveOnNode = nodes[0]
 	if err := thinpoollv.UpdateThinPoolLv(ctx, r.Client, oldThinPoolLv, thinPoolLv); err != nil {
 		return err
 	}
@@ -168,6 +184,26 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 		device, err = nbd.ConnectClient(ctx, r.Client, nbdExport)
 		if err != nil {
 			return err
+		}
+		// Issue #58: an NBD client device takes its size from the server
+		// at connect time and never grows afterwards.  If this node
+		// inherited a connection made before an expansion (manager pod
+		// restart mid-transition leaves the connection, and the export
+		// is recreated under the same URI), /dev/nbdN still reports the
+		// old size while the export already demands the new one; loading
+		// the linear table onto it would loop on EINVAL forever with no
+		// event to heal it.  Release the stale connection so the next
+		// reconcile connects fresh at the exported size.
+		if devBytes, sizeErr := commands.BlockDeviceSize(device); sizeErr == nil &&
+			nbdExport.Spec.SizeBytes > devBytes {
+			log.Info("NBD client device is smaller than the export; reconnecting for the expanded size",
+				"device", device, "deviceBytes", devBytes, "exportSizeBytes", nbdExport.Spec.SizeBytes)
+			if err := nbd.DisconnectClient(ctx, r.Client, nbdExport); err != nil {
+				return err
+			}
+			return util.NewWatchPending("reconnecting stale-size NBD client device")
+		} else if sizeErr != nil {
+			log.Error(sizeErr, "could not verify the NBD client device size against the export", "device", device)
 		}
 		sizeBytes = nbdExport.Spec.SizeBytes
 	}

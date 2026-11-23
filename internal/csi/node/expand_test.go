@@ -108,30 +108,67 @@ func TestNodeExpandVolumeValidation(t *testing.T) {
 }
 
 // A fsType the driver can produce but not grow (btrfs) fails with
-// Unimplemented and never touches any tool.  A block volume is a
-// successful no-op because the controller path completes it.
+// Unimplemented and never touches any tool.  A block volume verifies
+// the local device (issue #58): success once it reached the requested
+// size, retriable FailedPrecondition while node-side growth has not
+// converged.
 func TestNodeExpandVolumeDecisionBranches(t *testing.T) {
 	fsVol := fsVolume(t, "pvc-fs", nil)
 	blockVol := newVolume(t, "pvc-blk", nil)
 	noDevice := fsVolume(t, "pvc-nodevice", func(v *v1alpha1.Volume) { v.Status.Path = "" })
 
-	t.Run("block volume is a successful no-op", func(t *testing.T) {
+	t.Run("block volume with a converged device succeeds without fs tools", func(t *testing.T) {
 		fake := fakeexec.New(t)
+		fake.Add("blockdev", 0, strconv.FormatInt(2*gib, 10))
 		s := newTestNodeServer(t, blockVol)
 		s.exec = exec.New()
 
 		// fsType is irrelevant here: the volume itself is block.
 		resp, err := s.NodeExpandVolume(context.Background(), expandVolReq("pvc-blk", 2*gib, "ext4"))
 		if err != nil {
-			t.Fatalf("block expansion should be a no-op success, got %v", err)
+			t.Fatalf("block expansion should succeed once the device reached the size, got %v", err)
 		}
 		if resp.CapacityBytes != 2*gib {
 			t.Errorf("CapacityBytes = %d, want %d", resp.CapacityBytes, 2*gib)
 		}
-		for _, tool := range []string{"blockdev", "blkid", "resize2fs", "xfs_growfs"} {
+		if calls := fake.Calls("blockdev"); len(calls) != 1 || calls[0][1] != blockVol.Status.Path {
+			t.Errorf("blockdev calls = %v, want one size check on %s", calls, blockVol.Status.Path)
+		}
+		for _, tool := range []string{"blkid", "resize2fs", "xfs_growfs"} {
 			if calls := fake.Calls(tool); len(calls) != 0 {
 				t.Errorf("%s called %d times, want 0", tool, len(calls))
 			}
+		}
+	})
+
+	t.Run("block volume still growing on this node is retriable", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		// NBD reconnect / dm reload has not delivered 2 GiB yet.
+		fake.Add("blockdev", 0, strconv.FormatInt(1*gib, 10))
+		s := newTestNodeServer(t, blockVol)
+		s.exec = exec.New()
+
+		_, err := s.NodeExpandVolume(context.Background(), expandVolReq("pvc-blk", 2*gib, "ext4"))
+		if status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("expected FailedPrecondition while the device lags, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "has not converged") {
+			t.Errorf("error should explain the pending convergence, got %v", err)
+		}
+	})
+
+	t.Run("block volume without a staged device path is retriable", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		blockNoDevice := newVolume(t, "pvc-blk-nodevice", func(v *v1alpha1.Volume) { v.Status.Path = "" })
+		s := newTestNodeServer(t, blockNoDevice)
+		s.exec = exec.New()
+
+		_, err := s.NodeExpandVolume(context.Background(), expandVolReq("pvc-blk-nodevice", 2*gib, ""))
+		if status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("expected FailedPrecondition for an unstaged block volume, got %v", err)
+		}
+		if calls := fake.Calls("blockdev"); len(calls) != 0 {
+			t.Errorf("no tool may run without a device path, got %v", calls)
 		}
 	})
 
