@@ -51,7 +51,7 @@ written and none is needed:
 * `deploymentStrategy: deployment`; install modes OwnNamespace +
   SingleNamespace + AllNamespaces (MultiNamespace false).
 * Owned CRDs: `Volume`, `Snapshot`, `ThinPoolLv`, `NBDExport`
-  (group `kubesan.gitlab.io`, v1alpha1), with `alm-examples` and
+  (group `kubesan.io`, v1alpha1), with `alm-examples` and
   short descriptions for the OperatorHub CRD table.
 
 ### Things the CSV deliberately does *not* contain
@@ -119,7 +119,7 @@ including future OLM installs):
   ds/csi-node-plugin` on the surviving set re-registers cleanly.
 * Delete PVCs (and wait for their `Volume`s in the driver namespace to
   finalize) **before** tearing down the driver or deleting its
-  namespace: with the controllers gone, `kubesan.gitlab.io/finalizer`
+  namespace: with the controllers gone, `kubesan.io/finalizer`
   owners block namespace deletion, and you cannot restart the missing
   controllers inside a terminating namespace (their leader-election
   Lease cannot be created there either). Recovery used in the lab:
