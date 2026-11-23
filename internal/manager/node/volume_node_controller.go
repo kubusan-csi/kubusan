@@ -185,6 +185,26 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 		if err != nil {
 			return err
 		}
+		// Issue #58: an NBD client device takes its size from the server
+		// at connect time and never grows afterwards.  If this node
+		// inherited a connection made before an expansion (manager pod
+		// restart mid-transition leaves the connection, and the export
+		// is recreated under the same URI), /dev/nbdN still reports the
+		// old size while the export already demands the new one; loading
+		// the linear table onto it would loop on EINVAL forever with no
+		// event to heal it.  Release the stale connection so the next
+		// reconcile connects fresh at the exported size.
+		if devBytes, sizeErr := commands.BlockDeviceSize(device); sizeErr == nil &&
+			nbdExport.Spec.SizeBytes > devBytes {
+			log.Info("NBD client device is smaller than the export; reconnecting for the expanded size",
+				"device", device, "deviceBytes", devBytes, "exportSizeBytes", nbdExport.Spec.SizeBytes)
+			if err := nbd.DisconnectClient(ctx, r.Client, nbdExport); err != nil {
+				return err
+			}
+			return util.NewWatchPending("reconnecting stale-size NBD client device")
+		} else if sizeErr != nil {
+			log.Error(sizeErr, "could not verify the NBD client device size against the export", "device", device)
+		}
 		sizeBytes = nbdExport.Spec.SizeBytes
 	}
 	log.Info("Device ready to attach", "device", device)
