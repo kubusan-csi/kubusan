@@ -508,7 +508,7 @@ def main():
                         help="operand image the CSV should carry, e.g. ghcr.io/kubesan-csi/kubesan:latest")
     parser.add_argument("--created-at", default=None)
     parser.add_argument("--maintainer-email",
-                        default="kubesan-csi@lists.example.invalid",
+                        default="kubesan-csi@kubesan.io",
                         help="placeholder until the community sets up a real address")
     parser.add_argument("--min-kube-version", default="1.31.0")
     parser.add_argument("--package", default="kubesan-csi")
