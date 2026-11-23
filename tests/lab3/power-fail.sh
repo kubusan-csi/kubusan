@@ -113,7 +113,9 @@ echo "--- pulling the plug on ${victim} (SIGKILL qemu)"
 
 echo "--- waiting for ${victim} to fall out of Ready"
 for _ in $(seq 24); do
-	v "kubectl get node ${victim} --no-headers 2>/dev/null" | grep -qE "NotReady" && break
+	# capture before grepping: grep -q would SIGPIPE ssh, and a
+	# SIGPIPEd stage fails the pipeline under -o pipefail.
+	[[ "$(v "kubectl get node ${victim} --no-headers 2>/dev/null")" == *NotReady* ]] && break
 	sleep 5
 done
 v "kubectl get node ${victim} --no-headers 2>/dev/null || true"
@@ -121,7 +123,7 @@ v "kubectl get node ${victim} --no-headers 2>/dev/null || true"
 echo "--- force-deleting the pod stuck on the dead node and rescheduling on ${other}"
 v "kubectl delete pod pf-app --wait=false" || true
 for _ in $(seq 20); do
-	v "kubectl get pod pf-app 2>/dev/null" | grep -q . || break
+	[[ -z "$(v "kubectl get pod pf-app 2>/dev/null || true")" ]] && break
 	v "kubectl delete pod pf-app --force --grace-period=0 --wait=false" || true
 	sleep 3
 done
@@ -135,7 +137,7 @@ fi
 echo "--- verifying data on ${other}"
 got=$(v "kubectl exec pf-app -- cat /data/hello")
 [[ "${got}" == "${marker}" ]] || fail "durable marker lost (got '${got}')"
-got_md5=$(v "timeout 180 kubectl exec pf-app -- sh -c 'md5sum /data/payload.bin' | cut -d' ' -f1")
+got_md5=$(v "timeout 180 kubectl exec pf-app -- sh -c 'md5sum /data/payload.bin' | cut -d' ' -f1" || true)
 [[ "${got_md5}" == "${payload_md5}" ]] ||
 	fail "payload corrupt after crash: got ${got_md5} want ${payload_md5}"
 v "kubectl exec pf-app -- sh -c 'test -s /data/counter'" ||
