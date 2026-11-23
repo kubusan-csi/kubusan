@@ -29,7 +29,7 @@ configMapGenerator:
   - name: devel-configmap
     literals:
       - group-start=devel.kubesan
-      - group=devel.kubesan.gitlab.io
+      - group=devel.kubesan.io
       - socket-path-start=/var/lib/kubelet/plugins/devel-kubesan
       - shortname-start=d
 

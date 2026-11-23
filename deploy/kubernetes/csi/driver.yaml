@@ -4,6 +4,6 @@
 apiVersion: storage.k8s.io/v1
 kind: CSIDriver
 metadata:
-  name: kubesan.gitlab.io
+  name: kubesan.io
 spec:
   attachRequired: false  # skip Controller{Publish,Unpublish}Volume()

@@ -58,7 +58,7 @@ import (
 //     reclaim under uncertainty;
 //   - anti-race: the stale observation persists across TWO consecutive
 //     sweep passes (an in-memory first-seen map keyed by CR name, like
-//     lastOrphanScan's throttle state) AND the kubesan.gitlab.io/
+//     lastOrphanScan's throttle state) AND the kubesan.io/
 //     staleAttachSince annotation stamped on first detection is older than
 //     staleAttachGrace.  The annotation survives node-controller restarts,
 //     so a crash loop cannot reset the clock; the map ensures that even a

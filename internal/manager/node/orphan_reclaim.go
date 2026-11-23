@@ -34,8 +34,8 @@ import (
 //
 //   - only in KubeSAN volume groups, known through the ThinPoolLv CRs the
 //     node reconciler handles;
-//   - only LVs with proof of KubeSAN ownership: the kubesan.gitlab.io/managed
-//     tag stamped on every lvcreate, or the legacy kubesan.gitlab.io/binding=
+//   - only LVs with proof of KubeSAN ownership: the kubesan.io/managed
+//     tag stamped on every lvcreate, or the legacy kubesan.io/binding=
 //     tag. LVs with neither are only reported, never deleted (they may
 //     predate the tag or belong to someone else);
 //   - only LVs whose owning CR is absent, re-checked immediately before the
