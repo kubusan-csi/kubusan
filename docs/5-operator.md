@@ -201,10 +201,10 @@ Estimates assume one maintainer familiar with this doc.
    `operator-framework/community-operators`
    (`operators/kubesan-csi/0.13.0/`): bundle + `tests/scorecard/`
    config (already in-repo at `bundle/tests/scorecard/config.yaml`,
-   6/6 green locally - consider pinning the test image by sha for the
-   PR) + `supersedes:`/`replaces:` empty for the first version, plus
-   an `OWNERS_ALIASES` PR. The pipeline also runs operator-scorecard;
-   budget debugging time (~1–2 d).
+   6/6 green locally; test image pinned by digest, v1.42.3 =
+   `sha256:2370b520...`) + `supersedes:`/`replaces:` empty for the
+   first version, plus an `OWNERS_ALIASES` PR. The pipeline also runs
+   operator-scorecard; budget debugging time (~1–2 d).
 4. **Catalog/FBC plumbing** — no longer needed for *testing* (the
    configMap catalog above covers the single-bundle case end-to-end);
    only optional for CI polish: host an FBC image with `opm` so CI can
