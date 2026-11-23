@@ -608,3 +608,121 @@ func TestVolumeNodeTeardownWithoutExpansionKeepsSize(t *testing.T) {
 		t.Errorf("status.SizeBytes = %d, want unchanged 100 MiB", v.Status.SizeBytes)
 	}
 }
+
+// --- Issue #58: online resize convergence on the NBD client node --------
+
+// createClientExport wires up an export served by nodeB (the LV-activating
+// node) with the given size and URI, as the recreate during an online
+// expansion leaves it: no clients attached yet.
+func createClientExport(t *testing.T, name, volumeName string, sizeBytes int64, uri string) {
+	t.Helper()
+	export := &v1alpha1.NBDExport{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
+		Spec: v1alpha1.NBDExportSpec{
+			Host: nodeB, Export: volumeName,
+			Path: "/dev/" + testVg + "/" + thinpoollvName(volumeName), SizeBytes: sizeBytes,
+		},
+	}
+	mustCreate(t, export)
+	export = getExport(t, name)
+	export.Status.URI = uri
+	meta.SetStatusCondition(&export.Status.Conditions, metav1.Condition{
+		Type: v1alpha1.NBDExportConditionAvailable, Status: metav1.ConditionTrue, Reason: "Ready",
+	})
+	if err := apiClient.Status().Update(context.Background(), export); err != nil {
+		t.Fatalf("set export %s status: %v", name, err)
+	}
+}
+
+// createRwxClientVolume provisions the CR triangle for a volume whose LV
+// activation lives on nodeB while this node (nodeA) consumes it through an
+// NBD client, after an online expansion to 200 MiB.
+func createRwxClientVolume(t *testing.T, name string) {
+	t.Helper()
+	mustCreate(t, newVolume(name, []string{nodeB, nodeA}))
+	markVolumeAvailable(t, name)
+	setVolumeStatus(t, name, func(v *v1alpha1.Volume) {
+		v.Status.AttachedToNodes = []string{nodeB, nodeA}
+		v.Status.NBDExport = nodeB + "-thin-" + name
+		v.Status.SizeBytes = 200 * mib
+	})
+	setVolumeSpec(t, name, func(v *v1alpha1.Volume) { v.Spec.SizeBytes = 200 * mib })
+	createProvisionedPool(t, name, true, nodeB)
+	setPoolStatus(t, name, func(p *v1alpha1.ThinPoolLv) {
+		p.Status.ThinLvs[0].SizeBytes = 200 * mib
+	})
+}
+
+// Issue #58: the stale-export transition on the NBD client node leaves the
+// dm stack SUSPENDED on the zero table.  The reconcile must NOT AUTO-REPAIR
+// it away (a live block consumer pins the device and kubelet never re-binds
+// a published block device): it must reconnect to the recreated, grown
+// export and reload the dm tables IN PLACE, which is what delivers the new
+// size to the holder of the bind-mounted device.
+func TestVolumeNodeClientResizeReloadsInPlace(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddSequence("dmsetup",
+		// reality-sync probe sees the designed transition state
+		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-vol-rwx-client: 0 512 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
+	) // remaining dmsetup (create idempotency, load, resume) succeeds
+	fake.Add("lvm", 0, "")
+	fake.Add("nbd-client", 0, "Connected /dev/nbd7")
+	fake.Add("blockdev", 0, "209715200") // fresh connection at the exported size
+
+	createRwxClientVolume(t, "vol-rwx-client")
+	createClientExport(t, nodeB+"-thin-vol-rwx-client", "vol-rwx-client", 200*mib, "nbd://10.130.0.5/vol-rwx-client")
+
+	if err := reconcileVolume(t, "vol-rwx-client"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	dm := joinCalls(fake, "dmsetup")
+	if strings.Contains(dm, "remove") {
+		t.Errorf("the transition device must be reloaded in place, never removed:\n%s", dm)
+	}
+	if !strings.Contains(dm, "load") || !strings.Contains(dm, "resume") {
+		t.Errorf("expected an in-place table reload onto the NBD device:\n%s", dm)
+	}
+	if !strings.Contains(dm, "/dev/nbd7") {
+		t.Errorf("the lower table must point at the reconnected NBD device:\n%s", dm)
+	}
+	if calls := fake.Calls("nbd-client"); len(calls) != 1 {
+		t.Errorf("nbd-client calls = %d, want one fresh connect", len(calls))
+	}
+	if e := getExport(t, nodeB+"-thin-vol-rwx-client"); !slices.Contains(e.Spec.Clients, nodeA) {
+		t.Errorf("export clients = %v, want %s registered", e.Spec.Clients, nodeA)
+	}
+}
+
+// Issue #58 robustness: an nbd client device takes its size from the server
+// at connect time.  If this node inherited (or re-created) a connection that
+// predates the expansion, /dev/nbdN stays small while the recreated export
+// already demands more: the reconcile must drop the stale connection and
+// retry, instead of looping on "dmsetup resume -> EINVAL" forever.
+func TestVolumeNodeClientReconnectsStaleSizeDevice(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "kubesan-lower-vol-rwx-stale: 0 102400 linear /dev/nbd7 0")
+	fake.Add("lvm", 0, "")
+	fake.Add("nbd-client", 0, "Connected /dev/nbd7")
+	// The inherited device still reports the pre-expansion size.
+	fake.Add("blockdev", 0, "104857600")
+	fake.Add("cat", 0, "nbd://10.130.0.6/vol-rwx-stale") // /sys/block backend
+
+	createRwxClientVolume(t, "vol-rwx-stale")
+	createClientExport(t, nodeB+"-thin-vol-rwx-stale", "vol-rwx-stale", 200*mib, "nbd://10.130.0.6/vol-rwx-stale")
+
+	if err := reconcileVolume(t, "vol-rwx-stale"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if dm := joinCalls(fake, "dmsetup"); strings.Contains(dm, "resume") {
+		t.Errorf("no resume may load a table bigger than the stale NBD device:\n%s", dm)
+	}
+	if e := getExport(t, nodeB+"-thin-vol-rwx-stale"); slices.Contains(e.Spec.Clients, nodeA) {
+		t.Errorf("the stale connection must be released for a fresh reconnect, clients = %v", e.Spec.Clients)
+	}
+	if calls := joinCalls(fake, "nbd-client"); !strings.Contains(calls, "--disconnect") {
+		t.Errorf("expected an nbd-client disconnect:\n%s", calls)
+	}
+}
