@@ -186,10 +186,10 @@ user gets, minus the public catalog. Quirks found with OLM v0.46:
 
 Estimates assume one maintainer familiar with this doc.
 
-1. **Maintainer contact** — `hack/generate_bundle.py` uses the
-   placeholder `kubesan-csi@lists.example.invalid`; the community needs
-   a real address (5 min after that exists). OperatorHub PRs get closed
-   if maintainers don't answer CI/merges.
+1. **Maintainer contact** — settled: `kubesan-csi@kubesan.io` is the
+   address in `hack/generate_bundle.py` (CSV maintainers/support).
+   Answer CI/merge requests on it promptly; unanswered maintainers get
+   OperatorHub PRs closed.
 2. **Icon** — a generated placeholder PNG (storage stack, 180x180) is
    embedded so validation passes; replace with real artwork
    (`make_icon_bytes()` or a committed file + generator read) (~1 h incl.
