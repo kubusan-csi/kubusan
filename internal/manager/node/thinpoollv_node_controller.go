@@ -198,7 +198,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// If another node needs to deactivate first, wait for it —
 		// unless the operator asserts that node is powered off/fenced,
 		// which is exactly what the takeover annotation is for.
-		if thinPoolLv.Status.ActiveOnNode != "" && thinPoolLv.Status.ActiveOnNode != config.LocalNodeName {
+		if activationHeldByForeignNode(thinPoolLv) {
 			if !forced {
 				return false, nil
 			}
@@ -229,37 +229,14 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		}
 		// Issue #65: the ForceActivated condition doubles as the once-only
 		// latch for the ActivationForcedTakeover events (Volume +
-		// Issue #65: the ForceActivated condition doubles as the once-only
-		// latch for the ActivationForcedTakeover events (Volume +
 		// ThinPoolLv); it releases when the annotation goes away or this
 		// node stops owning the pool.
 		//
 		// Issue #60 live-run: commit the claim against the latest object,
-		// not the copy this reconcile started from. While this node was
-		// activating, the previous owner may still be finishing its own
-		// teardown, and re-writing a whole stale status copy from here
-		// would regress whatever that node just committed. The latch sync
-		// runs INSIDE the guarded update so the takeover message names
-		// the fenced former owner that write-time reality saw (issue #65
-		// composes with the write-time guard: pins decide WHO claims,
-		// the guard decides WHEN writes happen).
-		var takeoverLatched bool
-		formerOwner := ""
-		if err := r.updateActivationStatus(ctx, thinPoolLv, func(fresh *v1alpha1.ThinPoolLv) (bool, error) {
-			changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
-			latched, forceCondChanged := r.syncForceActivatedCondition(fresh, forced)
-			takeoverLatched = latched
-			formerOwner = fresh.Status.ActiveOnNode
-			if fresh.Status.ActiveOnNode != config.LocalNodeName {
-				fresh.Status.ActiveOnNode = config.LocalNodeName
-				changed = true
-			}
-			return changed || forceCondChanged, nil
-		}); err != nil {
+		// not the copy this reconcile started from; see
+		// commitActivationClaim.
+		if err := r.commitActivationClaim(ctx, thinPoolLv, condition, forced); err != nil {
 			return true, err
-		}
-		if takeoverLatched {
-			r.forcedTakeoverEvents(ctx, thinPoolLv, formerOwner)
 		}
 	} else if thinPoolIsActive || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName {
 		// Issue #65 stand-down guard: the CRs say ANOTHER node owns
@@ -846,4 +823,39 @@ func (r *ThinPoolLvNodeReconciler) updateActivationStatus(
 		thinPoolLv.Status = fresh.Status
 		return nil
 	})
+}
+
+// commitActivationClaim stamps this node as the activation owner (Active
+// condition True, Status.ActiveOnNode local) through the write-time guard
+// of updateActivationStatus, maintaining the issue #65 ForceActivated
+// latch on the SAME fresh copy: the latch claims a fenced former owner,
+// so it must be evaluated -- and its ActivationForcedTakeover events
+// emitted -- against write-time reality, never a stale reconcile copy
+// (issue #65 composes with the issue #60 guard: the claim pins decide WHO
+// claims, the guard decides WHEN writes happen).
+func (r *ThinPoolLvNodeReconciler) commitActivationClaim(
+	ctx context.Context,
+	thinPoolLv *v1alpha1.ThinPoolLv,
+	condition metav1.Condition,
+	forced bool,
+) error {
+	var takeoverLatched bool
+	formerOwner := ""
+	if err := r.updateActivationStatus(ctx, thinPoolLv, func(fresh *v1alpha1.ThinPoolLv) (bool, error) {
+		changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
+		latched, forceCondChanged := r.syncForceActivatedCondition(fresh, forced)
+		takeoverLatched = latched
+		formerOwner = fresh.Status.ActiveOnNode
+		if fresh.Status.ActiveOnNode != config.LocalNodeName {
+			fresh.Status.ActiveOnNode = config.LocalNodeName
+			changed = true
+		}
+		return changed || forceCondChanged, nil
+	}); err != nil {
+		return err
+	}
+	if takeoverLatched {
+		r.forcedTakeoverEvents(ctx, thinPoolLv, formerOwner)
+	}
+	return nil
 }

@@ -146,16 +146,33 @@ func forcedTakeoverMessage(formerOwner string) string {
 		formerOwner, config.ForceActivateAnnotation)
 }
 
+// activationHeldByForeignNode reports whether the pool's activation status
+// is currently recorded on another, still-unreleased node: this node must
+// wait for that node to deactivate before activating here (issue #60).
+func activationHeldByForeignNode(thinPoolLv *v1alpha1.ThinPoolLv) bool {
+	return thinPoolLv.Status.ActiveOnNode != "" &&
+		thinPoolLv.Status.ActiveOnNode != config.LocalNodeName
+}
+
 // standsDownForForeignOwner reports whether the activation bookkeeping on
-// this ThinPoolLv unambiguously belongs to another node: neither the spec
-// claim nor the status ownership names us, while the status does name
-// somebody.  A node matching this (typically the dead owner rejoining
-// after a forced takeover, issue #65) must not deactivate the pool nor
-// touch the owner's status bookkeeping.
+// this ThinPoolLv unambiguously belongs to another node ESTABLISHED BY A
+// FORCED TAKEOVER: neither the spec claim nor the status ownership names
+// us, the status does name somebody, and the ForceActivated latch is still
+// set — meaning that owner was stamped by an operator takeover while this
+// node was fenced away, its local view (and possibly its DRBD view of the
+// LVM metadata) is a stale remnant, and this node must not deactivate the
+// pool nor touch the owner's status bookkeeping.
+//
+// Plain (non-takeover) migrations deliberately do NOT stand down: there
+// both nodes are live with coherent metadata, and the late old owner's
+// local deactivation must still run (issue #60 live-run: skipping it
+// wedged teardown); the write-time guard in updateActivationStatus is what
+// protects the new owner's status there, not the skip.
 func standsDownForForeignOwner(thinPoolLv *v1alpha1.ThinPoolLv) bool {
 	return thinPoolLv.Spec.ActiveOnNode != config.LocalNodeName &&
 		thinPoolLv.Status.ActiveOnNode != "" &&
-		thinPoolLv.Status.ActiveOnNode != config.LocalNodeName
+		thinPoolLv.Status.ActiveOnNode != config.LocalNodeName &&
+		isForceActivated(thinPoolLv)
 }
 
 // syncForceActivatedCondition maintains the issue #65 ForceActivated
