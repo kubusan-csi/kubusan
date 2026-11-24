@@ -283,10 +283,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// The volume node controller normally finished the drain handshake
 		// before letting Spec.ActiveOnNode move; requesting it here too
 		// keeps odd paths self-healing, bounded by the handoff deadline.
-		if err := r.holdForExportDrain(ctx, thinPoolLv); err != nil {
-			return false, err
-		}
-
+		//
 		// Issue #65 live-run guard: if the Volume still lists THIS node in
 		// spec.attachToNodes, the claim did not move because we detached —
 		// some other reconcile flipped it (e.g. a stale-owner flip racing
@@ -295,7 +292,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// aborted an ext4 journal.  Hold until our own unstage takes us
 		// out of the list; a Volume that is gone or being deleted does
 		// not hold (deletion must keep making progress).
-		if err := r.holdForLocalAttach(ctx, thinPoolLv); err != nil {
+		if err := r.holdDeactivationGates(ctx, thinPoolLv); err != nil {
 			return false, err
 		}
 
@@ -467,22 +464,37 @@ func (r *ThinPoolLvNodeReconciler) holdForExportDrain(ctx context.Context, thinP
 	return awaitActivationDrain(ctx, r.Client, export, volume, r.recorder)
 }
 
+// holdDeactivationGates runs the last-line holds that must pass before this
+// node deactivates the pool and its thin LVs (holdForExportDrain,
+// holdForLocalAttach).
+func (r *ThinPoolLvNodeReconciler) holdDeactivationGates(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
+	if err := r.holdForExportDrain(ctx, thinPoolLv); err != nil {
+		return err
+	}
+	return r.holdForLocalAttach(ctx, thinPoolLv)
+}
+
 // holdForLocalAttach refuses LV deactivation on this node while the Volume
 // behind this pool (same name, same namespace) still lists this node in
 // spec.attachToNodes: kubelet has not finished NodeUnstageVolume here, so a
 // local mount may still be consuming the device (issue #65 live test: a
 // rejoined stale owner flipped the claim back and the outgoing owner ran
-// lvchange -an under its own mounted filesystem).  The recheck is armed
-// with a requeue because this controller only watches ThinPoolLv.
+// lvchange -an under its own mounted filesystem).  A Volume that is gone or
+// being deleted does not hold; the recheck is armed with a requeue because
+// this controller only watches ThinPoolLv.
 func (r *ThinPoolLvNodeReconciler) holdForLocalAttach(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
 	volume := &v1alpha1.Volume{}
+	found := true
 	err := r.Get(ctx, types.NamespacedName{Name: thinPoolLv.Name, Namespace: config.Namespace}, volume)
-	if client.IgnoreNotFound(err) != nil {
-		return err
+	if err != nil {
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		found = false // the Volume is already gone: nothing to protect
 	}
-	if err != nil || volume.DeletionTimestamp != nil ||
+	if !found || volume.DeletionTimestamp != nil ||
 		!slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName) {
-		return nil // no Volume, or no live attach claim here: free to deactivate
+		return nil // no live attach claim here: free to deactivate
 	}
 	log.FromContext(ctx).Info("holding LV deactivation: the volume still has this node attached (issue #65)",
 		"volume", volume.Name, "attachToNodes", volume.Spec.AttachToNodes)

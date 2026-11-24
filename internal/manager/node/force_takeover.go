@@ -64,7 +64,14 @@ import (
 // volume controller takes the early return in reconcileThinDetaching, and
 // its ThinPoolLv controller never deactivates the pool or clobbers the
 // owner's status bookkeeping (see the stand-down guard in
-// reconcileThinPoolLvActivation).
+// reconcileThinPoolLvActivation).  Until its kubelet finishes unstaging,
+// the stale spec.attachToNodes entry would still win the raw claim order,
+// so pinActivationOwnerNode (activation_handoff.go) keeps the status
+// owner first in the queue while it remains interested, and
+// holdForLocalAttach (thinpoollv_node_controller.go) refuses lvchange -an
+// on any node whose claim moved without its own unstage — together these
+// close the live-run race where the rejoined victim flipped the claim
+// back and the takeover node deactivated under its own ext4 mount.
 
 // ReasonActivationForcedTakeover is the Normal event emitted on the Volume
 // and the ThinPoolLv when the issue #65 takeover establishes activation on
