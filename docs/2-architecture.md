@@ -258,7 +258,14 @@ roadmap item "Recovery after power failure"):
     but the symlink persists, and kubelet's `MkdirAll` fails with "not a
     directory" *before* `NodeStageVolume` is ever called, so the driver
     cannot heal it (mini-lab finding NF-16; fixed by clearing the stale
-    symlink when the controller rebuilds that exact device).
+    symlink when the controller rebuilds that exact device).  The clear
+    is gated on a local pod still consuming the volume (issue #65
+    live-run): with no local pod, kubelet is running the volume's
+    teardown instead, and a device swap racing `UnmountDevice` can make
+    it skip `NodeUnstageVolume` entirely — `spec.attachToNodes` keeps a
+    stale entry no kubelet will ever remove, `DeleteVolume` answers
+    "volume is still staged", and only the issue #44 sweep can unwind
+    the wedge.
 
 A recovery implementation should attack these one at a time, starting
 with a periodic reality-sync in the node controllers (see project plan).
