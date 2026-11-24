@@ -284,6 +284,15 @@ func ExportDegraded(export *v1alpha1.NBDExport) bool {
 	return export.Status.URI != "" && !meta.IsStatusConditionTrue(export.Status.Conditions, v1alpha1.NBDExportConditionAvailable)
 }
 
+// Return true if the activation handoff protocol (issue #60) has asked this
+// export's clients to quiesce and disconnect because its backing device is
+// about to move to another node.  While draining, no new clients may connect
+// and every connected client must suspend its dm stack and disconnect before
+// the old activation owner deactivates the backing LVM logical volume.
+func ExportDraining(export *v1alpha1.NBDExport) bool {
+	return meta.IsStatusConditionTrue(export.Status.Conditions, v1alpha1.NBDExportConditionDraining)
+}
+
 // Return true if this node should stop serving the given export.
 func ShouldStopExport(export *v1alpha1.NBDExport, nodes []string, sizeBytes int64) bool {
 	if export == nil || export.Spec.Host != config.LocalNodeName {
