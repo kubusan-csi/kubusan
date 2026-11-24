@@ -362,10 +362,21 @@ func TestStaleOwnerStandsDownAfterTakeover(t *testing.T) {
 	fake.Add("lvm", 0, "")
 
 	rec := record.NewFakeRecorder(32)
-	// The takeover moved activation to node-b while we were gone.
+	// The takeover moved activation to node-b while we were gone; the
+	// ForceActivated latch is what marks that ownership as TAKEOVER-
+	// established -- the stand-down applies to exactly that state (a
+	// plain foreign owner follows the #60 write-time-guarded local
+	// deactivation, pinned by TestHandoffPoolDeactivationPreservesForeignClaim).
+	pool := newHandoffPool("vol65-rejoin", hNodeB)
+	apimeta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{
+		Type:    v1alpha1.ThinPoolLvConditionForceActivated,
+		Status:  metav1.ConditionTrue,
+		Reason:  forceActivatedReasonTakeover,
+		Message: "forced takeover from " + hNodeA,
+	})
 	c := handoffClient(
 		newHandoffVolume("vol65-rejoin", "", []string{hNodeB}, []string{hNodeB}),
-		newHandoffPool("vol65-rejoin", hNodeB),
+		pool,
 	)
 
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
