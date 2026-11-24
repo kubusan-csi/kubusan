@@ -108,16 +108,19 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// same claim written to the ThinPoolLv below.
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
 
-	// Issue #60: do not flip the activation claim away from the node whose
-	// NBD export still has live clients until they quiesce and release it
-	// (or the handoff deadline passes).  Runs before any local device
-	// surgery, so while the handoff is pending this node's dm stack simply
-	// stays as it is (possibly suspended and queueing I/O from the drain
-	// handshake) instead of being rebuilt underneath it.
-	if err := r.ensureActivationHandoff(ctx, volume, nodes); err != nil {
-		return err
-	}
-
+	// Issue #60: a node that was an NBD client of an export that is now
+	// draining suspended its dm stack and disconnected (reconcileThinNBDCleanup
+	// above).  It must RESUME here onto its new path (the local LV once it has
+	// claimed activation, or the replacement export) as soon as that path
+	// exists -- it must never be parked in a watch-wait while its stack stays
+	// suspended, or the consumer's I/O hangs in D state forever.  The
+	// activation-handoff invariant ("no node may deactivate the backing device
+	// of an export that still has live client I/O paths") is enforced where the
+	// device actually goes away -- the export host's reconcileThinNBDCleanup and
+	// the thin pool controller's holdForExportDrain -- so this client-side
+	// attach path is not gated; gating it livelocked the handoff and left the
+	// just-drained stack suspended (issue #60 live failure).
+	//
 	// NF-11 crash recovery: if a previous crash wedged the existing lower
 	// device (SUSPENDED or zero placeholder table), grow the backing LV
 	// and tear it down here so the create/resume flow below rebuilds it
@@ -241,14 +244,17 @@ func (r *VolumeNodeReconciler) reconcileThinDetaching(ctx context.Context, volum
 	}
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
 
-	// Issue #60: the activation claim must not move (or clear) while an
-	// NBD export on the current activation node still has clients with
-	// live I/O paths.  This node normally hosts the export itself and its
-	// drain was already gated in reconcileThinNBDCleanup; calling the gate
-	// here too keeps the invariant enforceable in one place.
-	if err := r.ensureActivationHandoff(ctx, volume, nodes); err != nil {
-		return err
-	}
+	// Issue #60: do NOT gate a detaching node on the activation handoff.
+	// This node's dm stack was just torn down (dm.Remove above), so it no
+	// longer has a live I/O path: the invariant the handoff protects ("no
+	// node deactivates an export's backing while another node maps it") does
+	// not apply to a node that is leaving, and the export-host case is
+	// already enforced earlier in the same reconcile by
+	// reconcileThinNBDCleanup plus the pool controller's holdForExportDrain.
+	// Gating the detach here is what regressed NodeUnstageVolume: a detaching
+	// client parked on a peer's drain and never reached
+	// updateStatusAttachedToNodes(false), so the staging record never cleared
+	// and DeleteVolume reported "volume is still staged" (issue #60).
 
 	if len(nodes) == 0 {
 		thinPoolLv.Spec.ActiveOnNode = ""
@@ -297,15 +303,42 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 	}
 
 	if nbd.ShouldStopExport(nbdExport, thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes), sizeBytes) {
-		// Issue #60: while the export is still serving a healthy backing
-		// device, run the drain handshake first: clients suspend their dm
-		// stacks (completing in-flight I/O) and disconnect before the
-		// server stops and before this node's thin pool controller may
-		// deactivate the backing LV.  A teardown that already started the
-		// old abrupt way (spec.path cleared, or a degraded export whose
-		// clients are being kicked regardless) keeps its old behavior.
-		if nbdExport.Spec.Path != "" && !nbd.ExportDegraded(nbdExport) {
-			if err := awaitActivationDrain(ctx, r.Client, nbdExport, volume, r.recorder); err != nil {
+		// Issue #60: the drain handshake serializes an ACTIVATION MOVE.  It
+		// only protects a live remote I/O path, so it applies only while
+		// another node (not this export host) still has the volume attached.
+		// A final teardown -- this node is the last consumer, or the volume
+		// is going away -- has no remote path to protect: gating it here is
+		// what regressed NodeUnstage/detach into a drain-timeout watch (issue
+		// #60).  So request/await the drain only for a real migration; a final
+		// teardown tears the export down synchronously.
+		servingAnotherNode := kubesanslices.Any(
+			thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes),
+			func(n string) bool { return n != config.LocalNodeName })
+
+		if servingAnotherNode {
+			// While the export is still serving a healthy backing device,
+			// run the drain handshake first: clients suspend their dm
+			// stacks (completing in-flight I/O) and disconnect before the
+			// server stops and before this node's thin pool controller may
+			// deactivate the backing LV.  A teardown that already started the
+			// old abrupt way (spec.path cleared, or a degraded export whose
+			// clients are being kicked regardless) keeps its old behavior.
+			if nbdExport.Spec.Path != "" && !nbd.ExportDegraded(nbdExport) {
+				if err := awaitActivationDrain(ctx, r.Client, nbdExport, volume, r.recorder); err != nil {
+					return err
+				}
+			}
+		} else if len(nbdExport.Spec.Clients) > 0 {
+			// Nobody else is attached: any leftover spec.clients entry belongs
+			// to a node that has already detached and will never send a
+			// DisconnectClient (its pod is gone; its manager may be too).  The
+			// export controller's reconcileDeleting parks forever while
+			// spec.clients is non-empty, so drop the stale entries and let the
+			// export -- and this node's staging record -- go now.
+			log.Info("dropping stale NBD clients on final export teardown",
+				"export", volume.Status.NBDExport, "staleClients", nbdExport.Spec.Clients)
+			nbdExport.Spec.Clients = nil
+			if err := r.Update(ctx, nbdExport); err != nil {
 				return err
 			}
 		}
@@ -339,44 +372,6 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 		}
 	}
 	return nil
-}
-
-// ensureActivationHandoff gates a planned ThinPoolLv.Spec.ActiveOnNode
-// transition (this reconcile wants the first of `nodes`, or nobody, to own
-// LV activation) against the issue #60 invariant: an NBD export must not
-// lose its activation backing while other nodes have live I/O paths
-// through it.  While the export still has registered clients this returns a
-// util.WatchPending armed with the drain deadline; the drain is requested
-// by marking the export (see the protocol block in activation_handoff.go).
-//
-// Exports hosted on this node are deliberately not handled here: their
-// teardown (and therefore the drain) is owned by reconcileThinNBDCleanup,
-// which runs earlier in the same reconcile.
-func (r *VolumeNodeReconciler) ensureActivationHandoff(ctx context.Context, volume *v1alpha1.Volume, nodes []string) error {
-	if volume.Status.NBDExport == "" {
-		return nil
-	}
-
-	export := &v1alpha1.NBDExport{}
-	err := r.Get(ctx, types.NamespacedName{Name: volume.Status.NBDExport, Namespace: config.Namespace}, export)
-	if errors.IsNotFound(err) {
-		return nil // stale reference: reconcileThinNBDCleanup repairs the status
-	}
-	if err != nil {
-		return err
-	}
-
-	desired := ""
-	if len(nodes) > 0 {
-		desired = nodes[0]
-	}
-	if export.Spec.Host == desired || export.Spec.Host == config.LocalNodeName {
-		return nil // the export's backing is not moving away from its host
-	}
-	if export.Status.URI == "" {
-		return nil // never served: no client can have a live path
-	}
-	return awaitActivationDrain(ctx, r.Client, export, volume, r.recorder)
 }
 
 // Handle the creation of any NBD export

@@ -27,6 +27,7 @@ import (
 
 	"kubesan.io/kubesan/api/v1alpha1"
 	"kubesan.io/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/common/nbd"
 	"kubesan.io/kubesan/internal/manager/common/util"
 	"kubesan.io/kubesan/internal/testutil/fakeexec"
 )
@@ -319,93 +320,161 @@ func TestHandoffOwnerDrainHoldsThenReleases(t *testing.T) {
 	expectNoEvent(t, rec, "ActivationDrainComplete")
 }
 
-// TestHandoffGateBlocksClaimPastForeignClients pins the claim side of the
-// handshake: reconcileThinAttaching (and detaching) must not move
-// Spec.ActiveOnNode away from the node serving the export while that export
-// still has registered clients.
-func TestHandoffGateBlocksClaimPastForeignClients(t *testing.T) {
+// TestHandoffClientResumesAfterReconnect pins the client side of the issue
+// #60 handshake (live-failure signature): after a draining export forced
+// this node to quiesce (disconnect, suspended dm stack), the attach flow
+// must RESUME the stack onto the replacement export's freshly connected
+// device as soon as that path exists.  The attach path itself is deliberately
+// NOT gated on the handoff (that gating livelocked the migration and left
+// just-drained stacks suspended forever); the invariant is enforced on the
+// export host and in the pool controller instead.
+func TestHandoffClientResumesAfterReconnect(t *testing.T) {
 	pinLocalNode(t)
 	fake := fakeexec.New(t)
 	fake.Add("dmsetup", 0, "")
 	fake.Add("lvm", 0, "")
+	fake.Add("nbd-client", 0, "Connected /dev/nbd7")
+	fake.Add("blockdev", 0, "104857600") // matches the exported size
 
 	rec := record.NewFakeRecorder(32)
-	exportName := hNodeC + "-thin-vol60-gate"
+	exportName := hNodeC + "-thin-vol60-resume"
 	c := handoffClient(
-		// node-c left the attach list; this node (node-a) is the next
-		// activation owner, node-d is still a connected client.
-		newHandoffVolume("vol60-gate", exportName, []string{hNodeA}, []string{hNodeA, hNodeC, hNodeD}),
-		newHandoffPool("vol60-gate", hNodeC),
-		newHandoffExport(exportName, "vol60-gate", hNodeC, []string{hNodeA, hNodeD}),
+		// node-c is migrating activation away: node-b is the next owner,
+		// this node (node-a) remains a pure NBD client.
+		newHandoffVolume("vol60-resume", exportName, []string{hNodeB, hNodeA}, []string{hNodeA, hNodeC}),
+		newHandoffPool("vol60-resume", hNodeC),
+		newHandoffExport(exportName, "vol60-resume", hNodeC, []string{hNodeA}),
 	)
 
-	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
-	volume := getHandoffVolume(t, c, "vol60-gate")
-
-	// While node-d is registered, claiming activation for node-a must
-	// hold with a deadline-armed WatchPending and request the drain.
-	err := r.ensureActivationHandoff(context.Background(), volume, []string{hNodeA})
-	wp, pending := err.(*util.WatchPending)
-	if !pending {
-		t.Fatalf("gate err = %v, want WatchPending while a client remains", err)
+	// Establish a live client path the way ConnectClient does in production
+	// (the fake nbd-client maps the export URI onto /dev/nbd7), then let the
+	// old owner request the drain (its own reconcile does that on the export
+	// host; simulated here on the shared CR).
+	export := getHandoffExport(t, c, exportName)
+	if _, err := nbd.ConnectClient(context.Background(), c, export); err != nil {
+		t.Fatalf("pre-connect: %v", err)
 	}
-	if wp.RequeueAfter <= 0 || wp.RequeueAfter > ActivationHandoffTimeout {
-		t.Errorf("gate WatchPending RequeueAfter = %v, want (0, %v]", wp.RequeueAfter, ActivationHandoffTimeout)
-	}
-	got := getHandoffExport(t, c, exportName)
-	if !apimeta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.NBDExportConditionDraining) {
-		t.Error("gate did not request the drain on the serving export")
-	}
-	expectEvent(t, rec, "ActivationDrainStarted")
-
-	// Once every client is released, the gate opens (exactly once).
-	got.Spec.Clients = nil
-	if err := c.Update(context.Background(), got); err != nil {
+	export = getHandoffExport(t, c, exportName)
+	apimeta.SetStatusCondition(&export.Status.Conditions, metav1.Condition{
+		Type:   v1alpha1.NBDExportConditionDraining,
+		Status: metav1.ConditionTrue,
+		Reason: "ActivationHandoff",
+	})
+	if err := c.Status().Update(context.Background(), export); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.ensureActivationHandoff(context.Background(), volume, []string{hNodeA}); err != nil {
-		t.Fatalf("gate after drain: %v", err)
-	}
-	expectEvent(t, rec, "ActivationDrainComplete")
+	// The disconnect path reads the sysfs backend of the connection first.
+	fake.Add("cat", 0, export.Status.URI)
 
-	// A timed-out drain must not block the handoff forever: proceed with
-	// a loud Warning event, once.
-	exportName2 := hNodeC + "-thin-vol60-gate2"
+	// Pass 1: quiesce. The client must release the nbd device and leave
+	// spec.clients (its drain ack), and must not connect again while the
+	// export is draining.
+	if err := reconcileVolumeNode(t, c, rec, "vol60-resume"); err != nil {
+		t.Fatalf("reconcile pass 1: %v", err)
+	}
+	if calls := joinHandoffCalls(fake, "nbd-client"); !strings.Contains(calls, "--disconnect") {
+		t.Errorf("client did not disconnect from the draining export:\n%s", calls)
+	}
+	if got := getHandoffExport(t, c, exportName); slices.Contains(got.Spec.Clients, hNodeA) {
+		t.Error("client must remove itself from spec.clients to ack the drain")
+	}
+
+	// The old owner (node-b) completes the handover and re-exports; from the
+	// client's point of view all that matters is the Volume CR now referencing
+	// a new healthy export.
+	replacement := newHandoffExport(hNodeB+"-thin-vol60-resume", "vol60-resume", hNodeB, nil)
+	replacement.Status.URI = "nbd://10.0.0.8/vol60-resume"
+	if err := c.Create(context.Background(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	v := getHandoffVolume(t, c, "vol60-resume")
+	v.Status.NBDExport = replacement.Name
+	if err := c.Status().Update(context.Background(), v); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass 2: the stack must come back to life -- a fresh connection to the
+	// replacement export AND a dmsetup resume routing the lower table onto
+	// the reconnected nbd device.  A client parked while its stack stays
+	// suspended is exactly the bug this test pins.
+	if err := reconcileVolumeNode(t, c, rec, "vol60-resume"); err != nil {
+		t.Fatalf("reconcile pass 2: %v", err)
+	}
+	if calls := joinHandoffCalls(fake, "nbd-client"); !strings.Contains(calls, "10.0.0.8") {
+		t.Errorf("client did not connect to the replacement export:\n%s", calls)
+	}
+	dm := joinHandoffCalls(fake, "dmsetup")
+	if !strings.Contains(dm, "resume") {
+		t.Errorf("the quiesced dm stack was never resumed after reconnect:\n%s", dm)
+	}
+	if !strings.Contains(dm, "kubesan-lower-vol60-resume") || !strings.Contains(dm, "/dev/nbd7") {
+		t.Errorf("the lower dm table must route onto the reconnected NBD device:\n%s", dm)
+	}
+	if got := getHandoffExport(t, c, replacement.Name); !slices.Contains(got.Spec.Clients, hNodeA) {
+		t.Errorf("reconnected client not registered on the replacement export: %v", got.Spec.Clients)
+	}
+}
+
+// TestHandoffFinalTeardownNotGatedByDrain pins the other half of the fix:
+// the drain handshake only protects a REMOTE live I/O path.  When this
+// export host is the last node holding the volume (final unstage, volume
+// going away), there is nothing left to protect and the teardown must run
+// synchronously -- even when stale spec.clients entries from long-gone
+// nodes remain (their DisconnectClient will never arrive).  Gating that
+// teardown on the drain is what wedged NodeUnstageVolume ("volume is still
+// staged") in the issue #60 live failure.  The same teardown while a peer
+// is still attached is a migration and must keep gating.
+func TestHandoffFinalTeardownNotGatedByDrain(t *testing.T) {
+	pinLocalNode(t)
+	fakeexec.New(t)
+
+	rec := record.NewFakeRecorder(32)
+
+	// Final teardown: node-b left the attach list long ago, but its entry
+	// lingered in spec.clients.
+	exportName := hNodeA + "-thin-vol60-final"
+	c := handoffClient(
+		newHandoffVolume("vol60-final", exportName, nil, []string{hNodeA}),
+		newHandoffPool("vol60-final", hNodeA),
+		newHandoffExport(exportName, "vol60-final", hNodeA, []string{hNodeB}),
+	)
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+	if err := r.reconcileThinNBDCleanup(context.Background(),
+		getHandoffVolume(t, c, "vol60-final"),
+		getHandoffPool(t, c, "vol60-final"), 100*hMib); err != nil {
+		t.Fatalf("final teardown must not wait on a drain handshake, got: %v", err)
+	}
+	expectNoEvent(t, rec, "ActivationDrainStarted")
+	if err := c.Get(context.Background(),
+		types.NamespacedName{Name: exportName, Namespace: config.Namespace}, &v1alpha1.NBDExport{}); !apierrors.IsNotFound(err) {
+		t.Errorf("final teardown must delete the export synchronously, got err %v", err)
+	}
+	if v := getHandoffVolume(t, c, "vol60-final"); v.Status.NBDExport != "" {
+		t.Errorf("status.NBDExport = %q, want cleared", v.Status.NBDExport)
+	}
+
+	// Contrast: the same export with a still-interested remote node IS a
+	// migration -- there the drain handshake must keep holding the export.
+	exportName2 := hNodeA + "-thin-vol60-migrate"
 	c2 := handoffClient(
-		newHandoffVolume("vol60-gate2", exportName2, []string{hNodeA}, []string{hNodeA}),
-		newHandoffPool("vol60-gate2", hNodeC),
-		newHandoffExport(exportName2, "vol60-gate2", hNodeC, []string{hNodeD}),
+		newHandoffVolume("vol60-migrate", exportName2, []string{hNodeB}, []string{hNodeA, hNodeB}),
+		newHandoffPool("vol60-migrate", hNodeA),
+		newHandoffExport(exportName2, "vol60-migrate", hNodeA, []string{hNodeB}),
 	)
 	r2 := &VolumeNodeReconciler{Client: c2, Scheme: config.Scheme, recorder: rec}
-	volume2 := getHandoffVolume(t, c2, "vol60-gate2")
-	if err := r2.ensureActivationHandoff(context.Background(), volume2, []string{hNodeA}); err == nil {
-		t.Fatal("fresh drain must hold, want WatchPending")
+	err := r2.reconcileThinNBDCleanup(context.Background(),
+		getHandoffVolume(t, c2, "vol60-migrate"),
+		getHandoffPool(t, c2, "vol60-migrate"), 100*hMib)
+	wp, pending := err.(*util.WatchPending)
+	if !pending {
+		t.Fatalf("migration teardown must hold on the drain, got: %v", err)
 	}
-	fabricateDrainAge(t, c2, exportName2, ActivationHandoffTimeout+time.Minute)
-	if err := r2.ensureActivationHandoff(context.Background(), volume2, []string{hNodeA}); err != nil {
-		t.Fatalf("gate after timeout: %v", err)
+	if wp.RequeueAfter <= 0 || wp.RequeueAfter > ActivationHandoffTimeout {
+		t.Errorf("drain WatchPending RequeueAfter = %v, want (0, %v]", wp.RequeueAfter, ActivationHandoffTimeout)
 	}
-	expectEvent(t, rec, "Warning ActivationHandoffTimeout")
-	if cond := apimeta.FindStatusCondition(
-		getHandoffExport(t, c2, exportName2).Status.Conditions,
-		v1alpha1.NBDExportConditionDraining); cond.Reason != "ActivationHandoffTimedOut" {
-		t.Errorf("Draining reason = %q, want ActivationHandoffTimedOut", cond.Reason)
-	}
-	// No repeat of the timeout event on further calls.
-	if err := r2.ensureActivationHandoff(context.Background(), volume2, []string{hNodeA}); err != nil {
-		t.Fatalf("gate after timeout pass 2: %v", err)
-	}
-	expectNoEvent(t, rec, "ActivationHandoffTimeout")
-
-	// A claim moving with no export at all needs no handshake.
-	volNoExport := getHandoffVolume(t, c2, "vol60-gate2")
-	volNoExport.Status.NBDExport = ""
-	if err := r2.ensureActivationHandoff(context.Background(), volNoExport, []string{hNodeA}); err != nil {
-		t.Errorf("no-export handoff: %v", err)
-	}
-
-	if calls := joinHandoffCalls(fake, "lvm"); calls != "" {
-		t.Errorf("the gate must not touch LVM, got:\n%s", calls)
+	expectEvent(t, rec, "ActivationDrainStarted")
+	if got := getHandoffExport(t, c2, exportName2); got.Spec.Path == "" {
+		t.Error("the export must keep serving while the drain is in flight")
 	}
 }
 
