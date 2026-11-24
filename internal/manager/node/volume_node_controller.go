@@ -108,6 +108,27 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// same claim written to the ThinPoolLv below.
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
 
+	// Issue #65: the node that Status.ActiveOnNode records as actually
+	// holding activation stays at the head of the queue while it is still
+	// attached.  Without this, a crashed owner rejoining with a stale
+	// attachToNodes entry wins the raw attach order and flips the claim
+	// back to itself under the takeover node's live mount.
+	nodes = pinActivationOwnerNode(thinPoolLv.Status.ActiveOnNode, nodes)
+
+	// Issue #65: an operator-commanded forced takeover reorders the queue
+	// so THIS node claims activation, overriding both the attach order and
+	// the clone-source pinning.  The precondition (previous owner powered
+	// off/fenced) is the operator's assertion in the annotation; log it
+	// loudly because a wrong assertion risks on-storage corruption.  The
+	// ActivationForcedTakeover events are emitted (latched, once) by the
+	// ThinPoolLv node controller when it stamps ownership.
+	if forceTakeoverRequested(volume) {
+		if nodes[0] != config.LocalNodeName {
+			log.Error(nil, "WARNING: "+forcedTakeoverMessage(thinPoolLv.Spec.ActiveOnNode))
+		}
+		nodes = forcedClaimNodes(volume, nodes)
+	}
+
 	// Issue #60: a node that was an NBD client of an export that is now
 	// draining suspended its dm stack and disconnected (reconcileThinNBDCleanup
 	// above).  It must RESUME here onto its new path (the local LV once it has
@@ -119,7 +140,8 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// device actually goes away -- the export host's reconcileThinNBDCleanup and
 	// the thin pool controller's holdForExportDrain -- so this client-side
 	// attach path is not gated; gating it livelocked the handoff and left the
-	// just-drained stack suspended (issue #60 live failure).
+	// just-drained stack suspended (issue #60 live failure).  A forced takeover
+	// therefore claims without any drain wait here (issue #65).
 	//
 	// NF-11 crash recovery: if a previous crash wedged the existing lower
 	// device (SUSPENDED or zero placeholder table), grow the backing LV
@@ -265,6 +287,15 @@ func (r *VolumeNodeReconciler) reconcileThinDetaching(ctx context.Context, volum
 		thinLvSpec.State.Name = v1alpha1.ThinLvSpecStateNameInactive
 	}
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
+
+	// Issue #65: keep the claim on the node that Status.ActiveOnNode
+	// records as actually holding activation while it is still interested
+	// — any other node's detach must not flip it away under the owner's
+	// mount.  This detach itself handing the claim on is the point of the
+	// flow, so skip the pin exactly when this node is the owner leaving.
+	if thinPoolLv.Status.ActiveOnNode != config.LocalNodeName {
+		nodes = pinActivationOwnerNode(thinPoolLv.Status.ActiveOnNode, nodes)
+	}
 
 	// Issue #60: do NOT gate a detaching node on the activation handoff.
 	// This node's dm stack was just torn down (dm.Remove above), so it no
