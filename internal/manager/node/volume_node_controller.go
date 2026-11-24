@@ -108,6 +108,13 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// same claim written to the ThinPoolLv below.
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
 
+	// Issue #65: the node that Status.ActiveOnNode records as actually
+	// holding activation stays at the head of the queue while it is still
+	// attached.  Without this, a crashed owner rejoining with a stale
+	// attachToNodes entry wins the raw attach order and flips the claim
+	// back to itself under the takeover node's live mount.
+	nodes = pinActivationOwnerNode(thinPoolLv.Status.ActiveOnNode, nodes)
+
 	// Issue #65: an operator-commanded forced takeover reorders the queue
 	// so THIS node claims activation, overriding both the attach order and
 	// the clone-source pinning.  The precondition (previous owner powered
@@ -280,6 +287,15 @@ func (r *VolumeNodeReconciler) reconcileThinDetaching(ctx context.Context, volum
 		thinLvSpec.State.Name = v1alpha1.ThinLvSpecStateNameInactive
 	}
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
+
+	// Issue #65: keep the claim on the node that Status.ActiveOnNode
+	// records as actually holding activation while it is still interested
+	// — any other node's detach must not flip it away under the owner's
+	// mount.  This detach itself handing the claim on is the point of the
+	// flow, so skip the pin exactly when this node is the owner leaving.
+	if thinPoolLv.Status.ActiveOnNode != config.LocalNodeName {
+		nodes = pinActivationOwnerNode(thinPoolLv.Status.ActiveOnNode, nodes)
+	}
 
 	// Issue #60: do NOT gate a detaching node on the activation handoff.
 	// This node's dm stack was just torn down (dm.Remove above), so it no
