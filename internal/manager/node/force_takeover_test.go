@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Unit tests for the issue #65 forced takeover protocol: the operator
+// annotation volumes.kubesan.io/force-activate commands activation of the
+// volume's ThinPoolLv onto the named node, bypassing the issue #60 drain
+// handshake on the assertion that the previous activation owner is fenced.
+// Like the #60 handoff tests these run in package node (to inject the
+// event recorder) against the controller-runtime fake client, with the
+// node commands faked by fakeexec.
+
+package node
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/config"
+	"kubesan.io/kubesan/internal/manager/common/util"
+	"kubesan.io/kubesan/internal/testutil/fakeexec"
+)
+
+// newEmptyFakes stubs the host commands with silent successes; any call is
+// visible via joinHandoffCalls for "must not touch the device layer"
+// assertions.
+func newEmptyFakes(t *testing.T) *fakeexec.Fake {
+	t.Helper()
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.Add("lvm", 0, "")
+	return fake
+}
+
+// withForceAnnotation aims the takeover annotation at node ("" removes it).
+func withForceAnnotation(v *v1alpha1.Volume, node string) *v1alpha1.Volume {
+	if node == "" {
+		v.Annotations = nil
+	} else {
+		v.Annotations = map[string]string{config.ForceActivateAnnotation: node}
+	}
+	return v
+}
+
+// TestForcedClaimNodes pins the pure claim-queue reorder: only the named
+// node jumps the queue (and thereby ThinPoolLv.Spec.ActiveOnNode, and the
+// realitySyncOptions.NbdClient=false decision derived from nodes[0] on the
+// new owner); every other annotation is inert.
+func TestForcedClaimNodes(t *testing.T) {
+	pinLocalNode(t)
+
+	plain := newHandoffVolume("vol65-claim", "", []string{hNodeA}, []string{})
+
+	got := forcedClaimNodes(plain, []string{hNodeB, hNodeA})
+	if strings.Join(got, ",") != hNodeB+","+hNodeA {
+		t.Errorf("no annotation: nodes = %v, want unchanged", got)
+	}
+
+	own := withForceAnnotation(newHandoffVolume("vol65-claim", "", []string{hNodeA}, []string{}), hNodeA)
+	got = forcedClaimNodes(own, []string{hNodeB, hNodeA})
+	if strings.Join(got, ",") != hNodeA+","+hNodeB {
+		t.Errorf("own annotation: nodes = %v, want %s first", got, hNodeA)
+	}
+	got = forcedClaimNodes(own, []string{hNodeA, hNodeB})
+	if strings.Join(got, ",") != hNodeA+","+hNodeB {
+		t.Errorf("already first: nodes = %v, want unchanged", got)
+	}
+	got = forcedClaimNodes(own, []string{hNodeB})
+	if strings.Join(got, ",") != hNodeA+","+hNodeB {
+		t.Errorf("not in list: nodes = %v, want %s prepended", got, hNodeA)
+	}
+
+	foreign := withForceAnnotation(newHandoffVolume("vol65-claim", "", []string{hNodeA}, []string{}), hNodeC)
+	got = forcedClaimNodes(foreign, []string{hNodeB, hNodeA})
+	if strings.Join(got, ",") != hNodeB+","+hNodeA {
+		t.Errorf("foreign annotation: nodes = %v, want unchanged", got)
+	}
+}
+
+// TestForceTakeoverClaimsWithoutDrainGate pins the volume-controller side
+// after issue #60 moved the drain handshake entirely to the export side:
+// the client attach path is not gated at all, so a forced takeover naming
+// this node flips the activation claim immediately — past a foreign NBD
+// export that still lists registered clients — without ever requesting a
+// drain from here (no Draining condition, no ActivationDrainStarted
+// event). Without the annotation, or with one naming another node, the
+// claim must not jump to this node and no drain may be requested either.
+// The handshake itself stays pinned on the export side by
+// TestHandoffOwnerDrainHoldsThenReleases and
+// TestHandoffFinalTeardownNotGatedByDrain.
+func TestForceTakeoverClaimsWithoutDrainGate(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.Add("lvm", 0, "")
+	fake.Add("nbd-client", 0, "Connected /dev/nbd7")
+	fake.Add("blockdev", 0, "104857600") // matches the exported size
+
+	rec := record.NewFakeRecorder(32)
+	exportName := hNodeC + "-thin-vol65-gate"
+
+	// Forced: the claim flips now. The reconcile may park on the ORDINARY
+	// watch-wait for this node's own thin LV activation (the pool
+	// controller stamps it next), but it must never park on a drain, and
+	// the claim write must already be out.
+	c := handoffClient(
+		withForceAnnotation(newHandoffVolume("vol65-gate", exportName, []string{hNodeC, hNodeA}, []string{hNodeA, hNodeC}), hNodeA),
+		newHandoffPool("vol65-gate", hNodeC),
+		newHandoffExport(exportName, "vol65-gate", hNodeC, []string{hNodeD}),
+	)
+	if err := reconcileVolumeNode(t, c, rec, "vol65-gate"); err != nil {
+		if _, pending := err.(*util.WatchPending); !pending {
+			t.Fatalf("forced takeover reconcile: %v, want success or a watch-wait on own activation — never a drain gate", err)
+		}
+	}
+	if got := getHandoffPool(t, c, "vol65-gate"); got.Spec.ActiveOnNode != hNodeA {
+		t.Errorf("Spec.ActiveOnNode = %q, want the forced claim %s", got.Spec.ActiveOnNode, hNodeA)
+	}
+	if cond := apimeta.FindStatusCondition(
+		getHandoffExport(t, c, exportName).Status.Conditions,
+		v1alpha1.NBDExportConditionDraining); cond != nil {
+		t.Errorf("forced takeover must not request a drain, got %+v", cond)
+	}
+	expectNoEvent(t, rec, "ActivationDrainStarted")
+	if calls := joinHandoffCalls(fake, "lvm"); calls != "" {
+		t.Errorf("claiming must not touch LVM before the pool controller activates, got:\n%s", calls)
+	}
+
+	// Control without the annotation: the client path is not gated (issue
+	// #60), and the claim must not jump to this node.
+	c2 := handoffClient(
+		newHandoffVolume("vol65-gate2", exportName, []string{hNodeC, hNodeA}, []string{hNodeA, hNodeC}),
+		newHandoffPool("vol65-gate2", hNodeC),
+		newHandoffExport(exportName, "vol65-gate2", hNodeC, []string{hNodeD}),
+	)
+	if err := reconcileVolumeNode(t, c2, rec, "vol65-gate2"); err != nil {
+		t.Fatalf("un-annotated client reconcile: %v, want the ungated path (issue #60)", err)
+	}
+	if got := getHandoffPool(t, c2, "vol65-gate2"); got.Spec.ActiveOnNode != hNodeC {
+		t.Errorf("Spec.ActiveOnNode = %q, want %s untouched without the annotation", got.Spec.ActiveOnNode, hNodeC)
+	}
+
+	// Control naming a DIFFERENT node: still inert for this node.
+	c3 := handoffClient(
+		withForceAnnotation(newHandoffVolume("vol65-gate3", exportName, []string{hNodeC, hNodeA}, []string{hNodeA, hNodeC}), hNodeC),
+		newHandoffPool("vol65-gate3", hNodeC),
+		newHandoffExport(exportName, "vol65-gate3", hNodeC, []string{hNodeD}),
+	)
+	if err := reconcileVolumeNode(t, c3, rec, "vol65-gate3"); err != nil {
+		t.Fatalf("foreign-annotation client reconcile: %v", err)
+	}
+	if got := getHandoffPool(t, c3, "vol65-gate3"); got.Spec.ActiveOnNode != hNodeC {
+		t.Errorf("Spec.ActiveOnNode = %q, want %s untouched by a foreign annotation", got.Spec.ActiveOnNode, hNodeC)
+	}
+	if cond := apimeta.FindStatusCondition(
+		getHandoffExport(t, c3, exportName).Status.Conditions,
+		v1alpha1.NBDExportConditionDraining); cond != nil {
+		t.Errorf("a foreign annotation must not request a drain from this node, got %+v", cond)
+	}
+	expectNoEvent(t, rec, "ActivationForcedTakeover")
+}
+
+// TestForceTakeoverPoolStampsOwnerAndEvents pins the ThinPoolLv-controller
+// side of the takeover: with the volume claiming this node and the status
+// still pinned to a (dead) foreign node, the forced pool activates here,
+// stamps Status.ActiveOnNode, latches the ForceActivated condition, and
+// events ActivationForcedTakeover on both the Volume and the ThinPoolLv —
+// exactly once, surviving the steady state without re-emitting, and
+// releasing quietly when the operator removes the annotation.
+func TestForceTakeoverPoolStampsOwnerAndEvents(t *testing.T) {
+	pinLocalNode(t)
+	fake := newEmptyFakes(t)
+
+	rec := &capturingRecorder{}
+	pool := newHandoffPool("vol65-take", hNodeB) // spec+status pinned to the dead node
+	pool.Spec.ActiveOnNode = hNodeA              // the volume controller flipped the claim
+	c := handoffClient(
+		withForceAnnotation(newHandoffVolume("vol65-take", "", []string{hNodeA}, []string{hNodeA}), hNodeA),
+		pool,
+	)
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+
+	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take"))
+	if err != nil {
+		t.Fatalf("forced activation: %v", err)
+	}
+	if !inCharge {
+		t.Error("inCharge = false, want true after the forced takeover")
+	}
+
+	// The pool was activated with the standard per-VG devicesfile.
+	if calls := joinHandoffCalls(fake, "lvm"); !strings.Contains(
+		calls, "lvchange --devicesfile vg0 --activate ey --monitor y vg0/vol65-take") {
+		t.Errorf("pool activation missing:\n%s", calls)
+	}
+
+	got := getHandoffPool(t, c, "vol65-take")
+	if got.Status.ActiveOnNode != hNodeA {
+		t.Errorf("Status.ActiveOnNode = %q, want %q", got.Status.ActiveOnNode, hNodeA)
+	}
+	cond := apimeta.FindStatusCondition(got.Status.Conditions, v1alpha1.ThinPoolLvConditionForceActivated)
+	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != "ForcedTakeover" {
+		t.Fatalf("ForceActivated condition = %+v, want True/ForcedTakeover", cond)
+	}
+	if !strings.Contains(cond.Message, hNodeB) {
+		t.Errorf("condition message %q must name the fenced former owner", cond.Message)
+	}
+	expectTakeoverEvents(t, rec)
+
+	// Idempotent steady state (crash-safety): re-reconciling with the
+	// annotation still in place must not re-emit and must keep the
+	// original audit message (naming the dead former owner).
+	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take")); err != nil {
+		t.Fatalf("steady-state forced reconcile: %v", err)
+	}
+	expectTakeoverEvents(t, rec)
+	if got = getHandoffPool(t, c, "vol65-take"); !strings.Contains(mustFindCond(t, got, v1alpha1.ThinPoolLvConditionForceActivated).Message, hNodeB) {
+		t.Error("ForceActivated message must preserve the former owner on re-reconcile")
+	}
+
+	// Removing the annotation releases the latch quietly; a later
+	// re-annotation is a new contract and would fire fresh events.
+	volume := getHandoffVolume(t, c, "vol65-take")
+	withForceAnnotation(volume, "")
+	if err := c.Update(context.Background(), volume); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take")); err != nil {
+		t.Fatalf("post-removal reconcile: %v", err)
+	}
+	cond = mustFindCond(t, getHandoffPool(t, c, "vol65-take"), v1alpha1.ThinPoolLvConditionForceActivated)
+	if cond.Status != metav1.ConditionFalse || cond.Reason != "TakeoverReleased" {
+		t.Errorf("ForceActivated after annotation removal = %+v, want False/TakeoverReleased", cond)
+	}
+	expectTakeoverEvents(t, rec)
+}
+
+func mustFindCond(t *testing.T, pool *v1alpha1.ThinPoolLv, condType string) *metav1.Condition {
+	t.Helper()
+	cond := apimeta.FindStatusCondition(pool.Status.Conditions, condType)
+	if cond == nil {
+		t.Fatalf("condition %s missing on %s", condType, pool.Name)
+	}
+	return cond
+}
+
+// expectTakeoverEvents asserts that exactly one ActivationForcedTakeover
+// event has been recorded for BOTH the ThinPoolLv and the Volume so far
+// (calling it again after idempotent re-reconciles pins the once-only
+// latch).
+func expectTakeoverEvents(t *testing.T, rec *capturingRecorder) {
+	t.Helper()
+	pool, volume := rec.countTakeover()
+	if pool != 1 || volume != 1 {
+		t.Errorf("ActivationForcedTakeover events: ThinPoolLv=%d Volume=%d, want exactly 1 each, got %v",
+			pool, volume, rec.events)
+	}
+}
+
+// capturingRecorder records the involved object per event, which
+// record.FakeRecorder throws away; needed to prove the takeover events
+// land on BOTH the Volume and the ThinPoolLv.
+type capturingRecorder struct {
+	events []string // "<Type>/<name> <eventtype> <reason>"
+}
+
+func (r *capturingRecorder) Event(object runtime.Object, eventtype, reason, message string) {
+	r.recordEvent(object, eventtype, reason)
+}
+
+func (r *capturingRecorder) Eventf(object runtime.Object, eventtype, reason, messageFmt string, args ...interface{}) {
+	r.recordEvent(object, eventtype, reason)
+}
+
+func (r *capturingRecorder) AnnotatedEventf(object runtime.Object, annotations map[string]string, eventtype, reason, messageFmt string, args ...interface{}) {
+	r.recordEvent(object, eventtype, reason)
+}
+
+func (r *capturingRecorder) recordEvent(object runtime.Object, eventtype, reason string) {
+	entry := fmt.Sprintf("%T %s %s", object, eventtype, reason)
+	if namespaced, ok := object.(client.Object); ok {
+		entry = fmt.Sprintf("%T/%s %s %s", object, namespaced.GetName(), eventtype, reason)
+	}
+	r.events = append(r.events, entry)
+}
+
+// countTakeover reports per-kind counts of ActivationForcedTakeover events.
+func (r *capturingRecorder) countTakeover() (pool, volume int) {
+	for _, e := range r.events {
+		if !strings.Contains(e, " ActivationForcedTakeover") {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(e, "*v1alpha1.ThinPoolLv/"):
+			pool++
+		case strings.HasPrefix(e, "*v1alpha1.Volume/"):
+			volume++
+		}
+	}
+	return pool, volume
+}
+
+// TestForceTakeoverForeignAnnotationIgnoredByPool: an annotation naming
+// another node must not make this node steal a pool whose status still
+// reports a foreign activation owner — the issue #60 hold stays exactly as
+// it was.
+func TestForceTakeoverForeignAnnotationIgnoredByPool(t *testing.T) {
+	pinLocalNode(t)
+	fake := newEmptyFakes(t)
+
+	rec := record.NewFakeRecorder(32)
+	pool := newHandoffPool("vol65-quiet", hNodeB)
+	pool.Spec.ActiveOnNode = hNodeA
+	c := handoffClient(
+		withForceAnnotation(newHandoffVolume("vol65-quiet", "", []string{hNodeA}, []string{hNodeA}), hNodeC),
+		pool,
+	)
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+
+	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-quiet"))
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if inCharge {
+		t.Error("inCharge = true, want the #60 wait-for-deactivation hold")
+	}
+	if calls := joinHandoffCalls(fake, "lvm"); calls != "" {
+		t.Errorf("no lvm invocations may happen while a foreign node reports active, got:\n%s", calls)
+	}
+	got := getHandoffPool(t, c, "vol65-quiet")
+	if got.Status.ActiveOnNode != hNodeB {
+		t.Errorf("Status.ActiveOnNode = %q, want %q untouched", got.Status.ActiveOnNode, hNodeB)
+	}
+	if apimeta.FindStatusCondition(got.Status.Conditions, v1alpha1.ThinPoolLvConditionForceActivated) != nil {
+		t.Error("ForceActivated condition must not appear without an aimed annotation")
+	}
+	expectNoEvent(t, rec, "ActivationForcedTakeover")
+}
+
+// TestStaleOwnerStandsDownAfterTakeover pins issue #65 acceptance item 4:
+// the dead owner rejoins with the CRs naming the takeover node as the
+// activation owner. Even with a stale local activation of the pool, its
+// controller must not deactivate anything and must not clobber the new
+// owner's status bookkeeping (pre-fix, this node cleared
+// Status.ActiveOnNode and marked the thin LV Inactive while the new owner
+// was serving). The volume detach path must stand down too.
+func TestStaleOwnerStandsDownAfterTakeover(t *testing.T) {
+	pinLocalNode(t) // this node is the REJOINED stale owner
+
+	// dmsetup info reports the pool as locally active (stale remnant of
+	// the pre-crash activation); every command is allowed to succeed so a
+	// violation of the stand-down shows up as a call, not an error.
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "  Volume group vg0 is active\n")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	// The takeover moved activation to node-b while we were gone.
+	c := handoffClient(
+		newHandoffVolume("vol65-rejoin", "", []string{hNodeB}, []string{hNodeB}),
+		newHandoffPool("vol65-rejoin", hNodeB),
+	)
+
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rejoin"))
+	if err != nil {
+		t.Fatalf("rejoining reconcile: %v", err)
+	}
+	if inCharge {
+		t.Error("inCharge = true, want stand-down: this node no longer owns activation")
+	}
+	if calls := joinHandoffCalls(fake, "lvm"); calls != "" {
+		t.Errorf("rejoined stale owner must not touch LVM (no deactivation of the new owner's pool), got:\n%s", calls)
+	}
+
+	got := getHandoffPool(t, c, "vol65-rejoin")
+	if got.Status.ActiveOnNode != hNodeB {
+		t.Errorf("Status.ActiveOnNode = %q, want %q (owner's bookkeeping untouched)", got.Status.ActiveOnNode, hNodeB)
+	}
+	if lv := got.Status.FindThinLv("thin-vol65-rejoin"); lv == nil || lv.State.Name != v1alpha1.ThinLvStatusStateNameActive {
+		t.Errorf("status thin LV = %+v, want Active (owner's bookkeeping untouched)", lv)
+	}
+	if !apimeta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ThinPoolLvConditionActive) {
+		t.Error("Active condition must stay True for the serving owner")
+	}
+	expectNoEvent(t, rec, "ActivationForcedTakeover")
+
+	// The volume node controller on the rejoined node takes the existing
+	// early return (neither spec nor status claim activation here) and
+	// likewise leaves the pool alone.
+	if err := reconcileVolumeNode(t, c, rec, "vol65-rejoin"); err != nil {
+		t.Fatalf("rejoining volume reconcile: %v", err)
+	}
+	if got = getHandoffPool(t, c, "vol65-rejoin"); got.Status.ActiveOnNode != hNodeB {
+		t.Errorf("pool Status.ActiveOnNode = %q after volume reconcile, want %q", got.Status.ActiveOnNode, hNodeB)
+	}
+	if calls := joinHandoffCalls(fake, "lvm"); calls != "" {
+		t.Errorf("volume detach must not touch LVM either, got:\n%s", calls)
+	}
+}
