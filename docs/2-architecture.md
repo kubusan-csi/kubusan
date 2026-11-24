@@ -134,6 +134,36 @@ activated). All other nodes access them via NBD:
   it still belongs to the same export (TOCTTOU-guarded in
   `commands.NBDClientDisconnect`, see upstream issue #88).
 
+### Activation handoff (drain handshake)
+
+When the last consumer of a thin volume unstages from the node that
+currently activates it (`ThinPoolLv.Spec.ActiveOnNode`) while other nodes
+still consume the volume over NBD, activation must migrate. Deactivating
+the LV (`lvchange -an`) under live clients interrupts their in-flight
+reads with EIO, so the migration runs as a handshake instead of a race
+(upstream issue #60; `internal/manager/node/activation_handoff.go`):
+
+1. The side that wants the export to stop sets status condition
+   `Draining` on the `NBDExport` (event `ActivationDrainStarted`). The
+   export keeps serving.
+2. Clients observing `Draining` on their export first suspend their dm
+   stack — completing in-flight I/O against the healthy export — then
+   disconnect and leave `spec.clients`. An empty `spec.clients` is the
+   ack log: a client only disappears from it once its I/O path is gone.
+3. Only then does the old owner stop the export and deactivate; the new
+   owner claims `ActiveOnNode` (the node controllers refuse to flip the
+   claim while a `Draining` export still holds clients), activates and
+   re-exports, and clients reconnect through the normal attach flow.
+   Clients experienced a bounded I/O pause, never EIO.
+4. A client that never acks must not wedge the migration: the condition's
+   `lastTransitionTime` is a 30 s deadline, after which a Warning event
+   `ActivationHandoffTimeout` is recorded and the abrupt teardown
+   proceeds (the pre-#60 behavior as deliberate fallback).
+
+The protocol is watch-driven and crash-safe (every step is idempotent and
+observable in the API), and a drain request that becomes unnecessary is
+retracted so clients may reconnect.
+
 ## Distributed locking
 
 All nodes manipulate the same VG, so LVM-level coordination is required
