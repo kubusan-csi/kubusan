@@ -192,7 +192,16 @@ deactivates). The annotation keeps working, idempotently, until removed;
 a manager restart mid-takeover converges through the same watches. A
 stale owner that rejoins later sees `ActiveOnNode` naming another node
 and stands down: it neither deactivates the pool nor touches the new
-owner's status bookkeeping.
+owner's status bookkeeping. Between the rejoin and its kubelet's
+`NodeUnstageVolume` (the issue #44 sweep cannot be relied on as a timer)
+its stale `spec.attachToNodes` entry would win the raw claim order, so
+the node recorded in `Status.ActiveOnNode` — the one actually holding
+the activation — is pinned to the head of the claim queue while it is
+still interested; the rejoined node simply consumes the volume through
+the takeover node's export instead of flipping the claim back. As a
+last line, a node whose claim moved without its own unstage refuses
+`lvchange -an` while the `Volume` still lists it in `spec.attachToNodes`
+(a live mount may still consume the device).
 
 **The precondition is operator judgment, not driver knowledge**: the
 previous owner MUST be confirmed powered off or otherwise fenced. LVM
