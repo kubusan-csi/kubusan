@@ -9,7 +9,8 @@ ksan-requires-feature test-image # needs a shell with dd in the test image
 # must migrate WITHOUT interrupting the I/O of the remaining client nodes:
 # the drain handshake asks clients to quiesce and disconnect before the
 # backing device is deactivated.  The readers below fail the pod on the
-# first dd error, so any EIO window shows up as a Failed pod.
+# first dd error (EIO window), and their per-iteration log heartbeat must
+# keep advancing (a stack left suspended would hang silently in D state).
 
 ksan-stage 'Provisioning an RWX block volume...'
 
@@ -39,6 +40,7 @@ for i in "${!NODES[@]}"; do
             - |
               while true; do
                   dd if=/var/pvc of=/dev/null bs=1M count=64 || exit 1
+                  echo "iteration done"
                   sleep 1
               done
           volumeDevices:
@@ -66,6 +68,11 @@ for i in "${!NODES[@]}"; do
         echo "reader test-pod-$i died in the steady state"
         exit 1
     }
+    progress=$(kubectl logs --since=15s "test-pod-$i" 2>/dev/null | grep -c '^iteration ' || true)
+    [[ "$progress" -ge 3 ]] || {
+        echo "reader test-pod-$i is not making progress in the steady state ($progress iterations)"
+        exit 1
+    }
 done
 
 ksan-stage 'Identifying the activation owner...'
@@ -85,18 +92,28 @@ ksan-stage 'Deleting the pod on the activation node (triggers the handoff)...'
 
 kubectl delete pod "test-pod-$owner_index" --wait=true
 
-ksan-stage 'Readers must keep reading error-free for 60 seconds...'
+ksan-stage 'Readers must keep reading, error-free and making progress, for 60 seconds...'
 
 # The drain handshake pauses client I/O only briefly (dm-suspend, export
 # teardown, activation on the new owner, reconnect, dm-resume); 60 s of
 # continuous error-free reads covers it with wide margins.  A reader that
-# saw EIO would have exited 1 and show Terminated/Failed here.
+# saw EIO would have exited 1 and show Terminated/Failed here.  That alone
+# is not enough: the issue #60 live failure left the reader's dm stack
+# permanently SUSPENDED, which hangs dd uninterruptibly (D state) while the
+# pod keeps reporting Running.  So the reader also prints one "iteration"
+# log line per completed read, and we require a healthy iteration rate over
+# a 40 s window -- a wedged stack produces zero lines.
 sleep 60
 for i in "${!NODES[@]}"; do
     [[ $i == $owner_index ]] && continue
     state=$(kubectl get pod "test-pod-$i" -o jsonpath='{.status.containerStatuses[0].state}')
     [[ "$state" == *"running"* ]] || {
         echo "reader test-pod-$i did not survive the handoff: $state"; exit 1;
+    }
+    progress=$(kubectl logs --since=40s "test-pod-$i" 2>/dev/null | grep -c '^iteration ' || true)
+    [[ "$progress" -ge 10 ]] || {
+        echo "reader test-pod-$i made no progress after the handoff ($progress iterations in the last 40 s)"
+        exit 1
     }
 done
 
