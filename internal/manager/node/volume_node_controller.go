@@ -149,8 +149,30 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	if err := dm.Create(ctx, volume.Name, sizeBytes); err != nil {
 		return err
 	}
+	// NF-16 reboot recovery clears the staging symlink after a rebuild, but
+	// only while a pod on this node still consumes the volume (issue #65
+	// live-run finding): its kubelet retries SetUpDevice, re-stages and
+	// converges.  With no local pod, kubelet is running the teardown instead
+	// -- e.g. the activation handoff landing on a client node whose kubelet
+	// is already unstaging the same volume -- and a device swap plus symlink
+	// removal racing UnmountDevice can make kubelet skip NodeUnstageVolume
+	// entirely: spec.attachToNodes keeps the stale entry, DeleteVolume
+	// answers FailedPrecondition "volume is still staged" and the PV
+	// wedges Released.  Uncertainty fails closed: a leftover symlink is
+	// harmless (the driver's NodeUnstageVolume removes it), a wrong removal
+	// is the wedge.
 	if !devicePreExisted {
-		clearStaleBlockStagingSymlink(ctx, volume.Name)
+		consumed, podErr := localPodUsesVolumeHandle(ctx, r.ClusterClient, volume.Name)
+		switch {
+		case podErr != nil:
+			log.Error(podErr, "could not evaluate local pod usage; keeping the block staging symlink")
+		case consumed:
+			clearStaleBlockStagingSymlink(ctx, volume.Name)
+		default:
+			log.Info("device rebuilt with no local pod consuming the volume; "+
+				"leaving the block staging symlink for kubelet's teardown to unwind",
+				"volume", volume.Name)
+		}
 	}
 
 	// Update the ThinPool activation claims.
@@ -959,8 +981,25 @@ func (r *VolumeNodeReconciler) statusUpdate(ctx context.Context, volume *v1alpha
 // commands.PathExistsOnHost reaches the host.
 const defaultKubeletRoot = "/var/lib/kubelet"
 
+// localPodUsesVolumeHandle answers whether any pod scheduled on this node
+// references the CSI volume handle (our Volume CR name) through its bound
+// PV.  It shares the issue #44 sweep's authoritative chain; callers must
+// fail closed on error (treat as "in use").
+func localPodUsesVolumeHandle(ctx context.Context, clusterClient client.Client, volumeName string) (bool, error) {
+	if clusterClient == nil {
+		return true, nil // no cluster-wide view: assume in use
+	}
+	used, err := staleAttachUsedHandles(ctx, clusterClient)
+	if err != nil {
+		return false, err
+	}
+	return used[volumeName], nil
+}
+
 // clearStaleBlockStagingSymlink deletes a stale block-volume staging symlink
-// left behind by a host reboot.
+// left behind by a host reboot.  Callers must gate it on local pod
+// consumption (see the call site in reconcileThinAttaching and issue #65):
+// removing it from under a running kubelet teardown wedges unstage.
 //
 // NodeStageVolume stages a raw block volume by replacing kubelet's staging
 // directory with a symlink to the volatile /dev/mapper device.  After a host
