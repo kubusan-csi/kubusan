@@ -60,7 +60,12 @@ done
 # activation node).
 sleep 10
 for i in "${!NODES[@]}"; do
-    [[ "$(kubectl get pod "test-pod-$i" -o jsonpath='{.status.containerStatuses[0].state.running}')" == "true" ]]
+    # a failed reader exits 1, so phase Running == the dd loop survived;
+    # (state.running is an object, never the string "true")
+    [[ "$(kubectl get pod "test-pod-$i" -o jsonpath='{.status.phase}')" == "Running" ]] || {
+        echo "reader test-pod-$i died in the steady state"
+        exit 1
+    }
 done
 
 ksan-stage 'Identifying the activation owner...'
