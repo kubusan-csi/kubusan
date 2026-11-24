@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"kubesan.io/kubesan/api/v1alpha1"
+	"kubesan.io/kubesan/internal/common/config"
+)
+
+// Forced takeover protocol (issue #65)
+// ------------------------------------
+//
+// When the node that activates a volume's thin LV dies, the volume stays
+// pinned to it: ThinPoolLv.Spec.ActiveOnNode (and Status.ActiveOnNode)
+// still name the dead node, and the issue #60 handshake correctly refuses
+// to move the claim without proof the old owner released it.  Consumers
+// cannot restart anywhere else until the dead node rejoins.
+//
+// This file implements the operator-commanded escape hatch.  The Volume CR
+// annotation volumes.kubesan.io/force-activate (config.
+// ForceActivateAnnotation) carries a node name; when that node reconciles
+// the volume it takes over activation immediately:
+//
+//   - the volume node controller reorders the activation queue so this
+//     node claims ThinPoolLv.Spec.ActiveOnNode; the claim needs no drain
+//     wait because issue #60 keeps the attach path ungated (the handshake
+//     only guards the export side, where devices actually go away) — and
+//     the old export died with its host anyway, its registered clients
+//     having no server left to ack; and
+//   - the ThinPoolLv node controller overrides its "wait for the other
+//     node to deactivate" hold, activates pool and thin LV locally, and
+//     stamps Status.ActiveOnNode.  The NbdExport and the dm stack are
+//     rebuilt by the unchanged attach flow; remaining live NBD clients of
+//     the dead server (already hung/EIO) reconnect through the normal
+//     watch-driven attach flow, including the issue #58 size machinery.
+//
+// The precondition is entirely operator judgment: the previous owner MUST
+// be powered off / fenced.  LVM activation is exclusive in practice, and a
+// wrong assertion while the old owner still holds the LV writable risks
+// on-storage corruption.  The guardrails are visibility, not knowledge:
+// every takeover emits event ActivationForcedTakeover on the Volume and
+// the ThinPoolLv, latches status condition "ForceActivated"=True on the
+// ThinPoolLv, and logs at WARNING level.  See docs/2-architecture.md
+// ("Forced takeover") and the operator runbook in docs/1-getting-started.
+//
+// The protocol composes with issue #60 instead of replacing it: without
+// the annotation (or with it naming a different node) every drain gate
+// behaves exactly as before.  It is watch-driven, idempotent and
+// crash-safe: the annotation keeps its effect until removed, every step
+// is level-triggered, and the ForceActivated condition latches the events
+// to once per takeover.
+//
+// A stale owner that rejoins later must stand down, not fight: with
+// Spec.ActiveOnNode and Status.ActiveOnNode naming the new owner, its
+// volume controller takes the early return in reconcileThinDetaching, and
+// its ThinPoolLv controller never deactivates the pool or clobbers the
+// owner's status bookkeeping (see the stand-down guard in
+// reconcileThinPoolLvActivation).
+
+// ReasonActivationForcedTakeover is the Normal event emitted on the Volume
+// and the ThinPoolLv when the issue #65 takeover establishes activation on
+// this node.
+const ReasonActivationForcedTakeover = "ActivationForcedTakeover"
+
+// Reason values of the ThinPoolLv "ForceActivated" condition.
+const (
+	forceActivatedReasonTakeover    = "ForcedTakeover"
+	forceActivatedReasonReleased    = "TakeoverReleased"
+	forceActivatedReasonDeactivated = "Deactivated"
+)
+
+// forcedTakeoverRequested reports whether the Volume's force-activate
+// annotation names the local node.  An absent, empty or foreign annotation
+// is inert.
+func forceTakeoverRequested(volume *v1alpha1.Volume) bool {
+	if volume == nil || config.LocalNodeName == "" {
+		return false
+	}
+	return volume.GetAnnotations()[config.ForceActivateAnnotation] == config.LocalNodeName
+}
+
+// forcedTakeoverForPool reports whether the Volume behind this ThinPoolLv
+// (same name, same namespace) commands a forced takeover onto this node.
+// A missing Volume (deletion in progress) is inert.
+func forcedTakeoverForPool(ctx context.Context, c client.Client, poolName string) bool {
+	volume := &v1alpha1.Volume{}
+	if err := c.Get(ctx, types.NamespacedName{Name: poolName, Namespace: config.Namespace}, volume); err != nil {
+		// Missing Volume (deletion in progress) or a transient API
+		// problem: treat as inert; the next watch event retries.  The
+		// pool controller must not wedge.
+		return false
+	}
+	return forceTakeoverRequested(volume)
+}
+
+// forcedClaimNodes reorders the activation queue (the InterestedNodes
+// result) so that this node gets the activation claim when the Volume
+// commands a forced takeover.  It is the identity function otherwise, and
+// pure so it can be pinned without the device layer.
+func forcedClaimNodes(volume *v1alpha1.Volume, nodes []string) []string {
+	if !forceTakeoverRequested(volume) {
+		return nodes
+	}
+	i := slices.Index(nodes, config.LocalNodeName)
+	switch {
+	case i == 0:
+		return nodes
+	case i > 0:
+		out := make([]string, 0, len(nodes))
+		out = append(out, config.LocalNodeName)
+		out = append(out, slices.DeleteFunc(slices.Clone(nodes), func(n string) bool {
+			return n == config.LocalNodeName
+		})...)
+		return out
+	default:
+		// Not in the list (only reachable on odd transitions): the
+		// operator command still wins, put us first.
+		return append([]string{config.LocalNodeName}, nodes...)
+	}
+}
+
+// forcedTakeoverMessage describes a takeover for events and logs.  It is
+// deliberately blunt about who asserted what.
+func forcedTakeoverMessage(formerOwner string) string {
+	if formerOwner == "" {
+		formerOwner = "<none>"
+	}
+	return fmt.Sprintf(
+		"Forced activation takeover from node %q on the operator's assertion that it is powered off/fenced via the %s annotation; a wrong assertion risks on-storage corruption",
+		formerOwner, config.ForceActivateAnnotation)
+}

@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -139,13 +140,18 @@ func drainRequeueAfter(export *v1alpha1.NBDExport) time.Duration {
 	return remaining
 }
 
-// handoffEvent emits a handoff event on the Volume, tolerating the nil
-// recorder of unit-constructed reconcilers and a Volume we have not loaded.
-func handoffEvent(recorder record.EventRecorder, volume *v1alpha1.Volume, eventType, reason, message string) {
-	if recorder == nil || volume == nil {
+// handoffEvent emits a handoff event on the given object (Volume or
+// ThinPoolLv), tolerating the nil recorder of unit-constructed reconcilers
+// and a nil object we have not loaded (including typed-nil pointers passed
+// through the interface).
+func handoffEvent(recorder record.EventRecorder, obj client.Object, eventType, reason, message string) {
+	if recorder == nil || obj == nil {
 		return
 	}
-	recorder.Event(volume, eventType, reason, message)
+	if v := reflect.ValueOf(obj); v.Kind() == reflect.Ptr && v.IsNil() {
+		return
+	}
+	recorder.Event(obj, eventType, reason, message)
 }
 
 // exportStatusUpdate stamps the observed generation and persists the status

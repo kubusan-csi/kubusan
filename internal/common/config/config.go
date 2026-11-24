@@ -58,6 +58,23 @@ var (
 	// the volume comes back into use or when it reclaims the stale entry.
 	StaleAttachSinceAnnotation = Domain + "/staleAttachSince"
 
+	// ForceActivateAnnotation commands a forced activation takeover on the
+	// node named as its value (issue #65): the operator ASSERTS that the
+	// node currently holding the volume's LVM activation is powered off /
+	// fenced, and orders the ThinPoolLv to be activated on the named node
+	// now, bypassing the issue #60 drain handshake (a dead owner's NBD
+	// clients are already hung and reconnect through the normal watch-driven
+	// attach flow once the export is recreated).  An empty value or a
+	// different node name is inert; the annotation stays in place (and
+	// keeps working idempotently) until the operator removes it.
+	//
+	// DANGER: the assertion is operator judgment, not driver knowledge.
+	// Activating a thin LV whose previous owner still holds it writable
+	// risks on-storage corruption.  Every takeover is emitted as event
+	// ActivationForcedTakeover on the Volume and ThinPoolLv and documented
+	// in docs/2-architecture.md ("Forced takeover").
+	ForceActivateAnnotation = Domain + "/force-activate"
+
 	CommonLabels = map[string]string{
 		AppNameLabel:    "kubesan",
 		AppVersionLabel: Version,
