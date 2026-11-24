@@ -266,6 +266,20 @@ wait_event() { # <reason> <object-name-substring> [timeout]
     return 1
 }
 
+writer_scheduled_off() { # <exclude-node> <timeout> — node of the recreated
+    # writer pod once it is scheduled somewhere other than the exclude node.
+    # Scheduling is enough: the pod will sit in ContainerCreating (mount
+    # retries) until the takeover annotation opens the path, which is
+    # exactly the protocol we want to drive.
+    local exclude="$1" t=0 node
+    while (( t < $2 )); do
+        node=$(writer_node 2>/dev/null || true)
+        if [[ -n "$node" && "$node" != "$exclude" ]]; then echo "$node"; return 0; fi
+        sleep 3; t=$((t + 3))
+    done
+    return 1
+}
+
 # --- scenario ------------------------------------------------------------------
 
 scenario_takeover() {
@@ -282,12 +296,15 @@ scenario_takeover() {
     log "writer running on $victim"
     sleep 6
 
-    local survivors
-    survivors=$(k get nodes -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep -v "^$victim$" | head -1)
-    [[ -n "$survivors" ]] || { echo "TAKEOVER RESULT: FAIL (no survivor node)"; return 1; }
-
+    # The takeover target is where the writer RESCHEDULES (see below): only
+    # a node whose kubelet stages the volume joins spec.attachToNodes, and
+    # only a node in that list can claim activation through the normal
+    # controller flow.  A node with no pod there has no consumer and must
+    # not be annotated: the pool would activate without ever serving, and
+    # the claim would stay with the dead owner's stale entry.
     local vol; vol=$(volume_cr_of "$PVC")
-    log "Volume CR: $vol; survivor: $survivors"
+    local annotated_utc=""
+    log "Volume CR: $vol"
 
     crash_node "$victim"
     echo "$victim" > /tmp/opencode/takeover65-victim
@@ -302,15 +319,24 @@ scenario_takeover() {
         sleep 5
     done
 
-    # Drop the orphaned writer and command the takeover.
+    # Drop the orphaned writer, watch where the replacement lands, and
+    # command the takeover ON THAT NODE.  Annotating before the victim's
+    # controllers reboot back in is also what keeps the dead owner from
+    # re-claiming through its stale attachToNodes entry.
     local wp; wp=$(writer_pod)
     [[ -n "$wp" ]] && k delete pod "$wp" --force --grace-period=0 --ignore-not-found >/dev/null 2>&1
+    local survivors
+    survivors=$(writer_scheduled_off "$victim" 120) \
+        || { echo "TAKEOVER RESULT: FAIL (writer not rescheduled off the victim)"; return 1; }
+    log "writer rescheduled to $survivors — takeover target"
+
     local ann_deadline=$(( SECONDS + 120 ))
     until k -n "$NS" annotate "volume/$vol" "kubesan.io/force-activate=$survivors" --overwrite >/dev/null 2>&1; do
         (( SECONDS < ann_deadline )) || { echo "TAKEOVER RESULT: FAIL (could not annotate)"; return 1; }
         sleep 5
     done
     log "annotated volume/$vol for takeover on $survivors"
+    annotated_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
     if ! wait_writer_running_off "$victim" 180; then
         echo "TAKEOVER RESULT: FAIL (no takeover reschedule)"
@@ -349,6 +375,11 @@ scenario_takeover() {
     done
     # The rejoined node must NOT deactivate the taken-over volume, nor
     # flip the activation claim back to itself (issue #65 flip race).
+    # Only judge activity from the annotation onward: before the command
+    # landed, the victim legitimately still held the claim.
+    if [[ -n "$annotated_utc" ]]; then
+        node_logs=$(awk -v lim="$annotated_utc" 'lim == "" || $1 >= lim' <<<"$node_logs")
+    fi
     if grep -Eq -- "--activate n[^|]*thin-$vol|thin-$vol[^|]*--activate n" <<<"$node_logs"; then
         echo "TAKEOVER RESULT: FAIL (rejoined node deactivated the taken-over LV)"
         return 1
