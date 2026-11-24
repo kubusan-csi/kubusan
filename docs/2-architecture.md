@@ -164,6 +164,44 @@ The protocol is watch-driven and crash-safe (every step is idempotent and
 observable in the API), and a drain request that becomes unnecessary is
 retracted so clients may reconnect.
 
+### Forced takeover
+
+If the node that activates a volume (`ThinPoolLv.Spec.ActiveOnNode`)
+dies, the drain handshake has nothing to handshake with: the volume
+stays pinned to the dead node until it rejoins, and consumers cannot
+restart anywhere else in the meantime. The escape hatch is an explicit
+operator command (upstream issue #65;
+`internal/manager/node/force_takeover.go`): the annotation
+`volumes.kubesan.io/force-activate` on the `Volume` CR, with the
+takeover node's name as its value. The named node then, on its next
+reconcile of the volume:
+
+1. claims `Spec.ActiveOnNode` for itself, skipping the drain gate (the
+   export died with its host; its registered clients have no server to
+   ack and are hung anyway);
+2. activates the thin pool and thin LV locally and stamps
+   `Status.ActiveOnNode`, overriding the "wait for the other node to
+   deactivate" hold; the dm stack and a fresh `NBDExport` come up
+   through the unchanged attach flow, and surviving NBD clients
+   reconnect through the normal watch-driven attach path.
+
+Every takeover emits event `ActivationForcedTakeover` on the `Volume`
+and the `ThinPoolLv` and latches status condition `ForceActivated=True`
+on the `ThinPoolLv` (released when the annotation is removed or the pool
+deactivates). The annotation keeps working, idempotently, until removed;
+a manager restart mid-takeover converges through the same watches. A
+stale owner that rejoins later sees `ActiveOnNode` naming another node
+and stands down: it neither deactivates the pool nor touches the new
+owner's status bookkeeping.
+
+**The precondition is operator judgment, not driver knowledge**: the
+previous owner MUST be confirmed powered off or otherwise fenced. LVM
+activation is exclusive in practice, and activating a thin LV while its
+old owner still holds it writable risks on-storage corruption. This is
+why there is no automatic takeover and why the command, the events and
+the log lines name the asserted node loudly. See the operator runbook in
+docs/1-getting-started.md.
+
 ## Distributed locking
 
 All nodes manipulate the same VG, so LVM-level coordination is required

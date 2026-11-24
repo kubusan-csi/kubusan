@@ -379,3 +379,40 @@ There are two parts to volume cloning: Clonable represents whether a
 volume can serve as the source of another volume at creation time,
 while Creation by Contents represents whether a volume can be created
 by specifying contents from a snapshot or a clonable volume.
+
+## Recovering a volume pinned to a dead node (forced takeover)
+
+When the node that activates a volume's LVM thin LV dies, the volume
+stays pinned to it and pods cannot start elsewhere until that node
+rejoins. If it is not coming back (or not soon), you can command the
+driver to activate the volume on a surviving node (upstream issue #65).
+
+**Precondition — verify, do not assume**: the node that last activated
+the volume MUST be confirmed powered off or otherwise fenced from the
+shared storage (power-removed, STONITHed, iDRAC/iLO powered off). If it
+is still running and holds the volume writable, forcing activation
+elsewhere risks **on-storage corruption**. Also delete (or make sure
+Kubernetes has deleted) the pods of this volume from the dead node so
+nothing races for the device.
+
+Runbook (annotation prefix follows your deployment's API group, e.g.
+`volumes.kubesan.io`):
+
+1. Find the volume CR behind the PVC:
+   `kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'` — that is
+   the `Volume` CR name in the driver namespace.
+2. Command the takeover onto the node where the pod should run:
+   `kubectl -n kubesan-system annotate volume <volume> volumes.kubesan.io/force-activate=<surviving-node>`
+3. Watch it happen: `kubectl get events -w` should show
+   `ActivationForcedTakeover` on the `Volume` and the `ThinPoolLv`, and
+   `kubectl -n kubesan-system get thinpoollv <volume> -o jsonpath='{.status.activeOnNode}'`
+   should report the new node. Consumers of a crashed NBD export
+   reconnect automatically; the rescheduled pod mounts shortly after.
+4. Cleanup: once the takeover is confirmed, remove the annotation —
+   `kubectl -n kubesan-system annotate volume <volume> volumes.kubesan.io/force-activate-` —
+   so a future migration runs the normal drain handshake again. The
+   condition `ForceActivated` releases on the `ThinPoolLv`.
+
+A dead owner that rejoins the cluster later does not fight the new
+activation owner: it recognizes that `ActiveOnNode` names another node
+and stands down for that volume.
