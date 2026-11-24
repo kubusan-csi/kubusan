@@ -11,6 +11,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -19,11 +20,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"kubesan.io/kubesan/api/v1alpha1"
 	"kubesan.io/kubesan/internal/common/config"
@@ -644,5 +647,192 @@ func TestHandoffDrainCancelledWhenStopUnnecessary(t *testing.T) {
 	}
 	if got.Spec.Path == "" {
 		t.Error("a cancelled export must keep serving")
+	}
+}
+
+// fightPoolClient builds the handoff fake client wrapped so that every
+// ThinPoolLv *status* update made through it first lets a counterMove
+// writer commit against the bare client (simulating the other node's
+// reconciler landing its write in the window between this reconcile's
+// read and its commit), and optionally fails the very first update with a
+// Conflict.  It returns the wrapped client plus a pointer counting the
+// update attempts that reached the API.
+func fightPoolClient(
+	t *testing.T,
+	counterMove func(base client.Client),
+	conflictFirst bool,
+	objs ...client.Object,
+) (client.WithWatch, *int) {
+	t.Helper()
+	base := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(objs...).
+		WithStatusSubresource(&v1alpha1.Volume{}, &v1alpha1.ThinPoolLv{}, &v1alpha1.NBDExport{}).
+		Build()
+	attempts := new(int)
+	wrapped := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, cl client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			pool, ok := obj.(*v1alpha1.ThinPoolLv)
+			if !ok || subResource != "status" {
+				return cl.SubResource(subResource).Update(ctx, obj, opts...)
+			}
+			if *attempts == 0 && counterMove != nil {
+				counterMove(base)
+			}
+			*attempts++
+			if conflictFirst && *attempts == 1 {
+				return apierrors.NewConflict(
+					schema.GroupResource{Group: "kubesan.io", Resource: "thinpoollvs"},
+					pool.Name, errors.New("simulated conflict"))
+			}
+			return cl.SubResource(subResource).Update(ctx, obj, opts...)
+		},
+	})
+	return wrapped, attempts
+}
+
+func fightPoolKey(name string) types.NamespacedName {
+	return types.NamespacedName{Name: name, Namespace: config.Namespace}
+}
+
+// TestHandoffClaimFightDeactivationYieldsToStampedNewOwner replays the
+// acc3-rwx2 livelock seed: the old owner (this node) walks into its
+// deactivation branch while the object it read still carries its own
+// claim, and the new owner stamps itself into the API exactly in the
+// write window that the slow local LVM teardown opens.  The old owner's
+// local teardown must still run, but its status write must lose to the
+// stamp -- committing the stale view is what made both nodes re-stamp
+// each other in the field.
+func TestHandoffClaimFightDeactivationYieldsToStampedNewOwner(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	// non-empty dmsetup info output => pool LV still active on this node.
+	fake.Add("dmsetup", 0, "pool still locally active")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	pool := newHandoffPool("vol60-fight", hNodeA) // status: old owner is us
+	pool.Spec.ActiveOnNode = hNodeB               // the election moved on
+	volume := newHandoffVolume("vol60-fight", "", []string{hNodeB}, []string{hNodeB})
+
+	fought := false
+	counterMove := func(base client.Client) {
+		fresh := &v1alpha1.ThinPoolLv{}
+		if err := base.Get(context.Background(), fightPoolKey("vol60-fight"), fresh); err != nil {
+			t.Errorf("fighting writer get: %v", err)
+			return
+		}
+		fresh.Status.ActiveOnNode = hNodeB
+		fresh.Status.ThinLvs[0].State = v1alpha1.ThinLvStatusState{
+			Name:   v1alpha1.ThinLvStatusStateNameActive,
+			Active: &v1alpha1.ThinLvStatusStateActive{Path: "/dev/" + hVg + "/thin-vol60-fight"},
+		}
+		apimeta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
+			Type: v1alpha1.ThinPoolLvConditionActive, Status: metav1.ConditionTrue, Reason: "Activated",
+		})
+		if err := base.Status().Update(context.Background(), fresh); err != nil {
+			t.Errorf("fighting writer update: %v", err)
+		}
+		fought = true
+	}
+
+	c, _ := fightPoolClient(t, counterMove, false, volume, pool)
+	if err := reconcilePoolNode(t, c, rec, "vol60-fight"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if !fought {
+		t.Fatal("the fighting writer never ran: the deactivation never reached its status write")
+	}
+	got := getHandoffPool(t, c, "vol60-fight")
+	if got.Status.ActiveOnNode != hNodeB {
+		t.Errorf("claim = %q, want node-b's stamp intact", got.Status.ActiveOnNode)
+	}
+	if got.Status.ThinLvs[0].State.Name != v1alpha1.ThinLvStatusStateNameActive {
+		t.Errorf("thin LV state = %q, want node-b's Active state intact", got.Status.ThinLvs[0].State.Name)
+	}
+	if !apimeta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ThinPoolLvConditionActive) {
+		t.Error("the Active condition must stay True for the new owner")
+	}
+	if calls := joinHandoffCalls(fake, "lvm"); !strings.Contains(calls, "--activate n "+hVg+"/thin-vol60-fight") {
+		t.Errorf("local deactivation must still run, got:\n%s", calls)
+	}
+}
+
+// TestHandoffClaimFightConflictRetryCommitsOwnClear pins the other half of
+// updateActivationStatus: an uncontested clear must survive a transient
+// Conflict by re-reading, re-evaluating ownership against the fresh copy
+// and re-applying -- not by giving up, and not by blindly resending a
+// stale whole-status snapshot.
+func TestHandoffClaimFightConflictRetryCommitsOwnClear(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "pool still locally active")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	pool := newHandoffPool("vol60-retry", hNodeA)
+	pool.Spec.ActiveOnNode = hNodeB
+	volume := newHandoffVolume("vol60-retry", "", []string{hNodeB}, []string{hNodeB})
+
+	c, attempts := fightPoolClient(t, nil, true, volume, pool)
+	if err := reconcilePoolNode(t, c, rec, "vol60-retry"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if *attempts < 2 {
+		t.Errorf("status update attempts = %d, want the Conflict to be retried", *attempts)
+	}
+	got := getHandoffPool(t, c, "vol60-retry")
+	if got.Status.ActiveOnNode != "" {
+		t.Errorf("claim = %q, want the uncontested clear to land empty", got.Status.ActiveOnNode)
+	}
+	if got.Status.ThinLvs[0].State.Name != v1alpha1.ThinLvStatusStateNameInactive {
+		t.Errorf("thin LV state = %q, want Inactive after the committed clear", got.Status.ThinLvs[0].State.Name)
+	}
+	if !apimeta.IsStatusConditionFalse(got.Status.Conditions, v1alpha1.ThinPoolLvConditionActive) {
+		t.Error("Active condition must be False after the committed clear")
+	}
+}
+
+// TestHandoffClaimFightStampKeepsForeignFields proves that ownership
+// commits no longer haul whole stale statuses through: while this node
+// stamps itself as the new activation owner, an unrelated concurrent
+// writer must keep the status fields it owns.
+func TestHandoffClaimFightStampKeepsForeignFields(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	// empty dmsetup info output => pool not active yet: this node activates
+	// and stamps its claim.
+	fake.Add("dmsetup", 0, "")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	pool := newHandoffPool("vol60-stamp", "") // unclaimed status
+	pool.Spec.ActiveOnNode = hNodeA           // the election picked us
+	volume := newHandoffVolume("vol60-stamp", "", []string{hNodeA}, []string{hNodeA})
+
+	counterMove := func(base client.Client) {
+		fresh := &v1alpha1.ThinPoolLv{}
+		if err := base.Get(context.Background(), fightPoolKey("vol60-stamp"), fresh); err != nil {
+			t.Errorf("fighting writer get: %v", err)
+			return
+		}
+		fresh.Status.ThinLvs[0].State.Active.Path = "/dev/competing-writer"
+		if err := base.Status().Update(context.Background(), fresh); err != nil {
+			t.Errorf("fighting writer update: %v", err)
+		}
+	}
+
+	c, _ := fightPoolClient(t, counterMove, false, volume, pool)
+	// Errors past the committed stamp (e.g. the fake command queue running
+	// dry in the follow-up ThinLvs pass) are irrelevant here; the pool
+	// status is what this pins.
+	_ = reconcilePoolNode(t, c, rec, "vol60-stamp")
+
+	got := getHandoffPool(t, c, "vol60-stamp")
+	if got.Status.ActiveOnNode != hNodeA {
+		t.Errorf("claim = %q, want this node's activation stamp", got.Status.ActiveOnNode)
+	}
+	if got.Status.ThinLvs[0].State.Active == nil || got.Status.ThinLvs[0].State.Active.Path != "/dev/competing-writer" {
+		t.Errorf("thin LV active path = %+v, want the concurrent writer's path preserved (no whole stale status write)", got.Status.ThinLvs[0].State)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -32,6 +33,11 @@ type ThinPoolLvNodeReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
+	// APIReader reads straight from the API server, bypassing the informer
+	// cache. updateActivationStatus uses it so an ownership decision is
+	// never taken from a snapshot that still shows the pre-handoff claim.
+	APIReader client.Reader
+
 	// recorder emits events on ThinPoolLv objects for the autoextend
 	// manager (Warning ThinPoolFull / Normal ThinPoolExtended).
 	recorder record.EventRecorder
@@ -44,9 +50,10 @@ type ThinPoolLvNodeReconciler struct {
 
 func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 	r := &ThinPoolLvNodeReconciler{
-		Client:   client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
-		Scheme:   mgr.GetScheme(),
-		recorder: mgr.GetEventRecorderFor("kubesan-thinpoollv-node"),
+		Client:    client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		recorder:  mgr.GetEventRecorderFor("kubesan-thinpoollv-node"),
 	}
 
 	ops := lvmPoolOps{}
@@ -206,12 +213,21 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 			Reason:  "Activated",
 			Message: "thin pool activated",
 		}
-		if meta.SetStatusCondition(&thinPoolLv.Status.Conditions, condition) || thinPoolLv.Status.ActiveOnNode != config.LocalNodeName {
-			thinPoolLv.Status.ActiveOnNode = config.LocalNodeName
-
-			if err := r.statusUpdate(ctx, thinPoolLv); err != nil {
-				return true, err
+		// Issue #60 live-run: commit the claim against the latest object,
+		// not the copy this reconcile started from. While this node was
+		// activating, the previous owner may still be finishing its own
+		// teardown, and re-writing a whole stale status copy from here
+		// would regress whatever that node just committed. Only the two
+		// ownership fields are touched, on the fresh copy.
+		if err := r.updateActivationStatus(ctx, thinPoolLv, func(fresh *v1alpha1.ThinPoolLv) (bool, error) {
+			changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
+			if fresh.Status.ActiveOnNode != config.LocalNodeName {
+				fresh.Status.ActiveOnNode = config.LocalNodeName
+				changed = true
 			}
+			return changed, nil
+		}); err != nil {
+			return true, err
 		}
 	} else if thinPoolIsActive || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName {
 		// Issue #60 last-line guard: never deactivate this pool (and with
@@ -280,23 +296,46 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 			Reason:  "Deactivated",
 			Message: "thin pool deactivated",
 		}
-		// Issue #60 (live-run): the claim marker and the Active condition
-		// belong to whatever node Status.ActiveOnNode names.  When the new
-		// owner already stamped itself there while this node's deactivation
-		// was still in flight, stamping "" (and Active=False) over it
-		// transiently erased the migrated activation -- the volume
-		// controller then sat in "waiting for thinlv activation" and
-		// status watchers saw the handoff regress.  Deactivate our local
-		// devices regardless (that is what the branch is for), but leave a
-		// claim owned by another node intact.
-		if thinPoolLv.Status.ActiveOnNode == "" || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName {
-			if meta.SetStatusCondition(&thinPoolLv.Status.Conditions, condition) || thinPoolLv.Status.ActiveOnNode != "" {
-				thinPoolLv.Status.ActiveOnNode = ""
-
-				if err := r.statusUpdate(ctx, thinPoolLv); err != nil {
-					return false, err
+		// Issue #60 (live-run): the claim marker, the Active condition and
+		// the thin-LV states belong to whatever node Status.ActiveOnNode
+		// names -- and that must be checked at WRITE time on a fresh copy.
+		// The LVM teardown above takes seconds; committing this node's
+		// view from the (cached, whole-status) reconcile copy afterwards
+		// resurrected the pre-handoff state over the new owner's stamp,
+		// and each side's re-stamp re-triggered the other's deactivation
+		// branch -- livelocking all three nodes for 18 minutes in the
+		// field. Deactivate our local devices regardless (that is what
+		// the branch is for), but commit only while the fields still
+		// belong to us (or are empty), and only the fields we changed.
+		deactivated := map[string]bool{}
+		for i := range thinPoolLv.Status.ThinLvs {
+			deactivated[thinPoolLv.Status.ThinLvs[i].Name] = true
+		}
+		if err := r.updateActivationStatus(ctx, thinPoolLv, func(fresh *v1alpha1.ThinPoolLv) (bool, error) {
+			if fresh.Status.ActiveOnNode != "" && fresh.Status.ActiveOnNode != config.LocalNodeName {
+				// Ownership moved on mid-write; our local teardown is
+				// done and the new owner commits its own reality.
+				return false, nil
+			}
+			changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
+			if fresh.Status.ActiveOnNode != "" {
+				fresh.Status.ActiveOnNode = ""
+				changed = true
+			}
+			for i := range fresh.Status.ThinLvs {
+				if !deactivated[fresh.Status.ThinLvs[i].Name] {
+					continue
+				}
+				if fresh.Status.ThinLvs[i].State.Name != v1alpha1.ThinLvStatusStateNameInactive {
+					fresh.Status.ThinLvs[i].State = v1alpha1.ThinLvStatusState{
+						Name: v1alpha1.ThinLvStatusStateNameInactive,
+					}
+					changed = true
 				}
 			}
+			return changed, nil
+		}); err != nil {
+			return false, err
 		}
 	}
 
@@ -620,4 +659,53 @@ func (r *ThinPoolLvNodeReconciler) expandThinLv(ctx context.Context, thinPoolLv 
 func (r *ThinPoolLvNodeReconciler) statusUpdate(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
 	thinPoolLv.Status.ObservedGeneration = thinPoolLv.Generation
 	return r.Status().Update(ctx, thinPoolLv)
+}
+
+// updateActivationStatus commits an activation-ownership status transition
+// (the claim marker, the Active condition, and the thin-LV states this node
+// just deactivated) against the LATEST object instead of the copy the
+// reconcile started with:
+//
+//   - the read bypasses the informer cache (APIReader), because during a
+//     handoff the cached view lags exactly through the window where the
+//     ownership decision must be made,
+//   - mutate receives the fresh copy and reports whether anything needs
+//     changing, so ownership checks happen at write time, not at the much
+//     earlier (and LVM-slowed) read,
+//   - only mutate's changes land -- never a whole stale status -- so a
+//     late writer cannot regress fields a different node owns,
+//   - optimistic-concurrency conflicts re-read, re-evaluate and re-apply.
+//
+// The caller's copy carries the freshest status either way, so later
+// decisions in the same reconcile see reality too.
+func (r *ThinPoolLvNodeReconciler) updateActivationStatus(
+	ctx context.Context,
+	thinPoolLv *v1alpha1.ThinPoolLv,
+	mutate func(*v1alpha1.ThinPoolLv) (bool, error),
+) error {
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	key := types.NamespacedName{Name: thinPoolLv.Name, Namespace: thinPoolLv.Namespace}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &v1alpha1.ThinPoolLv{}
+		if err := reader.Get(ctx, key, fresh); err != nil {
+			return err
+		}
+		changed, err := mutate(fresh)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			thinPoolLv.Status = fresh.Status
+			return nil
+		}
+		fresh.Status.ObservedGeneration = fresh.Generation
+		if err := r.Status().Update(ctx, fresh); err != nil {
+			return err
+		}
+		thinPoolLv.Status = fresh.Status
+		return nil
+	})
 }
