@@ -359,11 +359,11 @@ func (r *VolumeNodeReconciler) ensureActivationHandoff(ctx context.Context, volu
 
 	export := &v1alpha1.NBDExport{}
 	err := r.Get(ctx, types.NamespacedName{Name: volume.Status.NBDExport, Namespace: config.Namespace}, export)
-	if client.IgnoreNotFound(err) != nil {
-		return err
+	if errors.IsNotFound(err) {
+		return nil // stale reference: reconcileThinNBDCleanup repairs the status
 	}
 	if err != nil {
-		return nil // stale reference: reconcileThinNBDCleanup repairs the status
+		return err
 	}
 
 	desired := ""

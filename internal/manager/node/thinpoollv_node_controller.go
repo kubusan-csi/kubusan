@@ -309,11 +309,14 @@ func (r *ThinPoolLvNodeReconciler) holdForExportDrain(ctx context.Context, thinP
 	export := &v1alpha1.NBDExport{}
 	name := config.LocalNodeName + "-" + thinpoollv.VolumeToThinLvName(thinPoolLv.Name)
 	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: config.Namespace}, export)
-	if client.IgnoreNotFound(err) != nil {
+	if errors.IsNotFound(err) {
+		return nil // no export for this volume served here: nothing can have live I/O paths
+	}
+	if err != nil {
 		return err
 	}
-	if err != nil || len(export.Spec.Clients) == 0 {
-		return nil // no export or no clients: nothing can have live I/O paths
+	if len(export.Spec.Clients) == 0 {
+		return nil // no registered clients: nothing can have live I/O paths
 	}
 
 	volume := &v1alpha1.Volume{}
