@@ -280,6 +280,47 @@ writer_scheduled_off() { # <exclude-node> <timeout> — node of the recreated
     return 1
 }
 
+# start_dm_watch <volume-cr> <node> — privileged 2 s sampler of the driver's
+# dm identity (uuid/minor/table/open count) on the takeover target node.
+# Runs #1-3 froze the writer with a live container, no ext4 errors, no hung
+# tasks: the signature of the ZERO table or a swapped device instance ending
+# up under the live mount while forced-takeover reconciles rebuild the stack.
+# The dump decides WHEN and WHAT the identity flip was, if any.
+start_dm_watch() {
+    local vol="$1" node="$2"
+    k delete pod to-dmwatch --ignore-not-found --wait=true >/dev/null 2>&1
+    k apply -f - >/dev/null 2>&1 <<EOF
+apiVersion: v1
+kind: Pod
+metadata: { name: to-dmwatch, labels: { app: to-dmwatch } }
+spec:
+  nodeName: $node
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 0
+  containers:
+  - name: w
+    image: quay.io/centos/centos:stream9
+    command: [chroot, /host, sh, -c]
+    args:
+    - |
+      while true; do
+        echo "T \$(date -u +%H:%M:%S)"
+        dmsetup info -c --noheadings --separator , -o name,uuid,open,major,minor 2>/dev/null | grep -E "kubesan-(upper|lower)-$vol"
+        dmsetup table 2>/dev/null | grep -E "kubesan-(upper|lower)-$vol" | cut -c1-120
+        sleep 2
+      done
+    securityContext: { privileged: true }
+    volumeMounts: [{ name: host, mountPath: /host }]
+  volumes: [{ name: host, hostPath: { path: / } }]
+EOF
+    log "dm identity watcher started on $node"
+}
+
+dump_dm_watch() { # writes the samples to the artifacts dir (caller's log too)
+    k logs to-dmwatch --tail=400 2>/dev/null > /tmp/opencode/takeover65-dmwatch.log || true
+    log "dm watcher dump: /tmp/opencode/takeover65-dmwatch.log ($(wc -l < /tmp/opencode/takeover65-dmwatch.log 2>/dev/null || echo 0) lines)"
+}
+
 # --- scenario ------------------------------------------------------------------
 
 scenario_takeover() {
@@ -337,6 +378,7 @@ scenario_takeover() {
     done
     log "annotated volume/$vol for takeover on $survivors"
     annotated_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    start_dm_watch "$vol" "$survivors"
 
     if ! wait_writer_running_off "$victim" 180; then
         echo "TAKEOVER RESULT: FAIL (no takeover reschedule)"
@@ -345,8 +387,9 @@ scenario_takeover() {
 
     # Data survived the takeover AND the writer keeps writing: sample the
     # counter twice through a fresh mount pinned to the takeover node.
-    local sum; sum=$(counter_live "$PVC" "$(writer_node)") \
-        || { echo "TAKEOVER RESULT: FAIL (no live writer after takeover)"; return 1; }
+    local sum; sum=$(counter_live "$PVC" "$(writer_node)")
+    dump_dm_watch
+    [[ -n "$sum" ]] || { echo "TAKEOVER RESULT: FAIL (no live writer after takeover)"; return 1; }
 
     # The takeover must be visible as events on BOTH CRs.
     wait_event ActivationForcedTakeover "$vol" 30 \
@@ -419,6 +462,7 @@ scenario_takeover() {
         echo "TAKEOVER RESULT: FAIL (writer died after annotation cleanup)"
         return 1
     fi
+    dump_dm_watch
     echo "TAKEOVER RESULT: PASS"
 }
 
@@ -429,7 +473,7 @@ cleanup() {
         rm -f /tmp/opencode/takeover65-victim
     fi
     k delete deploy to-writer --ignore-not-found >/dev/null 2>&1 || true
-    k delete pod to-reader pfe-crash --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    k delete pod to-reader to-dmwatch pfe-crash --ignore-not-found --wait=false >/dev/null 2>&1 || true
     k delete pvc "$PVC" --ignore-not-found --wait=true >/dev/null 2>&1 || true
     # Remove takeover annotations left behind from an earlier interrupted run
     local v
