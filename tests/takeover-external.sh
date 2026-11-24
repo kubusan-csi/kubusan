@@ -64,19 +64,26 @@ spec:
 EOF
 }
 
-wait_node_notready() { # <node> [timeout] — the kcm must have tainted it before we reschedule
-    local n="$1" t="${2:-120}" deadline cond
+wait_crash_evidence() { # <node> [timeout] — power-fail-external.sh pattern:
+    # the crash counts as proven by a bootID change OR an observed
+    # NotReady/Unknown; fast bare-metal reboots may never show NotReady.
+    local n="$1" t="${2:-300}" deadline cond b
     deadline=$(( SECONDS + t ))
-    log "waiting for node $n to be observed NotReady (<=${t}s)"
+    log "waiting for crash evidence on $n: bootID change (was $OLD_BOOTID) or NotReady (<=${t}s)"
     while (( SECONDS < deadline )); do
         cond=$(k get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
         if [[ "$cond" == "False" || "$cond" == "Unknown" ]]; then
-            log "node $n is observed $cond"
+            log "crash proven: node observed $cond"
+            return 0
+        fi
+        b=$(node_bootid "$n")
+        if [[ -n "$OLD_BOOTID" && -n "$b" && "$b" != "$OLD_BOOTID" ]]; then
+            log "crash proven: bootID changed $OLD_BOOTID -> $b (node rebooted fast)"
             return 0
         fi
         sleep 3
     done
-    echo "node $n never became NotReady/Unknown within ${t}s" >&2
+    echo "node $n showed NO crash evidence (NotReady or bootID change) within ${t}s" >&2
     return 1
 }
 
@@ -242,7 +249,12 @@ scenario_takeover() {
     log "Volume CR: $vol; survivor: $survivors"
 
     crash_node "$victim"
-    wait_node_notready "$victim" || { echo "TAKEOVER RESULT: FAIL (victim not marked NotReady)"; return 1; }
+    echo "$victim" > /tmp/opencode/takeover65-victim
+    wait_crash_evidence "$victim" || { echo "TAKEOVER RESULT: FAIL (no crash evidence)"; return 1; }
+
+    # Keep the (possibly already rebooted) victim from stealing the writer
+    # back — the whole point is activation on a SURVIVOR.
+    k cordon "$victim" >/dev/null 2>&1 || true
 
     # Drop the orphaned writer and command the takeover.
     local wp; wp=$(writer_pod)
@@ -316,6 +328,11 @@ scenario_takeover() {
 }
 
 cleanup() {
+    # uncordon the victim of a previous (possibly interrupted) run
+    if [[ -f /tmp/opencode/takeover65-victim ]]; then
+        k uncordon "$(cat /tmp/opencode/takeover65-victim)" >/dev/null 2>&1 || true
+        rm -f /tmp/opencode/takeover65-victim
+    fi
     k delete deploy to-writer --ignore-not-found >/dev/null 2>&1 || true
     k delete pod to-reader pfe-crash --ignore-not-found --wait=false >/dev/null 2>&1 || true
     k delete pvc "$PVC" --ignore-not-found --wait=true >/dev/null 2>&1 || true
