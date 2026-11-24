@@ -237,7 +237,7 @@ spec:
     command: [chroot, /host, sh, -c]
     args:
     - |
-      GM=\$(findmnt -n -o TARGET --source /dev/mapper/kubesan-upper-$VOL | head -1)
+      GM=\$(findmnt -n -o TARGET --source /dev/mapper/kubesan-upper-$vol | head -1)
       [[ -n "\$GM" ]] && cat "\$GM/counter.txt" 2>/dev/null
     securityContext: { privileged: true }
     volumeMounts: [{ name: host, mountPath: /host }]
