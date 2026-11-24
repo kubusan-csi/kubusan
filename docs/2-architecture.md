@@ -172,7 +172,7 @@ stays pinned to the dead node until it rejoins, and consumers cannot
 restart anywhere else in the meantime. The escape hatch is an explicit
 operator command (upstream issue #65;
 `internal/manager/node/force_takeover.go`): the annotation
-`volumes.kubesan.io/force-activate` on the `Volume` CR, with the
+`kubesan.io/force-activate` on the `Volume` CR, with the
 takeover node's name as its value. The named node then, on its next
 reconcile of the volume:
 

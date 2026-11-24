@@ -402,14 +402,14 @@ Runbook (annotation prefix follows your deployment's API group, e.g.
    `kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'` — that is
    the `Volume` CR name in the driver namespace.
 2. Command the takeover onto the node where the pod should run:
-   `kubectl -n kubesan-system annotate volume <volume> volumes.kubesan.io/force-activate=<surviving-node>`
+   `kubectl -n kubesan-system annotate volume <volume> kubesan.io/force-activate=<surviving-node>`
 3. Watch it happen: `kubectl get events -w` should show
    `ActivationForcedTakeover` on the `Volume` and the `ThinPoolLv`, and
    `kubectl -n kubesan-system get thinpoollv <volume> -o jsonpath='{.status.activeOnNode}'`
    should report the new node. Consumers of a crashed NBD export
    reconnect automatically; the rescheduled pod mounts shortly after.
 4. Cleanup: once the takeover is confirmed, remove the annotation —
-   `kubectl -n kubesan-system annotate volume <volume> volumes.kubesan.io/force-activate-` —
+   `kubectl -n kubesan-system annotate volume <volume> kubesan.io/force-activate-` —
    so a future migration runs the normal drain handshake again. The
    condition `ForceActivated` releases on the `ThinPoolLv`.
 

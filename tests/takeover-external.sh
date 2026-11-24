@@ -1,0 +1,356 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# Forced takeover scenario (issue #65) against an EXTERNAL cluster reached
+# via kubectl (hard-crash machinery shared with tests/power-fail-external.sh:
+# privileged sysrq pod + bootID proof).
+#
+# Scenario: writer pod (fsync counter loop) on a plain RWO filesystem PVC
+# runs on node V.  V is hard-crashed and stays down.  The writer pod is
+# force-deleted and the KubeSAN Volume CR is annotated with
+# kubesan.io/force-activate=<survivor>.  The survivor node must
+# take over activation (event ActivationForcedTakeover), the writer must
+# reach Running on the survivor with the data intact, and after V reboots
+# its node controllers must stand down (no deactivation of the volume, no
+# fight with the new owner).
+#
+# Usage: KUBECONFIG=... tests/takeover-external.sh <takeover|cleanup>
+# Prints 'TAKEOVER RESULT: PASS|FAIL' as the final line of the scenario.
+
+set -o errexit -o pipefail -o nounset
+
+NS=kubesan-system
+K="${KUBECONFIG:-}"
+[[ -n "$K" ]] || { echo "KUBECONFIG required" >&2; exit 1; }
+
+k() { kubectl --kubeconfig "$K" "$@"; }
+log() { echo "[$(date +%H:%M:%S)] $*" >&2; }
+
+CRASH_IMAGE="${CRASH_IMAGE:-quay.io/fedora/fedora-minimal:44}"
+OLD_BOOTID=""
+PVC=to-data
+
+node_of() { k get "$1" -n "${2:-default}" -o jsonpath='{.spec.nodeName}' 2>/dev/null; }
+node_bootid() { k get node "$1" -o jsonpath='{.status.nodeInfo.bootID}' 2>/dev/null; }
+
+# --- hard-crash machinery (same pattern as tests/power-fail-external.sh) --
+
+ensure_priv_scc() {
+    k create serviceaccount pfe-crash --dry-run=client -o yaml | k apply -f - >/dev/null 2>&1 || true
+    k adm policy add-scc-to-user privileged -z pfe-crash >/dev/null 2>&1 || true
+}
+
+crash_node() { # <node> — hard reboot via sysrq, executor pod dies with the node
+    OLD_BOOTID=$(node_bootid "$1")
+    log "crashing node $1 (sysrq-b, bootID $OLD_BOOTID)"
+    ensure_priv_scc
+    k apply -f - <<EOF >/dev/null
+apiVersion: v1
+kind: Pod
+metadata: { name: pfe-crash, labels: { app: pfe-crash } }
+spec:
+  serviceAccountName: pfe-crash
+  nodeName: $1
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 0
+  containers:
+  - name: crash
+    image: $CRASH_IMAGE
+    command: [chroot, /host, sh, -c,
+      "echo 1 > /proc/sys/kernel/sysrq; sync; sleep 3; echo b > /proc/sysrq-trigger"]
+    securityContext: { privileged: true }
+    volumeMounts: [{ name: host, mountPath: /host }]
+  volumes: [{ name: host, hostPath: { path: / } }]
+EOF
+}
+
+wait_node_notready() { # <node> [timeout] — the kcm must have tainted it before we reschedule
+    local n="$1" t="${2:-120}" deadline cond
+    deadline=$(( SECONDS + t ))
+    log "waiting for node $n to be observed NotReady (<=${t}s)"
+    while (( SECONDS < deadline )); do
+        cond=$(k get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+        if [[ "$cond" == "False" || "$cond" == "Unknown" ]]; then
+            log "node $n is observed $cond"
+            return 0
+        fi
+        sleep 3
+    done
+    echo "node $n never became NotReady/Unknown within ${t}s" >&2
+    return 1
+}
+
+wait_node_ready() { # <node> [timeout] — requires OBSERVED reboot (bootID proof)
+    local n="$1" t saw_down=0 deadline cond b
+    t="${2:-600}"
+    deadline=$(( SECONDS + t ))
+    log "waiting for node $n to reboot and return Ready (<=${t}s)"
+    while (( SECONDS < deadline )); do
+        cond=$(k get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+        [[ "$cond" == False || "$cond" == Unknown ]] && saw_down=1
+        b=$(node_bootid "$n")
+        if [[ -n "$OLD_BOOTID" && -n "$b" && "$b" != "$OLD_BOOTID" ]]; then
+            log "node $n rebooted (bootID $b)"
+            saw_down=1
+        fi
+        if (( saw_down )) && [[ "$cond" == True ]]; then
+            sleep 10
+            return 0
+        fi
+        sleep 3
+    done
+    echo "node $n showed NO reboot evidence (NotReady or bootID change) within ${t}s" >&2
+    return 1
+}
+
+# --- workload ----------------------------------------------------------------
+
+wait_pvc_bound() { # <pvc> [ns]
+    local deadline=$(( SECONDS + ${PVC_WAIT:-180} ))
+    until k get pvc "$1" -n "${2:-default}" -o jsonpath='{.status.phase}' 2>/dev/null | grep -q Bound; do
+        (( SECONDS < deadline )) || { echo "pvc $1 never bound" >&2; return 1; }
+        sleep 2
+    done
+}
+
+make_pvc() { # <name> [size]
+    k apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: $1 }
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: kubesan-thin
+  resources: { requests: { storage: "${2:-2Gi}" } }
+EOF
+}
+
+start_writer() { # <pvc> — Deployment so the pod is rescheduled automatically
+    k apply -f - <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: to-writer, labels: { app: to-writer } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: to-writer } }
+  template:
+    metadata: { labels: { app: to-writer } }
+    spec:
+      containers:
+      - name: w
+        image: $CRASH_IMAGE
+        command: [sh, -c]
+        args:
+        - |
+          i=0
+          while true; do
+            i=\$((i+1))
+            echo "cycle \$i \$RANDOM" > /data/counter.txt
+            sync /data/counter.txt 2>/dev/null || sync
+            sleep 1
+          done
+        volumeMounts: [{ name: data, mountPath: /data }]
+        securityContext: { runAsUser: 0 }
+      volumes:
+      - name: data
+        persistentVolumeClaim: { claimName: $1 }
+EOF
+}
+
+writer_pod() { k get pods -l app=to-writer -o jsonpath='{.items[0].metadata.name}' 2>/dev/null; }
+writer_node() { node_of "pod/$(writer_pod)" default; }
+writer_phase() { k get pod "$(writer_pod)" -o jsonpath='{.status.phase}' 2>/dev/null; }
+
+wait_writer_running_off() { # <banned-node> [timeout]
+    local ban="$1" t="${2:-180}" deadline phase node
+    deadline=$(( SECONDS + t ))
+    while (( SECONDS < deadline )); do
+        local p; p=$(writer_pod)
+        if [[ -n "$p" ]]; then
+            node=$(node_of "pod/$p" default)
+            phase=$(k get pod "$p" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+            if [[ "$node" == "$ban" ]]; then
+                # scheduler raced the unreachable taint: bounce it again
+                log "writer $p landed on banned node $node again; force-deleting"
+                k delete pod "$p" --force --grace-period=0 --ignore-not-found >/dev/null 2>&1 || true
+            elif [[ "$phase" == Running ]]; then
+                log "writer $p Running on $node"
+                return 0
+            fi
+        fi
+        sleep 5
+    done
+    echo "no writer Running off node $ban within ${t}s (pod=${p:-none} phase=${phase:-?} node=${node:-?})" >&2
+    return 1
+}
+
+counter_via_reader() { # <pvc> — read counter via a fresh reader pod
+    local out
+    k delete pod to-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
+    k run to-reader --image=$CRASH_IMAGE --restart=Never \
+        --overrides="{\"spec\":{\"containers\":[{\"name\":\"to-reader\",\"image\":\"$CRASH_IMAGE\",\"command\":[\"cat\",\"/data/counter.txt\"],\"volumeMounts\":[{\"name\":\"d\",\"mountPath\":\"/data\"}]}],\"volumes\":[{\"name\":\"d\",\"persistentVolumeClaim\":{\"claimName\":\"$1\"}}]}}" \
+        >/dev/null 2>&1 || true
+    timeout 180 kubectl --kubeconfig "$K" wait --for=jsonpath='{.status.phase}'=Succeeded pod/to-reader >/dev/null 2>&1 || true
+    out=$(k logs to-reader 2>/dev/null || true)
+    k delete pod to-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
+    echo "$out"
+}
+
+# --- KubeSAN CR helpers --------------------------------------------------------
+
+volume_cr_of() { # <pvc> — the driver's Volume CR name behind the claim
+    local pv; pv=$(k get pvc "$1" -o jsonpath='{.spec.volumeName}')
+    [[ -n "$pv" ]] || { echo "pvc $1 not bound to a PV" >&2; return 1; }
+    k get pv "$pv" -o jsonpath='{.spec.csi.volumeHandle}'
+}
+
+wait_event() { # <reason> <object-name-substring> [timeout]
+    local reason="$1" needle="$2" t="${3:-120}" deadline
+    deadline=$(( SECONDS + t ))
+    while (( SECONDS < deadline )); do
+        if k -n "$NS" get events --field-selector "reason=$reason" -o wide 2>/dev/null \
+                | grep -q "$needle"; then
+            return 0
+        fi
+        sleep 3
+    done
+    echo "event $reason for $needle not seen within ${t}s" >&2
+    return 1
+}
+
+# --- scenario ------------------------------------------------------------------
+
+scenario_takeover() {
+    cleanup
+    make_pvc "$PVC" 2Gi
+    wait_pvc_bound "$PVC"
+    start_writer "$PVC" >/dev/null
+    local deadline=$(( SECONDS + 240 ))
+    until [[ "$(writer_phase 2>/dev/null || true)" == Running ]]; do
+        (( SECONDS < deadline )) || { echo "TAKEOVER RESULT: FAIL (writer never ran)"; return 1; }
+        sleep 5
+    done
+    local victim; victim=$(writer_node)
+    log "writer running on $victim"
+    sleep 6
+
+    local survivors
+    survivors=$(k get nodes -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep -v "^$victim$" | head -1)
+    [[ -n "$survivors" ]] || { echo "TAKEOVER RESULT: FAIL (no survivor node)"; return 1; }
+
+    local vol; vol=$(volume_cr_of "$PVC")
+    log "Volume CR: $vol; survivor: $survivors"
+
+    crash_node "$victim"
+    wait_node_notready "$victim" || { echo "TAKEOVER RESULT: FAIL (victim not marked NotReady)"; return 1; }
+
+    # Drop the orphaned writer and command the takeover.
+    local wp; wp=$(writer_pod)
+    [[ -n "$wp" ]] && k delete pod "$wp" --force --grace-period=0 --ignore-not-found >/dev/null 2>&1
+    k -n "$NS" annotate "volume/$vol" "kubesan.io/force-activate=$survivors" --overwrite
+
+    if ! wait_writer_running_off "$victim" 180; then
+        echo "TAKEOVER RESULT: FAIL (no takeover reschedule)"
+        return 1
+    fi
+
+    # Data survived the takeover: read the counter through a fresh mount.
+    local sum; sum=$(counter_via_reader "$PVC")
+    log "counter after takeover: '$sum'"
+    [[ "$sum" == cycle* ]] || { echo "TAKEOVER RESULT: FAIL (data unreadable after takeover)"; return 1; }
+
+    # The takeover must be visible as events on BOTH CRs.
+    wait_event ActivationForcedTakeover "$vol" 30 \
+        || { echo "TAKEOVER RESULT: FAIL (no ActivationForcedTakeover event)"; return 1; }
+    local owner; owner=$(k -n "$NS" get "thinpoollv/$vol" -o jsonpath='{.status.activeOnNode}' 2>/dev/null)
+    [[ "$owner" == "$survivors" ]] \
+        || { echo "TAKEOVER RESULT: FAIL (activeOnNode=$owner, want $survivors)"; return 1; }
+    log "takeover established on $survivors"
+
+    # Bring the dead owner back and make sure it stands down, not fights.
+    if ! wait_node_ready "$victim" 600; then
+        echo "TAKEOVER RESULT: FAIL (victim did not rejoin)"
+        return 1
+    fi
+    log "victim $victim rejoined; giving its controllers a minute to (not) act"
+    sleep 60
+
+    local npod; npod=$(k -n "$NS" get pods -l app.kubernetes.io/component=csi-node-plugin \
+        --field-selector "spec.nodeName=$victim" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+    local node_logs=""
+    if [[ -n "$npod" ]]; then
+        node_logs=$(k -n "$NS" logs "$npod" --all-containers --since=90s 2>/dev/null || true)
+    fi
+    # The rejoined node must NOT deactivate the taken-over volume.
+    if grep -Eq -- "--activate n[^|]*thin-$vol|thin-$vol[^|]*--activate n" <<<"$node_logs"; then
+        echo "TAKEOVER RESULT: FAIL (rejoined node deactivated the taken-over LV)"
+        return 1
+    fi
+    if grep -q "standing down" <<<"$node_logs"; then
+        log "rejoined node logged the issue #65 stand-down"
+    else
+        log "no stand-down line (pool was not even locally active — also fine)"
+    fi
+
+    # Still healthy on the survivor after the rejoin.
+    owner=$(k -n "$NS" get "thinpoollv/$vol" -o jsonpath='{.status.activeOnNode}' 2>/dev/null)
+    [[ "$owner" == "$survivors" ]] \
+        || { echo "TAKEOVER RESULT: FAIL (owner $owner after rejoin, want $survivors)"; return 1; }
+    sum=$(counter_via_reader "$PVC")
+    log "counter after rejoin: '$sum'"
+    [[ "$sum" == cycle* ]] \
+        || { echo "TAKEOVER RESULT: FAIL (data unreadable after rejoin)"; return 1; }
+
+    # Operator cleanup: remove the annotation, latch releases quietly.
+    k -n "$NS" annotate "volume/$vol" "kubesan.io/force-activate-" >/dev/null
+    sleep 15
+    if k -n "$NS" get "thinpoollv/$vol" -o json \
+            | grep -q '"reason": "TakeoverReleased"'; then
+        log "annotation cleanup released the ForceActivated latch"
+    fi
+    if [[ "$(writer_phase 2>/dev/null || true)" != Running ]]; then
+        echo "TAKEOVER RESULT: FAIL (writer died after annotation cleanup)"
+        return 1
+    fi
+    echo "TAKEOVER RESULT: PASS"
+}
+
+cleanup() {
+    k delete deploy to-writer --ignore-not-found >/dev/null 2>&1 || true
+    k delete pod to-reader pfe-crash --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    k delete pvc "$PVC" --ignore-not-found --wait=true >/dev/null 2>&1 || true
+    # Remove takeover annotations left behind from an earlier interrupted run
+    local v
+    for v in $(k -n "$NS" get volumes.kubesan.io -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+        if k -n "$NS" get "volume/$v" -o json 2>/dev/null | grep -q 'force-activate'; then
+            k -n "$NS" annotate "volume/$v" kubesan.io/force-activate- kubesan.io/force-activate- >/dev/null 2>&1 || true
+        fi
+    done
+}
+
+all_nodes_ready() {
+    local n notready
+    n=$(k get nodes --no-headers 2>/dev/null | wc -l)
+    notready=$(k get nodes --no-headers 2>/dev/null | awk '$2 != "Ready" && $2 != "Ready,SchedulingDisabled"' | wc -l)
+    [[ "$n" -gt 0 && "$notready" -eq 0 ]]
+}
+
+main() {
+    local sc="${1:-}"
+    case "$sc" in
+        takeover)
+            local rc=0
+            scenario_takeover || rc=1
+            cleanup >/dev/null 2>&1 || true
+            if ! all_nodes_ready; then
+                log "WARNING: not all nodes are Ready at exit" >&2
+            fi
+            exit $rc ;;
+        cleanup)
+            cleanup
+            all_nodes_ready && log "all nodes Ready" || log "WARNING: nodes not Ready" ;;
+        *) echo "usage: $0 <takeover|cleanup>" >&2; exit 2 ;;
+    esac
+}
+
+main "$@"
