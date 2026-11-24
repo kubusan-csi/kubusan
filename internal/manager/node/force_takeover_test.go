@@ -405,3 +405,131 @@ func TestStaleOwnerStandsDownAfterTakeover(t *testing.T) {
 		t.Errorf("volume detach must not touch LVM either, got:\n%s", calls)
 	}
 }
+
+// TestPinActivationOwnerNode pins the claim-queue discipline the live
+// takeover test demanded: the node Status.ActiveOnNode records as actually
+// holding activation stays at the head of the queue while it is still
+// interested, so the rejoined crashed owner (stale attachToNodes entry,
+// raw order naming it first) can no longer flip Spec.ActiveOnNode back to
+// itself under the takeover node's live mount.  A forced takeover still
+// overrides the pin (reorder runs after it), and every other state is the
+// identity.
+func TestPinActivationOwnerNode(t *testing.T) {
+	pinLocalNode(t)
+
+	join := func(nodes []string) string { return strings.Join(nodes, ",") }
+
+	if got := pinActivationOwnerNode("", []string{hNodeB, hNodeA}); join(got) != hNodeB+","+hNodeA {
+		t.Errorf("no owner: nodes = %v, want unchanged", got)
+	}
+	if got := pinActivationOwnerNode(hNodeC, []string{hNodeB, hNodeA}); join(got) != hNodeB+","+hNodeA {
+		t.Errorf("owner not interested: nodes = %v, want unchanged", got)
+	}
+	if got := pinActivationOwnerNode(hNodeA, []string{hNodeA, hNodeB}); join(got) != hNodeA+","+hNodeB {
+		t.Errorf("owner already first: nodes = %v, want unchanged", got)
+	}
+	// The incident: takeover node hNodeA holds activation (status), the
+	// rejoined victim hNodeB is first in the stale attach order.
+	if got := pinActivationOwnerNode(hNodeA, []string{hNodeB, hNodeA}); join(got) != hNodeA+","+hNodeB {
+		t.Errorf("rejoined owner first: nodes = %v, want status owner %s first", got, hNodeA)
+	}
+	// Relative order of the rest is preserved.
+	if got := pinActivationOwnerNode(hNodeC, []string{hNodeB, hNodeD, hNodeC}); join(got) != hNodeC+","+hNodeB+","+hNodeD {
+		t.Errorf("pin middle owner: nodes = %v, want %s first, rest in order", got, hNodeC)
+	}
+
+	// Composition with the takeover reorder exactly mirrors the wiring in
+	// reconcileThinAttaching: pin first, operator annotation wins after.
+	own := withForceAnnotation(newHandoffVolume("vol65-pin", "", []string{hNodeB, hNodeA}, []string{}), hNodeA)
+	nodes := pinActivationOwnerNode(hNodeB, []string{hNodeB, hNodeA}) // victim is the recorded owner pre-takeover
+	if got := forcedClaimNodes(own, nodes); join(got) != hNodeA+","+hNodeB {
+		t.Errorf("forced takeover over pinned owner: nodes = %v, want %s first", got, hNodeA)
+	}
+}
+
+// TestRejoinedStaleOwnerCannotFlipClaimOnDetach drives the volume node
+// controller end-to-end through its detach path on a node that is NOT the
+// activation owner: while the owner is still interested it must keep the
+// claim, no matter what order the detaching nodes leave the queue in.
+// Pre-fix this wrote nodes[0] and could flip the claim (and with it LV
+// activation, and with that the outgoing owner's lvchange -an) away from a
+// node with a live mount.
+func TestRejoinedStaleOwnerCannotFlipClaimOnDetach(t *testing.T) {
+	pinLocalNode(t) // this node detaches; the owner elsewhere keeps the claim
+
+	fake := newEmptyFakes(t) // stub dm.Remove; must not see any lvm call
+	// Owner node-b holds activation; node-a (us) is the last one detaching
+	// from a stale queue where we are recorded as spec owner.  node-c
+	// would win the raw attach order.
+	pool := newHandoffPool("vol65-detach", hNodeB)
+	pool.Spec.ActiveOnNode = hNodeA // stale claim: our detach must not hand it to nodes[0]
+	c := handoffClient(
+		newHandoffVolume("vol65-detach", "", []string{hNodeC, hNodeB}, []string{hNodeB}),
+		pool,
+	)
+	rec := record.NewFakeRecorder(32)
+	if err := reconcileVolumeNode(t, c, rec, "vol65-detach"); err != nil {
+		t.Fatalf("detach reconcile: %v", err)
+	}
+	if got := getHandoffPool(t, c, "vol65-detach"); got.Spec.ActiveOnNode != hNodeB {
+		t.Errorf("Spec.ActiveOnNode = %q, want the still-active owner %s to keep the claim",
+			got.Spec.ActiveOnNode, hNodeB)
+	}
+	if calls := joinHandoffCalls(fake, "lvm"); calls != "" {
+		t.Errorf("a non-owner detach must not deactivate anything, got:\n%s", calls)
+	}
+}
+
+// TestHoldForLocalAttach pins the ThinPoolLv controller's last-line guard
+// from the live takeover run: a claim that moved away without our detach
+// (stale-owner flip race) must NOT make us run lvchange -an while the
+// Volume still lists us in spec.attachToNodes — our kubelet may still have
+// the filesystem mounted on the device (the lab's ext4 journal abort).
+// The hold releases when our attach entry goes away; a deleted Volume must
+// not hold so deletion keeps making progress.
+func TestHoldForLocalAttach(t *testing.T) {
+	pinLocalNode(t)
+	ctx := context.Background()
+
+	// We are the recorded owner (status) but the spec claim moved to
+	// node-c and the Volume still has us attached: hold, touch nothing.
+	c := handoffClient(
+		newHandoffVolume("vol65-hold", "", []string{hNodeA, hNodeC}, []string{hNodeC}),
+		newHandoffPool("vol65-hold", hNodeA),
+	)
+	pool := getHandoffPool(t, c, "vol65-hold")
+	pool.Spec.ActiveOnNode = hNodeC
+	if err := c.Update(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	fake := newEmptyFakes(t)
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: record.NewFakeRecorder(32)}
+
+	_, err := r.reconcileThinPoolLvActivation(ctx, getHandoffPool(t, c, "vol65-hold"))
+	wp, pending := err.(*util.WatchPending)
+	if !pending {
+		t.Fatalf("held deactivation err = %v, want WatchPending", err)
+	}
+	if wp.RequeueAfter == 0 {
+		t.Error("hold must arm a requeue (this controller only watches ThinPoolLv)")
+	}
+	if got := getHandoffPool(t, c, "vol65-hold"); got.Status.ActiveOnNode != hNodeA {
+		t.Errorf("Status.ActiveOnNode = %q during the hold, want %q untouched", got.Status.ActiveOnNode, hNodeA)
+	}
+
+	// Our unstage removes us from the list: deactivation proceeds.
+	volume := getHandoffVolume(t, c, "vol65-hold")
+	volume.Spec.AttachToNodes = []string{hNodeC}
+	if err := c.Update(ctx, volume); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcileThinPoolLvActivation(ctx, getHandoffPool(t, c, "vol65-hold")); err != nil {
+		t.Fatalf("post-unstage deactivation: %v", err)
+	}
+	if calls := joinHandoffCalls(fake, "lvm"); !strings.Contains(calls, "lvchange --devicesfile vg0 --activate n vg0/vol65-hold") {
+		t.Errorf("deactivation should proceed once our attach entry is gone, lvm calls:\n%s", calls)
+	}
+	if got := getHandoffPool(t, c, "vol65-hold"); got.Status.ActiveOnNode != "" {
+		t.Errorf("Status.ActiveOnNode = %q after deactivation, want cleared", got.Status.ActiveOnNode)
+	}
+}

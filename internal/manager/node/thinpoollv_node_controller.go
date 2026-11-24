@@ -5,7 +5,9 @@ package node
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -285,6 +287,18 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 			return false, err
 		}
 
+		// Issue #65 live-run guard: if the Volume still lists THIS node in
+		// spec.attachToNodes, the claim did not move because we detached —
+		// some other reconcile flipped it (e.g. a stale-owner flip racing
+		// a takeover).  Deactivating now would pull the LV out from under
+		// a possibly live local mount, exactly how the takeover lab
+		// aborted an ext4 journal.  Hold until our own unstage takes us
+		// out of the list; a Volume that is gone or being deleted does
+		// not hold (deletion must keep making progress).
+		if err := r.holdForLocalAttach(ctx, thinPoolLv); err != nil {
+			return false, err
+		}
+
 		// Deactivate all LVM thin LVs. The `vgchange
 		// --activate n --force` flag could be used on the
 		// thin-pool LV instead of deactivating thin LVs
@@ -451,6 +465,28 @@ func (r *ThinPoolLvNodeReconciler) holdForExportDrain(ctx context.Context, thinP
 		volume = nil
 	}
 	return awaitActivationDrain(ctx, r.Client, export, volume, r.recorder)
+}
+
+// holdForLocalAttach refuses LV deactivation on this node while the Volume
+// behind this pool (same name, same namespace) still lists this node in
+// spec.attachToNodes: kubelet has not finished NodeUnstageVolume here, so a
+// local mount may still be consuming the device (issue #65 live test: a
+// rejoined stale owner flipped the claim back and the outgoing owner ran
+// lvchange -an under its own mounted filesystem).  The recheck is armed
+// with a requeue because this controller only watches ThinPoolLv.
+func (r *ThinPoolLvNodeReconciler) holdForLocalAttach(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
+	volume := &v1alpha1.Volume{}
+	err := r.Get(ctx, types.NamespacedName{Name: thinPoolLv.Name, Namespace: config.Namespace}, volume)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if err != nil || volume.DeletionTimestamp != nil ||
+		!slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName) {
+		return nil // no Volume, or no live attach claim here: free to deactivate
+	}
+	log.FromContext(ctx).Info("holding LV deactivation: the volume still has this node attached (issue #65)",
+		"volume", volume.Name, "attachToNodes", volume.Spec.AttachToNodes)
+	return util.NewWatchPendingAfter("waiting for this node's unstage before deactivating the LV", 30*time.Second)
 }
 
 // forcedTakeoverEvents records the issue #65 takeover on both the
