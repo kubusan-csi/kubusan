@@ -224,6 +224,28 @@ counter_via_reader() { # <pvc> [nodename] — read counter via a fresh reader
 
 # --- KubeSAN CR helpers --------------------------------------------------------
 
+counter_live() { # <pvc> <node> — the writer must be ALIVE, not just readable:
+    # two samples a few seconds apart must DIFFER.  Identical samples mean the
+    # filesystem froze (run #3: the stale-owner flip made the takeover node
+    # deactivate under its own mount; ext4 remounted read-only and the last
+    # value survived — a "readable" counter is not liveness).
+    local pvc="$1" node="$2" first second t=0
+    first=$(counter_via_reader "$pvc" "$node")
+    log "counter sample 1 on $node: '$first'"
+    [[ "$first" == cycle* ]] || { echo "counter unreadable on $node" >&2; return 1; }
+    while (( t < 40 )); do
+        sleep 8; t=$((t + 8))
+        second=$(counter_via_reader "$pvc" "$node")
+        if [[ "$second" == cycle* && "$second" != "$first" ]]; then
+            log "counter sample 2 on $node: '$second' — writer is alive"
+            echo "$second"
+            return 0
+        fi
+    done
+    echo "counter STUCK on $node: '$first' == '${second:-?}' (writer not writing)" >&2
+    return 1
+}
+
 volume_cr_of() { # <pvc> — the driver's Volume CR name behind the claim
     local pv; pv=$(k get pvc "$1" -o jsonpath='{.spec.volumeName}')
     [[ -n "$pv" ]] || { echo "pvc $1 not bound to a PV" >&2; return 1; }
@@ -295,11 +317,10 @@ scenario_takeover() {
         return 1
     fi
 
-    # Data survived the takeover: read the counter through a fresh mount
-    # pinned to the takeover node.
-    local sum; sum=$(counter_via_reader "$PVC" "$(writer_node)")
-    log "counter after takeover: '$sum'"
-    [[ "$sum" == cycle* ]] || { echo "TAKEOVER RESULT: FAIL (data unreadable after takeover)"; return 1; }
+    # Data survived the takeover AND the writer keeps writing: sample the
+    # counter twice through a fresh mount pinned to the takeover node.
+    local sum; sum=$(counter_live "$PVC" "$(writer_node)") \
+        || { echo "TAKEOVER RESULT: FAIL (no live writer after takeover)"; return 1; }
 
     # The takeover must be visible as events on BOTH CRs.
     wait_event ActivationForcedTakeover "$vol" 30 \
@@ -317,15 +338,23 @@ scenario_takeover() {
     log "victim $victim rejoined; giving its controllers a minute to (not) act"
     sleep 60
 
-    local npod; npod=$(k -n "$NS" get pods -l app.kubernetes.io/component=csi-node-plugin \
-        --field-selector "spec.nodeName=$victim" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-    local node_logs=""
-    if [[ -n "$npod" ]]; then
-        node_logs=$(k -n "$NS" logs "$npod" --all-containers --since=90s 2>/dev/null || true)
-    fi
-    # The rejoined node must NOT deactivate the taken-over volume.
+    local node_logs="" p
+    for p in $(k -n "$NS" get pods \
+            -l 'app.kubernetes.io/component in (csi-node-plugin,node-controller-manager)' \
+            --field-selector "spec.nodeName=$victim" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+        # Generous window: run #3's 90 s slice missed the controller burst
+        # that followed the rejoin.
+        node_logs+=$(k -n "$NS" logs "$p" --all-containers --since=15m 2>/dev/null || true)
+        node_logs+=$'\n'
+    done
+    # The rejoined node must NOT deactivate the taken-over volume, nor
+    # flip the activation claim back to itself (issue #65 flip race).
     if grep -Eq -- "--activate n[^|]*thin-$vol|thin-$vol[^|]*--activate n" <<<"$node_logs"; then
         echo "TAKEOVER RESULT: FAIL (rejoined node deactivated the taken-over LV)"
+        return 1
+    fi
+    if grep -Eq "Updating ThinPoolLv.*\"preferred\": \"$victim\"" <<<"$node_logs"; then
+        echo "TAKEOVER RESULT: FAIL (rejoined node flipped the activation claim to itself)"
         return 1
     fi
     if grep -q "standing down" <<<"$node_logs"; then
@@ -334,14 +363,19 @@ scenario_takeover() {
         log "no stand-down line (pool was not even locally active — also fine)"
     fi
 
-    # Still healthy on the survivor after the rejoin.
-    owner=$(k -n "$NS" get "thinpoollv/$vol" -o jsonpath='{.status.activeOnNode}' 2>/dev/null)
-    [[ "$owner" == "$survivors" ]] \
-        || { echo "TAKEOVER RESULT: FAIL (owner $owner after rejoin, want $survivors)"; return 1; }
-    sum=$(counter_via_reader "$PVC" "$survivors")
-    log "counter after rejoin: '$sum'"
-    [[ "$sum" == cycle* ]] \
-        || { echo "TAKEOVER RESULT: FAIL (data unreadable after rejoin)"; return 1; }
+    # Still established on the survivor after the rejoin: claim + owner
+    # bookkeeping and a writer that is provably still writing.
+    local spec_owner status_owner
+    spec_owner=$(k -n "$NS" get "thinpoollv/$vol" -o jsonpath='{.spec.activeOnNode}' 2>/dev/null)
+    status_owner=$(k -n "$NS" get "thinpoollv/$vol" -o jsonpath='{.status.activeOnNode}' 2>/dev/null)
+    [[ "$spec_owner" == "$survivors" && "$status_owner" == "$survivors" ]] \
+        || { echo "TAKEOVER RESULT: FAIL (after rejoin spec=$spec_owner status=$status_owner, want $survivors)"; return 1; }
+    [[ "$(writer_phase 2>/dev/null || true)" == Running ]] \
+        || { echo "TAKEOVER RESULT: FAIL (writer not Running after rejoin)"; return 1; }
+    local sum2; sum2=$(counter_live "$PVC" "$survivors") \
+        || { echo "TAKEOVER RESULT: FAIL (no live writer after rejoin)"; return 1; }
+    [[ "$sum2" != "$sum" ]] \
+        || { echo "TAKEOVER RESULT: FAIL (counter identical across the rejoin: '$sum')"; return 1; }
 
     # Operator cleanup: remove the annotation, latch releases quietly.
     k -n "$NS" annotate "volume/$vol" "kubesan.io/force-activate-" >/dev/null
