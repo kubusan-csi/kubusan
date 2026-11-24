@@ -4,6 +4,8 @@ package node
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -139,13 +141,18 @@ func drainRequeueAfter(export *v1alpha1.NBDExport) time.Duration {
 	return remaining
 }
 
-// handoffEvent emits a handoff event on the Volume, tolerating the nil
-// recorder of unit-constructed reconcilers and a Volume we have not loaded.
-func handoffEvent(recorder record.EventRecorder, volume *v1alpha1.Volume, eventType, reason, message string) {
-	if recorder == nil || volume == nil {
+// handoffEvent emits a handoff event on the given object (Volume or
+// ThinPoolLv), tolerating the nil recorder of unit-constructed reconcilers
+// and a nil object we have not loaded (including typed-nil pointers passed
+// through the interface).
+func handoffEvent(recorder record.EventRecorder, obj client.Object, eventType, reason, message string) {
+	if recorder == nil || obj == nil {
 		return
 	}
-	recorder.Event(volume, eventType, reason, message)
+	if v := reflect.ValueOf(obj); v.Kind() == reflect.Ptr && v.IsNil() {
+		return
+	}
+	recorder.Event(obj, eventType, reason, message)
 }
 
 // exportStatusUpdate stamps the observed generation and persists the status
@@ -249,6 +256,34 @@ func cancelActivationDrain(ctx context.Context, c client.Client, export *v1alpha
 		Message: "activation handoff is no longer required",
 	})
 	return exportStatusUpdate(ctx, c, export)
+}
+
+// pinActivationOwnerNode keeps the node that actually holds LV activation
+// (ThinPoolLv.Status.ActiveOnNode — the node where the device tree and any
+// local mount live) at the head of the interested-nodes queue for as long
+// as it remains interested.  The raw attach order is not enough: the live
+// issue #65 test showed a crashed owner rejoining with its stale
+// spec.attachToNodes entry (kubelet had not run NodeUnstageVolume yet, and
+// the issue #44 stale-attach sweep is not something the takeover may
+// depend on) flipping Spec.ActiveOnNode back to itself; the takeover node
+// then ran its deactivation branch — lvchange -an — under its own live
+// mount and aborted the ext4 journal.  The status owner is sticky until it
+// detaches itself (NodeUnstageVolume removes it from the list, which also
+// lets the detach branch hand the claim on) or a forced takeover overrides
+// the pin (forcedClaimNodes reorders after it, so the operator annotation
+// always wins).  Pure and the identity function otherwise.
+func pinActivationOwnerNode(owner string, nodes []string) []string {
+	if owner == "" || len(nodes) == 0 || nodes[0] == owner || !slices.Contains(nodes, owner) {
+		return nodes
+	}
+	out := make([]string, 0, len(nodes))
+	out = append(out, owner)
+	for _, n := range nodes {
+		if n != owner {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // watchPendingResult converts a WatchPending into a Reconcile result,

@@ -5,8 +5,11 @@ package node
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -188,9 +191,20 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		kubesanslices.Any(thinPoolLv.Spec.ThinLvs, func(spec v1alpha1.ThinLvSpec) bool { return spec.State.Name == v1alpha1.ThinLvSpecStateNameActive })
 
 	if thinPoolLvShouldBeActive {
-		// If another node needs to deactivate first, wait for it.
-		if thinPoolLv.Status.ActiveOnNode != "" && thinPoolLv.Status.ActiveOnNode != config.LocalNodeName {
-			return false, nil
+		// Issue #65: does the Volume command a takeover onto this node?
+		// The annotation keeps its effect until removed, so consult it on
+		// every pass, not only while the foreign claim blocks us.
+		forced := forcedTakeoverForPool(ctx, r.Client, thinPoolLv.Name)
+		// If another node needs to deactivate first, wait for it —
+		// unless the operator asserts that node is powered off/fenced,
+		// which is exactly what the takeover annotation is for.
+		if activationHeldByForeignNode(thinPoolLv) {
+			if !forced {
+				return false, nil
+			}
+			// One loud warning per flip: on the next reconcile this
+			// node is the recorded owner and the hold is gone.
+			log.Error(nil, "WARNING: "+forcedTakeoverMessage(thinPoolLv.Status.ActiveOnNode))
 		}
 		if !thinPoolIsActive {
 			// activate LVM thin pool LV
@@ -213,30 +227,49 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 			Reason:  "Activated",
 			Message: "thin pool activated",
 		}
+		// Issue #65: the ForceActivated condition doubles as the once-only
+		// latch for the ActivationForcedTakeover events (Volume +
+		// ThinPoolLv); it releases when the annotation goes away or this
+		// node stops owning the pool.
+		//
 		// Issue #60 live-run: commit the claim against the latest object,
-		// not the copy this reconcile started from. While this node was
-		// activating, the previous owner may still be finishing its own
-		// teardown, and re-writing a whole stale status copy from here
-		// would regress whatever that node just committed. Only the two
-		// ownership fields are touched, on the fresh copy.
-		if err := r.updateActivationStatus(ctx, thinPoolLv, func(fresh *v1alpha1.ThinPoolLv) (bool, error) {
-			changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
-			if fresh.Status.ActiveOnNode != config.LocalNodeName {
-				fresh.Status.ActiveOnNode = config.LocalNodeName
-				changed = true
-			}
-			return changed, nil
-		}); err != nil {
+		// not the copy this reconcile started from; see
+		// commitActivationClaim.
+		if err := r.commitActivationClaim(ctx, thinPoolLv, condition, forced); err != nil {
 			return true, err
 		}
 	} else if thinPoolIsActive || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName {
+		// Issue #65 stand-down guard: the CRs say ANOTHER node owns
+		// activation (typical after a forced takeover while this node was
+		// off).  Whatever looks active locally is a stale remnant of this
+		// node's view; deactivating here and clearing the owner's status
+		// bookkeeping would fight the new owner, so stand down and leave
+		// both alone.  Nothing consumes the remnant locally: consumers go
+		// through the volume controllers, which take their own early
+		// return in reconcileThinDetaching for the same claim state.
+		if standsDownForForeignOwner(thinPoolLv) {
+			log.Info("activation belongs to another node (issue #65); standing down without deactivating or touching its status bookkeeping",
+				"activeOnNode", thinPoolLv.Status.ActiveOnNode, "specActiveOnNode", thinPoolLv.Spec.ActiveOnNode,
+				"locallyActive", thinPoolIsActive)
+			return false, nil
+		}
+
 		// Issue #60 last-line guard: never deactivate this pool (and with
 		// it the thin LV backing this node's NBD export) while an export
 		// hosted here still has registered clients with live I/O paths.
 		// The volume node controller normally finished the drain handshake
 		// before letting Spec.ActiveOnNode move; requesting it here too
 		// keeps odd paths self-healing, bounded by the handoff deadline.
-		if err := r.holdForExportDrain(ctx, thinPoolLv); err != nil {
+		//
+		// Issue #65 live-run guard: if the Volume still lists THIS node in
+		// spec.attachToNodes, the claim did not move because we detached —
+		// some other reconcile flipped it (e.g. a stale-owner flip racing
+		// a takeover).  Deactivating now would pull the LV out from under
+		// a possibly live local mount, exactly how the takeover lab
+		// aborted an ext4 journal.  Hold until our own unstage takes us
+		// out of the list; a Volume that is gone or being deleted does
+		// not hold (deletion must keep making progress).
+		if err := r.holdDeactivationGates(ctx, thinPoolLv); err != nil {
 			return false, err
 		}
 
@@ -247,26 +280,8 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// issues like thin LVs going out of sync with
 		// Status.ThinLvs[] so fail noisily to aid debugging.
 
-		for i := range thinPoolLv.Status.ThinLvs {
-			thinLvStatus := &thinPoolLv.Status.ThinLvs[i]
-
-			output, err := commands.Lvm(
-				"lvchange",
-				"--devicesfile", thinPoolLv.Spec.VgName,
-				"--activate", "n",
-				thinPoolLv.Spec.VgName+"/"+thinLvStatus.Name,
-			)
-			if err != nil {
-				if strings.Contains(string(output.Combined), "ailed to find") {
-					// Ignore error if lv is already gone
-				} else {
-					return false, err
-				}
-			}
-
-			thinLvStatus.State = v1alpha1.ThinLvStatusState{
-				Name: v1alpha1.ThinLvStatusStateNameInactive,
-			}
+		if err := deactivateThinLvLocally(thinPoolLv); err != nil {
+			return false, err
 		}
 
 		// deactivate LVM thin pool LV
@@ -307,6 +322,10 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// field. Deactivate our local devices regardless (that is what
 		// the branch is for), but commit only while the fields still
 		// belong to us (or are empty), and only the fields we changed.
+		// The issue #65 ForceActivated latch release joins that guarded
+		// write: it is this node's takeover bookkeeping, so it commits
+		// exactly under the same ownership condition, never over a new
+		// owner's stamp.
 		deactivated := map[string]bool{}
 		for i := range thinPoolLv.Status.ThinLvs {
 			deactivated[thinPoolLv.Status.ThinLvs[i].Name] = true
@@ -318,6 +337,16 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 				return false, nil
 			}
 			changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
+			if isForceActivated(fresh) {
+				// A force-activated pool going inactive releases its latch too
+				// (issue #65): the next takeover must be visible as a new event.
+				changed = meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
+					Type:    v1alpha1.ThinPoolLvConditionForceActivated,
+					Status:  metav1.ConditionFalse,
+					Reason:  forceActivatedReasonDeactivated,
+					Message: "force-activated pool deactivated on this node",
+				}) || changed
+			}
 			if fresh.Status.ActiveOnNode != "" {
 				fresh.Status.ActiveOnNode = ""
 				changed = true
@@ -343,6 +372,41 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		(thinPoolLv.Status.ActiveOnNode == "" || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName) &&
 		(thinPoolLv.DeletionTimestamp == nil || len(thinPoolLv.Spec.ThinLvs) > 0)
 	return inCharge, nil
+}
+
+// deactivateThinLvLocally deactivates all of the pool's thin LVs on this
+// node (per Status.ThinLvs[]) and marks their status Inactive; the caller
+// stamps the pool itself.  A gone LV is not an error (NF-13 family).
+func deactivateThinLvLocally(thinPoolLv *v1alpha1.ThinPoolLv) error {
+	for i := range thinPoolLv.Status.ThinLvs {
+		thinLvStatus := &thinPoolLv.Status.ThinLvs[i]
+
+		output, err := commands.Lvm(
+			"lvchange",
+			"--devicesfile", thinPoolLv.Spec.VgName,
+			"--activate", "n",
+			thinPoolLv.Spec.VgName+"/"+thinLvStatus.Name,
+		)
+		if err != nil {
+			if strings.Contains(string(output.Combined), "ailed to find") {
+				// Ignore error if lv is already gone
+			} else {
+				return err
+			}
+		}
+
+		thinLvStatus.State = v1alpha1.ThinLvStatusState{
+			Name: v1alpha1.ThinLvStatusStateNameInactive,
+		}
+	}
+	return nil
+}
+
+// isForceActivated reports whether the issue #65 ForceActivated condition
+// is currently True on this pool.
+func isForceActivated(thinPoolLv *v1alpha1.ThinPoolLv) bool {
+	cond := meta.FindStatusCondition(thinPoolLv.Status.Conditions, v1alpha1.ThinPoolLvConditionForceActivated)
+	return cond != nil && cond.Status == metav1.ConditionTrue
 }
 
 // holdForExportDrain enforces the issue #60 invariant at the one place
@@ -375,6 +439,57 @@ func (r *ThinPoolLvNodeReconciler) holdForExportDrain(ctx context.Context, thinP
 		volume = nil
 	}
 	return awaitActivationDrain(ctx, r.Client, export, volume, r.recorder)
+}
+
+// holdDeactivationGates runs the last-line holds that must pass before this
+// node deactivates the pool and its thin LVs (holdForExportDrain,
+// holdForLocalAttach).
+func (r *ThinPoolLvNodeReconciler) holdDeactivationGates(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
+	if err := r.holdForExportDrain(ctx, thinPoolLv); err != nil {
+		return err
+	}
+	return r.holdForLocalAttach(ctx, thinPoolLv)
+}
+
+// holdForLocalAttach refuses LV deactivation on this node while the Volume
+// behind this pool (same name, same namespace) still lists this node in
+// spec.attachToNodes: kubelet has not finished NodeUnstageVolume here, so a
+// local mount may still be consuming the device (issue #65 live test: a
+// rejoined stale owner flipped the claim back and the outgoing owner ran
+// lvchange -an under its own mounted filesystem).  A Volume that is gone or
+// being deleted does not hold; the recheck is armed with a requeue because
+// this controller only watches ThinPoolLv.
+func (r *ThinPoolLvNodeReconciler) holdForLocalAttach(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
+	volume := &v1alpha1.Volume{}
+	found := true
+	err := r.Get(ctx, types.NamespacedName{Name: thinPoolLv.Name, Namespace: config.Namespace}, volume)
+	if err != nil {
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		found = false // the Volume is already gone: nothing to protect
+	}
+	if !found || volume.DeletionTimestamp != nil ||
+		!slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName) {
+		return nil // no live attach claim here: free to deactivate
+	}
+	log.FromContext(ctx).Info("holding LV deactivation: the volume still has this node attached (issue #65)",
+		"volume", volume.Name, "attachToNodes", volume.Spec.AttachToNodes)
+	return util.NewWatchPendingAfter("waiting for this node's unstage before deactivating the LV", 30*time.Second)
+}
+
+// forcedTakeoverEvents records the issue #65 takeover on both the
+// ThinPoolLv and its Volume (best effort), latched by the caller to fire
+// exactly once per takeover via the ForceActivated condition transition.
+func (r *ThinPoolLvNodeReconciler) forcedTakeoverEvents(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv, formerOwner string) {
+	message := forcedTakeoverMessage(formerOwner)
+	handoffEvent(r.recorder, thinPoolLv, corev1.EventTypeNormal, ReasonActivationForcedTakeover, message)
+	volume := &v1alpha1.Volume{}
+	if err := r.Get(ctx, types.NamespacedName{Name: thinPoolLv.Name, Namespace: config.Namespace}, volume); err != nil {
+		log.FromContext(ctx).Info("could not load Volume for the forced-takeover event", "err", err.Error())
+		return
+	}
+	handoffEvent(r.recorder, volume, corev1.EventTypeNormal, ReasonActivationForcedTakeover, message)
 }
 
 func (r *ThinPoolLvNodeReconciler) reconcileThinLvDeletion(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
@@ -708,4 +823,39 @@ func (r *ThinPoolLvNodeReconciler) updateActivationStatus(
 		thinPoolLv.Status = fresh.Status
 		return nil
 	})
+}
+
+// commitActivationClaim stamps this node as the activation owner (Active
+// condition True, Status.ActiveOnNode local) through the write-time guard
+// of updateActivationStatus, maintaining the issue #65 ForceActivated
+// latch on the SAME fresh copy: the latch claims a fenced former owner,
+// so it must be evaluated -- and its ActivationForcedTakeover events
+// emitted -- against write-time reality, never a stale reconcile copy
+// (issue #65 composes with the issue #60 guard: the claim pins decide WHO
+// claims, the guard decides WHEN writes happen).
+func (r *ThinPoolLvNodeReconciler) commitActivationClaim(
+	ctx context.Context,
+	thinPoolLv *v1alpha1.ThinPoolLv,
+	condition metav1.Condition,
+	forced bool,
+) error {
+	var takeoverLatched bool
+	formerOwner := ""
+	if err := r.updateActivationStatus(ctx, thinPoolLv, func(fresh *v1alpha1.ThinPoolLv) (bool, error) {
+		changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
+		latched, forceCondChanged := r.syncForceActivatedCondition(fresh, forced)
+		takeoverLatched = latched
+		formerOwner = fresh.Status.ActiveOnNode
+		if fresh.Status.ActiveOnNode != config.LocalNodeName {
+			fresh.Status.ActiveOnNode = config.LocalNodeName
+			changed = true
+		}
+		return changed || forceCondChanged, nil
+	}); err != nil {
+		return err
+	}
+	if takeoverLatched {
+		r.forcedTakeoverEvents(ctx, thinPoolLv, formerOwner)
+	}
+	return nil
 }

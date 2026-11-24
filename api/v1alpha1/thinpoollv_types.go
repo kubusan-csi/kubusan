@@ -142,6 +142,13 @@ type ThinLvContentsSnapshot struct {
 const (
 	ThinPoolLvConditionAvailable = "Available"
 	ThinPoolLvConditionActive    = "Active"
+	// ThinPoolLvConditionForceActivated is True while the pool's local
+	// activation on this node was established by the issue #65 forced
+	// takeover protocol (Volume annotation kubesan.io/force-activate
+	// naming this node). It latches the ActivationForcedTakeover event to
+	// exactly once per takeover and turns False again when the annotation
+	// is removed or this node deactivates the pool.
+	ThinPoolLvConditionForceActivated = "ForceActivated"
 )
 
 type ThinPoolLvStatus struct {
