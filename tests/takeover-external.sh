@@ -191,14 +191,33 @@ wait_writer_running_off() { # <banned-node> [timeout]
     return 1
 }
 
-counter_via_reader() { # <pvc> — read counter via a fresh reader pod
-    local out
-    k delete pod to-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
-    k run to-reader --image=$CRASH_IMAGE --restart=Never \
-        --overrides="{\"spec\":{\"containers\":[{\"name\":\"to-reader\",\"image\":\"$CRASH_IMAGE\",\"command\":[\"cat\",\"/data/counter.txt\"],\"volumeMounts\":[{\"name\":\"d\",\"mountPath\":\"/data\"}]}],\"volumes\":[{\"name\":\"d\",\"persistentVolumeClaim\":{\"claimName\":\"$1\"}}]}}" \
-        >/dev/null 2>&1 || true
-    timeout 180 kubectl --kubeconfig "$K" wait --for=jsonpath='{.status.phase}'=Succeeded pod/to-reader >/dev/null 2>&1 || true
-    out=$(k logs to-reader 2>/dev/null || true)
+counter_via_reader() { # <pvc> [nodename] — read counter via a fresh reader
+    # pod (optionally pinned to the takeover node).  Resilient against the
+    # etcd hiccups a crashed control-plane node causes: create is retried
+    # and the phase is polled by hand instead of relying on kubectl wait.
+    local pvc="$1" node="${2:-}" attempt out="" phase created deadline
+    for attempt in 1 2; do
+        k delete pod to-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
+        local pin=""
+        [[ -n "$node" ]] && pin="\"nodeName\":\"$node\","
+        k run to-reader --image=$CRASH_IMAGE --restart=Never \
+            --overrides="{\"spec\":{${pin}\"containers\":[{\"name\":\"to-reader\",\"image\":\"$CRASH_IMAGE\",\"command\":[\"cat\",\"/data/counter.txt\"],\"volumeMounts\":[{\"name\":\"d\",\"mountPath\":\"/data\"}]}],\"volumes\":[{\"name\":\"d\",\"persistentVolumeClaim\":{\"claimName\":\"$pvc\"}}]}}" \
+            >/dev/null 2>&1 || true
+        deadline=$(( SECONDS + 150 )); created=0; phase=""
+        while (( SECONDS < deadline )); do
+            phase=$(k get pod to-reader -o jsonpath='{.status.phase}' 2>/dev/null || true)
+            [[ -n "$phase" ]] && created=1
+            [[ "$phase" == Succeeded || "$phase" == Failed ]] && break
+            sleep 3
+        done
+        if [[ "$phase" == Succeeded ]]; then
+            out=$(k logs to-reader 2>/dev/null || true)
+            [[ "$out" == cycle* ]] && break
+        fi
+        log "counter reader attempt $attempt failed (created=$created phase=${phase:-?})"
+        k describe pod to-reader 2>/dev/null | tail -8 >&2 || true
+        sleep 10
+    done
     k delete pod to-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
     echo "$out"
 }
@@ -253,21 +272,32 @@ scenario_takeover() {
     wait_crash_evidence "$victim" || { echo "TAKEOVER RESULT: FAIL (no crash evidence)"; return 1; }
 
     # Keep the (possibly already rebooted) victim from stealing the writer
-    # back — the whole point is activation on a SURVIVOR.
-    k cordon "$victim" >/dev/null 2>&1 || true
+    # back — the whole point is activation on a SURVIVOR.  Retry through
+    # the etcd hiccup the control-plane crash causes.
+    local cordon_deadline=$(( SECONDS + 120 ))
+    until k cordon "$victim" >/dev/null 2>&1; do
+        (( SECONDS < cordon_deadline )) || { log "WARNING: could not cordon $victim"; break; }
+        sleep 5
+    done
 
     # Drop the orphaned writer and command the takeover.
     local wp; wp=$(writer_pod)
     [[ -n "$wp" ]] && k delete pod "$wp" --force --grace-period=0 --ignore-not-found >/dev/null 2>&1
-    k -n "$NS" annotate "volume/$vol" "kubesan.io/force-activate=$survivors" --overwrite
+    local ann_deadline=$(( SECONDS + 120 ))
+    until k -n "$NS" annotate "volume/$vol" "kubesan.io/force-activate=$survivors" --overwrite >/dev/null 2>&1; do
+        (( SECONDS < ann_deadline )) || { echo "TAKEOVER RESULT: FAIL (could not annotate)"; return 1; }
+        sleep 5
+    done
+    log "annotated volume/$vol for takeover on $survivors"
 
     if ! wait_writer_running_off "$victim" 180; then
         echo "TAKEOVER RESULT: FAIL (no takeover reschedule)"
         return 1
     fi
 
-    # Data survived the takeover: read the counter through a fresh mount.
-    local sum; sum=$(counter_via_reader "$PVC")
+    # Data survived the takeover: read the counter through a fresh mount
+    # pinned to the takeover node.
+    local sum; sum=$(counter_via_reader "$PVC" "$(writer_node)")
     log "counter after takeover: '$sum'"
     [[ "$sum" == cycle* ]] || { echo "TAKEOVER RESULT: FAIL (data unreadable after takeover)"; return 1; }
 
@@ -308,7 +338,7 @@ scenario_takeover() {
     owner=$(k -n "$NS" get "thinpoollv/$vol" -o jsonpath='{.status.activeOnNode}' 2>/dev/null)
     [[ "$owner" == "$survivors" ]] \
         || { echo "TAKEOVER RESULT: FAIL (owner $owner after rejoin, want $survivors)"; return 1; }
-    sum=$(counter_via_reader "$PVC")
+    sum=$(counter_via_reader "$PVC" "$survivors")
     log "counter after rejoin: '$sum'"
     [[ "$sum" == cycle* ]] \
         || { echo "TAKEOVER RESULT: FAIL (data unreadable after rejoin)"; return 1; }
