@@ -91,8 +91,8 @@ func newHandoffVolume(name, exportName string, attachTo, attachedStatus []string
 }
 
 // newHandoffPool builds the ThinPoolLv of a volume whose thin LV is active
-// on activationNode (both spec and status) unless active is false.
-func newHandoffPool(name, activationNode string, active bool) *v1alpha1.ThinPoolLv {
+// on activationNode (both spec and status).
+func newHandoffPool(name, activationNode string) *v1alpha1.ThinPoolLv {
 	pool := &v1alpha1.ThinPoolLv{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
 		Spec: v1alpha1.ThinPoolLvSpec{
@@ -112,16 +112,14 @@ func newHandoffPool(name, activationNode string, active bool) *v1alpha1.ThinPool
 		SizeBytes: 100 * hMib,
 		State:     v1alpha1.ThinLvStatusState{Name: v1alpha1.ThinLvStatusStateNameInactive},
 	}
-	if active {
-		pool.Status.ActiveOnNode = activationNode
-		lvStatus.State = v1alpha1.ThinLvStatusState{
-			Name:   v1alpha1.ThinLvStatusStateNameActive,
-			Active: &v1alpha1.ThinLvStatusStateActive{Path: "/dev/" + hVg + "/thin-" + name},
-		}
-		apimeta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{
-			Type: v1alpha1.ThinPoolLvConditionActive, Status: metav1.ConditionTrue, Reason: "Test",
-		})
+	pool.Status.ActiveOnNode = activationNode
+	lvStatus.State = v1alpha1.ThinLvStatusState{
+		Name:   v1alpha1.ThinLvStatusStateNameActive,
+		Active: &v1alpha1.ThinLvStatusStateActive{Path: "/dev/" + hVg + "/thin-" + name},
 	}
+	apimeta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{
+		Type: v1alpha1.ThinPoolLvConditionActive, Status: metav1.ConditionTrue, Reason: "Test",
+	})
 	pool.Status.ThinLvs = []v1alpha1.ThinLvStatus{lvStatus}
 	apimeta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{
 		Type: v1alpha1.ThinPoolLvConditionAvailable, Status: metav1.ConditionTrue, Reason: "Test",
@@ -263,7 +261,7 @@ func TestHandoffOwnerDrainHoldsThenReleases(t *testing.T) {
 		// list, while node-b still consumes the volume through the
 		// export served here.
 		newHandoffVolume("vol60-owner", exportName, []string{hNodeB}, []string{hNodeA, hNodeB}),
-		newHandoffPool("vol60-owner", hNodeA, true),
+		newHandoffPool("vol60-owner", hNodeA),
 		newHandoffExport(exportName, "vol60-owner", hNodeA, []string{hNodeB}),
 	)
 
@@ -337,7 +335,7 @@ func TestHandoffGateBlocksClaimPastForeignClients(t *testing.T) {
 		// node-c left the attach list; this node (node-a) is the next
 		// activation owner, node-d is still a connected client.
 		newHandoffVolume("vol60-gate", exportName, []string{hNodeA}, []string{hNodeA, hNodeC, hNodeD}),
-		newHandoffPool("vol60-gate", hNodeC, true),
+		newHandoffPool("vol60-gate", hNodeC),
 		newHandoffExport(exportName, "vol60-gate", hNodeC, []string{hNodeA, hNodeD}),
 	)
 
@@ -375,7 +373,7 @@ func TestHandoffGateBlocksClaimPastForeignClients(t *testing.T) {
 	exportName2 := hNodeC + "-thin-vol60-gate2"
 	c2 := handoffClient(
 		newHandoffVolume("vol60-gate2", exportName2, []string{hNodeA}, []string{hNodeA}),
-		newHandoffPool("vol60-gate2", hNodeC, true),
+		newHandoffPool("vol60-gate2", hNodeC),
 		newHandoffExport(exportName2, "vol60-gate2", hNodeC, []string{hNodeD}),
 	)
 	r2 := &VolumeNodeReconciler{Client: c2, Scheme: config.Scheme, recorder: rec}
@@ -425,7 +423,7 @@ func TestHandoffOwnerTeardownProceedsAfterTimeout(t *testing.T) {
 	exportName := hNodeA + "-thin-vol60-deaf"
 	c := handoffClient(
 		newHandoffVolume("vol60-deaf", exportName, []string{hNodeB}, []string{hNodeA, hNodeB}),
-		newHandoffPool("vol60-deaf", hNodeA, true),
+		newHandoffPool("vol60-deaf", hNodeA),
 		newHandoffExport(exportName, "vol60-deaf", hNodeA, []string{hNodeD}),
 	)
 
@@ -467,7 +465,7 @@ func TestHandoffPoolDeactivationGuard(t *testing.T) {
 
 	rec := record.NewFakeRecorder(32)
 	exportName := hNodeA + "-thin-vol60-pool"
-	pool := newHandoffPool("vol60-pool", hNodeA, true)
+	pool := newHandoffPool("vol60-pool", hNodeA)
 	pool.Spec.ActiveOnNode = "" // migration decided elsewhere
 	pool.Spec.ThinLvs[0].State.Name = v1alpha1.ThinLvSpecStateNameInactive
 	c := handoffClient(
@@ -520,7 +518,7 @@ func TestHandoffDrainCancelledWhenStopUnnecessary(t *testing.T) {
 	// The activation node is still interested (the export keeps serving):
 	// ShouldStopExport is false, so the stale drain must be retracted.
 	volume := newHandoffVolume("vol60-cancel", exportName, []string{hNodeA, hNodeB}, []string{hNodeA, hNodeB})
-	pool := newHandoffPool("vol60-cancel", hNodeA, true)
+	pool := newHandoffPool("vol60-cancel", hNodeA)
 	export := newHandoffExport(exportName, "vol60-cancel", hNodeA, []string{hNodeB})
 	apimeta.SetStatusCondition(&export.Status.Conditions, metav1.Condition{
 		Type: v1alpha1.NBDExportConditionDraining, Status: metav1.ConditionTrue, Reason: "ActivationHandoff",
