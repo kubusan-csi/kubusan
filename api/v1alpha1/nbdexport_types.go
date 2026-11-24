@@ -60,6 +60,14 @@ type NBDExportSpec struct {
 
 const (
 	NBDExportConditionAvailable = "Available"
+
+	// NBDExportConditionDraining is set by the activation-handoff protocol
+	// (issue #60) when the export's backing device is about to move to
+	// another node (or go away): connected clients must quiesce their dm
+	// stacks and disconnect before the old activation owner may deactivate
+	// the backing LVM logical volume.  While the condition is True with
+	// Reason "ActivationHandoff", no new clients may connect.
+	NBDExportConditionDraining = "Draining"
 )
 
 type NBDExportStatus struct {

@@ -56,7 +56,10 @@ func Startup() {
 // Connect to the given NBDExport and return the device path.
 // Fail with WatchPending if the export is not serving.
 func ConnectClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExport) (string, error) {
-	if export == nil || export.Status.URI == "" || ExportDegraded(export) {
+	if export == nil || export.Status.URI == "" || ExportDegraded(export) || ExportDraining(export) {
+		// Draining (issue #60): the export keeps serving its old clients
+		// for a moment, but it is about to lose its backing device; a
+		// fresh connection here would be orphaned mid-flight.
 		return "", util.NewWatchPending("waiting for NBD server to become available")
 	}
 
@@ -102,7 +105,7 @@ func CheckClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExpor
 		return false, slices.Contains(export.Spec.Clients, config.LocalNodeName)
 	}
 	uri, err := commands.NBDClientBackend(dev)
-	return true, err != nil || uri != export.Status.URI || ExportDegraded(export)
+	return true, err != nil || uri != export.Status.URI || ExportDegraded(export) || ExportDraining(export)
 }
 
 // Disconnect from the named NBDExport.

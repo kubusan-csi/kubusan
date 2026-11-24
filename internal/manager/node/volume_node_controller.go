@@ -108,6 +108,16 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// same claim written to the ThinPoolLv below.
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
 
+	// Issue #60: do not flip the activation claim away from the node whose
+	// NBD export still has live clients until they quiesce and release it
+	// (or the handoff deadline passes).  Runs before any local device
+	// surgery, so while the handoff is pending this node's dm stack simply
+	// stays as it is (possibly suspended and queueing I/O from the drain
+	// handshake) instead of being rebuilt underneath it.
+	if err := r.ensureActivationHandoff(ctx, volume, nodes); err != nil {
+		return err
+	}
+
 	// NF-11 crash recovery: if a previous crash wedged the existing lower
 	// device (SUSPENDED or zero placeholder table), grow the backing LV
 	// and tear it down here so the create/resume flow below rebuilds it
@@ -230,6 +240,16 @@ func (r *VolumeNodeReconciler) reconcileThinDetaching(ctx context.Context, volum
 		thinLvSpec.State.Name = v1alpha1.ThinLvSpecStateNameInactive
 	}
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
+
+	// Issue #60: the activation claim must not move (or clear) while an
+	// NBD export on the current activation node still has clients with
+	// live I/O paths.  This node normally hosts the export itself and its
+	// drain was already gated in reconcileThinNBDCleanup; calling the gate
+	// here too keeps the invariant enforceable in one place.
+	if err := r.ensureActivationHandoff(ctx, volume, nodes); err != nil {
+		return err
+	}
+
 	if len(nodes) == 0 {
 		thinPoolLv.Spec.ActiveOnNode = ""
 	} else {
@@ -277,6 +297,19 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 	}
 
 	if nbd.ShouldStopExport(nbdExport, thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes), sizeBytes) {
+		// Issue #60: while the export is still serving a healthy backing
+		// device, run the drain handshake first: clients suspend their dm
+		// stacks (completing in-flight I/O) and disconnect before the
+		// server stops and before this node's thin pool controller may
+		// deactivate the backing LV.  A teardown that already started the
+		// old abrupt way (spec.path cleared, or a degraded export whose
+		// clients are being kicked regardless) keeps its old behavior.
+		if nbdExport.Spec.Path != "" && !nbd.ExportDegraded(nbdExport) {
+			if err := awaitActivationDrain(ctx, r.Client, nbdExport, volume, r.recorder); err != nil {
+				return err
+			}
+		}
+
 		log.Info("Cleaning up NBD server", "export", volume.Status.NBDExport)
 		if nbdExport.Spec.Path != "" {
 			nbdExport.Spec.Path = ""
@@ -296,8 +329,54 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 		} else {
 			return util.NewWatchPending("waiting for NBD clients to detach")
 		}
+	} else if nbdExport.Spec.Host == config.LocalNodeName {
+		// Issue #60: the reason to stop this (locally hosted) export went
+		// away while a drain was in flight, e.g. the volume was staged on
+		// the activation node again.  Retract the drain request so clients
+		// may reconnect.
+		if err := cancelActivationDrain(ctx, r.Client, nbdExport); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// ensureActivationHandoff gates a planned ThinPoolLv.Spec.ActiveOnNode
+// transition (this reconcile wants the first of `nodes`, or nobody, to own
+// LV activation) against the issue #60 invariant: an NBD export must not
+// lose its activation backing while other nodes have live I/O paths
+// through it.  While the export still has registered clients this returns a
+// util.WatchPending armed with the drain deadline; the drain is requested
+// by marking the export (see the protocol block in activation_handoff.go).
+//
+// Exports hosted on this node are deliberately not handled here: their
+// teardown (and therefore the drain) is owned by reconcileThinNBDCleanup,
+// which runs earlier in the same reconcile.
+func (r *VolumeNodeReconciler) ensureActivationHandoff(ctx context.Context, volume *v1alpha1.Volume, nodes []string) error {
+	if volume.Status.NBDExport == "" {
+		return nil
+	}
+
+	export := &v1alpha1.NBDExport{}
+	err := r.Get(ctx, types.NamespacedName{Name: volume.Status.NBDExport, Namespace: config.Namespace}, export)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if err != nil {
+		return nil // stale reference: reconcileThinNBDCleanup repairs the status
+	}
+
+	desired := ""
+	if len(nodes) > 0 {
+		desired = nodes[0]
+	}
+	if export.Spec.Host == desired || export.Spec.Host == config.LocalNodeName {
+		return nil // the export's backing is not moving away from its host
+	}
+	if export.Status.URI == "" {
+		return nil // never served: no client can have a live path
+	}
+	return awaitActivationDrain(ctx, r.Client, export, volume, r.recorder)
 }
 
 // Handle the creation of any NBD export
@@ -866,7 +945,9 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	if watch, ok := err.(*util.WatchPending); ok {
 		log.Info("reconcile waiting for Watch", "why", watch.Why)
-		return withSweepRequeue(ctrl.Result{}, nil) // wait until Watch triggers
+		// withSweepRequeue keeps a deadline requeue requested by the
+		// waiting code (issue #60 drain timeouts).
+		return withSweepRequeue(watchPendingResult(watch), nil)
 	}
 
 	return withSweepRequeue(ctrl.Result{}, err)

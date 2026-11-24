@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +23,8 @@ import (
 	"kubesan.io/kubesan/internal/common/config"
 	"kubesan.io/kubesan/internal/common/dm"
 	kubesanslices "kubesan.io/kubesan/internal/common/slices"
+	"kubesan.io/kubesan/internal/manager/common/thinpoollv"
+	"kubesan.io/kubesan/internal/manager/common/util"
 	"kubesan.io/kubesan/internal/manager/node/autoextend"
 )
 
@@ -86,6 +89,13 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	log.Info("ThinPoolLv is available, proceeding with node reconcile()")
 
 	inCharge, err := r.reconcileThinPoolLvActivation(ctx, thinPoolLv)
+	if watch, ok := err.(*util.WatchPending); ok {
+		// issue #60: waiting for NBD clients to drain before deactivating;
+		// the watch that releases us updates the export, but re-arm the
+		// deadline in case it never fires.
+		log.Info("reconcile waiting for Watch", "why", watch.Why)
+		return watchPendingResult(watch), nil
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -204,6 +214,16 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 			}
 		}
 	} else if thinPoolIsActive || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName {
+		// Issue #60 last-line guard: never deactivate this pool (and with
+		// it the thin LV backing this node's NBD export) while an export
+		// hosted here still has registered clients with live I/O paths.
+		// The volume node controller normally finished the drain handshake
+		// before letting Spec.ActiveOnNode move; requesting it here too
+		// keeps odd paths self-healing, bounded by the handoff deadline.
+		if err := r.holdForExportDrain(ctx, thinPoolLv); err != nil {
+			return false, err
+		}
+
 		// Deactivate all LVM thin LVs. The `vgchange
 		// --activate n --force` flag could be used on the
 		// thin-pool LV instead of deactivating thin LVs
@@ -273,6 +293,35 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		(thinPoolLv.Status.ActiveOnNode == "" || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName) &&
 		(thinPoolLv.DeletionTimestamp == nil || len(thinPoolLv.Spec.ThinLvs) > 0)
 	return inCharge, nil
+}
+
+// holdForExportDrain enforces the issue #60 invariant at the one place
+// where backing devices actually go away: the lvchange -an sequence of
+// reconcileThinPoolLvActivation.  When this node still hosts an NBD export
+// of the volume with registered clients, the drain handshake is requested
+// and awaited: the return is a util.WatchPending (armed with the deadline
+// requeue) while clients quiesce and release the export, and nil once they
+// are gone or the deadline passed (loudly, see awaitActivationDrain).
+func (r *ThinPoolLvNodeReconciler) holdForExportDrain(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
+	// NBD exports served by this node for this volume are named
+	// "<node>-thin-<volume>" (reconcileThinNBDSetup); there is one pool per
+	// volume and the pool shares the Volume's name.
+	export := &v1alpha1.NBDExport{}
+	name := config.LocalNodeName + "-" + thinpoollv.VolumeToThinLvName(thinPoolLv.Name)
+	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: config.Namespace}, export)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if err != nil || len(export.Spec.Clients) == 0 {
+		return nil // no export or no clients: nothing can have live I/O paths
+	}
+
+	volume := &v1alpha1.Volume{}
+	if err := r.Get(ctx, types.NamespacedName{Name: thinPoolLv.Name, Namespace: config.Namespace}, volume); err != nil {
+		// Events are best effort; a Volume that is already gone is fine.
+		volume = nil
+	}
+	return awaitActivationDrain(ctx, r.Client, export, volume, r.recorder)
 }
 
 func (r *ThinPoolLvNodeReconciler) reconcileThinLvDeletion(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
