@@ -280,11 +280,22 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 			Reason:  "Deactivated",
 			Message: "thin pool deactivated",
 		}
-		if meta.SetStatusCondition(&thinPoolLv.Status.Conditions, condition) || thinPoolLv.Status.ActiveOnNode != "" {
-			thinPoolLv.Status.ActiveOnNode = ""
+		// Issue #60 (live-run): the claim marker and the Active condition
+		// belong to whatever node Status.ActiveOnNode names.  When the new
+		// owner already stamped itself there while this node's deactivation
+		// was still in flight, stamping "" (and Active=False) over it
+		// transiently erased the migrated activation -- the volume
+		// controller then sat in "waiting for thinlv activation" and
+		// status watchers saw the handoff regress.  Deactivate our local
+		// devices regardless (that is what the branch is for), but leave a
+		// claim owned by another node intact.
+		if thinPoolLv.Status.ActiveOnNode == "" || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName {
+			if meta.SetStatusCondition(&thinPoolLv.Status.Conditions, condition) || thinPoolLv.Status.ActiveOnNode != "" {
+				thinPoolLv.Status.ActiveOnNode = ""
 
-			if err := r.statusUpdate(ctx, thinPoolLv); err != nil {
-				return false, err
+				if err := r.statusUpdate(ctx, thinPoolLv); err != nil {
+					return false, err
+				}
 			}
 		}
 	}

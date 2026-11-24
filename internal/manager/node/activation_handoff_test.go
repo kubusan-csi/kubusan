@@ -575,6 +575,44 @@ func TestHandoffPoolDeactivationGuard(t *testing.T) {
 	}
 }
 
+// TestHandoffPoolDeactivationPreservesForeignClaim pins the live-run fix:
+// when the export host's last consumer leaves, the old owner's (late)
+// deactivation must still run locally, but it may no longer stamp
+// Status.ActiveOnNode="" once the NEW owner has already claimed the status
+// -- that blind clear transiently erased the migrated activation (status
+// watchers, and the new owner's volume controller behind "waiting for
+// thinlv activation", saw the handoff regress).
+func TestHandoffPoolDeactivationPreservesForeignClaim(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	// non-empty dmsetup info output => this (old owner) node still has the
+	// pool LV active while the claim is already owned elsewhere.
+	fake.Add("dmsetup", 0, "lvs output")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	// spec AND status already migrated to node-b; node-a still active.
+	pool := newHandoffPool("vol60-clobber", hNodeB)
+	c := handoffClient(
+		newHandoffVolume("vol60-clobber", "", []string{hNodeB}, []string{hNodeB}),
+		pool,
+	)
+
+	if err := reconcilePoolNode(t, c, rec, "vol60-clobber"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if calls := joinHandoffCalls(fake, "lvm"); !strings.Contains(calls, "--activate n "+hVg+"/thin-vol60-clobber") {
+		t.Errorf("local deactivation must still run, got:\n%s", calls)
+	}
+	got := getHandoffPool(t, c, "vol60-clobber")
+	if got.Status.ActiveOnNode != hNodeB {
+		t.Errorf("Status.ActiveOnNode = %q, want the new owner's claim %q left intact", got.Status.ActiveOnNode, hNodeB)
+	}
+	if !apimeta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ThinPoolLvConditionActive) {
+		t.Error("the Active condition belongs to the new owner and must not be flipped False by the old owner")
+	}
+}
+
 // TestHandoffDrainCancelledWhenStopUnnecessary pins protocol step 5: an
 // export that no longer needs to stop retracts its drain request so clients
 // may (re)connect.
