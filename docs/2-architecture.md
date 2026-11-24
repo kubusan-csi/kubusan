@@ -134,6 +134,36 @@ activated). All other nodes access them via NBD:
   it still belongs to the same export (TOCTTOU-guarded in
   `commands.NBDClientDisconnect`, see upstream issue #88).
 
+### Activation handoff (drain handshake)
+
+When the last consumer of a thin volume unstages from the node that
+currently activates it (`ThinPoolLv.Spec.ActiveOnNode`) while other nodes
+still consume the volume over NBD, activation must migrate. Deactivating
+the LV (`lvchange -an`) under live clients interrupts their in-flight
+reads with EIO, so the migration runs as a handshake instead of a race
+(upstream issue #60; `internal/manager/node/activation_handoff.go`):
+
+1. The side that wants the export to stop sets status condition
+   `Draining` on the `NBDExport` (event `ActivationDrainStarted`). The
+   export keeps serving.
+2. Clients observing `Draining` on their export first suspend their dm
+   stack — completing in-flight I/O against the healthy export — then
+   disconnect and leave `spec.clients`. An empty `spec.clients` is the
+   ack log: a client only disappears from it once its I/O path is gone.
+3. Only then does the old owner stop the export and deactivate; the new
+   owner claims `ActiveOnNode` (the node controllers refuse to flip the
+   claim while a `Draining` export still holds clients), activates and
+   re-exports, and clients reconnect through the normal attach flow.
+   Clients experienced a bounded I/O pause, never EIO.
+4. A client that never acks must not wedge the migration: the condition's
+   `lastTransitionTime` is a 30 s deadline, after which a Warning event
+   `ActivationHandoffTimeout` is recorded and the abrupt teardown
+   proceeds (the pre-#60 behavior as deliberate fallback).
+
+The protocol is watch-driven and crash-safe (every step is idempotent and
+observable in the API), and a drain request that becomes unnecessary is
+retracted so clients may reconnect.
+
 ## Distributed locking
 
 All nodes manipulate the same VG, so LVM-level coordination is required
@@ -228,7 +258,14 @@ roadmap item "Recovery after power failure"):
     but the symlink persists, and kubelet's `MkdirAll` fails with "not a
     directory" *before* `NodeStageVolume` is ever called, so the driver
     cannot heal it (mini-lab finding NF-16; fixed by clearing the stale
-    symlink when the controller rebuilds that exact device).
+    symlink when the controller rebuilds that exact device).  The clear
+    is gated on a local pod still consuming the volume (issue #65
+    live-run): with no local pod, kubelet is running the volume's
+    teardown instead, and a device swap racing `UnmountDevice` can make
+    it skip `NodeUnstageVolume` entirely — `spec.attachToNodes` keeps a
+    stale entry no kubelet will ever remove, `DeleteVolume` answers
+    "volume is still staged", and only the issue #44 sweep can unwind
+    the wedge.
 
 A recovery implementation should attack these one at a time, starting
 with a periodic reality-sync in the node controllers (see project plan).
