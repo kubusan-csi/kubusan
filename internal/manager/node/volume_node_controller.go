@@ -108,6 +108,19 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// same claim written to the ThinPoolLv below.
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
 
+	// Issue #60: a node that was an NBD client of an export that is now
+	// draining suspended its dm stack and disconnected (reconcileThinNBDCleanup
+	// above).  It must RESUME here onto its new path (the local LV once it has
+	// claimed activation, or the replacement export) as soon as that path
+	// exists -- it must never be parked in a watch-wait while its stack stays
+	// suspended, or the consumer's I/O hangs in D state forever.  The
+	// activation-handoff invariant ("no node may deactivate the backing device
+	// of an export that still has live client I/O paths") is enforced where the
+	// device actually goes away -- the export host's reconcileThinNBDCleanup and
+	// the thin pool controller's holdForExportDrain -- so this client-side
+	// attach path is not gated; gating it livelocked the handoff and left the
+	// just-drained stack suspended (issue #60 live failure).
+	//
 	// NF-11 crash recovery: if a previous crash wedged the existing lower
 	// device (SUSPENDED or zero placeholder table), grow the backing LV
 	// and tear it down here so the create/resume flow below rebuilds it
@@ -136,8 +149,30 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	if err := dm.Create(ctx, volume.Name, sizeBytes); err != nil {
 		return err
 	}
+	// NF-16 reboot recovery clears the staging symlink after a rebuild, but
+	// only while a pod on this node still consumes the volume (issue #65
+	// live-run finding): its kubelet retries SetUpDevice, re-stages and
+	// converges.  With no local pod, kubelet is running the teardown instead
+	// -- e.g. the activation handoff landing on a client node whose kubelet
+	// is already unstaging the same volume -- and a device swap plus symlink
+	// removal racing UnmountDevice can make kubelet skip NodeUnstageVolume
+	// entirely: spec.attachToNodes keeps the stale entry, DeleteVolume
+	// answers FailedPrecondition "volume is still staged" and the PV
+	// wedges Released.  Uncertainty fails closed: a leftover symlink is
+	// harmless (the driver's NodeUnstageVolume removes it), a wrong removal
+	// is the wedge.
 	if !devicePreExisted {
-		clearStaleBlockStagingSymlink(ctx, volume.Name)
+		consumed, podErr := localPodUsesVolumeHandle(ctx, r.ClusterClient, volume.Name)
+		switch {
+		case podErr != nil:
+			log.Error(podErr, "could not evaluate local pod usage; keeping the block staging symlink")
+		case consumed:
+			clearStaleBlockStagingSymlink(ctx, volume.Name)
+		default:
+			log.Info("device rebuilt with no local pod consuming the volume; "+
+				"leaving the block staging symlink for kubelet's teardown to unwind",
+				"volume", volume.Name)
+		}
 	}
 
 	// Update the ThinPool activation claims.
@@ -230,6 +265,19 @@ func (r *VolumeNodeReconciler) reconcileThinDetaching(ctx context.Context, volum
 		thinLvSpec.State.Name = v1alpha1.ThinLvSpecStateNameInactive
 	}
 	nodes := thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes)
+
+	// Issue #60: do NOT gate a detaching node on the activation handoff.
+	// This node's dm stack was just torn down (dm.Remove above), so it no
+	// longer has a live I/O path: the invariant the handoff protects ("no
+	// node deactivates an export's backing while another node maps it") does
+	// not apply to a node that is leaving, and the export-host case is
+	// already enforced earlier in the same reconcile by
+	// reconcileThinNBDCleanup plus the pool controller's holdForExportDrain.
+	// Gating the detach here is what regressed NodeUnstageVolume: a detaching
+	// client parked on a peer's drain and never reached
+	// updateStatusAttachedToNodes(false), so the staging record never cleared
+	// and DeleteVolume reported "volume is still staged" (issue #60).
+
 	if len(nodes) == 0 {
 		thinPoolLv.Spec.ActiveOnNode = ""
 	} else {
@@ -277,6 +325,46 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 	}
 
 	if nbd.ShouldStopExport(nbdExport, thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes), sizeBytes) {
+		// Issue #60: the drain handshake serializes an ACTIVATION MOVE.  It
+		// only protects a live remote I/O path, so it applies only while
+		// another node (not this export host) still has the volume attached.
+		// A final teardown -- this node is the last consumer, or the volume
+		// is going away -- has no remote path to protect: gating it here is
+		// what regressed NodeUnstage/detach into a drain-timeout watch (issue
+		// #60).  So request/await the drain only for a real migration; a final
+		// teardown tears the export down synchronously.
+		servingAnotherNode := kubesanslices.Any(
+			thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes),
+			func(n string) bool { return n != config.LocalNodeName })
+
+		if servingAnotherNode {
+			// While the export is still serving a healthy backing device,
+			// run the drain handshake first: clients suspend their dm
+			// stacks (completing in-flight I/O) and disconnect before the
+			// server stops and before this node's thin pool controller may
+			// deactivate the backing LV.  A teardown that already started the
+			// old abrupt way (spec.path cleared, or a degraded export whose
+			// clients are being kicked regardless) keeps its old behavior.
+			if nbdExport.Spec.Path != "" && !nbd.ExportDegraded(nbdExport) {
+				if err := awaitActivationDrain(ctx, r.Client, nbdExport, volume, r.recorder); err != nil {
+					return err
+				}
+			}
+		} else if len(nbdExport.Spec.Clients) > 0 {
+			// Nobody else is attached: any leftover spec.clients entry belongs
+			// to a node that has already detached and will never send a
+			// DisconnectClient (its pod is gone; its manager may be too).  The
+			// export controller's reconcileDeleting parks forever while
+			// spec.clients is non-empty, so drop the stale entries and let the
+			// export -- and this node's staging record -- go now.
+			log.Info("dropping stale NBD clients on final export teardown",
+				"export", volume.Status.NBDExport, "staleClients", nbdExport.Spec.Clients)
+			nbdExport.Spec.Clients = nil
+			if err := r.Update(ctx, nbdExport); err != nil {
+				return err
+			}
+		}
+
 		log.Info("Cleaning up NBD server", "export", volume.Status.NBDExport)
 		if nbdExport.Spec.Path != "" {
 			nbdExport.Spec.Path = ""
@@ -295,6 +383,14 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 			}
 		} else {
 			return util.NewWatchPending("waiting for NBD clients to detach")
+		}
+	} else if nbdExport.Spec.Host == config.LocalNodeName {
+		// Issue #60: the reason to stop this (locally hosted) export went
+		// away while a drain was in flight, e.g. the volume was staged on
+		// the activation node again.  Retract the drain request so clients
+		// may reconnect.
+		if err := cancelActivationDrain(ctx, r.Client, nbdExport); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -866,7 +962,9 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	if watch, ok := err.(*util.WatchPending); ok {
 		log.Info("reconcile waiting for Watch", "why", watch.Why)
-		return withSweepRequeue(ctrl.Result{}, nil) // wait until Watch triggers
+		// withSweepRequeue keeps a deadline requeue requested by the
+		// waiting code (issue #60 drain timeouts).
+		return withSweepRequeue(watchPendingResult(watch), nil)
 	}
 
 	return withSweepRequeue(ctrl.Result{}, err)
@@ -883,8 +981,25 @@ func (r *VolumeNodeReconciler) statusUpdate(ctx context.Context, volume *v1alpha
 // commands.PathExistsOnHost reaches the host.
 const defaultKubeletRoot = "/var/lib/kubelet"
 
+// localPodUsesVolumeHandle answers whether any pod scheduled on this node
+// references the CSI volume handle (our Volume CR name) through its bound
+// PV.  It shares the issue #44 sweep's authoritative chain; callers must
+// fail closed on error (treat as "in use").
+func localPodUsesVolumeHandle(ctx context.Context, clusterClient client.Client, volumeName string) (bool, error) {
+	if clusterClient == nil {
+		return true, nil // no cluster-wide view: assume in use
+	}
+	used, err := staleAttachUsedHandles(ctx, clusterClient)
+	if err != nil {
+		return false, err
+	}
+	return used[volumeName], nil
+}
+
 // clearStaleBlockStagingSymlink deletes a stale block-volume staging symlink
-// left behind by a host reboot.
+// left behind by a host reboot.  Callers must gate it on local pod
+// consumption (see the call site in reconcileThinAttaching and issue #65):
+// removing it from under a running kubelet teardown wedges unstage.
 //
 // NodeStageVolume stages a raw block volume by replacing kubelet's staging
 // directory with a symlink to the volatile /dev/mapper device.  After a host

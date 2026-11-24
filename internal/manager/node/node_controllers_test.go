@@ -540,8 +540,16 @@ func getExport(t *testing.T, name string) *v1alpha1.NBDExport {
 // the new Volume size even while the export teardown is pending.
 func TestVolumeNodeExpansionPublishesSizeDuringExportTeardown(t *testing.T) {
 	fake := fakeexec.New(t)
-	fake.Add("lvm", 0, "")
+	// After the drain releases the export, the owner's attach flow
+	// resumes in this same test and consults the real LV size, so the lvm
+	// stub must answer with a number (the grown 200 MiB).
+	fake.Add("lvm", 0, "209715200")
 	fake.Add("dmsetup", 0, "")
+	// reconcile #2 (after the drain ack) rebuilds this node's own attach,
+	// which reality-checks the thin LV size via "lvm lvs ...".
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 0, Stdout: "209715200"},
+	)
 
 	mustCreate(t, newVolume("vol-exp", []string{nodeA, nodeB}))
 	markVolumeAvailable(t, "vol-exp")
@@ -567,10 +575,31 @@ func TestVolumeNodeExpansionPublishesSizeDuringExportTeardown(t *testing.T) {
 		t.Errorf("status.SizeBytes = %d, want %d published while clients detach",
 			v.Status.SizeBytes, 200*mib)
 	}
-	// The teardown itself started (stopping flag) but the export stays
-	// until node-b releases it; recreate happens in a later reconcile.
-	if e := getExport(t, nodeA+"-thin-vol-exp"); e.Spec.Path != "" {
-		t.Errorf("export.Spec.Path = %q, want \"\" (stopping)", e.Spec.Path)
+	// Issue #60: the teardown now starts with the drain handshake.  The
+	// export keeps serving while node-b quiesces, so it is only stopped
+	// (and recreated at the new size) once node-b releases it.
+	e := getExport(t, nodeA+"-thin-vol-exp")
+	if cond := meta.FindStatusCondition(e.Status.Conditions, v1alpha1.NBDExportConditionDraining); cond == nil ||
+		cond.Reason != "ActivationHandoff" || e.Spec.Path == "" {
+		t.Errorf("expected a requested drain with the export still serving, got cond %+v path %q", cond, e.Spec.Path)
+	}
+	// node-b acks by disconnecting; the next reconcile completes the
+	// teardown: the stale export is gone or already recreated at the
+	// expanded size.
+	e.Spec.Clients = nil
+	if err := apiClient.Update(context.Background(), e); err != nil {
+		t.Fatalf("release export: %v", err)
+	}
+	if err := reconcileVolume(t, "vol-exp"); err != nil {
+		t.Fatalf("reconcile after drain: %v", err)
+	}
+	got := &v1alpha1.NBDExport{}
+	err := apiClient.Get(context.Background(),
+		types.NamespacedName{Name: nodeA + "-thin-vol-exp", Namespace: config.Namespace}, got)
+	if err == nil && got.Spec.SizeBytes != 200*mib {
+		t.Errorf("recreated export size = %d, want %d", got.Spec.SizeBytes, 200*mib)
+	} else if err != nil && !errors.IsNotFound(err) {
+		t.Fatalf("get export after drain: %v", err)
 	}
 }
 
