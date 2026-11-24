@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -135,4 +137,48 @@ func forcedTakeoverMessage(formerOwner string) string {
 	return fmt.Sprintf(
 		"Forced activation takeover from node %q on the operator's assertion that it is powered off/fenced via the %s annotation; a wrong assertion risks on-storage corruption",
 		formerOwner, config.ForceActivateAnnotation)
+}
+
+// standsDownForForeignOwner reports whether the activation bookkeeping on
+// this ThinPoolLv unambiguously belongs to another node: neither the spec
+// claim nor the status ownership names us, while the status does name
+// somebody.  A node matching this (typically the dead owner rejoining
+// after a forced takeover, issue #65) must not deactivate the pool nor
+// touch the owner's status bookkeeping.
+func standsDownForForeignOwner(thinPoolLv *v1alpha1.ThinPoolLv) bool {
+	return thinPoolLv.Spec.ActiveOnNode != config.LocalNodeName &&
+		thinPoolLv.Status.ActiveOnNode != "" &&
+		thinPoolLv.Status.ActiveOnNode != config.LocalNodeName
+}
+
+// syncForceActivatedCondition maintains the issue #65 ForceActivated
+// condition on a pool that is (or is being) activated on this node, and
+// returns whether it just latched the ActivationForcedTakeover events
+// (takeoverLatched) and whether the condition changed at all (so the
+// caller persists it together with the status stamp).
+func (r *ThinPoolLvNodeReconciler) syncForceActivatedCondition(thinPoolLv *v1alpha1.ThinPoolLv, forced bool) (takeoverLatched, condChanged bool) {
+	cond := meta.FindStatusCondition(thinPoolLv.Status.Conditions, v1alpha1.ThinPoolLvConditionForceActivated)
+	switch {
+	case forced && (cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != forceActivatedReasonTakeover):
+		// True transition: latches the events to once per takeover, and
+		// the message (built before the status stamp) preserves the
+		// fenced former owner for the audit trail.
+		takeoverLatched = meta.SetStatusCondition(&thinPoolLv.Status.Conditions, metav1.Condition{
+			Type:    v1alpha1.ThinPoolLvConditionForceActivated,
+			Status:  metav1.ConditionTrue,
+			Reason:  forceActivatedReasonTakeover,
+			Message: forcedTakeoverMessage(thinPoolLv.Status.ActiveOnNode),
+		})
+		condChanged = takeoverLatched
+	case !forced && cond != nil && cond.Status == metav1.ConditionTrue:
+		// The operator discharged the takeover contract by removing (or
+		// re-aiming) the annotation: release the latch quietly.
+		condChanged = meta.SetStatusCondition(&thinPoolLv.Status.Conditions, metav1.Condition{
+			Type:    v1alpha1.ThinPoolLvConditionForceActivated,
+			Status:  metav1.ConditionFalse,
+			Reason:  forceActivatedReasonReleased,
+			Message: "force-activate annotation removed or aimed at another node",
+		})
+	}
+	return takeoverLatched, condChanged
 }

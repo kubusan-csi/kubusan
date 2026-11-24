@@ -189,17 +189,19 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		kubesanslices.Any(thinPoolLv.Spec.ThinLvs, func(spec v1alpha1.ThinLvSpec) bool { return spec.State.Name == v1alpha1.ThinLvSpecStateNameActive })
 
 	if thinPoolLvShouldBeActive {
-		forced := false
-		// If another node needs to deactivate first, wait for it.
+		// Issue #65: does the Volume command a takeover onto this node?
+		// The annotation keeps its effect until removed, so consult it on
+		// every pass, not only while the foreign claim blocks us.
+		forced := forcedTakeoverForPool(ctx, r.Client, thinPoolLv.Name)
+		// If another node needs to deactivate first, wait for it —
+		// unless the operator asserts that node is powered off/fenced,
+		// which is exactly what the takeover annotation is for.
 		if thinPoolLv.Status.ActiveOnNode != "" && thinPoolLv.Status.ActiveOnNode != config.LocalNodeName {
-			// Issue #65: unless the operator commands a forced takeover
-			// (asserting the other node is fenced), waiting is correct:
-			// deactivating while the pool may still be busy elsewhere
-			// risks on-storage corruption.
-			if !forcedTakeoverForPool(ctx, r.Client, thinPoolLv.Name) {
+			if !forced {
 				return false, nil
 			}
-			forced = true
+			// One loud warning per flip: on the next reconcile this
+			// node is the recorded owner and the hold is gone.
 			log.Error(nil, "WARNING: "+forcedTakeoverMessage(thinPoolLv.Status.ActiveOnNode))
 		}
 		if !thinPoolIsActive {
@@ -225,50 +227,36 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		}
 		// Issue #65: the ForceActivated condition doubles as the once-only
 		// latch for the ActivationForcedTakeover events (Volume +
-		// ThinPoolLv); it releases when the annotation goes away.
-		forcedLatched := false
-		formerOwner := ""
+		// Issue #65: the ForceActivated condition doubles as the once-only
+		// latch for the ActivationForcedTakeover events (Volume +
+		// ThinPoolLv); it releases when the annotation goes away or this
+		// node stops owning the pool.
+		//
 		// Issue #60 live-run: commit the claim against the latest object,
 		// not the copy this reconcile started from. While this node was
 		// activating, the previous owner may still be finishing its own
 		// teardown, and re-writing a whole stale status copy from here
-		// would regress whatever that node just committed. Only the
-		// ownership fields are touched, on the fresh copy -- including the
-		// forced-takeover latch, whose claim of a fenced former owner must
-		// be evaluated against write-time reality too (issue #65 composes
-		// with the write-time guard: pins decide WHO claims, the guard
-		// decides WHEN writes happen).
+		// would regress whatever that node just committed. The latch sync
+		// runs INSIDE the guarded update so the takeover message names
+		// the fenced former owner that write-time reality saw (issue #65
+		// composes with the write-time guard: pins decide WHO claims,
+		// the guard decides WHEN writes happen).
+		var takeoverLatched bool
+		formerOwner := ""
 		if err := r.updateActivationStatus(ctx, thinPoolLv, func(fresh *v1alpha1.ThinPoolLv) (bool, error) {
 			changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
+			latched, forceCondChanged := r.syncForceActivatedCondition(fresh, forced)
+			takeoverLatched = latched
 			formerOwner = fresh.Status.ActiveOnNode
-			if forced {
-				forcedLatched = meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
-					Type:    v1alpha1.ThinPoolLvConditionForceActivated,
-					Status:  metav1.ConditionTrue,
-					Reason:  forceActivatedReasonTakeover,
-					Message: forcedTakeoverMessage(fresh.Status.ActiveOnNode),
-				})
-			} else if cond := meta.FindStatusCondition(fresh.Status.Conditions, v1alpha1.ThinPoolLvConditionForceActivated); cond != nil && cond.Status == metav1.ConditionTrue {
-				// The operator discharged the takeover contract by removing
-				// (or re-aiming) the annotation: release the latch quietly.
-				meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
-					Type:    v1alpha1.ThinPoolLvConditionForceActivated,
-					Status:  metav1.ConditionFalse,
-					Reason:  forceActivatedReasonReleased,
-					Message: "force-activate annotation removed or aimed at another node",
-				})
-				forcedLatched = true // force the status update below
-				changed = true
-			}
 			if fresh.Status.ActiveOnNode != config.LocalNodeName {
 				fresh.Status.ActiveOnNode = config.LocalNodeName
 				changed = true
 			}
-			return changed, nil
+			return changed || forceCondChanged, nil
 		}); err != nil {
 			return true, err
 		}
-		if forcedLatched {
+		if takeoverLatched {
 			r.forcedTakeoverEvents(ctx, thinPoolLv, formerOwner)
 		}
 	} else if thinPoolIsActive || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName {
@@ -280,8 +268,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// both alone.  Nothing consumes the remnant locally: consumers go
 		// through the volume controllers, which take their own early
 		// return in reconcileThinDetaching for the same claim state.
-		if thinPoolLv.Spec.ActiveOnNode != config.LocalNodeName &&
-			thinPoolLv.Status.ActiveOnNode != "" && thinPoolLv.Status.ActiveOnNode != config.LocalNodeName {
+		if standsDownForForeignOwner(thinPoolLv) {
 			log.Info("activation belongs to another node (issue #65); standing down without deactivating or touching its status bookkeeping",
 				"activeOnNode", thinPoolLv.Status.ActiveOnNode, "specActiveOnNode", thinPoolLv.Spec.ActiveOnNode,
 				"locallyActive", thinPoolIsActive)
@@ -305,26 +292,8 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// issues like thin LVs going out of sync with
 		// Status.ThinLvs[] so fail noisily to aid debugging.
 
-		for i := range thinPoolLv.Status.ThinLvs {
-			thinLvStatus := &thinPoolLv.Status.ThinLvs[i]
-
-			output, err := commands.Lvm(
-				"lvchange",
-				"--devicesfile", thinPoolLv.Spec.VgName,
-				"--activate", "n",
-				thinPoolLv.Spec.VgName+"/"+thinLvStatus.Name,
-			)
-			if err != nil {
-				if strings.Contains(string(output.Combined), "ailed to find") {
-					// Ignore error if lv is already gone
-				} else {
-					return false, err
-				}
-			}
-
-			thinLvStatus.State = v1alpha1.ThinLvStatusState{
-				Name: v1alpha1.ThinLvStatusStateNameInactive,
-			}
+		if err := deactivateThinLvLocally(thinPoolLv); err != nil {
+			return false, err
 		}
 
 		// deactivate LVM thin pool LV
@@ -380,7 +349,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 				return false, nil
 			}
 			changed := meta.SetStatusCondition(&fresh.Status.Conditions, condition)
-			if cond := meta.FindStatusCondition(fresh.Status.Conditions, v1alpha1.ThinPoolLvConditionForceActivated); cond != nil && cond.Status == metav1.ConditionTrue {
+			if isForceActivated(fresh) {
 				// A force-activated pool going inactive releases its latch too
 				// (issue #65): the next takeover must be visible as a new event.
 				changed = meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
@@ -415,6 +384,41 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		(thinPoolLv.Status.ActiveOnNode == "" || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName) &&
 		(thinPoolLv.DeletionTimestamp == nil || len(thinPoolLv.Spec.ThinLvs) > 0)
 	return inCharge, nil
+}
+
+// deactivateThinLvLocally deactivates all of the pool's thin LVs on this
+// node (per Status.ThinLvs[]) and marks their status Inactive; the caller
+// stamps the pool itself.  A gone LV is not an error (NF-13 family).
+func deactivateThinLvLocally(thinPoolLv *v1alpha1.ThinPoolLv) error {
+	for i := range thinPoolLv.Status.ThinLvs {
+		thinLvStatus := &thinPoolLv.Status.ThinLvs[i]
+
+		output, err := commands.Lvm(
+			"lvchange",
+			"--devicesfile", thinPoolLv.Spec.VgName,
+			"--activate", "n",
+			thinPoolLv.Spec.VgName+"/"+thinLvStatus.Name,
+		)
+		if err != nil {
+			if strings.Contains(string(output.Combined), "ailed to find") {
+				// Ignore error if lv is already gone
+			} else {
+				return err
+			}
+		}
+
+		thinLvStatus.State = v1alpha1.ThinLvStatusState{
+			Name: v1alpha1.ThinLvStatusStateNameInactive,
+		}
+	}
+	return nil
+}
+
+// isForceActivated reports whether the issue #65 ForceActivated condition
+// is currently True on this pool.
+func isForceActivated(thinPoolLv *v1alpha1.ThinPoolLv) bool {
+	cond := meta.FindStatusCondition(thinPoolLv.Status.Conditions, v1alpha1.ThinPoolLvConditionForceActivated)
+	return cond != nil && cond.Status == metav1.ConditionTrue
 }
 
 // holdForExportDrain enforces the issue #60 invariant at the one place
