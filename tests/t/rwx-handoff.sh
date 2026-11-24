@@ -31,6 +31,12 @@ for i in "${!NODES[@]}"; do
     spec:
       nodeName: ${NODES[i]}
       restartPolicy: Never
+      # The test image's /bin/sh does not exit the loop on SIGTERM (measured
+      # ~32 s CRI floor for this loop shape even without any volume on this
+      # cluster), which races the cleanup's 30 s delete timeout.  A 2 s grace
+      # makes kubelet SIGKILL the loop promptly; it does not affect the
+      # heartbeat or EIO assertions below.
+      terminationGracePeriodSeconds: 2
       containers:
         - name: reader
           image: $TEST_IMAGE
