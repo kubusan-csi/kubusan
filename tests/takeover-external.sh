@@ -195,13 +195,28 @@ counter_via_reader() { # <pvc> [nodename] — read counter via a fresh reader
     # pod (optionally pinned to the takeover node).  Resilient against the
     # etcd hiccups a crashed control-plane node causes: create is retried
     # and the phase is polled by hand instead of relying on kubectl wait.
+    #
+    # The reader MUST be privileged (issue #65 live-run root cause): with
+    # SELinux enforcing and the SELinuxMount mount-option path unavailable,
+    # kubelet recursively relabels the volume to each newly mounting pod's
+    # MCS categories.  A plain reader pod therefore flips the whole
+    # filesystem to its own s0:cX,cY label and the still-running writer
+    # starts failing every open() with EACCES -- which looked exactly like
+    # a driver data-path freeze (frozen counter, live container, clean
+    # filesystem log).  A crash-free steady-state repro confirmed it: a
+    # second plain pod staging the same volume on the same node froze the
+    # writer within the second.  Privileged pods carry no MCS categories,
+    # so kubelet skips the relabel and the existing writer survives.
+    # (Real-world equivalent hazard worth a product follow-up issue: two
+    # ordinary pods consuming one RWO volume on one node.)
     local pvc="$1" node="${2:-}" attempt out="" phase created deadline
+    ensure_priv_scc
     for attempt in 1 2; do
         k delete pod to-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
         local pin=""
         [[ -n "$node" ]] && pin="\"nodeName\":\"$node\","
         k run to-reader --image=$CRASH_IMAGE --restart=Never \
-            --overrides="{\"spec\":{${pin}\"containers\":[{\"name\":\"to-reader\",\"image\":\"$CRASH_IMAGE\",\"command\":[\"cat\",\"/data/counter.txt\"],\"volumeMounts\":[{\"name\":\"d\",\"mountPath\":\"/data\"}]}],\"volumes\":[{\"name\":\"d\",\"persistentVolumeClaim\":{\"claimName\":\"$pvc\"}}]}}" \
+            --overrides="{\"spec\":{${pin}\"serviceAccountName\":\"pfe-crash\",\"containers\":[{\"name\":\"to-reader\",\"image\":\"$CRASH_IMAGE\",\"command\":[\"cat\",\"/data/counter.txt\"],\"securityContext\":{\"privileged\":true},\"volumeMounts\":[{\"name\":\"d\",\"mountPath\":\"/data\"}]}],\"volumes\":[{\"name\":\"d\",\"persistentVolumeClaim\":{\"claimName\":\"$pvc\"}}]}}" \
             >/dev/null 2>&1 || true
         deadline=$(( SECONDS + 150 )); created=0; phase=""
         while (( SECONDS < deadline )); do
