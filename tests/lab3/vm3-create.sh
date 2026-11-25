@@ -42,10 +42,19 @@ pubkey="$(cat "${key}.pub")"
 
 # --- cached Fedora Cloud base image --------------------------------------
 # Reuse the T1 lab's verified copy when present (same pinned build),
-# otherwise download and verify the pinned checksum.
+# otherwise download and verify the pinned checksum.  Candidate
+# directories include the pre-rename kubesan-era state dirs, so hosts
+# that were set up before the rename keep benefiting from base reuse.
 if [[ ! -f "${lab3_dir}/${base_image}" ]]; then
-	t1_copy="$HOME/.local/share/kubusan-lab/${base_image}"
-	if [[ -f "${t1_copy}" ]]; then
+	t1_copy=""
+	for t1_dir in "${KUBUSAN_LAB_DIR:-$HOME/.local/share/kubusan-lab}" \
+	              "$HOME/.local/share/kubesan-lab"; do
+		if [[ -f "${t1_dir}/${base_image}" ]]; then
+			t1_copy="${t1_dir}/${base_image}"
+			break
+		fi
+	done
+	if [[ -n "${t1_copy}" ]]; then
 		echo "reusing base image from the T1 lab (${t1_copy})"
 		cp -p --reflink=auto "${t1_copy}" "${lab3_dir}/${base_image}"
 	else
