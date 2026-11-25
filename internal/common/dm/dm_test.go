@@ -3,9 +3,12 @@
 package dm
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
+
+	"kubesan.io/kubesan/internal/testutil/fakeexec"
 )
 
 func TestNames(t *testing.T) {
@@ -97,5 +100,22 @@ func TestWaitForMapperPath(t *testing.T) {
 	}
 	if exists {
 		t.Error("waitForMapperPath() = true, want false on probe error")
+	}
+}
+
+// dmsetup is fed by the same libdevmapper that emits the DM_DISABLE_UDEV
+// warning on stderr; the table parser must not see it (lab3 incident F-3).
+func TestGetSizeIgnoresStderrNoise(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddWithStderr("dmsetup", 0, "0 2048 linear /dev/mapper/lower 0\n",
+		"  Udev is running and DM_DISABLE_UDEV environment variable is set. "+
+			"Bypassing udev, device-mapper library will manage device nodes in device directory.\n")
+
+	size, err := GetSize(context.Background(), "vol")
+	if err != nil {
+		t.Fatalf("GetSize() unexpected error: %v", err)
+	}
+	if size != 2048*512 {
+		t.Errorf("GetSize() = %d, want %d", size, 2048*512)
 	}
 }
