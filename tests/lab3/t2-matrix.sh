@@ -107,14 +107,14 @@ volume_cr_of() { # <pvc>
 scenario_s2() {
 	SC=s2
 	preflight
-	cleanup_res "pvc/s2-a pvc/s2-b pvc/s2-c pvc/s2-d pvc/s2-e pvc/s2-f pod/s2-app1 pod/s2-app2"
+	cleanup_res "$(for n in {a..r}; do printf "pvc/s2-%s " "$n"; done)pod/s2-app1 pod/s2-app2"
 	local victim
 	victim=$(pod_node_table | awk '$1 ~ /^csi-controller-plugin/ {print $2; exit}')
 	[[ -n "${victim}" ]] || die "csi-controller-plugin pod not found"
 	local old; old=$(boot_id "${victim}")
-	echo "--- s2: controller plugin on ${victim}; applying 6 PVCs, killing mid-batch"
+	echo "--- s2: controller plugin on ${victim}; applying 18 PVCs, killing mid-batch"
 	v "kubectl apply -f -" <<EOF
-$(for n in a b c d e f; do cat <<PVC
+$(for n in {a..r}; do cat <<PVC
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: { name: s2-${n} }
@@ -133,7 +133,7 @@ EOF
 	# wait for the batch to be genuinely in flight (first Bound, rest not),
 	# capture the moment, kill immediately (victim may take the API with it)
 	local unb="?" bound=0 atkill=""
-	for _ in $(seq 30); do
+	for _ in $(seq 60); do
 		atkill=$(v "kubectl get pvc --no-headers | awk '/^s2-/{split(\$2,a,\"/\"); print a[1]}'" 2>/dev/null || true)
 		bound=$(grep -c Bound <<<"${atkill}" || true)
 		unb=$(grep -vc Bound <<<"${atkill}" || true)
@@ -154,11 +154,11 @@ EOF
 	local deadline=$(( SECONDS + 240 ))
 	while (( SECONDS < deadline )); do
 		bound=$(v "kubectl get pvc --no-headers | awk '/^s2-/ {split(\$2,a,\"/\"); if (a[1]==\"Bound\") n++} END {print n+0}'")
-		(( bound == 6 )) && break
+		(( bound == 18 )) && break
 		sleep 5
 	done
 	v "kubectl get pvc --no-headers | awk '/^s2-/' || true"
-	(( bound == 6 )) || die "PVCs not all Bound 240s after rejoin (${bound}/6)"
+	(( bound == 18 )) || die "PVCs not all Bound 240s after rejoin (${bound}/18)"
 	# orphan check: every pvc-/thin-pvc- LV name must trace to a PV or Volume CR
 	local lvls vols orphan
 	lvls=$(lab3_ssh server 'sudo lvs --devicesfile kubesan -o lv_name --noheadings kubesan 2>/dev/null' |
@@ -180,7 +180,7 @@ EOF
 	wait_pod_running s2-app1 36 || die "PVC from mid-flight batch not mountable"
 	v "kubectl exec s2-app1 -- sh -c 'echo s2 > /data/x; cat /data/x'" | grep -q s2 ||
 		die "writes fail on mid-flight volume"
-	cleanup_res "pod/s2-app1 pvc/s2-a pvc/s2-b pvc/s2-c pvc/s2-d pvc/s2-e pvc/s2-f"
+	cleanup_res "pod/s2-app1 $(for n in {a..r}; do printf "pvc/s2-%s " "$n"; done)"
 	ok
 }
 
@@ -461,7 +461,7 @@ spec:
 EOF
 	# pre-annotation probe: does it converge on its own within 150 s?
 	local auto="" _
-	for _ in $(seq 30); do
+	for _ in $(seq 60); do
 		[[ "$(v "kubectl get pod tk-app -o jsonpath={.status.phase} 2>/dev/null")" == Running ]] && { auto=1; break; }
 		sleep 5
 	done
