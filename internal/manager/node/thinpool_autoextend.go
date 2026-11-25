@@ -78,7 +78,7 @@ func (lvmPoolOps) ReadLVSizeBytes(ctx context.Context, vgName, lvName string) (i
 }
 
 // ExtendPoolData grows the pool (data LV) to an absolute new total size,
-// mirroring what `lvextend --use-policies` would do with the kubesan
+// mirroring what `lvextend --use-policies` would do with the kubusan
 // metadataprofile.  The idempotent wrapper suppresses "matches existing
 // size", so racing with a host-side dmeventd is harmless.
 func (lvmPoolOps) ExtendPoolData(ctx context.Context, vgName, poolName string, newTotalBytes int64) error {

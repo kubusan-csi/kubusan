@@ -17,7 +17,7 @@ import (
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
-	kubesanslices "kubusan.io/kubusan/internal/common/slices"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 	"kubusan.io/kubusan/internal/csi/common/validate"
 )
 
@@ -57,7 +57,7 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 		}
 
 		if !slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName) {
-			volume.Spec.AttachToNodes = kubesanslices.AppendUnique(volume.Spec.AttachToNodes, config.LocalNodeName)
+			volume.Spec.AttachToNodes = kubusanslices.AppendUnique(volume.Spec.AttachToNodes, config.LocalNodeName)
 
 			// TODO would s.client.Patch be better?
 			if err := s.client.Update(ctx, volume); err != nil {
@@ -164,7 +164,7 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		}
 
 		if slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName) {
-			volume.Spec.AttachToNodes = kubesanslices.RemoveAll(volume.Spec.AttachToNodes, config.LocalNodeName)
+			volume.Spec.AttachToNodes = kubusanslices.RemoveAll(volume.Spec.AttachToNodes, config.LocalNodeName)
 
 			// TODO would s.client.Patch via $deleteFromScalarList be better?
 			if err := s.client.Update(ctx, volume); err != nil {

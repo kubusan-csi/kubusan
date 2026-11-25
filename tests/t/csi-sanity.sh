@@ -26,7 +26,7 @@ kind: ConfigMap
 metadata:
   name: csi-parameters
 data:
-  parameters: '$(kubectl get --output jsonpath={.parameters} sc kubesan-$mode)'
+  parameters: '$(kubectl get --output jsonpath={.parameters} sc kubusan-$mode)'
 ---
 apiVersion: v1
 kind: Pod
@@ -46,9 +46,9 @@ spec:
       command:
         - ./csi-sanity
         - --csi.controllerendpoint
-        - /var/lib/kubelet/plugins/kubesan-controller/socket
+        - /var/lib/kubelet/plugins/kubusan-controller/socket
         - --csi.endpoint
-        - /var/lib/kubelet/plugins/kubesan-node/socket
+        - /var/lib/kubelet/plugins/kubusan-node/socket
         - --csi.mountdir
         - /var/lib/kubelet/plugins/csi-sanity-target
         - --csi.stagingdir

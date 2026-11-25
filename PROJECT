@@ -2,17 +2,17 @@
 # This file is used to track the info used to scaffold your project
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
-domain: kubesan.io
+domain: kubusan.io
 layout:
 - go.kubebuilder.io/v4
-projectName: kubesan
+projectName: kubusan
 repo: kubusan.io/kubusan
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: FatBlob
   path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
@@ -20,7 +20,7 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: LinearLv
   path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
@@ -28,7 +28,7 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: NBDExport
   path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
@@ -36,7 +36,7 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: Snapshot
   path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
@@ -44,7 +44,7 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: ThinPoolLv
   path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
@@ -52,7 +52,7 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: Volume
   path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1

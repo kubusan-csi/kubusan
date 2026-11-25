@@ -78,7 +78,7 @@ ensure_pod_is_writing 1
 
 ksan-stage 'Ensuring that the first pod is still writing to the volume...'
 ensure_pod_is_writing 0
-# CAUTION: this code is fragile - it assumes knowledge of KubeSAN internals.
+# CAUTION: this code is fragile - it assumes knowledge of Kubusan internals.
 # This dm device will only exist if the LV is active on the node.
 ksan-poll 1 300 "kubectl exec test-pod-0 -- dmsetup status | grep -q 'test--vg1-pvc--.*:'"
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# CI for the KubeSAN community fork.  Replaces the upstream Jenkins
+# CI for the Kubusan community fork.  Replaces the upstream Jenkins
 # webhook (wait-for-jenkins.sh) which is not available here.
 #
 # Container image publication is added in Phase 6 (release.yml).
@@ -76,4 +76,4 @@ jobs:
       # Validation only; pushing multi-arch images to quay.io is part of
       # the Phase 6 release pipeline.
       - name: Build image
-        run: docker build -f Containerfile -t kubesan:ci .
+        run: docker build -f Containerfile -t kubusan:ci .

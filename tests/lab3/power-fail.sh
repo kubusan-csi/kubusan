@@ -24,10 +24,10 @@ script_dir="$(dirname "$(realpath -e "$0")")"
 # shellcheck source=lab3-lib.sh
 source "${script_dir}/lab3-lib.sh"
 
-victim="${KUBESAN_LAB3_PF_VICTIM:-agent1}"
-other="${KUBESAN_LAB3_PF_OTHER:-agent2}"
-probe_rounds="${KUBESAN_LAB3_PF_PROBE_ROUNDS:-48}" # 240 s cross-node probe
-img=localhost/kubesan:lab3
+victim="${KUBUSAN_LAB3_PF_VICTIM:-agent1}"
+other="${KUBUSAN_LAB3_PF_OTHER:-agent2}"
+probe_rounds="${KUBUSAN_LAB3_PF_PROBE_ROUNDS:-48}" # 240 s cross-node probe
+img=localhost/kubusan:lab3
 
 v() { lab3_ssh server "$*"; }
 
@@ -57,7 +57,7 @@ metadata:
   name: pf-thin
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 resources:
-- kubesan.io_nbdexports.yaml
-- kubesan.io_snapshots.yaml
-- kubesan.io_thinpoollvs.yaml
-- kubesan.io_volumes.yaml
+- kubusan.io_nbdexports.yaml
+- kubusan.io_snapshots.yaml
+- kubusan.io_thinpoollvs.yaml
+- kubusan.io_volumes.yaml
 #+kubebuilder:scaffold:crdkustomizeresource

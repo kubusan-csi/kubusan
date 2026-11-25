@@ -193,7 +193,7 @@ func TestDecideAbandonedVolumeCr(t *testing.T) {
 		},
 		{
 			name:    "hashed csi name: keep",
-			in:      base(func(in *abandonedInput) { in.Name = "kubesan-pvc-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d" }),
+			in:      base(func(in *abandonedInput) { in.Name = "kubusan-pvc-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d" }),
 			want:    false,
 			whyHint: "pvc-<uuid>",
 		},
@@ -619,8 +619,8 @@ func TestScanAbandonedVolumeCrs(t *testing.T) {
 		},
 		{
 			name:       "cr with a hashed name is kept",
-			objects:    []client.Object{leakedCr("kubesan-pvc-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d", nil)},
-			volumeName: "kubesan-pvc-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
+			objects:    []client.Object{leakedCr("kubusan-pvc-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d", nil)},
+			volumeName: "kubusan-pvc-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
 		},
 		{
 			name:       "cr created by hand is kept",

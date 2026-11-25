@@ -21,7 +21,7 @@ func TestThinBlobManagerPathAndPolicies(t *testing.T) {
 
 	m := &ThinBlobManager{vgName: "vg0", poolName: "pool-0"}
 
-	if got := m.GetPath("vol-1"); got != "/dev/mapper/kubesan-upper-vol-1" {
+	if got := m.GetPath("vol-1"); got != "/dev/mapper/kubusan-upper-vol-1" {
 		t.Errorf("GetPath() = %q, want dm wrapper path", got)
 	}
 	if m.ExpansionMustBeOffline() {

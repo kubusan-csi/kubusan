@@ -144,7 +144,7 @@ const (
 	ThinPoolLvConditionActive    = "Active"
 	// ThinPoolLvConditionForceActivated is True while the pool's local
 	// activation on this node was established by the issue #65 forced
-	// takeover protocol (Volume annotation kubesan.io/force-activate
+	// takeover protocol (Volume annotation kubusan.io/force-activate
 	// naming this node). It latches the ActivationForcedTakeover event to
 	// exactly once per takeover and turns False again when the annotation
 	// is removed or this node deactivates the pool.
@@ -244,7 +244,7 @@ type ThinLvStatusStateActive struct {
 }
 
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope=Namespaced,shortName=tp;tps;pool;pools,categories=kubesan
+// +kubebuilder:resource:scope=Namespaced,shortName=tp;tps;pool;pools,categories=kubusan
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="VG",type=string,JSONPath=`.spec.vgName`,description=`VG owning the thin pool`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,description='Time since resource was created'

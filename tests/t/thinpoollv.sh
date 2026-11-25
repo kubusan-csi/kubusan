@@ -41,7 +41,7 @@ check_active_on_node() {
 ksan-stage "Creating empty ThinPoolLv..."
 
 kubectl create -f - <<EOF
-apiVersion: kubesan.io/v1alpha1
+apiVersion: kubusan.io/v1alpha1
 kind: ThinPoolLv
 metadata:
   name: thinpoollv

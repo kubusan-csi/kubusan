@@ -26,7 +26,7 @@ import (
 	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/common/dm"
-	kubesanslices "kubusan.io/kubusan/internal/common/slices"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 )
 
 // Stale attachToNodes reclamation (issue #44, finding family NF-16).
@@ -58,7 +58,7 @@ import (
 //     reclaim under uncertainty;
 //   - anti-race: the stale observation persists across TWO consecutive
 //     sweep passes (an in-memory first-seen map keyed by CR name, like
-//     lastOrphanScan's throttle state) AND the kubesan.io/
+//     lastOrphanScan's throttle state) AND the kubusan.io/
 //     staleAttachSince annotation stamped on first detection is older than
 //     staleAttachGrace.  The annotation survives node-controller restarts,
 //     so a crash loop cannot reset the clock; the map ensures that even a
@@ -376,7 +376,7 @@ func reclaimStaleAttach(
 	staleAttachNodeTeardown(ctx, log, fresh)
 
 	staleSince := staleSinceString(fresh.Annotations[config.StaleAttachSinceAnnotation])
-	fresh.Spec.AttachToNodes = kubesanslices.RemoveAll(fresh.Spec.AttachToNodes, config.LocalNodeName)
+	fresh.Spec.AttachToNodes = kubusanslices.RemoveAll(fresh.Spec.AttachToNodes, config.LocalNodeName)
 	delete(fresh.Annotations, config.StaleAttachSinceAnnotation)
 	if err := clusterClient.Update(ctx, fresh); err != nil {
 		if errors.IsConflict(err) {

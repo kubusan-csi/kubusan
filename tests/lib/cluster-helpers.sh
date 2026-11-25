@@ -160,7 +160,7 @@ if (( ${sandbox:-1} )); then
             return 2
         fi
 
-        local __containers="" __i __name="kubesan-pre-pull-images" __desired
+        local __containers="" __i __name="kubusan-pre-pull-images" __desired
 
         for (( __i = 1; __i <= $#; ++__i )); do
             __containers+=", { name: c$__i, image: \"${!__i}\", command: [ \"true\" ] }"

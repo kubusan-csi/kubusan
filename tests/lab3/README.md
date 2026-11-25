@@ -1,4 +1,4 @@
-# KubeSAN mini-lab, multi-node (Tier T2)
+# Kubusan mini-lab, multi-node (Tier T2)
 
 Three-VM k3s cluster on plain qemu (no libvirt) with a **shared block
 LUN under the same WWID on every node** — the topology the driver
@@ -15,8 +15,8 @@ under I/O and verifies cluster + data recovery.
 | agent1   | 2 GiB| 3    | 10.88.0.2  | 127.0.0.1:2323  |
 | agent2   | 2 GiB| 3    | 10.88.0.3  | 127.0.0.1:2324  |
 
-State dir `~/.local/share/kubesan-lab3` — strictly separate from the
-T1 lab (`~/.local/share/kubesan-lab`); both can run side by side
+State dir `~/.local/share/kubusan-lab3` — strictly separate from the
+T1 lab (`~/.local/share/kubusan-lab`); both can run side by side
 (host budget for lab3: ~8 GiB RAM, 10 vCPU,
 `df` cost = base image 584 MB + per-VM overlays + 20 GiB *sparse* LUN).
 
@@ -58,13 +58,13 @@ T1 lab (`~/.local/share/kubesan-lab`); both can run side by side
   port-forwards. k3s registers `node-ip` 10.88.0.x; flannel overlay
   runs over the mcast link.
 * **VG lifecycle.** The server provisions the shared VG once
-  (`pvcreate/vgcreate --devicesfile kubesan`, same convention as
+  (`pvcreate/vgcreate --devicesfile kubusan`, same convention as
   `tests/lab`). Agents never touch the metadata: a boot unit runs
-  `lvm vgimportdevices --devicesfile kubesan kubesan` to import the PV
-  (found by its pinned wwid) into their own `/etc/lvm/devices/kubesan`
+  `lvm vgimportdevices --devicesfile kubusan kubusan` to import the PV
+  (found by its pinned wwid) into their own `/etc/lvm/devices/kubusan`
   (`build-cluster.sh` falls back to copying the server's devices file
   if that ever fails).
-* **Image once, distributed.** `deploy.sh` builds `localhost/kubesan:lab3`
+* **Image once, distributed.** `deploy.sh` builds `localhost/kubusan:lab3`
   on the host (rootful podman — rootless userns is blocked here), saves
   a docker-archive, `scp`s it to all three VMs and imports via
   `k3s ctr images import`. Same external-snapshotter + manifests +
@@ -136,7 +136,7 @@ but keeps base image, seeds and LUN.
   `power-fail.sh` measures and reports this window but passes on the
   rejoin+integrity verdict. Revisit when fencing/takeover lands.
 * k3s is pinned to the same channel as the T1 lab
-  (`KUBESAN_LAB3_K3S_VERSION`, default `v1.37.2+k3s1`).
+  (`KUBUSAN_LAB3_K3S_VERSION`, default `v1.37.2+k3s1`).
 
 ## Teardown (complete)
 
@@ -145,7 +145,7 @@ $ tests/lab3/teardown.sh --all
 ```
 
 stops/kills the three VMs, stops the NBD server and deletes
-`~/.local/share/kubesan-lab3`. Nothing else is left behind (the base
+`~/.local/share/kubusan-lab3`. Nothing else is left behind (the base
 image copy lives inside that directory too; the T1 lab's copy is
 untouched). `pgrep qemu-system-x86` should then list at most the T1
 lab's VM.

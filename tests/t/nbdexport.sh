@@ -10,9 +10,9 @@ ksan-requires-feature spare-block-device # cheats with the spare /dev/vdc device
 ksan-stage "Creating NBDExport..."
 
 # Manually create an NBDExport CR. Most users will never do this directly,
-# but instead rely on KubeSAN to do it automatically based on CSI actions.
+# but instead rely on Kubusan to do it automatically based on CSI actions.
 kubectl create -f - <<EOF
-apiVersion: kubesan.io/v1alpha1
+apiVersion: kubusan.io/v1alpha1
 kind: NBDExport
 metadata:
   name: export

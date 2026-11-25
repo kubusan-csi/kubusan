@@ -5,13 +5,13 @@
 kind: Role
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-controller
+  name: kubusan-csi-controller
   namespace: kubesan-system
 rules:
-  - apiGroups: [kubesan.io]
+  - apiGroups: [kubusan.io]
     resources: [volumes]
     verbs: [get, list, watch, create, update, delete]
-  - apiGroups: [kubesan.io]
+  - apiGroups: [kubusan.io]
     resources: [snapshots]
     verbs: [get, list, watch, create, delete]
 
@@ -19,12 +19,12 @@ rules:
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-controller
+  name: kubusan-csi-controller
   namespace: kubesan-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: kubesan-csi-controller
+  name: kubusan-csi-controller
 subjects:
   - kind: ServiceAccount
     name: csi-controller-plugin
@@ -36,7 +36,7 @@ subjects:
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-provisioner
+  name: kubusan-csi-provisioner
 rules:
   - apiGroups: [""]
     resources: ["persistentvolumes"]
@@ -70,11 +70,11 @@ rules:
 kind: ClusterRoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-provisioner
+  name: kubusan-csi-provisioner
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: kubesan-csi-provisioner
+  name: kubusan-csi-provisioner
 subjects:
   - kind: ServiceAccount
     name: csi-controller-plugin
@@ -86,7 +86,7 @@ subjects:
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-snapshotter
+  name: kubusan-csi-snapshotter
 rules:
   - apiGroups: [""]
     resources: [events]
@@ -114,11 +114,11 @@ rules:
 kind: ClusterRoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-snapshotter
+  name: kubusan-csi-snapshotter
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: kubesan-csi-snapshotter
+  name: kubusan-csi-snapshotter
 subjects:
   - kind: ServiceAccount
     name: csi-controller-plugin
@@ -130,7 +130,7 @@ subjects:
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-health-monitor
+  name: kubusan-csi-health-monitor
 rules:
   - apiGroups: [""]
     resources: ["persistentvolumes"]
@@ -152,11 +152,11 @@ rules:
 kind: ClusterRoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-health-monitor
+  name: kubusan-csi-health-monitor
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: kubesan-csi-health-monitor
+  name: kubusan-csi-health-monitor
 subjects:
   - kind: ServiceAccount
     name: csi-controller-plugin
@@ -168,7 +168,7 @@ subjects:
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-resizer
+  name: kubusan-csi-resizer
 rules:
   - apiGroups: [""]
     resources: ["persistentvolumes"]
@@ -190,11 +190,11 @@ rules:
 kind: ClusterRoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-resizer
+  name: kubusan-csi-resizer
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: kubesan-csi-resizer
+  name: kubusan-csi-resizer
 subjects:
   - kind: ServiceAccount
     name: csi-controller-plugin
@@ -205,10 +205,10 @@ subjects:
 kind: Role
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-node
+  name: kubusan-csi-node
   namespace: kubesan-system
 rules:
-  - apiGroups: [kubesan.io]
+  - apiGroups: [kubusan.io]
     resources: [volumes]
     verbs: [get, list, watch, update, patch]
 
@@ -216,12 +216,12 @@ rules:
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: kubesan-csi-node
+  name: kubusan-csi-node
   namespace: kubesan-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: kubesan-csi-node
+  name: kubusan-csi-node
 subjects:
   - kind: ServiceAccount
     name: csi-node-plugin

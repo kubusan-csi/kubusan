@@ -30,7 +30,7 @@ func SafeName(name string, prefix string) string {
 	}
 	hash := fnv.New128a()
 	hash.Write([]byte(name))
-	return "kubesan-" + prefix + "-" + hex.EncodeToString(hash.Sum(nil))
+	return "kubusan-" + prefix + "-" + hex.EncodeToString(hash.Sum(nil))
 }
 
 // Validate a VolumeID or SnapshotID. As a convenience, provide a

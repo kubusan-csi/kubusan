@@ -29,7 +29,7 @@ sleeptime=300
 
 echo "[$(date)] Waiting for Jenkins to start building commit $commit (timeout: $timeout seconds)"
 
-while ! wget -q -O /tmp/res https://ci.kronosnet.org/.kubesan/$commit; do
+while ! wget -q -O /tmp/res https://ci.kronosnet.org/.kubusan/$commit; do
 	# check every 5 minutes
 	sleep $sleeptime
 	timeout=$(( timeout - $sleeptime ))
@@ -57,7 +57,7 @@ while [ "$jenkins_stage" != "completed" ]; do
 		exit 1
 	fi
 	echo "[$(date)] Waiting for Jenkins to complete the building ($timeout seconds remaining)"
-	wget -q -O /tmp/res https://ci.kronosnet.org/.kubesan/$commit
+	wget -q -O /tmp/res https://ci.kronosnet.org/.kubusan/$commit
 	. /tmp/res
 done
 

@@ -451,7 +451,7 @@ func TestNodeExpandVolumeResizeFails(t *testing.T) {
 func TestNodeExpandVolumeDeviceSizeProbeFails(t *testing.T) {
 	vol := fsVolume(t, "pvc-fs", nil)
 	fake := fakeexec.New(t)
-	fake.Add("blockdev", 1, "blockdev: could not open /dev/mapper/kubesan-upper-pvc-fs")
+	fake.Add("blockdev", 1, "blockdev: could not open /dev/mapper/kubusan-upper-pvc-fs")
 	fake.Add("resize2fs", 0, "")
 	s := newTestNodeServer(t, vol)
 	s.exec = exec.New()

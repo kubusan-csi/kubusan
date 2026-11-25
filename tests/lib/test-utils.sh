@@ -35,7 +35,7 @@ export -f ksan-requires-nodes
 # CSI interface. The deployer advertises its capabilities in the
 # ksan_features variable (see tests/deployers/*_iface.sh):
 #
-#   test-image            the dedicated KubeSAN test image with the
+#   test-image            the dedicated Kubusan test image with the
 #                         test helper binaries/scripts is reachable
 #   second-vg             a second volume group 'test-vg2' exists
 #   test-vg1              the first volume group is named 'test-vg1'
@@ -96,7 +96,7 @@ kind: PersistentVolumeClaim
 metadata:
   name: $name
 spec:
-  storageClassName: kubesan-$mode
+  storageClassName: kubusan-$mode
   accessModes:
     - $access
   resources:
@@ -138,7 +138,7 @@ kind: PersistentVolumeClaim
 metadata:
   name: $name
 spec:
-  storageClassName: kubesan-$mode
+  storageClassName: kubusan-$mode
   accessModes:
     - ReadWriteOnce
   resources:
@@ -200,7 +200,7 @@ kind: VolumeSnapshot
 metadata:
   name: $snapshot
 spec:
-  volumeSnapshotClassName: kubesan.io
+  volumeSnapshotClassName: kubusan.io
   source:
     persistentVolumeClaimName: $volume
 EOF

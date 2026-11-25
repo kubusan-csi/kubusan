@@ -8,5 +8,5 @@ set -e -x
 # Build the linting image
 podman build -f tests/Containerfile .
 
-# Build and tag the kubesan image
-podman build -t kubesan:latest .
+# Build and tag the kubusan image
+podman build -t kubusan:latest .

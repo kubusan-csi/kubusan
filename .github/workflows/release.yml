@@ -31,8 +31,8 @@ jobs:
           file: Containerfile
           push: true
           tags: |
-            ghcr.io/kubesan-csi/kubesan:${{ github.ref_name }}
-            ghcr.io/kubesan-csi/kubesan:latest
+            ghcr.io/kubusan-csi/kubusan:${{ github.ref_name }}
+            ghcr.io/kubusan-csi/kubusan:latest
           provenance: false
 
   release:

@@ -13,7 +13,7 @@
 
 set -o errexit -o pipefail -o nounset
 
-lab_dir="${KUBESAN_LAB_DIR:-$HOME/.local/share/kubesan-lab}"
+lab_dir="${KUBUSAN_LAB_DIR:-$HOME/.local/share/kubusan-lab}"
 base_image="Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2"
 base_sha256="28680fe5b371a5a82ebf43a31926e086a168e59949d03969c5093e7071f90b7f"
 base_url="https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/${base_image}"
@@ -34,7 +34,7 @@ mkdir -p "${lab_dir}"
 
 key="${lab_dir}/id_ed25519"
 if [[ ! -f "${key}" ]]; then
-	ssh-keygen -q -t ed25519 -N '' -C kubesan-lab -f "${key}"
+	ssh-keygen -q -t ed25519 -N '' -C kubusan-lab -f "${key}"
 fi
 pubkey="$(cat "${key}.pub")"
 
@@ -61,13 +61,13 @@ seed_dir="$(mktemp -d)"
 trap 'rm -rf "${seed_dir}"' EXIT
 
 cat > "${seed_dir}/meta-data" <<EOF
-instance-id: kubesan-lab-$(date +%s)
-local-hostname: kubesan-lab
+instance-id: kubusan-lab-$(date +%s)
+local-hostname: kubusan-lab
 EOF
 
 cat > "${seed_dir}/user-data" <<EOF
 #cloud-config
-hostname: kubesan-lab
+hostname: kubusan-lab
 users:
   - name: lab
     groups: [wheel]
@@ -87,37 +87,37 @@ packages:
   - rsync
   - git
 write_files:
-  - path: /usr/local/sbin/kubesan-lun
+  - path: /usr/local/sbin/kubusan-lun
     permissions: '0755'
     content: |
       #!/bin/bash
       set -o errexit -o pipefail
-      img=/var/lib/kubesan-lab/lun0.img
-      mkdir -p /var/lib/kubesan-lab /etc/lvm/devices
+      img=/var/lib/kubusan-lab/lun0.img
+      mkdir -p /var/lib/kubusan-lab /etc/lvm/devices
       truncate -s 16G "\${img}"
       dev=\$(losetup -j "\${img}" | cut -d: -f1)
       [[ -n "\${dev}" ]] || dev=\$(losetup -f --show "\${img}")
       # The driver invokes lvm with a per-VG devices file
       # (--devicesfile <vg>); vgcreate with the flag creates it.
-      pvs "\${dev}" >/dev/null 2>&1 || pvcreate --devicesfile kubesan -y "\${dev}"
-      vgs kubesan >/dev/null 2>&1 || vgcreate --devicesfile kubesan kubesan "\${dev}"
-  - path: /etc/systemd/system/kubesan-lun.service
+      pvs "\${dev}" >/dev/null 2>&1 || pvcreate --devicesfile kubusan -y "\${dev}"
+      vgs kubusan >/dev/null 2>&1 || vgcreate --devicesfile kubusan kubusan "\${dev}"
+  - path: /etc/systemd/system/kubusan-lun.service
     permissions: '0644'
     content: |
       [Unit]
-      Description=KubeSAN lab loop LUN and volume group
+      Description=Kubusan lab loop LUN and volume group
       Before=k3s.service
 
       [Service]
       Type=oneshot
       RemainAfterExit=yes
-      ExecStart=/usr/local/sbin/kubesan-lun
+      ExecStart=/usr/local/sbin/kubusan-lun
 
       [Install]
       WantedBy=multi-user.target
 runcmd:
   - systemctl disable --now firewalld || true
-  - systemctl enable --now kubesan-lun
+  - systemctl enable --now kubusan-lun
   # Single-node k3s tuned for a 2 GiB guest.
   - curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --cluster-init --disable=traefik --disable=servicelb --disable=metrics-server --write-kubeconfig-mode=644" sh -
 EOF
