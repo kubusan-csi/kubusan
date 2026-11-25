@@ -40,6 +40,13 @@ type VolumeNodeReconciler struct {
 	Scheme  *runtime.Scheme
 	workers *workers.Workers
 
+	// APIReader reads straight from the API server, bypassing the informer
+	// cache. Issue #73: decisions that park a (suspended) consumer device
+	// on an export/activation transition must be taken from reality, not
+	// from a cached snapshot that predates the releasing edge.
+	// Nil falls back to the cached client (unit tests).
+	APIReader client.Reader
+
 	// ClusterClient is an uncached, cluster-scoped client used by the
 	// stale-attach sweep (issue #44) to read pods in all namespaces and to
 	// re-read Volume CRs without cache lag; the manager cache only covers
@@ -66,6 +73,7 @@ func SetUpVolumeNodeReconciler(mgr ctrl.Manager) error {
 		Client:        client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
 		Scheme:        mgr.GetScheme(),
 		workers:       workers.NewWorkers(),
+		APIReader:     mgr.GetAPIReader(),
 		ClusterClient: clusterClient,
 		recorder:      mgr.GetEventRecorderFor("kubusan-volume-node"),
 	}
@@ -162,6 +170,11 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 		ExpansionPending: thinLvStatus.SizeBytes > volume.Status.SizeBytes,
 	})
 	if syncErr != nil {
+		// Issue #73: even the reality-sync wait ("backing LV gone") must
+		// carry a bounded guaranteed wake like every other park here.
+		if watch, ok := syncErr.(*util.WatchPending); ok && watch.RequeueAfter == 0 {
+			return parkedAttach(watch.Why, volume.Name)
+		}
 		return syncErr
 	}
 	if tornDown {
@@ -209,7 +222,25 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 		// is honored before actually resuming the dm
 		log.Info("Attaching on local node")
 		if !isThinLvActiveOnLocalNode(thinPoolLv, thinLvName) {
-			return util.NewWatchPending("waiting for thinlv activation")
+			// Issue #73: the activation status is written by this node's
+			// ThinPoolLv controller; before parking a suspended device on
+			// it, re-check the ThinPoolLv against the API so a delivered
+			// but uncached (or missed) status update cannot extend the
+			// window.
+			if freshPool := r.freshThinPoolLv(ctx, thinPoolLv.Name); freshPool != nil &&
+				isThinLvActiveOnLocalNode(freshPool, thinLvName) {
+				log.Info("thinlv activation already recorded on a direct API read; cached object was stale",
+					"thinPoolLv", thinPoolLv.Name)
+				thinPoolLv = freshPool
+				if thinLvStatus = thinPoolLv.Status.FindThinLv(thinLvName); thinLvStatus != nil {
+					sizeBytes = thinLvStatus.SizeBytes
+				}
+				if thinLvSpec = thinPoolLv.Spec.FindThinLv(thinLvName); thinLvSpec != nil {
+					thinLvSpec.State.Name = v1alpha1.ThinLvSpecStateNameActive
+				}
+			} else {
+				return parkedAttach("waiting for thinlv activation", volume.Name)
+			}
 		}
 		// NF-11 reality-sync: a crash during an online expansion can
 		// leave the thin LV smaller than the sizes recorded in the CRs
@@ -229,43 +260,101 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 		// Another node claimed activation rights, make sure there
 		// is an NBD export, and connect to it before resuming the dm
 		log.Info("Attaching via NBD client")
-		if volume.Status.NBDExport == "" {
-			return util.NewWatchPending("waiting for NBD server")
-		}
-		nbdExport := &v1alpha1.NBDExport{}
-		err := r.Get(ctx, types.NamespacedName{Name: volume.Status.NBDExport, Namespace: config.Namespace}, nbdExport)
-		if client.IgnoreNotFound(err) != nil {
-			return err
-		}
-
-		device, err = nbd.ConnectClient(ctx, r.Client, nbdExport)
+		clientDev, clientSize, err := r.attachClientDevice(ctx, volume)
 		if err != nil {
 			return err
 		}
-		// Issue #58: an NBD client device takes its size from the server
-		// at connect time and never grows afterwards.  If this node
-		// inherited a connection made before an expansion (manager pod
-		// restart mid-transition leaves the connection, and the export
-		// is recreated under the same URI), /dev/nbdN still reports the
-		// old size while the export already demands the new one; loading
-		// the linear table onto it would loop on EINVAL forever with no
-		// event to heal it.  Release the stale connection so the next
-		// reconcile connects fresh at the exported size.
-		if devBytes, sizeErr := commands.BlockDeviceSize(device); sizeErr == nil &&
-			nbdExport.Spec.SizeBytes > devBytes {
-			log.Info("NBD client device is smaller than the export; reconnecting for the expanded size",
-				"device", device, "deviceBytes", devBytes, "exportSizeBytes", nbdExport.Spec.SizeBytes)
-			if err := nbd.DisconnectClient(ctx, r.Client, nbdExport); err != nil {
-				return err
-			}
-			return util.NewWatchPending("reconnecting stale-size NBD client device")
-		} else if sizeErr != nil {
-			log.Error(sizeErr, "could not verify the NBD client device size against the export", "device", device)
-		}
-		sizeBytes = nbdExport.Spec.SizeBytes
+		device = clientDev
+		sizeBytes = clientSize
 	}
 	log.Info("Device ready to attach", "device", device)
-	return dm.Resume(ctx, volume.Name, sizeBytes, device)
+	if err := dm.Resume(ctx, volume.Name, sizeBytes, device); err != nil {
+		return err
+	}
+	// The consumer is live again: forget the park progression so the next
+	// transition starts waking at the minimum interval.
+	attachWake.reset(volume.Name)
+	return nil
+}
+
+// attachClientDevice resolves and connects the NBD client device for a
+// volume whose activation lives on another node, and returns the device
+// plus the size its tables must be loaded for.  Failures with WatchPending
+// mark a transition wait, always carrying a bounded guaranteed wake
+// (issue #73).
+//
+// The export is resolved from reality, not from whatever the informer
+// cache last happened to deliver: the named export may be mid-transition
+// (drained away or recreated under the same name by the new activation
+// node), and a stale Status.NBDExport may coexist with an export that
+// already serves this volume.  Only when no live export exists at all do
+// we park, so a lost watch event costs seconds, not the 12-18 min
+// measured before this fix.
+func (r *VolumeNodeReconciler) attachClientDevice(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+) (string, int64, error) {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	var nbdExport *v1alpha1.NBDExport
+	if volume.Status.NBDExport != "" {
+		var err error
+		nbdExport, err = r.exportGet(ctx, volume.Status.NBDExport, false)
+		if err != nil {
+			return "", 0, err
+		}
+		if !exportReady(nbdExport) {
+			fresh, err := r.exportGet(ctx, volume.Status.NBDExport, true)
+			if err != nil {
+				return "", 0, err
+			}
+			if exportReady(fresh) {
+				log.Info("NBD export is ready on a direct API read; cached object was stale",
+					"export", volume.Status.NBDExport)
+				nbdExport = fresh
+			}
+		}
+	}
+	if !exportReady(nbdExport) {
+		if live := r.findLiveExport(ctx, volume.Name); exportReady(live) {
+			log.Info("found the live NBD export for this volume although the cached status did not name it",
+				"export", live.Name, "statusExport", volume.Status.NBDExport)
+			nbdExport = live
+		} else {
+			return "", 0, parkedAttach("waiting for NBD server", volume.Name)
+		}
+	}
+
+	device, err := nbd.ConnectClient(ctx, r.Client, nbdExport)
+	if err != nil {
+		// ConnectClient rejects with WatchPending while the export is
+		// draining/degraded: bound that wait the same way.
+		if watch, ok := err.(*util.WatchPending); ok {
+			return "", 0, parkedAttach(watch.Why, volume.Name)
+		}
+		return "", 0, err
+	}
+	// Issue #58: an NBD client device takes its size from the server
+	// at connect time and never grows afterwards.  If this node
+	// inherited a connection made before an expansion (manager pod
+	// restart mid-transition leaves the connection, and the export
+	// is recreated under the same URI), /dev/nbdN still reports the
+	// old size while the export already demands the new one; loading
+	// the linear table onto it would loop on EINVAL forever with no
+	// event to heal it.  Release the stale connection so the next
+	// reconcile connects fresh at the exported size.
+	if devBytes, sizeErr := commands.BlockDeviceSize(device); sizeErr == nil &&
+		nbdExport.Spec.SizeBytes > devBytes {
+		log.Info("NBD client device is smaller than the export; reconnecting for the expanded size",
+			"device", device, "deviceBytes", devBytes, "exportSizeBytes", nbdExport.Spec.SizeBytes)
+		if err := nbd.DisconnectClient(ctx, r.Client, nbdExport); err != nil {
+			return "", 0, err
+		}
+		return "", 0, parkedAttach("reconnecting stale-size NBD client device", volume.Name)
+	} else if sizeErr != nil {
+		log.Error(sizeErr, "could not verify the NBD client device size against the export", "device", device)
+	}
+	return device, nbdExport.Spec.SizeBytes, nil
 }
 
 // Ensure that the volume is detached from this node.
@@ -345,6 +434,30 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 	}
 
 	connected, disconnect := nbd.CheckClient(ctx, r.Client, nbdExport)
+	if disconnect {
+		// Issue #73: a stale cached drain/degraded observation must not
+		// (re)suspend a consumer stack that is healthy on the export's
+		// current URI -- that ordering flap re-parked consumers whose
+		// resume had already succeeded.  Confirm against the API server
+		// before suspending; a read failure keeps the original decision
+		// (fail toward the #60 drain handshake).
+		if fresh, err := r.exportGet(ctx, nbdExport.Name, true); err != nil {
+			log.Error(err, "could not re-check the NBD export before client cleanup; proceeding with the cached observation",
+				"export", nbdExport.Name)
+		} else if fresh == nil {
+			// Really gone: CheckClient of a deleted export never asked
+			// for a disconnect we should perform.
+			disconnect = false
+		} else {
+			_, disconnectFresh := nbd.CheckClient(ctx, r.Client, fresh)
+			if !disconnectFresh {
+				log.Info("NBD export no longer requires a client disconnect on a direct API read; cached object was stale",
+					"export", nbdExport.Name)
+			}
+			disconnect = disconnectFresh
+			nbdExport = fresh
+		}
+	}
 	if (connected && !slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName)) || disconnect {
 		log.Info("Cleaning up NBD client", "export", volume.Status.NBDExport)
 		if err := dm.Suspend(ctx, volume.Name, volume.Spec.Type.Block != nil); err != nil {
