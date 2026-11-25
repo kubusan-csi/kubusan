@@ -13,7 +13,7 @@
 > not affiliated with Red Hat.
 >
 > **Fork status: actively developed, released.** Development happens on
-> [github.com/kubusan/kubusan].  Since v0.14.0 the project identity
+> [github.com/kubusan-csi/kubusan].  Since v0.14.0 the project identity
 > is the fork-owned `kubusan.io` domain (API group, CSI driver name,
 > derived metadata keys); releases ship plain kustomize manifests and an
 > OLM operator bundle.
@@ -63,7 +63,7 @@ Roadmap:
       I/O during activation migration; [issue #60])
 - [ ] Instant volume cloning via background copy
 
-[issue #60]: https://github.com/kubusan/kubusan/issues/60
+[issue #60]: https://github.com/kubusan-csi/kubusan/issues/60
 
 ### Documentation
 
@@ -91,7 +91,7 @@ without attribution.
 
 This project is released under the Apache 2.0 license. See [LICENSE](LICENSE).
 
-[Create an issue]: https://github.com/kubusan/kubusan/issues
+[Create an issue]: https://github.com/kubusan-csi/kubusan/issues
 [gitlab.com/kubesan/kubesan/-/issues]: https://gitlab.com/kubesan/kubesan/-/issues
 [CSI]: https://github.com/container-storage-interface/spec
 [Kubernetes]: https://kubernetes.io/

@@ -331,7 +331,7 @@ metadataprofile (threshold 95%, percent 20) is crossed.  **We cannot
 rely on dmeventd:** RHCOS — the base image of OpenShift nodes — ships
 lvm2 *without any event-processing plugins*, so even a correctly
 configured and monitored pool can never auto-extend there
-([issue #22](https://github.com/kubusan/kubusan/issues/22)).
+([issue #22](https://github.com/kubusan-csi/kubusan/issues/22)).
 
 Therefore the node controller performs the expansion itself
 (`internal/manager/node/autoextend`).  After the ThinPoolLv node
