@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,20 @@ import (
 
 type Output struct {
 	ExitCode int
+	// Stdout is the command's standard output, unpolluted.  Report
+	// parsers (lvs/vgs/dmsetup tables, sizes, tag lists) must read this
+	// field: LVM and libdevmapper write their warnings ("Udev is running
+	// and DM_DISABLE_UDEV environment variable is set...") to stderr, and
+	// the lab3 incident showed those warnings wedging provisioning once
+	// they reached a strconv.ParseInt.
+	Stdout []byte
+	// Stderr is the command's standard error, kept so callers can log or
+	// match error text.  Never feed it to a report parser.
+	Stderr []byte
+	// Combined is Stdout followed by Stderr.  Use it only for matching
+	// error strings on failed commands (LVM reports failures such as
+	// "Failed to find logical volume" on stderr) and for error messages,
+	// never to parse a successful report.
 	Combined []byte
 }
 
@@ -31,9 +46,21 @@ func RunInContainerContext(ctx context.Context, command ...string) (Output, erro
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
 	cmd.Stdin = nil
 
-	combined, err := cmd.CombinedOutput()
+	// Capture the streams separately (NOT CombinedOutput): stderr
+	// diagnostics must never be spliced into report bytes.  Combined is
+	// reconstructed below purely for error-text matching.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+
+	combined := make([]byte, 0, stdout.Len()+stderr.Len())
+	combined = append(combined, stdout.Bytes()...)
+	combined = append(combined, stderr.Bytes()...)
 
 	output := Output{
+		Stdout:   stdout.Bytes(),
+		Stderr:   stderr.Bytes(),
 		Combined: combined,
 	}
 
@@ -252,8 +279,9 @@ func LvmLvHasTag(vgName string, lvName string, tag string) (bool, error) {
 		return false, err
 	}
 
-	// there is output only if the tag is present
-	return string(output.Combined) != "", nil
+	// there is output only if the tag is present (stdout only: a stderr
+	// warning must not be mistaken for a report row)
+	return len(bytes.TrimSpace(output.Stdout)) > 0, nil
 }
 
 // Low-level creation of a complete tag.
@@ -292,7 +320,7 @@ func LvmLvGetTags(vgName string, lvName string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return strings.Split(strings.TrimSpace(string(output.Combined)), ","), nil
+	return strings.Split(strings.TrimSpace(string(output.Stdout)), ","), nil
 }
 
 // We are going to emulate a key=counter store on top of lvm tags,
@@ -369,7 +397,9 @@ func LvmSize(vgName string, lvName string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return strconv.ParseInt(strings.TrimSpace(string(output.Combined)), 10, 64)
+	// stdout only: an LVM warning on stderr must not reach ParseInt
+	// (lab3 incident with DM_DISABLE_UDEV=1).
+	return strconv.ParseInt(strings.TrimSpace(string(output.Stdout)), 10, 64)
 }
 
 // BlockDeviceSize reports the current size of a block device path on the
@@ -379,7 +409,7 @@ func BlockDeviceSize(devicePath string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return strconv.ParseInt(strings.TrimSpace(string(output.Combined)), 10, 64)
+	return strconv.ParseInt(strings.TrimSpace(string(output.Stdout)), 10, 64)
 }
 
 // LvmLvInfo describes one logical volume as reported by lvs.
@@ -423,7 +453,8 @@ func LvmListLVs(vgName string) ([]LvmLvInfo, error) {
 		return nil, err
 	}
 
-	lines := strings.Split(string(output.Combined), "\n")
+	// stdout only, so stderr warnings cannot produce phantom rows.
+	lines := strings.Split(string(output.Stdout), "\n")
 	listed := make([]LvmLvInfo, 0, len(lines))
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -511,7 +542,7 @@ func NBDClientBackend(device string) (string, error) {
 		return "", err
 	}
 
-	return strings.TrimSuffix(string(output.Combined), "\n"), nil
+	return strings.TrimSuffix(string(output.Stdout), "\n"), nil
 }
 
 // Disconnect the NBD client device, if it is still associated with the
