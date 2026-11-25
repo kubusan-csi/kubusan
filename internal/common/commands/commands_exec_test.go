@@ -378,3 +378,77 @@ func TestNBDClientBackendAndDisconnect(t *testing.T) {
 		}
 	})
 }
+
+// The lab3 incident (T2 matrix F-3): with DM_DISABLE_UDEV=1, libdevmapper
+// writes its udev warning to stderr on every lvm call.  These tests pin the
+// guarantee that stderr diagnostics can never reach report parsers, while
+// stderr text stays available for error matching on failed commands.
+const udevWarning = "  Udev is running and DM_DISABLE_UDEV environment variable is set. " +
+	"Bypassing udev, device-mapper library will manage device nodes in device directory.\n"
+
+func TestLvmSizeIgnoresStderrNoise(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddWithStderr("lvm", 0, "  67108864 \n", udevWarning)
+
+	size, err := commands.LvmSize("vg0", "lv1")
+	if err != nil {
+		t.Fatalf("LvmSize() unexpected error: %v", err)
+	}
+	if size != 67108864 {
+		t.Errorf("LvmSize() = %d, want 67108864", size)
+	}
+}
+
+func TestLvmSizeRejectsGarbageStdout(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddWithStderr("lvm", 0, "not a size\n", udevWarning)
+
+	if _, err := commands.LvmSize("vg0", "lv1"); err == nil {
+		t.Fatal("LvmSize() = nil error, want error for unparseable stdout")
+	}
+}
+
+func TestLvmListLVsIgnoresStderrNoise(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddWithStderr("lvm", 0,
+		"  lv1|thin|pool0|1073741824|2026-11-25 10:00:00 +0100|"+config.Domain+"/managed\n",
+		udevWarning+"  Another chatty line\n")
+
+	lvs, err := commands.LvmListLVs("vg0")
+	if err != nil {
+		t.Fatalf("LvmListLVs() unexpected error: %v", err)
+	}
+	if len(lvs) != 1 || lvs[0].Name != "lv1" || lvs[0].SizeBytes != 1073741824 {
+		t.Fatalf("LvmListLVs() = %+v, want one lv1 row", lvs)
+	}
+}
+
+func TestLvmLvHasTagIgnoresStderrNoise(t *testing.T) {
+	fake := fakeexec.New(t)
+	// No report rows on stdout; stderr warning must not count as output.
+	fake.AddWithStderr("lvm", 0, "", udevWarning)
+
+	got, err := commands.LvmLvHasTag("vg0", "lv1", "my-tag")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got {
+		t.Error("LvmLvHasTag() = true, want false when only stderr has bytes")
+	}
+}
+
+func TestLvmErrorKeepsStderrText(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddWithStderr("lvm", 5, "",
+		"  Failed to find logical volume \"vg0/lv1\"\n")
+
+	_, err := commands.LvmSize("vg0", "lv1")
+	if err == nil {
+		t.Fatal("expected error for failing lvm command")
+	}
+	// The "ailed to find" idiom used up and down the codebase for
+	// idempotency must keep matching, i.e. stderr stays in the error.
+	if !strings.Contains(err.Error(), "ailed to find") {
+		t.Errorf("error %q lost stderr text", err)
+	}
+}

@@ -59,6 +59,7 @@ if [ -f "$` + envDir + `/$name.queue" ]; then
     exit "$code"
 fi
 if [ -f "$` + envDir + `/$name.exit" ]; then code="$(cat "$` + envDir + `/$name.exit")"; fi
+if [ -f "$` + envDir + `/$name.err" ]; then cat "$` + envDir + `/$name.err" >&2; fi
 if [ -f "$` + envDir + `/$name.out" ]; then cat "$` + envDir + `/$name.out"; fi
 exit "$code"
 `
@@ -121,7 +122,7 @@ func New(t *testing.T) *Fake {
 }
 
 // Add registers a fake command with a fixed exit code and stdout (which
-// commands.CombinedOutput captures).  Repeated calls overwrite.
+// commands.Output captures per-stream).  Repeated calls overwrite.
 func (f *Fake) Add(name string, exitCode int, stdout string) {
 	f.t.Helper()
 
@@ -133,6 +134,23 @@ func (f *Fake) Add(name string, exitCode int, stdout string) {
 		return
 	}
 	f.write(out, []byte(stdout), 0o600)
+}
+
+// AddWithStderr registers a fake command whose stderr emits the given text
+// on every call, in addition to the Add() exit code and stdout.  Use it to
+// simulate diagnostics (e.g. the LVM "Udev is running and
+// DM_DISABLE_UDEV..." warning) that must never reach report parsers.
+// Repeated calls overwrite.
+func (f *Fake) AddWithStderr(name string, exitCode int, stdout, stderr string) {
+	f.t.Helper()
+
+	f.Add(name, exitCode, stdout)
+	errFile := filepath.Join(f.dir, name+".err")
+	if stderr == "" {
+		_ = os.Remove(errFile)
+		return
+	}
+	f.write(errFile, []byte(stderr), 0o600)
 }
 
 // Result is one scripted response for a faked command.
