@@ -82,7 +82,7 @@ README there):
 ## Image references
 
 The CSV and the workloads it embeds point at
-`ghcr.io/kubusan/kubusan:latest` (set in
+`ghcr.io/kubusan-csi/kubusan:latest` (set in
 `config/operator/kustomization.yaml`). For a release, pin the tag there
 (and pass `BUNDLE_IMAGE=...:vX.Y.Z` / `BUNDLE_VERSION` to `make bundle`
 so the `containerImage` annotation and CSV version match), same
@@ -98,7 +98,7 @@ plain YAMLs (`kubusan-operator-test` namespace, single-node replicas)
 and applied to the k3s mini-lab: **all four workloads came up Ready
 and `tests/lab/smoke.sh` printed `SMOKE PASSED`** (provision, mount,
 snapshot, clone, block+fs expand) with nothing changed in the specs
-except the image (`ghcr.io/kubusan/kubusan:latest` was not pullable
+except the image (`ghcr.io/kubusan-csi/kubusan:latest` was not pullable
 at test time → one-line sed to the lab image `localhost/kubusan:lab`).
 The lab was restored afterwards (`tests/lab/deploy.sh`, smoke green).
 

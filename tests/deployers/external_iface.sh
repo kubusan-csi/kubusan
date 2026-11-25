@@ -148,7 +148,7 @@ __external_image() {
     elif [[ -n "${ksanregistry}" ]]; then
         echo "${ksanregistry}/kubusan/kubusan:latest"
     else
-        echo "ghcr.io/kubusan/kubusan:latest"
+        echo "ghcr.io/kubusan-csi/kubusan:latest"
     fi
 }
 export -f __external_image

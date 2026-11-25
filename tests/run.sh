@@ -173,7 +173,7 @@ with it.
 Options:
    --artifacts <dir>       Directory for suite reports and log archives (default: ./artifacts).
    --fail-fast             Cancel remaining tests after a test fails.
-   --image <ref>           Image reference to deploy (default: ghcr.io/kubusan/kubusan:latest) (only supported for external).
+   --image <ref>           Image reference to deploy (default: ghcr.io/kubusan-csi/kubusan:latest) (only supported for external).
    --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
    --mode Thin|Linear      Select LVM LV type via StorageClass \"mode\" parameter (default: Thin).
    --nodes <n>             Number of nodes in the cluster (default: 2).
@@ -451,7 +451,7 @@ __run() {
 resources:
   - $(realpath --relative-to=${temp_dir} ${repo_root})/deploy/kubernetes
 images:
-  - name: ghcr.io/kubusan/kubusan
+  - name: ghcr.io/kubusan-csi/kubusan
     newName: ${ksanregistry}/kubusan/kubusan
     newTag: test
 patches:

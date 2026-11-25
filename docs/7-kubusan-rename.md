@@ -1,11 +1,14 @@
 # 7. Why *Kubusan* — rename plan and name story
 
-Status: **planned — execute as one sprint immediately before the public
-migration** (`docs/6-public-migration.md`, Step 0).  `kubusan.io` is
+Status: **in flight — repo sweep merged (PR #74); infra rename pending**
+(`docs/6-public-migration.md`, Step 0).  `kubusan.io` is
 registered (2026-11-25) with `kubusan-csi@kubusan.io` live as the
-maintainer mailbox; the GitHub org `kubusan`, the Docker Hub name and
-`kubusan.io/.com/.org/.dev` were free at check time (2026-11-24) —
-re-verify the org and container namespaces right before the sprint.
+maintainer mailbox.  The bare GitHub handle `kubusan` turned out to be
+**permanently unregisterable** — GitHub 404s it (never existed) yet
+refuses it on rename/signup, the standard typosquat protection for
+"Kubernetes".  The GitHub/Quay org is therefore **`kubusan-csi`**; the
+product name, domain, API group and CSI driver name stay `Kubusan` /
+`kubusan.io`.  Re-verify container namespaces right before the flip.
 
 ## The name
 
@@ -66,24 +69,25 @@ this is the last moment the breaking layer below is free).
    `volumes.kubesan.io/*`, finalizers, RBAC apiGroups) **and** the CSI
    driver name (PVs, VolumeAttachments, kubelet plugin paths).
 5. **Infra**: **rename in place** rather than creating a new org —
-   rename the GitHub org `kubusan-csi` → `kubusan` (Settings → Danger
-   zone → Rename organization) and the repo `kubesan` → `kubusan`
-   (`gh repo rename kubusan/kubusan`).  GitHub then *automatically*:
+   rename the GitHub org `kubesan-csi` → `kubusan-csi` (Settings →
+   Danger zone → Rename organization; the bare `kubusan` is blocked by
+   GitHub, see header) and the repo `kubesan` → `kubusan`
+   (`gh repo rename kubusan-csi/kubusan`).  GitHub then *automatically*:
    redirects every old clone/PR/issue URL, transfers the ghcr.io
    container images to the new namespace (`ghcr.io/kubesan-csi/kubesan`
-   → `ghcr.io/kubusan/kubusan`), and keeps the package version history.
-   Caveats: (a) old URLs redirect for a transition window but GitHub
-   retires the *full former name* of any public image with >5000
+   → `ghcr.io/kubusan-csi/kubusan`), and keeps the package version
+   history.  Caveats: (a) old URLs redirect for a transition window but
+   GitHub retires the *full former name* of any public image with >5000
    downloads, so re-point CI + docs promptly; (b) `git remote set-url`
    is needed on every clone; (c) the blob purge (`docs/6` Step 1) is
-   independent and still a force-push.  Then: Quay org `kubusan` +
-   `quay.io/kubusan/*` repos; CSV maintainers/support
+   independent and still a force-push.  Then: Quay org `kubusan-csi` +
+   `quay.io/kubusan-csi/*` repos (bare `kubusan` is free on Quay but
+   the handles are kept uniform); CSV maintainers/support
    `kubusan-csi@kubusan.io` (already live).
 6. **Docs**: mascot section gains the name story above;
    `docs/6-public-migration.md` is executed against the new names
-   (its Kubu social-preview step is unaffected — the icon stays).  A
-   `kubusan-csi` README pointer repo is no longer needed (the rename
-   redirect covers it).
+   (its Kubu social-preview step is unaffected — the icon stays).  No
+   pointer repo is needed (the rename redirect covers it).
 
 Estimated effort: ~1 day repo sweep + gates, ~0.5 day infra, ~1 day
 lab rebuilds and docs polish.

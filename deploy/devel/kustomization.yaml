@@ -14,8 +14,8 @@ kind: Kustomization
 # Override this, either here or in another kustomization.yaml that
 # includes this one as a resource, so that images match this deploy.
 images:
-  - name: ghcr.io/kubusan/kubusan
-    newName: ghcr.io/kubusan/kubusan
+  - name: ghcr.io/kubusan-csi/kubusan
+    newName: ghcr.io/kubusan-csi/kubusan
     newTag: devel
 
 namespace: kubusan-devel
