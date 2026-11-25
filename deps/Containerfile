@@ -6,7 +6,7 @@ ARG TARGETPLATFORM
 # This Containerfile exists to package dependencies for kubusan, so that
 # building the kubusan container can pull in pre-built dependencies rather
 # than having to spend the time rebuilding them every time.  The containers
-# produced by this file are public at quay.io/kubusan/, but are only useful
+# produced by this file are public at quay.io/kubusan-csi/, but are only useful
 # for copying files from the pre-built cache over to another container,
 # and not something you would ever execute on its own.
 
@@ -14,7 +14,7 @@ ARG TARGETPLATFORM
 # Pre-built binaries that are only used for 'make build' of kubusan proper.
 #
 # cd path/to/kubusan.git
-# IMG=quay.io/kubusan/kubusan-tools:$VERSION
+# IMG=quay.io/kubusan-csi/kubusan-tools:$VERSION
 # podman manifest create $IMG
 # podman build --all-platforms --manifest $IMG --target kubusan-tools -f deps/Containerfile .
 # podman manifest push $IMG
@@ -36,7 +36,7 @@ ENTRYPOINT [ "/bin/false" ]
 # The latest release of nbd 3.26 lacks patches we need for 'nbd-client -i'.
 #
 # cd path/to/kubusan.git
-# IMG=quay.io/kubusan/nbd-client-i:$VERSION
+# IMG=quay.io/kubusan-csi/nbd-client-i:$VERSION
 # podman manifest create $IMG
 # podman build --all-platforms --manifest $IMG --target nbd-client-i -f deps/Containerfile .
 # podman manifest push $IMG
