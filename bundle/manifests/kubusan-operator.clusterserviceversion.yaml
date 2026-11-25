@@ -22,7 +22,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan/kubusan:v0.14.1
-    createdAt: '2026-11-25T02:48:11Z'
+    createdAt: '2026-11-25T02:58:39Z'
     description: Kubusan CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
