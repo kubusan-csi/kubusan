@@ -96,7 +96,7 @@ import (
 // cluster-wide is the same grant the csi-node-plugin sidecars already carry
 // (deploy/kubernetes/rbac/csi.yaml); the sweep only ever reads a single
 // node's pods via the server-side spec.nodeName selector and never writes
-// outside kubesan-system.
+// outside kubusan-system.
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list
 
 // staleAttachScanInterval throttles the sweep: one pass per interval per

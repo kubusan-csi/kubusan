@@ -10,9 +10,9 @@ you, because they are cluster-scoped or of kinds OLM does not deploy:
 | `csidriver.yaml` | once per cluster | `kubectl apply -f csidriver.yaml` |
 | `volume-snapshot-class.yaml` | once per cluster, if snapshots should get a default VolumeSnapshotClass | `kubectl apply -f volume-snapshot-class.yaml` |
 | `aggregate-kubusan-view.clusterrole.yaml` | once per cluster, to make `view`-role users able to see Kubusan resources | `kubectl apply -f aggregate-kubusan-view.clusterrole.yaml` |
-| `daemonsets.yaml` | after the operator subscription is Running, into the **install namespace**; again after every operator upgrade | `kubectl -n kubesan-system apply -f daemonsets.yaml` |
+| `daemonsets.yaml` | after the operator subscription is Running, into the **install namespace**; again after every operator upgrade | `kubectl -n kubusan-system apply -f daemonsets.yaml` |
 
-The subscription namespace must be `kubesan-system` only because this
+The subscription namespace must be `kubusan-system` only because this
 repo's example extras assume it — any namespace works as long as you
 pass `-n <namespace>` consistently (the workloads discover their
 namespace themselves).

@@ -144,7 +144,7 @@ else
 	echo "    dead node's own controller to release the LV; recovery via rejoin below)"
 	echo "    volume CR state while stuck:"
 	vol=$(v "kubectl get pvc pf-thin -o jsonpath={.spec.volumeName}")
-	v "kubectl get volume ${vol} -n kubesan-system -o wide --no-headers 2>/dev/null || true"
+	v "kubectl get volume ${vol} -n kubusan-system -o wide --no-headers 2>/dev/null || true"
 fi
 cleanup_res pod/pf-app
 v "kubectl get pod pf-app --no-headers 2>/dev/null || true"
@@ -170,7 +170,7 @@ echo "--- ${victim} Ready again (fresh boot id)"
 
 echo "--- driver pods on ${victim}:"
 for _ in $(seq 36); do
-	if v "kubectl -n kubesan-system get pods -o wide --no-headers" |
+	if v "kubectl -n kubusan-system get pods -o wide --no-headers" |
 		awk -v n="${victim}" '$7==n {split($2,a,"/"); if (a[1]==a[2] && $3=="Running") ok++; c++}
 		     END {exit !(c>=2 && ok==c)}'; then
 		break
@@ -197,5 +197,5 @@ v "kubectl exec pf-app -- sh -c 'echo survived > /data/after-crash; sync; cat /d
 echo "--- volume reattached on ${victim}, checksum intact"
 
 v 'kubectl get nodes --no-headers'
-v "kubectl -n kubesan-system get pods -o wide --no-headers | grep ${victim}" || true
+v "kubectl -n kubusan-system get pods -o wide --no-headers | grep ${victim}" || true
 echo "POWER-FAIL PASSED"

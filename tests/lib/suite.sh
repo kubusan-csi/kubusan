@@ -148,10 +148,10 @@ __suite_collect_artifacts() {
     __suite_dump pods get pods --all-namespaces -o wide --show-labels
     __suite_dump pvcs get persistentvolumeclaims --all-namespaces -o wide
     __suite_dump pvs get persistentvolumes -o wide
-    __suite_dump volumes get volumes.kubusan.io --namespace kubesan-system -o wide
-    __suite_dump snapshots get snapshots.kubusan.io --namespace kubesan-system -o wide
-    __suite_dump thinpoollvs get thinpoollvs.kubusan.io --namespace kubesan-system -o wide
-    __suite_dump nbdexports get nbdexports.kubusan.io --namespace kubesan-system -o wide
+    __suite_dump volumes get volumes.kubusan.io --namespace kubusan-system -o wide
+    __suite_dump snapshots get snapshots.kubusan.io --namespace kubusan-system -o wide
+    __suite_dump thinpoollvs get thinpoollvs.kubusan.io --namespace kubusan-system -o wide
+    __suite_dump nbdexports get nbdexports.kubusan.io --namespace kubusan-system -o wide
     __suite_dump volumesnapshotclasses get volumesnapshotclasses.snapshot.storage.k8s.io -o wide
     __suite_dump volumesnapshotcontents get volumesnapshotcontents.snapshot.storage.k8s.io -o wide
     __suite_dump volumesnapshots get volumesnapshots.snapshot.storage.k8s.io --all-namespaces -o wide
@@ -163,9 +163,9 @@ __suite_collect_artifacts() {
     local __pod
     while read -r __pod; do
         [[ -n "${__pod}" ]] || continue
-        __suite_pod_logs kubesan-system "${__pod}"
+        __suite_pod_logs kubusan-system "${__pod}"
     done < <(
-        kubectl --request-timeout=60s --namespace kubesan-system get pods \
+        kubectl --request-timeout=60s --namespace kubusan-system get pods \
             --output name 2> /dev/null | sed 's|^pod/||' || true
     )
     while read -r __pod; do
@@ -211,9 +211,9 @@ __suite_collect_artifacts() {
 __suite_leak_check() {
     local __kind
     for __kind in volume snapshot nbdexport thinpoollv; do
-        if [[ -n "$( kubectl get --namespace kubesan-system "${__kind}" --ignore-not-found )" ]]; then
+        if [[ -n "$( kubectl get --namespace kubusan-system "${__kind}" --ignore-not-found )" ]]; then
             __log_yellow "%s leaked after the suite:" "${__kind}"
-            kubectl describe --namespace kubesan-system "${__kind}" || true
+            kubectl describe --namespace kubusan-system "${__kind}" || true
         fi
     done
 }
@@ -291,7 +291,7 @@ __suite_clean_leftovers() {
     kubectl delete --ignore-not-found --timeout=60s quota storage-quota || true
     kubectl delete --ignore-not-found --timeout=60s storageclass second || true
     kubectl delete --ignore-not-found --wait=false --timeout=60s \
-        --namespace kubesan-system thinpoollv thinpoollv nbdexport export || true
+        --namespace kubusan-system thinpoollv thinpoollv nbdexport export || true
 }
 
 # Usage: __suite_run

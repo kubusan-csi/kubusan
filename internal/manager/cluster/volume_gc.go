@@ -28,7 +28,7 @@ import (
 // CR under that name (pvc-<uuid>).  If the provisioner dies between the
 // successful CreateVolume call and the PV create, nobody ever calls
 // DeleteVolume: the retry provisions a fresh CR under a fresh UUID and the old
-// CR survives in kubesan-system with neither a PV nor its source PVC.  Because
+// CR survives in kubusan-system with neither a PV nor its source PVC.  Because
 // the node-side orphan reclamation deliberately keeps every LV whose Volume CR
 // exists (see internal/manager/node/orphan_reclaim.go), such a leaked CR pins
 // its storage forever — the mini-lab saw the LVs of

@@ -57,7 +57,7 @@ DAEMONSETS_INTRO = (
     "# DaemonSets into the namespace the Kubusan operator subscription\n"
     "# installs into, e.g.:\n"
     "#\n"
-    "#   kubectl -n kubesan-system apply -f daemonsets.yaml\n"
+    "#   kubectl -n kubusan-system apply -f daemonsets.yaml\n"
     "#\n"
     "# They need the ServiceAccounts (and their role bindings) that OLM\n"
     "# creates for the subscription, so apply them *after* installing the\n"
@@ -168,7 +168,7 @@ Kubernetes-managed volumes using LVM.
 * Multi-node access to thin volumes over NBD, coordinated through the
   cluster so that only one node ever holds the LVM lock
 
-**Prerequisites** (see the [getting started guide](https://github.com/kubusan-csi/kubusan/blob/main/docs/1-getting-started.md))
+**Prerequisites** (see the [getting started guide](https://github.com/kubusan/kubusan/blob/main/docs/1-getting-started.md))
 
 * `lvmlockd` + `sanlock` installed and configured on every node, with a
   shared VG already created from the LUN
@@ -176,7 +176,7 @@ Kubernetes-managed volumes using LVM.
 * the external-snapshotter CRDs installed for snapshot support
 
 **After installing this operator** apply the extras from
-[deploy/operator/extras](https://github.com/kubusan-csi/kubusan/tree/main/deploy/operator/extras)
+[deploy/operator/extras](https://github.com/kubusan/kubusan/tree/main/deploy/operator/extras)
 into the install namespace and cluster: the node DaemonSets (OLM install
 strategies only support Deployments), the CSIDriver object, and your
 StorageClasses; OperatorHub subscriptions cannot create those kinds.
@@ -379,7 +379,7 @@ def build_csv(args, split, permissions, cluster_permissions):
                 "containerImage": args.image,
                 "createdAt": args.created_at,
                 "description": ONE_LINE_DESCRIPTION,
-                "repository": "https://github.com/kubusan-csi/kubusan",
+                "repository": "https://github.com/kubusan/kubusan",
                 "support": "Kubusan CSI Community",
             },
             "labels": {"app.kubernetes.io/name": "kubusan"},
@@ -393,11 +393,11 @@ def build_csv(args, split, permissions, cluster_permissions):
             ],
             "provider": {
                 "name": "Kubusan CSI Community",
-                "url": "https://github.com/kubusan-csi",
+                "url": "https://github.com/kubusan",
             },
             "links": [
-                {"name": "Community fork", "url": "https://github.com/kubusan-csi/kubusan"},
-                {"name": "Upstream project", "url": "https://gitlab.com/kubusan/kubusan"},
+                {"name": "Community fork", "url": "https://github.com/kubusan/kubusan"},
+                {"name": "Upstream project", "url": "https://gitlab.com/kubesan/kubesan"},
             ],
             "icon": [
                 {"base64data": base64.b64encode(make_icon_bytes()).decode(),
@@ -471,7 +471,7 @@ def main():
     parser.add_argument("--extras-dir", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--image", required=True,
-                        help="operand image the CSV should carry, e.g. ghcr.io/kubusan-csi/kubusan:latest")
+                        help="operand image the CSV should carry, e.g. ghcr.io/kubusan/kubusan:latest")
     parser.add_argument("--created-at", default=None)
     parser.add_argument("--maintainer-email",
                         default="kubusan-csi@kubusan.io",

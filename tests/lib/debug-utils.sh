@@ -44,6 +44,6 @@ ksan-reimage() {
         __${deploy_tool}_image_upload "${current_cluster}" "${image}"
     done
     # Tell the DaemonSet and Deployment to restart with the new image
-    kubectl delete --namespace kubesan-system --selector app.kubernetes.io/name=kubusan pod --timeout=30s || echo "reimage may have failed"
+    kubectl delete --namespace kubusan-system --selector app.kubernetes.io/name=kubusan pod --timeout=30s || echo "reimage may have failed"
 }
 export -f ksan-reimage

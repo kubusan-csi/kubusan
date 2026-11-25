@@ -44,18 +44,18 @@ lab3_ssh server "cd ~/kubusan-min && k3s kubectl kustomize deploy/kubernetes > /
 	grep -q 'image: ${image}' /tmp/deploy.yaml &&
 	kubectl apply -f /tmp/deploy.yaml &&
 	# Classes are immutable in provisioner/driver: if the driver API group
-	# changed under us (kubusan.gitlab.io -> kubusan.io), drop stale ones.
+	# changed under us (kubesan.gitlab.io -> kubusan.io), drop stale ones.
 	prov=\$(sed -n 's/^provisioner: //p' tests/t-data/storage-class.yaml | head -1) &&
 	kubectl get sc -o jsonpath='{range .items[*]}{.metadata.name} {.provisioner}{\"\n\"}{end}' |
 	while read -r name p; do
-		[[ \"\${p}\" == kubusan.* && \"\${p}\" != \"\${prov}\" ]] && kubectl delete sc \"\${name}\" || true
+		[[ ( \"\${p}\" == kubusan.* || \"\${p}\" == kubesan.* ) && \"\${p}\" != \"\${prov}\" ]] && kubectl delete sc \"\${name}\" || true
 	done &&
 	kubectl get volumesnapshotclass -o jsonpath='{range .items[*]}{.metadata.name} {.driver}{\"\n\"}{end}' |
 	while read -r name d; do
-		[[ \"\${d}\" == kubusan.* && \"\${d}\" != \"\${prov}\" ]] && kubectl delete volumesnapshotclass \"\${name}\" || true
+		[[ ( \"\${d}\" == kubusan.* || \"\${d}\" == kubesan.* ) && \"\${d}\" != \"\${prov}\" ]] && kubectl delete volumesnapshotclass \"\${name}\" || true
 	done &&
 	for crd in volumes thinpoollvs nbdexports snapshots; do
-		old=\${crd}.kubusan.gitlab.io
+		old=\${crd}.kubesan.gitlab.io
 		kubectl get crd \${old} >/dev/null 2>&1 || continue
 		if [[ \"\$(kubectl get \${old} -A --no-headers 2>/dev/null | wc -l)\" == 0 ]]; then
 			echo \"removing stale CRD \${old}\" && kubectl delete crd \${old}
@@ -66,14 +66,14 @@ lab3_ssh server "cd ~/kubusan-min && k3s kubectl kustomize deploy/kubernetes > /
 	sed 's/test-vg1/kubusan/' tests/t-data/storage-class.yaml | kubectl apply -f -"
 
 echo "==> waiting for driver rollouts"
-lab3_ssh server 'kubectl -n kubesan-system rollout status deployment/cluster-controller-manager --timeout=240s &&
-	kubectl -n kubesan-system rollout status deployment/csi-controller-plugin --timeout=240s'
+lab3_ssh server 'kubectl -n kubusan-system rollout status deployment/cluster-controller-manager --timeout=240s &&
+	kubectl -n kubusan-system rollout status deployment/csi-controller-plugin --timeout=240s'
 # DaemonSets on all three nodes
 for _ in $(seq 60); do
-	if lab3_ssh server 'kubectl -n kubesan-system get pods --no-headers' |
+	if lab3_ssh server 'kubectl -n kubusan-system get pods --no-headers' |
 		awk '{split($2,a,"/"); if (a[1]==a[2] && $3=="Running") ok++; n++} END {exit !(n>=7 && ok==n)}'; then
 		break
 	fi
 	sleep 5
 done
-lab3_ssh server 'kubectl -n kubesan-system get pods -o wide'
+lab3_ssh server 'kubectl -n kubusan-system get pods -o wide'

@@ -5,7 +5,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: node-controller-manager
-  namespace: kubesan-system
+  namespace: kubusan-system
 spec:
   selector:
     matchLabels: &labels

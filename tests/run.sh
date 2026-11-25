@@ -173,7 +173,7 @@ with it.
 Options:
    --artifacts <dir>       Directory for suite reports and log archives (default: ./artifacts).
    --fail-fast             Cancel remaining tests after a test fails.
-   --image <ref>           Image reference to deploy (default: ghcr.io/kubusan-csi/kubusan:latest) (only supported for external).
+   --image <ref>           Image reference to deploy (default: ghcr.io/kubusan/kubusan:latest) (only supported for external).
    --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
    --mode Thin|Linear      Select LVM LV type via StorageClass \"mode\" parameter (default: Thin).
    --nodes <n>             Number of nodes in the cluster (default: 2).
@@ -451,7 +451,7 @@ __run() {
 resources:
   - $(realpath --relative-to=${temp_dir} ${repo_root})/deploy/kubernetes
 images:
-  - name: ghcr.io/kubusan-csi/kubusan
+  - name: ghcr.io/kubusan/kubusan
     newName: ${ksanregistry}/kubusan/kubusan
     newTag: test
 patches:
@@ -495,7 +495,7 @@ EOF
         # If pods aren't healthy quickly, dump some logs before failing to
         # aid in debugging CI
         __log_cyan "Waiting for Kubusan pods to be created..."
-        if ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubesan-system pod --no-headers --ignore-not-found)" ]]'; then
+        if ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubusan-system pod --no-headers --ignore-not-found)" ]]'; then
             :
         else
             __log_red "Kubusan pods not created!"
@@ -505,12 +505,12 @@ EOF
         fi
 
         __log_cyan "Waiting for Kubusan pods to be healthy..."
-        if ksan-poll 1 240 '[[ -z "$(kubectl get --namespace kubesan-system pod --field-selector status.phase!=Running --no-headers --ignore-not-found)" ]]'; then
+        if ksan-poll 1 240 '[[ -z "$(kubectl get --namespace kubusan-system pod --field-selector status.phase!=Running --no-headers --ignore-not-found)" ]]'; then
             :
         else
             __log_red "Kubusan pods not healthy!"
             if (( ! sandbox )); then
-                kubectl describe --namespace kubesan-system pod
+                kubectl describe --namespace kubusan-system pod
                 exit 1
             fi
         fi
@@ -541,26 +541,26 @@ EOF
 
         if (( uninstall_kubusan )); then
             __log_cyan "Waiting for Kubusan to quiesce..."
-            if [[ -n "$(kubectl get --namespace kubesan-system volume --ignore-not-found)" ]]; then
+            if [[ -n "$(kubectl get --namespace kubusan-system volume --ignore-not-found)" ]]; then
                 __log_red 'Volumes leaked after test:'
-                kubectl describe --namespace kubesan-system volume
+                kubectl describe --namespace kubusan-system volume
 		exit 1
             fi
-            if [[ -n "$(kubectl get --namespace kubesan-system snapshot --ignore-not-found)" ]]; then
+            if [[ -n "$(kubectl get --namespace kubusan-system snapshot --ignore-not-found)" ]]; then
                 __log_red 'Snapshots leaked after test:'
-                kubectl describe --namespace kubesan-system snapshot
+                kubectl describe --namespace kubusan-system snapshot
 		exit 1
             fi
-            if [[ -n "$(kubectl get --namespace kubesan-system nbdexport --ignore-not-found)" ]]; then
+            if [[ -n "$(kubectl get --namespace kubusan-system nbdexport --ignore-not-found)" ]]; then
                 __log_red 'NbdExports leaked after test:'
-                kubectl describe --namespace kubesan-system nbdexport
+                kubectl describe --namespace kubusan-system nbdexport
 		exit 1
             fi
-            if ksan-poll 1 30 '[[ -z "$(kubectl get --namespace kubesan-system thinpoollv --ignore-not-found)" ]]'; then
+            if ksan-poll 1 30 '[[ -z "$(kubectl get --namespace kubusan-system thinpoollv --ignore-not-found)" ]]'; then
                 :
             else
                 __log_red "ThinPoolLv leaked after Volume and Snapshot deletion"
-                kubectl describe --namespace kubesan-system thinpoollv
+                kubectl describe --namespace kubusan-system thinpoollv
                 exit 1
             fi
 

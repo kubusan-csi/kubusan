@@ -20,7 +20,7 @@ set -o errexit -o pipefail -o nounset
 
 script_dir="$(dirname "$(realpath -e "$0")")"
 vm_ctl="${script_dir}/vm-ctl.sh"
-ns=kubesan-system
+ns=kubusan-system
 img=localhost/kubusan:lab
 
 # ---------------------------------------------------------------------------
@@ -71,7 +71,7 @@ wait_node_ready() {
 	return 1
 }
 
-# wait until all pods in kubesan-system are Ready
+# wait until all pods in kubusan-system are Ready
 wait_drivers_ready() {
 	local
 	for _ in $(seq 90); do
@@ -273,7 +273,7 @@ EOT"
 	orphans=$(v 'comm -23 <(sudo lvs --devicesfile kubusan -a --noheadings -o lv_name 2>/dev/null |
 		grep -oE "(thin-)?pvc-[0-9a-f-]{36}" | sed "s/^thin-//" | sort -u) <(
 		{ kubectl get pv -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}";
-		  kubectl -n kubesan-system get volumes.kubusan.io -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}"; } 2>/dev/null | sort -u)') || true
+		  kubectl -n kubusan-system get volumes.kubusan.io -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}"; } 2>/dev/null | sort -u)') || true
 	if [[ -n "$orphans" ]]; then
 		echo "S2-note: orphan LVs without PV/Volume object:"
 		echo "$orphans"
@@ -515,7 +515,7 @@ scenario_s7() {
 	echo "--- boot #2 (final)"
 	boot_and_wait
 	local rc=0 phase
-	v 'kubectl get pods -n kubesan-system -o wide 2>&1 | tail -6; true'
+	v 'kubectl get pods -n kubusan-system -o wide 2>&1 | tail -6; true'
 	# k3s/etcd must still be functional
 	v 'kubectl get --raw=/readyz >/dev/null 2>&1' || {
 		echo "S7-note: apiserver not ready"

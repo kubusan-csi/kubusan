@@ -40,9 +40,9 @@ func SetUpThinPoolLvReconciler(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs/status,verbs=get;update;patch,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs/finalizers,verbs=update,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs,verbs=get;list;watch;create;update;patch;delete,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs/status,verbs=get;update;patch,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs/finalizers,verbs=update,namespace=kubusan-system
 
 func (r *ThinPoolLvReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
