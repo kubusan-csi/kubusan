@@ -2,7 +2,11 @@
 
 package dm
 
-import "testing"
+import (
+	"errors"
+	"testing"
+	"time"
+)
 
 func TestNames(t *testing.T) {
 	t.Parallel()
@@ -38,5 +42,60 @@ func TestTables(t *testing.T) {
 				t.Errorf("got %q, want %q", tc.got, tc.want)
 			}
 		})
+	}
+}
+
+func TestWaitForMapperPath(t *testing.T) {
+	t.Parallel()
+
+	const (
+		timeout  = 300 * time.Millisecond
+		interval = 10 * time.Millisecond
+	)
+
+	// A path that appears after a few polls (the asynchronous udev
+	// case that used to fail the create) must succeed.
+	var calls int
+	appears := func(string) (bool, error) {
+		calls++
+		return calls >= 3, nil
+	}
+	exists, err := waitForMapperPath(appears, "/dev/mapper/kubesan-upper-vol-1", timeout, interval)
+	if err != nil {
+		t.Errorf("waitForMapperPath() error = %v, want nil", err)
+	}
+	if !exists {
+		t.Error("waitForMapperPath() = false, want true once the path appears")
+	}
+	if calls < 3 {
+		t.Errorf("waitForMapperPath() probed %d times, want at least 3", calls)
+	}
+
+	// A path that never appears must give up at the timeout with
+	// (false, nil), so the caller reports "missing expected dm mapper
+	// path" instead of looping forever.
+	missing := func(string) (bool, error) { return false, nil }
+	start := time.Now()
+	exists, err = waitForMapperPath(missing, "/dev/mapper/kubesan-upper-vol-1", timeout, interval)
+	if err != nil {
+		t.Errorf("waitForMapperPath() error = %v, want nil", err)
+	}
+	if exists {
+		t.Error("waitForMapperPath() = true, want false after the timeout")
+	}
+	if elapsed := time.Since(start); elapsed < timeout {
+		t.Errorf("waitForMapperPath() gave up after %v, want at least %v", elapsed, timeout)
+	}
+
+	// A probe error (e.g. cannot read /proc/1/root) must be returned
+	// untransformed on the first poll, so Create can trust dmsetup.
+	wantErr := errors.New("cannot read host device tree")
+	failing := func(string) (bool, error) { return false, wantErr }
+	exists, err = waitForMapperPath(failing, "/dev/mapper/kubesan-upper-vol-1", timeout, interval)
+	if err != wantErr {
+		t.Errorf("waitForMapperPath() error = %v, want %v", err, wantErr)
+	}
+	if exists {
+		t.Error("waitForMapperPath() = true, want false on probe error")
 	}
 }
