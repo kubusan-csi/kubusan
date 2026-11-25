@@ -82,7 +82,17 @@ afaria@redhat.com.
 ### The mascot
 
 Meet **Kubu** — a hippo whose body is a SAN storage array.  *Kube* +
-*SAN*, sturdy enough to carry your volumes.  The artwork
+*SAN*, sturdy enough to carry your volumes.  The name works on three
+levels: in Setswana *kubu* **is** the hippopotamus (relatives:
+*mvubu* in isiZulu and isiXhosa, Afrikaans *seekoei*, "sea cow");
+*Kubernetes* itself is Ancient Greek κυβερνήτης (*kubernḗtēs*,
+helmsman) whose community mascot lineage is the kudu, so a hippo named
+Kubu sits squarely in that family; and our own layer simply packs
+*Kube* + *SAN* into the animal that is the storage.  The full story,
+with sources, is in
+[docs/7-kubusan-rename.md](docs/7-kubusan-rename.md).
+
+The artwork
 ([hack/kubu.svg](hack/kubu.svg)) is original to this project, under the
 same Apache 2.0 license; please don't reuse it outside the project
 without attribution.
