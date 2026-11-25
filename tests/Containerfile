@@ -5,7 +5,9 @@ ARG BUILDPLATFORM
 # building the top-level Containerfile.  It is generally built via the
 # containerized-build.sh script, and doesn't need to be tagged or uploaded.
 
-FROM --platform=$BUILDPLATFORM quay.io/kubusan-csi/kubusan-tools:latest AS tools
+# TODO(migration): see Containerfile - rebuild deps/Containerfile into
+# quay.io/kubusan-csi once the Quay org exists, then re-point.
+FROM --platform=$BUILDPLATFORM quay.io/kubesan/kubesan-tools:latest AS tools
 
 FROM --platform=$BUILDPLATFORM quay.io/projectquay/golang:1.24
 
