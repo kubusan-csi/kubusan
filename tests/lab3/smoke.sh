@@ -16,9 +16,11 @@ script_dir="$(dirname "$(realpath -e "$0")")"
 # shellcheck source=lab3-lib.sh
 source "${script_dir}/lab3-lib.sh"
 
-lab3_ssh server bash -s <<'REMOTE'
+# The image tag must cross the ssh boundary: the quoted heredoc below is
+# executed on the server, so pass the tag via the ssh command line.
+lab3_ssh server "KUBUSAN_LAB3_IMAGE_TAG=${image_tag} bash -s" <<'REMOTE'
 set -o errexit -o pipefail -o nounset
-img=localhost/kubusan:lab3
+img="localhost/kubusan:${KUBUSAN_LAB3_IMAGE_TAG:-lab3}"
 
 cleanup() {
   local r
