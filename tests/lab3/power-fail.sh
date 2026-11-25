@@ -27,7 +27,7 @@ source "${script_dir}/lab3-lib.sh"
 victim="${KUBUSAN_LAB3_PF_VICTIM:-agent1}"
 other="${KUBUSAN_LAB3_PF_OTHER:-agent2}"
 probe_rounds="${KUBUSAN_LAB3_PF_PROBE_ROUNDS:-48}" # 240 s cross-node probe
-img=localhost/kubusan:lab3
+img="${lab3_image}"
 
 v() { lab3_ssh server "$*"; }
 

@@ -12,10 +12,14 @@ script_dir="$(dirname "$(realpath -e "$0")")"
 # shellcheck source=lab3-lib.sh
 source "${script_dir}/lab3-lib.sh"
 repo_root="$(realpath -e "${script_dir}/../..")"
-image="localhost/kubusan:lab3"
+image="${lab3_image}"
 
-echo "==> building ${image} on the host (cached layers make reruns cheap)"
-sudo podman build -q -f "${repo_root}/Containerfile" -t "${image}" "${repo_root}" >/dev/null
+if sudo podman image exists "${image}"; then
+	echo "==> ${image} already built; reusing it (immutable tag, e.g. for matrix runs)"
+else
+	echo "==> building ${image} on the host (cached layers make reruns cheap)"
+	sudo podman build -q -f "${repo_root}/Containerfile" -t "${image}" "${repo_root}" >/dev/null
+fi
 
 echo "==> exporting image"
 tar="${lab3_dir}/kubusan-lab3.tar"
@@ -27,8 +31,8 @@ for node in "${nodes[@]}"; do
 	echo "==> ${node}: import image"
 	lab3_scp "${node}" "${tar}" "lab@127.0.0.1:/tmp/ksan.tar"
 	# containerd's import refuses to overwrite an existing image.
-	lab3_ssh "${node}" 'sudo k3s ctr images rm localhost/kubusan:lab3 2>/dev/null;
-		sudo k3s ctr images import /tmp/ksan.tar && sudo rm -f /tmp/ksan.tar' >/dev/null
+	lab3_ssh "${node}" "sudo k3s ctr images rm ${image} 2>/dev/null;
+		sudo k3s ctr images import /tmp/ksan.tar && sudo rm -f /tmp/ksan.tar" >/dev/null
 done
 
 echo "==> server: installing external snapshotter (CRDs + controller)"
