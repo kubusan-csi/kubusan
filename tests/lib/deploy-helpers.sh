@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 
-cluster_base_name=kubesan-test
+cluster_base_name=kubusan-test
 
 __get_a_current_cluster() {
     unset KUBECONFIG

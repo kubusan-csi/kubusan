@@ -16,10 +16,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/manager/node"
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/manager/node"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 const (
@@ -692,7 +692,7 @@ func TestVolumeNodeClientResizeReloadsInPlace(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddSequence("dmsetup",
 		// reality-sync probe sees the designed transition state
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-vol-rwx-client: 0 512 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubusan-lower-vol-rwx-client: 0 512 zero"},
 		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
 	) // remaining dmsetup (create idempotency, load, resume) succeeds
 	fake.Add("lvm", 0, "")
@@ -731,7 +731,7 @@ func TestVolumeNodeClientResizeReloadsInPlace(t *testing.T) {
 // retry, instead of looping on "dmsetup resume -> EINVAL" forever.
 func TestVolumeNodeClientReconnectsStaleSizeDevice(t *testing.T) {
 	fake := fakeexec.New(t)
-	fake.Add("dmsetup", 0, "kubesan-lower-vol-rwx-stale: 0 102400 linear /dev/nbd7 0")
+	fake.Add("dmsetup", 0, "kubusan-lower-vol-rwx-stale: 0 102400 linear /dev/nbd7 0")
 	fake.Add("lvm", 0, "")
 	fake.Add("nbd-client", 0, "Connected /dev/nbd7")
 	// The inherited device still reports the pre-expansion size.

@@ -10,7 +10,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
-	"kubesan.io/kubesan/api/v1alpha1"
+	"kubusan.io/kubusan/api/v1alpha1"
 )
 
 const (
@@ -22,9 +22,9 @@ const (
 
 	CsiSocketPath = "/run/csi/socket"
 
-	LvmProfileName = "kubesan"
+	LvmProfileName = "kubusan"
 	LvmProfile     = "" +
-		"# This file is part of the KubeSAN CSI plugin and may be automatically\n" +
+		"# This file is part of the Kubusan CSI plugin and may be automatically\n" +
 		"# updated. Do not edit!\n" +
 		"\n" +
 		"activation {\n" +
@@ -76,7 +76,7 @@ var (
 	ForceActivateAnnotation = Domain + "/force-activate"
 
 	CommonLabels = map[string]string{
-		AppNameLabel:    "kubesan",
+		AppNameLabel:    "kubusan",
 		AppVersionLabel: Version,
 	}
 

@@ -12,8 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 // Forced takeover protocol (issue #65)
@@ -26,7 +26,7 @@ import (
 // cannot restart anywhere else until the dead node rejoins.
 //
 // This file implements the operator-commanded escape hatch.  The Volume CR
-// annotation kubesan.io/force-activate (config.
+// annotation kubusan.io/force-activate (config.
 // ForceActivateAnnotation) carries a node name; when that node reconciles
 // the volume it takes over activation immediately:
 //

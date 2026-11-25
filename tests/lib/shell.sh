@@ -32,20 +32,20 @@ __shell() {
         script_path=( ... "${script_path[@]: -2}" )
     fi
 
-    kubesan_tests_run_sh_path=$( printf '/%s' "${script_path[@]}" )
-    kubesan_tests_run_sh_path=${kubesan_tests_run_sh_path:1}
+    kubusan_tests_run_sh_path=$( printf '/%s' "${script_path[@]}" )
+    kubusan_tests_run_sh_path=${kubusan_tests_run_sh_path:1}
 
     (
-        export kubesan_tests_run_sh_path
-        export kubesan_retry_path="${temp_dir}/retry"
-        export kubesan_cancel_path="${temp_dir}/cancel"
+        export kubusan_tests_run_sh_path
+        export kubusan_retry_path="${temp_dir}/retry"
+        export kubusan_cancel_path="${temp_dir}/cancel"
         cd "${initial_working_dir}"
         # shellcheck disable=SC2016,SC2028
         "$BASH" --init-file <( echo "
             . \"\$HOME/.bashrc\"
             . \"${repo_root}/tests/lib/logs.sh\"
             PROMPT_COMMAND=(
-                \"echo -en '\\001\\033[1m\\002(\$kubesan_tests_run_sh_path)\\001\\033[0m\\002 '\"
+                \"echo -en '\\001\\033[1m\\002(\$kubusan_tests_run_sh_path)\\001\\033[0m\\002 '\"
                 \"\${PROMPT_COMMAND[@]}\"
                 )
             " )

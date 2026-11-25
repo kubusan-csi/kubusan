@@ -84,7 +84,7 @@ vm_start() { # <node>
 		-drive "file=$(node_vars "${node}"),if=pflash,format=raw,unit=1" \
 		-blockdev "driver=nbd,node-name=lun0,server.type=inet,server.host=127.0.0.1,server.port=${lun_port},export=${lun_export}" \
 		-device virtio-scsi-pci,id=scsi0 \
-		-device "scsi-hd,drive=lun0,bus=scsi0.0,serial=KUBESAN-LAB3,wwn=${lun_wwn}" \
+		-device "scsi-hd,drive=lun0,bus=scsi0.0,serial=KUBUSAN-LAB3,wwn=${lun_wwn}" \
 		-cdrom "${seed}" \
 		-netdev "user,id=wan,hostfwd=tcp:127.0.0.1:$(node_ssh_port "${node}")-:22" \
 		-device "virtio-net-pci,netdev=wan,mac=$(node_mac_wan "${node}")" \

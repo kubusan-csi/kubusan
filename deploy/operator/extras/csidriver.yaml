@@ -6,8 +6,8 @@ apiVersion: storage.k8s.io/v1
 kind: CSIDriver
 metadata:
   labels:
-    app.kubernetes.io/name: kubesan
+    app.kubernetes.io/name: kubusan
     app.kubernetes.io/version: latest
-  name: kubesan.io
+  name: kubusan.io
 spec:
   attachRequired: false

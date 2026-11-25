@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 var (
@@ -30,7 +30,7 @@ func SafeName(name string, prefix string) string {
 	}
 	hash := fnv.New128a()
 	hash.Write([]byte(name))
-	return "kubesan-" + prefix + "-" + hex.EncodeToString(hash.Sum(nil))
+	return "kubusan-" + prefix + "-" + hex.EncodeToString(hash.Sum(nil))
 }
 
 // Validate a VolumeID or SnapshotID. As a convenience, provide a

@@ -1,28 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck shell=bash disable=SC2034  # this is a library: "unused" vars are used by the sourcing scripts
 #
-# Shared configuration and helpers for the KubeSAN multi-node lab
+# Shared configuration and helpers for the Kubusan multi-node lab
 # (Tier T2). Sourced by vm3-create.sh, vm3-ctl.sh, build-cluster.sh,
 # deploy.sh, smoke.sh, power-fail.sh and teardown.sh; callers must set
 # errexit/pipefail/nounset themselves.
 #
 # The lab is a 3-node k3s cluster (1 server, 2 agents) on plain qemu
 # with a shared 20 GiB "SAN LUN" served over NBD by a host
-# qemu-storage-daemon. State lives in ~/.local/share/kubesan-lab3,
-# strictly separate from the single-node T1 lab's ~/.local/share/kubesan-lab.
+# qemu-storage-daemon. State lives in ~/.local/share/kubusan-lab3,
+# strictly separate from the single-node T1 lab's ~/.local/share/kubusan-lab.
 
-lab3_dir="${KUBESAN_LAB3_DIR:-$HOME/.local/share/kubesan-lab3}"
+lab3_dir="${KUBUSAN_LAB3_DIR:-$HOME/.local/share/kubusan-lab3}"
 
 base_image="Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2"
 base_sha256="28680fe5b371a5a82ebf43a31926e086a168e59949d03969c5093e7071f90b7f"
 base_url="https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/${base_image}"
 
 # Same channel the T1 lab runs (see tests/lab); override to test others.
-k3s_version="${KUBESAN_LAB3_K3S_VERSION:-v1.37.2+k3s1}"
+k3s_version="${KUBUSAN_LAB3_K3S_VERSION:-v1.37.2+k3s1}"
 
 # --- shared LUN (host qemu-storage-daemon NBD export) -------------------
-lun_size="${KUBESAN_LAB3_LUN_SIZE:-20G}"
-lun_port="${KUBESAN_LAB3_LUN_PORT:-10888}"
+lun_size="${KUBUSAN_LAB3_LUN_SIZE:-20G}"
+lun_port="${KUBUSAN_LAB3_LUN_PORT:-10888}"
 lun_export="lun0"
 # Explicit scsi-hd wwn so every VM sees the LUN with the same NAA id,
 # mirroring one real multi-initiator SAN LUN.
@@ -34,15 +34,15 @@ lun_byid="/dev/disk/by-id/scsi-36001405f30000001"
 # Inter-VM interconnect: qemu socket netdev joined on a loopback multicast
 # group (acts as a shared hub, no root needed). Each VM gets a second
 # user-net NIC for outbound internet + SSH port-forwarding.
-mcast="${KUBESAN_LAB3_MCAST:-230.0.0.1:1243}"
-ssh_base_port="${KUBESAN_LAB3_SSH_BASE_PORT:-2322}"
+mcast="${KUBUSAN_LAB3_MCAST:-230.0.0.1:1243}"
+ssh_base_port="${KUBUSAN_LAB3_SSH_BASE_PORT:-2322}"
 
 # --- topology -------------------------------------------------------------
 nodes=(server agent1 agent2)
 declare -A node_mem=([server]=4096 [agent1]=2048 [agent2]=2048)
 # The server runs apiserver+kine+both controller deployments; with 2 vCPU
 # it saturates and the driver's CR-driven flows miss kubelet's deadlines.
-declare -A node_smp=([server]="${KUBESAN_LAB3_SMP_SERVER:-4}" [agent1]="${KUBESAN_LAB3_SMP:-3}" [agent2]="${KUBESAN_LAB3_SMP:-3}")
+declare -A node_smp=([server]="${KUBUSAN_LAB3_SMP_SERVER:-4}" [agent1]="${KUBUSAN_LAB3_SMP:-3}" [agent2]="${KUBUSAN_LAB3_SMP:-3}")
 
 node_index() {
 	local i

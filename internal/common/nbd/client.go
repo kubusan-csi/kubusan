@@ -12,11 +12,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	kubesanslices "kubesan.io/kubesan/internal/common/slices"
-	"kubesan.io/kubesan/internal/manager/common/util"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
+	"kubusan.io/kubusan/internal/manager/common/util"
 )
 
 // nbd-client is not idempotent (it allocates a new device each time
@@ -38,7 +38,7 @@ func Startup() {
 	log := log.FromContext(context.Background())
 
 	// Ignore NBD devices that have a backend we don't recognize,
-	// as they were probably not created by KubeSAN.
+	// as they were probably not created by Kubusan.
 	devices, _ := filepath.Glob("/sys/block/nbd*/backend")
 
 	for _, path := range devices {
@@ -80,7 +80,7 @@ func ConnectClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExp
 			// If we failed to connect, make a best effort to
 			// undo the Spec change; but the design works even
 			// if the spec claim lives on.
-			export.Spec.Clients = kubesanslices.RemoveAll(export.Spec.Clients, config.LocalNodeName)
+			export.Spec.Clients = kubusanslices.RemoveAll(export.Spec.Clients, config.LocalNodeName)
 			_ = c.Update(ctx, export)
 			return "", err
 		}
@@ -125,6 +125,6 @@ func DisconnectClient(ctx context.Context, c client.Client, export *v1alpha1.NBD
 	}
 
 	delete(clients.m, export.Status.URI)
-	export.Spec.Clients = kubesanslices.RemoveAll(export.Spec.Clients, config.LocalNodeName)
+	export.Spec.Clients = kubusanslices.RemoveAll(export.Spec.Clients, config.LocalNodeName)
 	return c.Update(ctx, export)
 }

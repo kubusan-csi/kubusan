@@ -196,7 +196,7 @@ export -f __get_kcli_node_ip
 # Usage: __kcli_image_upload <profile> <image>
 __kcli_image_upload() {
     # use profile to detect api IP?
-    podman push --tls-verify=false "kubesan/${2}:test" 192.168.122.253:5000/kubesan/${2}:test
+    podman push --tls-verify=false "kubusan/${2}:test" 192.168.122.253:5000/kubusan/${2}:test
 }
 export -f __kcli_image_upload
 

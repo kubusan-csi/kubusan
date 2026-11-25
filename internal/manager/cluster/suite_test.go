@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 // envtest-backed API server shared by all tests in this package.

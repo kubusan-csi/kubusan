@@ -11,9 +11,9 @@ for vg in test-vg1 test-vg2; do
     vgchange --devicesfile ${vg} --lockstart ${vg}
 done
 
-cat > /etc/systemd/system/kubesan-lockstart.service << EOF
+cat > /etc/systemd/system/kubusan-lockstart.service << EOF
 [Unit]
-Description=Kubesan lockstart workaround
+Description=Kubusan lockstart workaround
 Requires=sanlock.service lvmlockd.service
 After=sanlock.service
 After=lvmlockd.service
@@ -28,6 +28,6 @@ ExecStart=/bin/sh -c "vgchange --devicesfile= --lock-start test-vg1 test-vg2"
 WantedBy=multi-user.target
 EOF
 
-restorecon /etc/systemd/system/kubesan-lockstart.service || true
+restorecon /etc/systemd/system/kubusan-lockstart.service || true
 systemctl daemon-reload
-systemctl enable --now kubesan-lockstart.service
+systemctl enable --now kubusan-lockstart.service

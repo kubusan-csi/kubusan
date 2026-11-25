@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# This kustomization deploys a stable release of KubeSAN into an
+# This kustomization deploys a stable release of Kubusan into an
 # OpenShift cluster that already has an openshift-storage namespace
 # (for example, if you previously installed the LVMS operator).
 
@@ -16,7 +16,7 @@ resources:
 patches:
   - target:
       kind: Namespace
-      name: kubesan-system
+      name: kubusan-system
     path: delete_namespace.yaml
   - target:
       kind: Deployment

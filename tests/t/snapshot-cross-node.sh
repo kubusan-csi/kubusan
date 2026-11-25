@@ -29,7 +29,7 @@ kind: PersistentVolumeClaim
 metadata:
   name: test-pvc-src
 spec:
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   volumeMode: Block
   accessModes:
     - ReadWriteOnce
@@ -80,7 +80,7 @@ kind: PersistentVolumeClaim
 metadata:
   name: test-pvc-dst
 spec:
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   volumeMode: Block
   dataSource:
     apiGroup: snapshot.storage.k8s.io

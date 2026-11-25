@@ -13,9 +13,9 @@
 #   RBAC scope narrower than cluster-wide expresses "only pods on my node"
 #   (the spec.nodeName field selector restricts what is ever requested, not
 #   what is granted).  The sweep reads through an uncached client, so it
-#   needs no watch, and never writes outside kubesan-system.
+#   needs no watch, and never writes outside kubusan-system.
 #
-# Neither controller ever writes outside kubesan-system; the Role half of
+# Neither controller ever writes outside kubusan-system; the Role half of
 # manager-role (also in role.yaml) stays namespace-scoped.
 
 apiVersion: rbac.authorization.k8s.io/v1
@@ -29,7 +29,7 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: cluster-controller-manager
-  namespace: kubesan-system
+  namespace: kubusan-system
 - kind: ServiceAccount
   name: node-controller-manager
-  namespace: kubesan-system
+  namespace: kubusan-system

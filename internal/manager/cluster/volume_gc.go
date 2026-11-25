@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 // Abandoned Volume CR reclamation (issue #39).
@@ -28,7 +28,7 @@ import (
 // CR under that name (pvc-<uuid>).  If the provisioner dies between the
 // successful CreateVolume call and the PV create, nobody ever calls
 // DeleteVolume: the retry provisions a fresh CR under a fresh UUID and the old
-// CR survives in kubesan-system with neither a PV nor its source PVC.  Because
+// CR survives in kubusan-system with neither a PV nor its source PVC.  Because
 // the node-side orphan reclamation deliberately keeps every LV whose Volume CR
 // exists (see internal/manager/node/orphan_reclaim.go), such a leaked CR pins
 // its storage forever — the mini-lab saw the LVs of
@@ -41,9 +41,9 @@ import (
 // The predicate is deliberately narrow; a CR is reclaimed only if ALL of:
 //
 //   - its name is a provisioner name, i.e. pvc-<uuid> as external-provisioner
-//     (and validate.SafeName) produce them; hashed "kubesan-pvc-…" names and
+//     (and validate.SafeName) produce them; hashed "kubusan-pvc-…" names and
 //     anything a human or test created are never touched;
-//   - it carries the kubesan.io/claimRef annotation, i.e. the driver
+//   - it carries the kubusan.io/claimRef annotation, i.e. the driver
 //     knew which PVC it was provisioning for.  CRs from older drivers lack it
 //     and stay;
 //   - the annotated PVC does not exist.  Any API error other than NotFound

@@ -15,7 +15,7 @@
 
 set -o errexit -o pipefail -o nounset
 
-NS=kubesan-system
+NS=kubusan-system
 K="${KUBECONFIG:-}"
 [[ -n "$K" ]] || { echo "KUBECONFIG required" >&2; exit 1; }
 
@@ -161,7 +161,7 @@ kind: PersistentVolumeClaim
 metadata: { name: $1 }
 spec:
   accessModes: ["${3:-ReadWriteOnce}"]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources: { requests: { storage: "${2:-2Gi}" } }
 EOF
 }
@@ -209,11 +209,11 @@ scenario_s1() {
 scenario_s2() {
     cleanup
     # in-flight CreateVolume: big PVC then crash the controller leader node
-    k delete sc kubesan-thin-large --ignore-not-found >/dev/null 2>&1
-    k get sc kubesan-thin -o json | python3 -c '
+    k delete sc kubusan-thin-large --ignore-not-found >/dev/null 2>&1
+    k get sc kubusan-thin -o json | python3 -c '
 import json,sys
 sc=json.load(sys.stdin)
-sc["metadata"]={"name":"kubesan-thin-large"}
+sc["metadata"]={"name":"kubusan-thin-large"}
 sc.pop("status",None); sc.pop("spec",{}).pop("volumeBindingMode",None)
 json.dump(sc,sys.stdout)' | k apply -f - >/dev/null
     k apply -f - <<EOF >/dev/null
@@ -222,7 +222,7 @@ kind: PersistentVolumeClaim
 metadata: { name: pfi-big }
 spec:
   accessModes: ["ReadWriteOnce"]
-  storageClassName: kubesan-thin-large
+  storageClassName: kubusan-thin-large
   resources: { requests: { storage: "150Gi" } }
 EOF
     sleep 1
@@ -242,14 +242,14 @@ EOF
             -o jsonpath='{.items[0].metadata.name}')
         victim=$(node_of "pod/$p" "$NS")
     fi
-    [[ -n "$victim" ]] || { echo "S2 RESULT: FAIL (no controller pod resolved)"; k delete pvc pfi-big --ignore-not-found >/dev/null 2>&1; k delete sc kubesan-thin-large --ignore-not-found >/dev/null 2>&1; return 1; }
+    [[ -n "$victim" ]] || { echo "S2 RESULT: FAIL (no controller pod resolved)"; k delete pvc pfi-big --ignore-not-found >/dev/null 2>&1; k delete sc kubusan-thin-large --ignore-not-found >/dev/null 2>&1; return 1; }
     log "crashing controller-leader node $victim mid CreateVolume"
     crash_node "$victim"
     wait_node_ready "$victim" || { echo "S2 RESULT: FAIL (node did not rejoin)"; return 1; }
     sleep 30
     require_driver_ready
     local phase; phase=$(k get pvc pfi-big -o jsonpath='{.status.phase}' 2>/dev/null)
-    local n; n=$(k -n "$NS" get volumes.kubesan.io --no-headers 2>/dev/null | wc -l)
+    local n; n=$(k -n "$NS" get volumes.kubusan.io --no-headers 2>/dev/null | wc -l)
     log "pfi-big phase=$phase volumeCRs=$n"
     if [[ "$phase" == Bound ]]; then
         k delete pvc pfi-big --ignore-not-found --wait=true >/dev/null 2>&1
@@ -257,7 +257,7 @@ EOF
     else
         echo "S2 RESULT: FAIL (pvc phase=$phase)"
     fi
-    k delete sc kubesan-thin-large --ignore-not-found >/dev/null 2>&1
+    k delete sc kubusan-thin-large --ignore-not-found >/dev/null 2>&1
 }
 
 scenario_s6() {

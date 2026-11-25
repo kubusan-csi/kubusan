@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Unit tests for the issue #65 forced takeover protocol: the operator
-// annotation kubesan.io/force-activate commands activation of the
+// annotation kubusan.io/force-activate commands activation of the
 // volume's ThinPoolLv onto the named node, bypassing the issue #60 drain
 // handshake on the assertion that the previous activation owner is fenced.
 // Like the #60 handoff tests these run in package node (to inject the
@@ -22,10 +22,10 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/manager/common/util"
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/manager/common/util"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 // newEmptyFakes stubs the host commands with silent successes; any call is

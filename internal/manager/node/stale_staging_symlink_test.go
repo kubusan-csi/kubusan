@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 // clearStaleBlockStagingSymlinkAt is the NF-16 reboot-recovery hook: after
@@ -23,7 +23,7 @@ import (
 // that kubelet's MkdirAll succeeds and NodeStageVolume is finally called
 // again.  Everything that is not our own symlink must survive.
 
-const devicePath = "/dev/mapper/kubesan-upper-pvc-0815"
+const devicePath = "/dev/mapper/kubusan-upper-pvc-0815"
 
 func TestClearStaleBlockStagingSymlinkAt(t *testing.T) {
 	tests := []struct {
@@ -51,7 +51,7 @@ func TestClearStaleBlockStagingSymlinkAt(t *testing.T) {
 		{
 			name: "symlink to another target is left alone",
 			setup: func(t *testing.T, stagingRoot string) {
-				if err := os.Symlink("/dev/mapper/kubesan-upper-pvc-other", filepath.Join(stagingRoot, "pvc-0815")); err != nil {
+				if err := os.Symlink("/dev/mapper/kubusan-upper-pvc-other", filepath.Join(stagingRoot, "pvc-0815")); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -131,7 +131,7 @@ func TestLocalPodUsesVolumeHandle(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: corev1.PersistentVolumeSpec{
 				PersistentVolumeSource: corev1.PersistentVolumeSource{
-					CSI: &corev1.CSIPersistentVolumeSource{Driver: "kubesan.io", VolumeHandle: handle},
+					CSI: &corev1.CSIPersistentVolumeSource{Driver: "kubusan.io", VolumeHandle: handle},
 				},
 				ClaimRef: &corev1.ObjectReference{Namespace: ns, Name: claim},
 			},

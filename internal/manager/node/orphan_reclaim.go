@@ -17,9 +17,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 // Orphan LV reclamation (docs/4-power-failure-spike.md NF-14 / AC-S2).
@@ -32,10 +32,10 @@ import (
 // its no-orphans criterion), so the reality-sync pass does not merely
 // report such LVs, it reclaims them under a deliberately narrow predicate:
 //
-//   - only in KubeSAN volume groups, known through the ThinPoolLv CRs the
+//   - only in Kubusan volume groups, known through the ThinPoolLv CRs the
 //     node reconciler handles;
-//   - only LVs with proof of KubeSAN ownership: the kubesan.io/managed
-//     tag stamped on every lvcreate, or the legacy kubesan.io/binding=
+//   - only LVs with proof of Kubusan ownership: the kubusan.io/managed
+//     tag stamped on every lvcreate, or the legacy kubusan.io/binding=
 //     tag. LVs with neither are only reported, never deleted (they may
 //     predate the tag or belong to someone else);
 //   - only LVs whose owning CR is absent, re-checked immediately before the
@@ -67,9 +67,9 @@ const (
 	// orphanKeep: this LV is (or may be) legitimately used.
 	orphanKeep orphanAction = iota
 	// orphanReport: everything says orphan but there is no proof of
-	// KubeSAN ownership; emit a Warning event, never delete.
+	// Kubusan ownership; emit a Warning event, never delete.
 	orphanReport
-	// orphanReclaim: provably dead KubeSAN storage, delete it.
+	// orphanReclaim: provably dead Kubusan storage, delete it.
 	orphanReclaim
 )
 
@@ -143,21 +143,21 @@ func decideOrphanLv(in orphanInput) orphanAction {
 		return orphanKeep
 	}
 
-	// Only reclaim KubeSAN-managed name patterns.
+	// Only reclaim Kubusan-managed name patterns.
 	if !strings.HasPrefix(owner, "pvc-") && !strings.HasPrefix(owner, "snapshot-") {
 		return orphanKeep
 	}
 
 	// Ownership proof: the managed tag (all LVs created by current
 	// versions) or the legacy binding tag. Without proof: report only.
-	if !hasKubesanOwnershipTag(lv.Tags) {
+	if !hasKubusanOwnershipTag(lv.Tags) {
 		return orphanReport
 	}
 	return orphanReclaim
 }
 
-// hasKubesanOwnershipTag reports LVM proof that this driver created the LV.
-func hasKubesanOwnershipTag(tags []string) bool {
+// hasKubusanOwnershipTag reports LVM proof that this driver created the LV.
+func hasKubusanOwnershipTag(tags []string) bool {
 	for _, tag := range tags {
 		if tag == commands.ManagedTag || strings.HasPrefix(tag, config.Domain+"/binding=") {
 			return true
@@ -231,12 +231,12 @@ func scanOrphanLvs(ctx context.Context, c client.Client, recorder record.EventRe
 	// Report-only findings (no ownership proof): loud, but hands off.
 	for i, lv := range lvs {
 		if actions[i] == orphanReport {
-			log.Error(fmt.Errorf("LV %s (%d bytes) matches a KubeSAN volume name pattern but has no Volume CR and no ownership tag",
+			log.Error(fmt.Errorf("LV %s (%d bytes) matches a Kubusan volume name pattern but has no Volume CR and no ownership tag",
 				lv.Name, lv.SizeBytes),
 				"orphan scan: unmanaged volume LV left in place (report only)")
 			if recorder != nil {
 				recorder.Eventf(involved, corev1.EventTypeWarning, "FoundUnmanagedVolumeLv",
-					"logical volume %s (%d bytes) in VG %s matches a KubeSAN volume name but has no Volume CR and no ownership tag; left in place",
+					"logical volume %s (%d bytes) in VG %s matches a Kubusan volume name but has no Volume CR and no ownership tag; left in place",
 					lv.Name, lv.SizeBytes, vgName)
 			}
 		}

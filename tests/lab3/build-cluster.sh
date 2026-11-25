@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build the KubeSAN multi-node mini-lab (Tier T2) end to end:
+# Build the Kubusan multi-node mini-lab (Tier T2) end to end:
 # shared LUN + k3s server, join token import, two agents, Ready check.
 #
 # Idempotent: boot what is down, wait for Ready, re-verify the shared
@@ -38,11 +38,11 @@ lab3_ssh server 'kubectl get node server' || {
 echo "==> fetching join token + shared-VG devices file"
 lab3_ssh server 'sudo cat /var/lib/rancher/k3s/server/node-token' >"${lab3_dir}/node-token"
 for _ in $(seq 60); do
-	lab3_ssh server 'sudo vgs kubesan --devicesfile kubesan' >/dev/null 2>&1 && break
+	lab3_ssh server 'sudo vgs kubusan --devicesfile kubusan' >/dev/null 2>&1 && break
 	sleep 5
 done
-lab3_ssh server 'sudo vgs kubesan --devicesfile kubesan'
-lab3_ssh server 'sudo cat /etc/lvm/devices/kubesan' >"${lab3_dir}/devices-kubesan"
+lab3_ssh server 'sudo vgs kubusan --devicesfile kubusan'
+lab3_ssh server 'sudo cat /etc/lvm/devices/kubusan' >"${lab3_dir}/devices-kubusan"
 
 echo "==> agents"
 "${script_dir}/vm3-create.sh" agent1 agent2
@@ -69,7 +69,7 @@ lab3_ssh server 'kubectl get nodes --no-headers | grep -c " Ready " | grep -qx 3
 echo "==> shared VG on every node"
 vg_ok=0
 for node in "${nodes[@]}"; do
-	if lab3_ssh "${node}" 'sudo vgs kubesan --devicesfile kubesan' >/dev/null 2>&1; then
+	if lab3_ssh "${node}" 'sudo vgs kubusan --devicesfile kubusan' >/dev/null 2>&1; then
 		vg_ok=1
 	else
 		vg_ok=0
@@ -79,13 +79,13 @@ done
 if ((vg_ok == 0)); then
 	echo "--- vgimportdevices path failed; pushing the server's devices file"
 	for node in agent1 agent2; do
-		lab3_scp "${node}" "${lab3_dir}/devices-kubesan" "lab@127.0.0.1:~/devices-kubesan"
-		lab3_ssh "${node}" 'sudo install -m 644 ~/devices-kubesan /etc/lvm/devices/kubesan'
+		lab3_scp "${node}" "${lab3_dir}/devices-kubusan" "lab@127.0.0.1:~/devices-kubusan"
+		lab3_ssh "${node}" 'sudo install -m 644 ~/devices-kubusan /etc/lvm/devices/kubusan'
 	done
 fi
 for node in "${nodes[@]}"; do
 	printf '%s: ' "${node}"
-	lab3_ssh "${node}" "sudo vgs kubesan --devicesfile kubesan --noheadings -o vg_size,vg_free; \
+	lab3_ssh "${node}" "sudo vgs kubusan --devicesfile kubusan --noheadings -o vg_size,vg_free; \
 		readlink ${lun_byid}; cat /sys/block/\$(basename \$(readlink ${lun_byid}))/device/wwid"
 done
 

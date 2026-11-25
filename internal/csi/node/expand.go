@@ -14,8 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/csi/common/validate"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/csi/common/validate"
 )
 
 // defaultFsType is the file system that gets created when the CSI
@@ -33,7 +33,7 @@ const (
 //
 // kubelet calls this RPC on the consuming node after
 // ControllerExpandVolume succeeded, which means the backing LV was
-// extended and the kubesan-lower/upper dm tables of the locally
+// extended and the kubusan-lower/upper dm tables of the locally
 // attached device were swapped to the new size by the node
 // controllers.  What remains is the file system itself: ext2/3/4 are
 // grown online on the (mounted) device with resize2fs, xfs with

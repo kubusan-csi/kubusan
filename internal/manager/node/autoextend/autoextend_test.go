@@ -11,7 +11,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"kubesan.io/kubesan/api/v1alpha1"
+	"kubusan.io/kubusan/api/v1alpha1"
 )
 
 const miB = int64(1 << 20)
@@ -644,46 +644,46 @@ func TestConfigFromEnv(t *testing.T) {
 		},
 		{
 			name:    "disabled",
-			env:     map[string]string{"KUBESAN_AUTOEXTEND_DISABLED": "true"},
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_DISABLED": "true"},
 			wantCfg: Config{Enabled: false, Threshold: DefaultThreshold, Percent: DefaultPercent, Interval: DefaultInterval},
 		},
 		{
 			name:    "disabled uppercase",
-			env:     map[string]string{"KUBESAN_AUTOEXTEND_DISABLED": "TRUE"},
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_DISABLED": "TRUE"},
 			wantCfg: Config{Enabled: false, Threshold: DefaultThreshold, Percent: DefaultPercent, Interval: DefaultInterval},
 		},
 		{
 			name:    "other values do not disable",
-			env:     map[string]string{"KUBESAN_AUTOEXTEND_DISABLED": "false"},
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_DISABLED": "false"},
 			wantCfg: DefaultConfig(),
 		},
 		{
 			name:    "interval override",
-			env:     map[string]string{"KUBESAN_AUTOEXTEND_INTERVAL": "2m"},
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_INTERVAL": "2m"},
 			wantCfg: Config{Enabled: true, Threshold: DefaultThreshold, Percent: DefaultPercent, Interval: 2 * time.Minute},
 		},
 		{
 			name:    "invalid interval keeps default",
-			env:     map[string]string{"KUBESAN_AUTOEXTEND_INTERVAL": "45"},
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_INTERVAL": "45"},
 			wantCfg: DefaultConfig(),
 		},
 		{
 			name:    "threshold and percent overrides",
-			env:     map[string]string{"KUBESAN_AUTOEXTEND_THRESHOLD": "88.5", "KUBESAN_AUTOEXTEND_PERCENT": "10"},
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_THRESHOLD": "88.5", "KUBUSAN_AUTOEXTEND_PERCENT": "10"},
 			wantCfg: Config{Enabled: true, Threshold: 88.5, Percent: 10, Interval: DefaultInterval},
 		},
 		{
 			name:    "invalid threshold and percent keep defaults",
-			env:     map[string]string{"KUBESAN_AUTOEXTEND_THRESHOLD": "high", "KUBESAN_AUTOEXTEND_PERCENT": ""},
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_THRESHOLD": "high", "KUBUSAN_AUTOEXTEND_PERCENT": ""},
 			wantCfg: DefaultConfig(),
 		},
 	}
 
 	envVars := []string{
-		"KUBESAN_AUTOEXTEND_DISABLED",
-		"KUBESAN_AUTOEXTEND_INTERVAL",
-		"KUBESAN_AUTOEXTEND_THRESHOLD",
-		"KUBESAN_AUTOEXTEND_PERCENT",
+		"KUBUSAN_AUTOEXTEND_DISABLED",
+		"KUBUSAN_AUTOEXTEND_INTERVAL",
+		"KUBUSAN_AUTOEXTEND_THRESHOLD",
+		"KUBUSAN_AUTOEXTEND_PERCENT",
 	}
 
 	for _, tt := range tests {

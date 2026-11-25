@@ -22,11 +22,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/common/dm"
-	kubesanslices "kubesan.io/kubesan/internal/common/slices"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/dm"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 )
 
 // Stale attachToNodes reclamation (issue #44, finding family NF-16).
@@ -58,7 +58,7 @@ import (
 //     reclaim under uncertainty;
 //   - anti-race: the stale observation persists across TWO consecutive
 //     sweep passes (an in-memory first-seen map keyed by CR name, like
-//     lastOrphanScan's throttle state) AND the kubesan.io/
+//     lastOrphanScan's throttle state) AND the kubusan.io/
 //     staleAttachSince annotation stamped on first detection is older than
 //     staleAttachGrace.  The annotation survives node-controller restarts,
 //     so a crash loop cannot reset the clock; the map ensures that even a
@@ -96,7 +96,7 @@ import (
 // cluster-wide is the same grant the csi-node-plugin sidecars already carry
 // (deploy/kubernetes/rbac/csi.yaml); the sweep only ever reads a single
 // node's pods via the server-side spec.nodeName selector and never writes
-// outside kubesan-system.
+// outside kubusan-system.
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list
 
 // staleAttachScanInterval throttles the sweep: one pass per interval per
@@ -376,7 +376,7 @@ func reclaimStaleAttach(
 	staleAttachNodeTeardown(ctx, log, fresh)
 
 	staleSince := staleSinceString(fresh.Annotations[config.StaleAttachSinceAnnotation])
-	fresh.Spec.AttachToNodes = kubesanslices.RemoveAll(fresh.Spec.AttachToNodes, config.LocalNodeName)
+	fresh.Spec.AttachToNodes = kubusanslices.RemoveAll(fresh.Spec.AttachToNodes, config.LocalNodeName)
 	delete(fresh.Annotations, config.StaleAttachSinceAnnotation)
 	if err := clusterClient.Update(ctx, fresh); err != nil {
 		if errors.IsConflict(err) {

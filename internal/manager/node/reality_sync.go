@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"strings"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/common/dm"
-	"kubesan.io/kubesan/internal/manager/common/util"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/dm"
+	"kubusan.io/kubusan/internal/manager/common/util"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -20,7 +20,7 @@ import (
 // and 1c in docs/4-power-failure-spike.md).
 //
 // The power-failure spike observed (S4, NF-11) that a hard crash during an
-// online expansion can leave the host holding a kubesan-lower device that is
+// online expansion can leave the host holding a kubusan-lower device that is
 // SUSPENDED with a "0 N zero" placeholder table while the backing thin LV is
 // smaller than the sizes recorded in the CRs.  Consumer I/O against such a
 // device hangs forever, and a plain load/resume of the correct linear table
@@ -93,7 +93,7 @@ type realitySyncOptions struct {
 // observations (dmsetup status + lvs + CR sizes). The function performs no
 // I/O so it can be exercised with a table.
 type lowerSyncInput struct {
-	// kubesan-lower device state (from dm.GetStatus)
+	// kubusan-lower device state (from dm.GetStatus)
 	DeviceExists bool
 	Suspended    bool
 	ZeroTable    bool
@@ -183,7 +183,7 @@ func lvmLvGone(err error, output []byte) bool {
 		strings.Contains(string(output), "ailed to find")
 }
 
-// realitySyncLower inspects the volume's kubesan-lower device against LVM
+// realitySyncLower inspects the volume's kubusan-lower device against LVM
 // reality before the device is (re)created and resumed by the attach flow.
 // When it reports tornDown, the wedged device has been removed (after first
 // growing the backing LV, keeping the resize-before-table ordering) and the

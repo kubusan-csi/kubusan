@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build the KubeSAN driver image once on the host (podman), distribute it
+# Build the Kubusan driver image once on the host (podman), distribute it
 # to all three lab VMs (k3s ctr images import), and deploy the driver +
-# storage classes + external snapshotter onto the shared VG "kubesan".
+# storage classes + external snapshotter onto the shared VG "kubusan".
 # Re-runnable.
 
 set -o errexit -o pipefail -o nounset
@@ -12,13 +12,13 @@ script_dir="$(dirname "$(realpath -e "$0")")"
 # shellcheck source=lab3-lib.sh
 source "${script_dir}/lab3-lib.sh"
 repo_root="$(realpath -e "${script_dir}/../..")"
-image="localhost/kubesan:lab3"
+image="localhost/kubusan:lab3"
 
 echo "==> building ${image} on the host (cached layers make reruns cheap)"
 sudo podman build -q -f "${repo_root}/Containerfile" -t "${image}" "${repo_root}" >/dev/null
 
 echo "==> exporting image"
-tar="${lab3_dir}/kubesan-lab3.tar"
+tar="${lab3_dir}/kubusan-lab3.tar"
 rm -f "${tar}"
 sudo podman save "${image}" -o "${tar}"
 sudo chown "$(id -u):$(id -g)" "${tar}"
@@ -27,7 +27,7 @@ for node in "${nodes[@]}"; do
 	echo "==> ${node}: import image"
 	lab3_scp "${node}" "${tar}" "lab@127.0.0.1:/tmp/ksan.tar"
 	# containerd's import refuses to overwrite an existing image.
-	lab3_ssh "${node}" 'sudo k3s ctr images rm localhost/kubesan:lab3 2>/dev/null;
+	lab3_ssh "${node}" 'sudo k3s ctr images rm localhost/kubusan:lab3 2>/dev/null;
 		sudo k3s ctr images import /tmp/ksan.tar && sudo rm -f /tmp/ksan.tar' >/dev/null
 done
 
@@ -38,21 +38,21 @@ lab3_ssh server 'kubectl apply -k "https://github.com/kubernetes-csi/external-sn
 echo "==> server: deploying driver manifests"
 # Minimal repo slice for kustomize + the storage-class template.
 (cd "${repo_root}" && tar czf - deploy tests/t-data) |
-	lab3_ssh server 'rm -rf ~/kubesan-min && mkdir ~/kubesan-min && tar xzf - -C ~/kubesan-min'
-lab3_ssh server "cd ~/kubesan-min && k3s kubectl kustomize deploy/kubernetes > /tmp/deploy.yaml &&
-	sed -E -i 's#^([[:space:]]*image:[[:space:]]*)[^[:space:]]*kubesan[^[:space:]]*#\1${image}#' /tmp/deploy.yaml &&
+	lab3_ssh server 'rm -rf ~/kubusan-min && mkdir ~/kubusan-min && tar xzf - -C ~/kubusan-min'
+lab3_ssh server "cd ~/kubusan-min && k3s kubectl kustomize deploy/kubernetes > /tmp/deploy.yaml &&
+	sed -E -i 's#^([[:space:]]*image:[[:space:]]*)[^[:space:]]*kubusan[^[:space:]]*#\1${image}#' /tmp/deploy.yaml &&
 	grep -q 'image: ${image}' /tmp/deploy.yaml &&
 	kubectl apply -f /tmp/deploy.yaml &&
 	# Classes are immutable in provisioner/driver: if the driver API group
-	# changed under us (kubesan.gitlab.io -> kubesan.io), drop stale ones.
+	# changed under us (kubesan.gitlab.io -> kubusan.io), drop stale ones.
 	prov=\$(sed -n 's/^provisioner: //p' tests/t-data/storage-class.yaml | head -1) &&
 	kubectl get sc -o jsonpath='{range .items[*]}{.metadata.name} {.provisioner}{\"\n\"}{end}' |
 	while read -r name p; do
-		[[ \"\${p}\" == kubesan.* && \"\${p}\" != \"\${prov}\" ]] && kubectl delete sc \"\${name}\" || true
+		[[ ( \"\${p}\" == kubusan.* || \"\${p}\" == kubesan.* ) && \"\${p}\" != \"\${prov}\" ]] && kubectl delete sc \"\${name}\" || true
 	done &&
 	kubectl get volumesnapshotclass -o jsonpath='{range .items[*]}{.metadata.name} {.driver}{\"\n\"}{end}' |
 	while read -r name d; do
-		[[ \"\${d}\" == kubesan.* && \"\${d}\" != \"\${prov}\" ]] && kubectl delete volumesnapshotclass \"\${name}\" || true
+		[[ ( \"\${d}\" == kubusan.* || \"\${d}\" == kubesan.* ) && \"\${d}\" != \"\${prov}\" ]] && kubectl delete volumesnapshotclass \"\${name}\" || true
 	done &&
 	for crd in volumes thinpoollvs nbdexports snapshots; do
 		old=\${crd}.kubesan.gitlab.io
@@ -63,17 +63,17 @@ lab3_ssh server "cd ~/kubesan-min && k3s kubectl kustomize deploy/kubernetes > /
 			echo \"WARNING: CRs still exist under \${old}; not deleting\"
 		fi
 	done &&
-	sed 's/test-vg1/kubesan/' tests/t-data/storage-class.yaml | kubectl apply -f -"
+	sed 's/test-vg1/kubusan/' tests/t-data/storage-class.yaml | kubectl apply -f -"
 
 echo "==> waiting for driver rollouts"
-lab3_ssh server 'kubectl -n kubesan-system rollout status deployment/cluster-controller-manager --timeout=240s &&
-	kubectl -n kubesan-system rollout status deployment/csi-controller-plugin --timeout=240s'
+lab3_ssh server 'kubectl -n kubusan-system rollout status deployment/cluster-controller-manager --timeout=240s &&
+	kubectl -n kubusan-system rollout status deployment/csi-controller-plugin --timeout=240s'
 # DaemonSets on all three nodes
 for _ in $(seq 60); do
-	if lab3_ssh server 'kubectl -n kubesan-system get pods --no-headers' |
+	if lab3_ssh server 'kubectl -n kubusan-system get pods --no-headers' |
 		awk '{split($2,a,"/"); if (a[1]==a[2] && $3=="Running") ok++; n++} END {exit !(n>=7 && ok==n)}'; then
 		break
 	fi
 	sleep 5
 done
-lab3_ssh server 'kubectl -n kubesan-system get pods -o wide'
+lab3_ssh server 'kubectl -n kubusan-system get pods -o wide'

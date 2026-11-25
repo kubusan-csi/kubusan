@@ -8,20 +8,20 @@ import (
 	"testing"
 	"time"
 
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 func TestNames(t *testing.T) {
 	t.Parallel()
 
-	if got := lowerName("vol-1"); got != "kubesan-lower-vol-1" {
-		t.Errorf("lowerName() = %q, want %q", got, "kubesan-lower-vol-1")
+	if got := lowerName("vol-1"); got != "kubusan-lower-vol-1" {
+		t.Errorf("lowerName() = %q, want %q", got, "kubusan-lower-vol-1")
 	}
-	if got := upperName("vol-1"); got != "kubesan-upper-vol-1" {
-		t.Errorf("upperName() = %q, want %q", got, "kubesan-upper-vol-1")
+	if got := upperName("vol-1"); got != "kubusan-upper-vol-1" {
+		t.Errorf("upperName() = %q, want %q", got, "kubusan-upper-vol-1")
 	}
-	if got := GetDevicePath("vol-1"); got != "/dev/mapper/kubesan-upper-vol-1" {
-		t.Errorf("GetDevicePath() = %q, want %q", got, "/dev/mapper/kubesan-upper-vol-1")
+	if got := GetDevicePath("vol-1"); got != "/dev/mapper/kubusan-upper-vol-1" {
+		t.Errorf("GetDevicePath() = %q, want %q", got, "/dev/mapper/kubusan-upper-vol-1")
 	}
 }
 
@@ -36,7 +36,7 @@ func TestTables(t *testing.T) {
 		{"zero", zeroTable(1024), "0 2 zero"},
 		{"zero exact 512", zeroTable(512), "0 1 zero"},
 		{"lower", lowerTable(1024, "/dev/mapper/vg-lv"), "0 2 linear /dev/mapper/vg-lv 0"},
-		{"upper", upperTable(2048, "vol-1"), "0 4 linear /dev/mapper/kubesan-lower-vol-1 0"},
+		{"upper", upperTable(2048, "vol-1"), "0 4 linear /dev/mapper/kubusan-lower-vol-1 0"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,7 +63,7 @@ func TestWaitForMapperPath(t *testing.T) {
 		calls++
 		return calls >= 3, nil
 	}
-	exists, err := waitForMapperPath(appears, "/dev/mapper/kubesan-upper-vol-1", timeout, interval)
+	exists, err := waitForMapperPath(appears, "/dev/mapper/kubusan-upper-vol-1", timeout, interval)
 	if err != nil {
 		t.Errorf("waitForMapperPath() error = %v, want nil", err)
 	}
@@ -79,7 +79,7 @@ func TestWaitForMapperPath(t *testing.T) {
 	// path" instead of looping forever.
 	missing := func(string) (bool, error) { return false, nil }
 	start := time.Now()
-	exists, err = waitForMapperPath(missing, "/dev/mapper/kubesan-upper-vol-1", timeout, interval)
+	exists, err = waitForMapperPath(missing, "/dev/mapper/kubusan-upper-vol-1", timeout, interval)
 	if err != nil {
 		t.Errorf("waitForMapperPath() error = %v, want nil", err)
 	}
@@ -94,7 +94,7 @@ func TestWaitForMapperPath(t *testing.T) {
 	// untransformed on the first poll, so Create can trust dmsetup.
 	wantErr := errors.New("cannot read host device tree")
 	failing := func(string) (bool, error) { return false, wantErr }
-	exists, err = waitForMapperPath(failing, "/dev/mapper/kubesan-upper-vol-1", timeout, interval)
+	exists, err = waitForMapperPath(failing, "/dev/mapper/kubusan-upper-vol-1", timeout, interval)
 	if err != wantErr {
 		t.Errorf("waitForMapperPath() error = %v, want %v", err, wantErr)
 	}

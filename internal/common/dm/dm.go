@@ -13,8 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 // dmMapperPathTimeout is how long to wait for the /dev/mapper symlink
@@ -238,11 +238,11 @@ func GetDevicePath(name string) string {
 }
 
 func lowerName(name string) string {
-	return "kubesan-lower-" + name
+	return "kubusan-lower-" + name
 }
 
 func upperName(name string) string {
-	return "kubesan-upper-" + name
+	return "kubusan-upper-" + name
 }
 
 func zeroTable(sizeBytes int64) string {
@@ -280,7 +280,7 @@ func GetSize(ctx context.Context, name string) (int64, error) {
 	return 512 * sectors, nil
 }
 
-// DeviceStatus is the on-host runtime state of a kubesan device-mapper
+// DeviceStatus is the on-host runtime state of a kubusan device-mapper
 // wrapper, as observed through "dmsetup status".
 type DeviceStatus struct {
 	// Exists is true when the device is present in the kernel.

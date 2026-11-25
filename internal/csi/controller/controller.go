@@ -7,7 +7,7 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 
-	csiclient "kubesan.io/kubesan/internal/csi/common/client"
+	csiclient "kubusan.io/kubusan/internal/csi/common/client"
 )
 
 type ControllerServer struct {

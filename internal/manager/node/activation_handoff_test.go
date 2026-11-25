@@ -28,11 +28,11 @@ import (
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/common/nbd"
-	"kubesan.io/kubesan/internal/manager/common/util"
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/nbd"
+	"kubusan.io/kubusan/internal/manager/common/util"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 const (
@@ -410,7 +410,7 @@ func TestHandoffClientResumesAfterReconnect(t *testing.T) {
 	if !strings.Contains(dm, "resume") {
 		t.Errorf("the quiesced dm stack was never resumed after reconnect:\n%s", dm)
 	}
-	if !strings.Contains(dm, "kubesan-lower-vol60-resume") || !strings.Contains(dm, "/dev/nbd7") {
+	if !strings.Contains(dm, "kubusan-lower-vol60-resume") || !strings.Contains(dm, "/dev/nbd7") {
 		t.Errorf("the lower dm table must route onto the reconnected NBD device:\n%s", dm)
 	}
 	if got := getHandoffExport(t, c, replacement.Name); !slices.Contains(got.Spec.Clients, hNodeA) {
@@ -682,7 +682,7 @@ func fightPoolClient(
 			*attempts++
 			if conflictFirst && *attempts == 1 {
 				return apierrors.NewConflict(
-					schema.GroupResource{Group: "kubesan.io", Resource: "thinpoollvs"},
+					schema.GroupResource{Group: "kubusan.io", Resource: "thinpoollvs"},
 					pool.Name, errors.New("simulated conflict"))
 			}
 			return cl.SubResource(subResource).Update(ctx, obj, opts...)

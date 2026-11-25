@@ -9,8 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 // Per-reconcile invocation state
@@ -42,7 +42,7 @@ func (m *LinearBlobManager) CreateBlob(ctx context.Context, name string, binding
 		"--zero", "y",
 		"--wipesignatures", "n", // wipe without asking
 		"--type", "linear",
-		"--metadataprofile", "kubesan",
+		"--metadataprofile", "kubusan",
 		"--name", name,
 		"--size", fmt.Sprintf("%db", sizeBytes),
 		m.vgName,

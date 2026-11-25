@@ -84,7 +84,7 @@ done
 ksan-stage 'Identifying the activation owner...'
 
 pv=$(kubectl get pvc test-pvc -o jsonpath='{.spec.volumeName}')
-owner=$(kubectl get --namespace kubesan-system "thinpoollv" "$pv" -o jsonpath='{.status.activeOnNode}')
+owner=$(kubectl get --namespace kubusan-system "thinpoollv" "$pv" -o jsonpath='{.status.activeOnNode}')
 [[ -n "$owner" ]] || { echo "no activation owner found on thinpoollv $pv"; exit 1; }
 echo "thin LV is activated on $owner"
 
@@ -125,7 +125,7 @@ done
 
 ksan-stage 'Activation must have migrated to a remaining node...'
 
-new_owner=$(kubectl get --namespace kubesan-system "thinpoollv" "$pv" -o jsonpath='{.status.activeOnNode}')
+new_owner=$(kubectl get --namespace kubusan-system "thinpoollv" "$pv" -o jsonpath='{.status.activeOnNode}')
 [[ -n "$new_owner" && "$new_owner" != "$owner" ]] || {
     echo "activeOnNode = '$new_owner', expected migration away from '$owner'"; exit 1;
 }
