@@ -52,7 +52,9 @@ func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*
 		}
 		return nil, err
 	}
-	return autoextend.ParsePoolUsage(output.Combined)
+	// Stdout only: with DM_DISABLE_UDEV=1 LVM writes its udev warning to
+	// stderr, which must never enter the JSON report (lab3 incident).
+	return autoextend.ParsePoolUsage(output.Stdout)
 }
 
 func (lvmPoolOps) ReadVGFreeBytes(ctx context.Context, vgName string) (int64, error) {
@@ -68,7 +70,7 @@ func (lvmPoolOps) ReadVGFreeBytes(ctx context.Context, vgName string) (int64, er
 	if err != nil {
 		return 0, err
 	}
-	return autoextend.ParseVGFree(output.Combined)
+	return autoextend.ParseVGFree(output.Stdout)
 }
 
 func (lvmPoolOps) ReadLVSizeBytes(ctx context.Context, vgName, lvName string) (int64, error) {
