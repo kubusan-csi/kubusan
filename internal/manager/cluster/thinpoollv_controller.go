@@ -18,9 +18,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 type ThinPoolLvReconciler struct {

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
 )

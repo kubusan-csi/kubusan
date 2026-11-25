@@ -1,4 +1,4 @@
-module kubesan.io/kubesan
+module kubusan.io/kubusan
 
 go 1.24.0
 

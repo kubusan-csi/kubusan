@@ -17,12 +17,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/manager/cluster"
-	"kubesan.io/kubesan/internal/manager/common/thinpoollv"
-	"kubesan.io/kubesan/internal/manager/common/util"
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/manager/cluster"
+	"kubusan.io/kubusan/internal/manager/common/thinpoollv"
+	"kubusan.io/kubusan/internal/manager/common/util"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 const (

@@ -6,7 +6,7 @@ domain: kubesan.io
 layout:
 - go.kubebuilder.io/v4
 projectName: kubesan
-repo: kubesan.io/kubesan
+repo: kubusan.io/kubusan
 resources:
 - api:
     crdVersion: v1
@@ -14,7 +14,7 @@ resources:
   controller: true
   domain: kubesan.io
   kind: FatBlob
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
@@ -22,7 +22,7 @@ resources:
   controller: true
   domain: kubesan.io
   kind: LinearLv
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
@@ -30,7 +30,7 @@ resources:
   controller: true
   domain: kubesan.io
   kind: NBDExport
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
@@ -38,7 +38,7 @@ resources:
   controller: true
   domain: kubesan.io
   kind: Snapshot
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
@@ -46,7 +46,7 @@ resources:
   controller: true
   domain: kubesan.io
   kind: ThinPoolLv
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
@@ -54,6 +54,6 @@ resources:
   controller: true
   domain: kubesan.io
   kind: Volume
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 version: "3"

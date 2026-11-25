@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 func TestNames(t *testing.T) {

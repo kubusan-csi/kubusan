@@ -18,11 +18,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	kubesanslices "kubesan.io/kubesan/internal/common/slices"
-	"kubesan.io/kubesan/internal/manager/common/blobs"
-	"kubesan.io/kubesan/internal/manager/common/util"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	kubesanslices "kubusan.io/kubusan/internal/common/slices"
+	"kubusan.io/kubusan/internal/manager/common/blobs"
+	"kubusan.io/kubusan/internal/manager/common/util"
 )
 
 type VolumeReconciler struct {

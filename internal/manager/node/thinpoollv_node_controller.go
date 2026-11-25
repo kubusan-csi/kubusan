@@ -22,14 +22,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/common/dm"
-	kubesanslices "kubesan.io/kubesan/internal/common/slices"
-	"kubesan.io/kubesan/internal/manager/common/thinpoollv"
-	"kubesan.io/kubesan/internal/manager/common/util"
-	"kubesan.io/kubesan/internal/manager/node/autoextend"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/dm"
+	kubesanslices "kubusan.io/kubusan/internal/common/slices"
+	"kubusan.io/kubusan/internal/manager/common/thinpoollv"
+	"kubusan.io/kubusan/internal/manager/common/util"
+	"kubusan.io/kubusan/internal/manager/node/autoextend"
 )
 
 type ThinPoolLvNodeReconciler struct {
