@@ -1,4 +1,4 @@
-# KubeSAN operator bundle (OperatorHub / OLM)
+# Kubusan operator bundle (OperatorHub / OLM)
 
 Status: **foundation** — an offline-validated, static-operand operator
 bundle exists; what is still missing for an OperatorHub pull request is
@@ -9,8 +9,8 @@ will live next to the catalog once published.
 
 | Path | What |
 |---|---|
-| `bundle/manifests/` | Generated CSV `kubesan-operator.vX.Y.Z` + the 4 owned CRDs. Never hand-edit. |
-| `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubesan-csi`, channel `stable`). |
+| `bundle/manifests/` | Generated CSV `kubusan-operator.vX.Y.Z` + the 4 owned CRDs. Never hand-edit. |
+| `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubusan-csi`, channel `stable`). |
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
 | `config/operator/kustomization.yaml` | Rendering input: `deploy/kubernetes` with the image ref pinned for the bundle. |
 | `hack/generate-bundle.sh`, `hack/generate_bundle.py` | The generator (needs `kubectl`'s kustomize and `python3` + PyYAML). |
@@ -23,7 +23,7 @@ result:
 ```console
 $ make bundle             # or: hack/generate-bundle.sh --version 0.13.0
 $ make bundle-validate    # downloads operator-sdk to bin/, runs the OperatorHub validator
-$ make bundle-build       # podman build -t localhost/kubesan-bundle:v0.13.0 -f bundle.Dockerfile .
+$ make bundle-build       # podman build -t localhost/kubusan-bundle:v0.13.0 -f bundle.Dockerfile .
 ```
 
 `createdAt` in the CSV defaults to the git committer date, so
@@ -31,7 +31,7 @@ re-generation is deterministic (override with `BUNDLE_CREATED_AT`).
 
 ## How it works (static operand style)
 
-KubeSAN has no operand CR: the driver works exactly as with plain
+Kubusan has no operand CR: the driver works exactly as with plain
 `kubectl apply -k deploy/kubernetes`. The bundle therefore only
 re-packages the existing workloads; no operator reconcile loop was
 written and none is needed:
@@ -51,7 +51,7 @@ written and none is needed:
 * `deploymentStrategy: deployment`; install modes OwnNamespace +
   SingleNamespace + AllNamespaces (MultiNamespace false).
 * Owned CRDs: `Volume`, `Snapshot`, `ThinPoolLv`, `NBDExport`
-  (group `kubesan.io`, v1alpha1), with `alm-examples` and
+  (group `kubusan.io`, v1alpha1), with `alm-examples` and
   short descriptions for the OperatorHub CRD table.
 
 ### Things the CSV deliberately does *not* contain
@@ -76,13 +76,13 @@ README there):
 * `Namespace` (with the privileged PSA labels — the namespace the
   subscription installs into needs these!).
 * The `CSIDriver` object, `VolumeSnapshotClass` and the
-  `aggregate-kubesan-view` ClusterRole (cluster-scoped; namespaced OLM
+  `aggregate-kubusan-view` ClusterRole (cluster-scoped; namespaced OLM
   operators cannot own them).
 
 ## Image references
 
 The CSV and the workloads it embeds point at
-`ghcr.io/kubesan-csi/kubesan:latest` (set in
+`ghcr.io/kubusan/kubusan:latest` (set in
 `config/operator/kustomization.yaml`). For a release, pin the tag there
 (and pass `BUNDLE_IMAGE=...:vX.Y.Z` / `BUNDLE_VERSION` to `make bundle`
 so the `containerImage` annotation and CSV version match), same
@@ -94,15 +94,15 @@ fails if any rendered image is neither the operand image nor a pinned
 
 `install.spec.deployments` + `permissions`/`clusterPermissions` +
 `extras/daemonsets.yaml` were extracted from the generated CSV into
-plain YAMLs (`kubesan-operator-test` namespace, single-node replicas)
+plain YAMLs (`kubusan-operator-test` namespace, single-node replicas)
 and applied to the k3s mini-lab: **all four workloads came up Ready
 and `tests/lab/smoke.sh` printed `SMOKE PASSED`** (provision, mount,
 snapshot, clone, block+fs expand) with nothing changed in the specs
-except the image (`ghcr.io/kubesan-csi/kubesan:latest` was not pullable
-at test time → one-line sed to the lab image `localhost/kubesan:lab`).
+except the image (`ghcr.io/kubusan/kubusan:latest` was not pullable
+at test time → one-line sed to the lab image `localhost/kubusan:lab`).
 The lab was restored afterwards (`tests/lab/deploy.sh`, smoke green).
 
-A full OLM install (`operator-sdk run bundle localhost/kubesan-bundle:v0.13.0`,
+A full OLM install (`operator-sdk run bundle localhost/kubusan-bundle:v0.13.0`,
 bundle image imported into k3s containerd) was started but not
 completed within the time budget: operator-sdk v1.42 has no
 `--install-olm` anymore (install upstream OLM first, see remaining
@@ -119,7 +119,7 @@ including future OLM installs):
   ds/csi-node-plugin` on the surviving set re-registers cleanly.
 * Delete PVCs (and wait for their `Volume`s in the driver namespace to
   finalize) **before** tearing down the driver or deleting its
-  namespace: with the controllers gone, `kubesan.io/finalizer`
+  namespace: with the controllers gone, `kubusan.io/finalizer`
   owners block namespace deletion, and you cannot restart the missing
   controllers inside a terminating namespace (their leader-election
   Lease cannot be created there either). Recovery used in the lab:
@@ -146,7 +146,7 @@ real OLM install.
    asking for trouble. Scorecard's test pods need a few hundred MB of
    free memory on a single-node lab.
 3. Run: `bin/operator-sdk-v1.42.3 scorecard bundle --config
-   bundle/tests/scorecard/config.yaml --namespace scorecard-kubesan
+   bundle/tests/scorecard/config.yaml --namespace scorecard-kubusan
    -w 480s`. The bundle is read from the local directory; the test,
    storage and untar images are pulled by the cluster from quay.io.
 4. Quirks learned: `olm-spec-descriptors` compares `Descriptor.Path`
@@ -188,20 +188,20 @@ Estimates assume one maintainer familiar with this doc.  The ordered
 end-to-end procedure (history purge → visibility flip → Quay → PRs)
 is in [6-public-migration.md](6-public-migration.md).
 
-1. **Maintainer contact** — settled: `kubesan-csi@kubesan.io` is the
+1. **Maintainer contact** — settled: `kubusan-csi@kubusan.io` is the
    address in `hack/generate_bundle.py` (CSV maintainers/support).
    Answer CI/merge requests on it promptly; unanswered maintainers get
    OperatorHub PRs closed.
 2. **Icon** — settled: "Kubu", the hippo whose body is a SAN storage
    array, is original project artwork: hand-drawn vector geometry in
-   `hack/kubu.svg` (Apache-2.0, copyright the KubeSAN CSI Community —
+   `hack/kubu.svg` (Apache-2.0, copyright the Kubusan CSI Community —
    no third-party or traced material; an early reference image was
    fully replaced).  `hack/icon.png` is the 512x512 transparent render
    embedded base64 by `make_icon_bytes()`; regenerate it with the
    cairosvg command in the SVG header comment after design changes.
 3. **community-operators PR structure** — the PR lives in
    `operator-framework/community-operators`
-   (`operators/kubesan-csi/0.13.0/`): bundle + `tests/scorecard/`
+   (`operators/kubusan-csi/0.13.0/`): bundle + `tests/scorecard/`
    config (already in-repo at `bundle/tests/scorecard/config.yaml`,
    6/6 green locally; test image pinned by digest, v1.42.3 =
    `sha256:2370b520...`) + `supersedes:`/`replaces:` empty for the
@@ -250,14 +250,14 @@ is in [6-public-migration.md](6-public-migration.md).
   `localhost:5000` registry container plus an insecure-registries
   drop-in works offline:
   `sudo podman run -d -p 127.0.0.1:5000:5000 registry:2` + push +
-  `operator-sdk bundle validate localhost:5000/kubesan-bundle:v0.13.0
+  `operator-sdk bundle validate localhost:5000/kubusan-bundle:v0.13.0
   --image-builder podman`.
 * Rootless podman in a container may fail on `newuidmap` ("Operation
   not permitted"); run `sudo podman ...` there.
 * The generator fails loudly on unknown kinds/images in the render —
   that is the drift alarm when `deploy/kubernetes` grows; teach
   `hack/generate_bundle.py` the new object on purpose then.
-* KubeSAN node agents require kernel ≥ 5.14, lvmlockd+sanlock and the
+* Kubusan node agents require kernel ≥ 5.14, lvmlockd+sanlock and the
   external-snapshotter CRDs on the cluster regardless of install
   method (see `docs/1-getting-started.md`); the CSV's `minKubeVersion`
   is 1.31 (sidecar/CSI feature baseline).

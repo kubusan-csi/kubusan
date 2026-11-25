@@ -1,40 +1,41 @@
-# The KubeSAN CSI Plugin
+# The Kubusan CSI Plugin
 
 <img src="hack/icon.png" align="right" width="128"
-     alt="Kubu, the KubeSAN mascot: a hippo whose body is a SAN storage array">
+     alt="Kubu, the Kubusan mascot: a hippo whose body is a SAN storage array">
 
 > **This is a community fork.** It continues development of the original
 > [KubeSAN project] hosted by Red Hat at [gitlab.com/kubesan/kubesan],
 > which is not actively developed. The fork is being worked towards a
 > maintenance-ready release including power-failure recovery, filesystem
 > volume expansion, and an operator for OperatorHub. "KubeSAN" and the
-> upstream project are associated with their respective owners; this fork
-> is not affiliated with Red Hat.
+> upstream project are associated with their respective owners; this
+> fork has been renamed **Kubusan** (docs/7-kubusan-rename.md) and is
+> not affiliated with Red Hat.
 >
 > **Fork status: actively developed, released.** Development happens on
-> [github.com/kubesan-csi/kubesan].  Since v0.14.0 the project identity
-> is the fork-owned `kubesan.io` domain (API group, CSI driver name,
+> [github.com/kubusan/kubusan].  Since v0.14.0 the project identity
+> is the fork-owned `kubusan.io` domain (API group, CSI driver name,
 > derived metadata keys); releases ship plain kustomize manifests and an
 > OLM operator bundle.
 
 [KubeSAN project]: https://gitlab.com/kubesan/kubesan
 
-KubeSAN is a [CSI] plugin for [Kubernetes] that enables you to provision
+Kubusan is a [CSI] plugin for [Kubernetes] that enables you to provision
 volumes backed by a single, cluster-wide, shared block device (*e.g.*, a single
 big LUN on a SAN), exposed as a shared Volume Group under lvm2.
 
 Whilst SANs often come with vendor CSI plugins, they cannot always be used.
-KubeSAN is intended for cases where:
+Kubusan is intended for cases where:
 - No vendor CSI plugin is available, the vendor plugin is broken, or lacks features.
 - The vendor CSI plugin cannot be used due to organizational reasons (storage
   team does not want to give Kubernetes team access).
 - 1 SAN LUN per `PersistentVolume` is undesirable for scalability or
   organizational reasons.
 
-In these cases KubeSAN steps in to provide storage without help from a
+In these cases Kubusan steps in to provide storage without help from a
 vendor CSI plugin.
 
-![Diagram showing KubeSAN volumes backed by a SAN LUN](img/overview.png)
+![Diagram showing Kubusan volumes backed by a SAN LUN](img/overview.png)
 
 Features:
 - Dynamic provisioning of `Block` and `Filesystem` volumes
@@ -62,7 +63,7 @@ Roadmap:
       I/O during activation migration; [issue #60])
 - [ ] Instant volume cloning via background copy
 
-[issue #60]: https://github.com/kubesan-csi/kubesan/issues/60
+[issue #60]: https://github.com/kubusan/kubusan/issues/60
 
 ### Documentation
 
@@ -90,7 +91,7 @@ without attribution.
 
 This project is released under the Apache 2.0 license. See [LICENSE](LICENSE).
 
-[Create an issue]: https://github.com/kubesan-csi/kubesan/issues
+[Create an issue]: https://github.com/kubusan/kubusan/issues
 [gitlab.com/kubesan/kubesan/-/issues]: https://gitlab.com/kubesan/kubesan/-/issues
 [CSI]: https://github.com/container-storage-interface/spec
 [Kubernetes]: https://kubernetes.io/
