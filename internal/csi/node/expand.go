@@ -33,7 +33,7 @@ const (
 //
 // kubelet calls this RPC on the consuming node after
 // ControllerExpandVolume succeeded, which means the backing LV was
-// extended and the kubesan-lower/upper dm tables of the locally
+// extended and the kubusan-lower/upper dm tables of the locally
 // attached device were swapped to the new size by the node
 // controllers.  What remains is the file system itself: ext2/3/4 are
 // grown online on the (mounted) device with resize2fs, xfs with

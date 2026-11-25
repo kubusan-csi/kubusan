@@ -42,7 +42,7 @@ func (m *LinearBlobManager) CreateBlob(ctx context.Context, name string, binding
 		"--zero", "y",
 		"--wipesignatures", "n", // wipe without asking
 		"--type", "linear",
-		"--metadataprofile", "kubesan",
+		"--metadataprofile", "kubusan",
 		"--name", name,
 		"--size", fmt.Sprintf("%db", sizeBytes),
 		m.vgName,

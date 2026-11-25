@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Image URL to use all building/pushing image targets
-IMG ?= kubesan:latest
+IMG ?= kubusan:latest
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION = 1.29.0
 
@@ -60,20 +60,20 @@ help: ## Display this help.
 ##@ Build
 
 .PHONY: build
-build: .generate.timestamp vet lint bin/kubesan ## Generate files and build the KubeSAN image locally.
+build: .generate.timestamp vet lint bin/kubusan ## Generate files and build the Kubusan image locally.
 
-# Even though bin/kubesan is a real file, we don't want to spell out all of
+# Even though bin/kubusan is a real file, we don't want to spell out all of
 # the .go file dependencies; it's easier to just run go build unconditionally.
-.PHONY: bin/kubesan
-bin/kubesan: ## Build just the KubeSAN image, locally or in a container.
-	go build -mod=vendor --ldflags "-s -w" -a -o bin/kubesan cmd/main.go
+.PHONY: bin/kubusan
+bin/kubusan: ## Build just the Kubusan image, locally or in a container.
+	go build -mod=vendor --ldflags "-s -w" -a -o bin/kubusan cmd/main.go
 
 .PHONY: container
-container: ## Build a single-arch KubeSAN container, for testing.
+container: ## Build a single-arch Kubusan container, for testing.
 	$(CONTAINER_TOOL) build -t $(IMG) .
 
 .PHONY: container-multiarch
-container-multiarch: ## Build a multi-arch KubeSAN container, for release.
+container-multiarch: ## Build a multi-arch Kubusan container, for release.
 	$(CONTAINER_TOOL) manifest create --amend $(IMG)
 	$(CONTAINER_TOOL) build $(CONTAINER_PLATFORMS) --manifest $(IMG) .
 
@@ -177,8 +177,8 @@ endef
 # bundle/ is generated from deploy/kubernetes through the config/operator
 # overlay; see docs/5-operator.md before editing anything here.
 BUNDLE_VERSION ?= 0.14.1
-BUNDLE_IMAGE ?= ghcr.io/kubesan-csi/kubesan:v$(BUNDLE_VERSION)
-BUNDLE_IMG ?= localhost/kubesan-bundle:v$(BUNDLE_VERSION)
+BUNDLE_IMAGE ?= ghcr.io/kubusan-csi/kubusan:v$(BUNDLE_VERSION)
+BUNDLE_IMG ?= localhost/kubusan-bundle:v$(BUNDLE_VERSION)
 OPERATOR_SDK_VERSION ?= v1.42.3
 OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk-$(OPERATOR_SDK_VERSION)
 

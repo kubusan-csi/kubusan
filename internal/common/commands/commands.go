@@ -159,7 +159,7 @@ func LvmCreateProfile(name string, contents string) error {
 	profileDir := "/proc/1/root/etc/lvm/profile"
 	profilePath := path.Join(profileDir, name+".profile")
 
-	f, err := os.CreateTemp(profileDir, "kubesan-*")
+	f, err := os.CreateTemp(profileDir, "kubusan-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary file for lvm profile \"%s\": %s", name, err)
 	}
@@ -225,7 +225,7 @@ func munge(input string) string {
 
 // ManagedTag is stamped onto every logical volume the driver creates.
 // Crash recovery (docs/4-power-failure-spike.md NF-14) requires it as proof
-// of KubeSAN ownership before orphan LVs are reclaimed; LVs predating the
+// of Kubusan ownership before orphan LVs are reclaimed; LVs predating the
 // tag fall back to the binding tag or report-only handling.
 var ManagedTag = config.Domain + "/managed"
 
@@ -535,7 +535,7 @@ func NBDClientConnect(uri string) (string, error) {
 }
 
 // Return the backend uri associated with the NBD client device, or the
-// empty string if it does not appear to be a kubesan nbd client.
+// empty string if it does not appear to be a kubusan nbd client.
 func NBDClientBackend(device string) (string, error) {
 	output, err := RunOnHost("cat", "/sys/block/"+device+"/backend")
 	if err != nil {
@@ -551,7 +551,7 @@ func NBDClientBackend(device string) (string, error) {
 func NBDClientDisconnect(uri, device string) error {
 	// By itself, this function has a TOCTTOU race. But as long as
 	// the caller uses a mutex around this function, we know that
-	// no other kubesan thread can win the race between our
+	// no other kubusan thread can win the race between our
 	// backend check and the actual disconnect call.
 	if backend, err := NBDClientBackend(device); err != nil || backend != uri {
 		return err

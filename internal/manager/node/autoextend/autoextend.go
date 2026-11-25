@@ -3,9 +3,9 @@
 // Package autoextend implements in-driver thin pool usage monitoring and
 // expansion for the node controller.
 //
-// Historically KubeSAN relied on the lvm2 dmeventd thin plugin to grow thin
+// Historically Kubusan relied on the lvm2 dmeventd thin plugin to grow thin
 // pools automatically (the plugin reads the `thin_pool_autoextend_*` policy
-// from the `kubesan` metadataprofile).  However, RHCOS (and therefore
+// from the `kubusan` metadataprofile).  However, RHCOS (and therefore
 // OpenShift nodes) ships lvm2 without any event-processing plugins, so dmeventd
 // can never perform the extension there.  This package implements the same
 // policy in the driver itself: the ThinPoolLv node reconciler periodically
@@ -46,7 +46,7 @@ import (
 
 const (
 	// DefaultThreshold and DefaultPercent mirror the policy encoded in the
-	// `kubesan` lvm metadataprofile (see internal/common/config/config.go).
+	// `kubusan` lvm metadataprofile (see internal/common/config/config.go).
 	// They are extended to keep the in-driver expansion consistent with what
 	// dmeventd would do on hosts that have the thin plugin available.
 	DefaultThreshold = 95.0
@@ -95,7 +95,7 @@ const (
 
 // Config is the autoextend policy for the node controller.
 type Config struct {
-	// Enabled is cleared by KUBESAN_AUTOEXTEND_DISABLED=true to skip the
+	// Enabled is cleared by KUBUSAN_AUTOEXTEND_DISABLED=true to skip the
 	// whole feature (useful for tests/debugging).
 	Enabled bool
 	// Threshold is the usage percentage (data or metadata) that triggers an
@@ -108,7 +108,7 @@ type Config struct {
 	Interval time.Duration
 }
 
-// DefaultConfig returns the policy that mirrors the `kubesan` metadataprofile.
+// DefaultConfig returns the policy that mirrors the `kubusan` metadataprofile.
 func DefaultConfig() Config {
 	return Config{
 		Enabled:   true,
@@ -120,43 +120,43 @@ func DefaultConfig() Config {
 
 // ConfigFromEnv returns DefaultConfig() with the following overrides:
 //
-//	KUBESAN_AUTOEXTEND_DISABLED=true   -> Enabled=false (feature fully skipped)
-//	KUBESAN_AUTOEXTEND_THRESHOLD=<pct> -> Threshold (float)
-//	KUBESAN_AUTOEXTEND_PERCENT=<pct>   -> Percent (float)
-//	KUBESAN_AUTOEXTEND_INTERVAL=<dur>  -> Interval (Go duration, e.g. "45s")
+//	KUBUSAN_AUTOEXTEND_DISABLED=true   -> Enabled=false (feature fully skipped)
+//	KUBUSAN_AUTOEXTEND_THRESHOLD=<pct> -> Threshold (float)
+//	KUBUSAN_AUTOEXTEND_PERCENT=<pct>   -> Percent (float)
+//	KUBUSAN_AUTOEXTEND_INTERVAL=<dur>  -> Interval (Go duration, e.g. "45s")
 //
 // Invalid values are logged and ignored (the default is kept).
 func ConfigFromEnv() Config {
 	cfg := DefaultConfig()
 	logger := log.Log.WithName("autoextend")
 
-	switch strings.ToLower(os.Getenv("KUBESAN_AUTOEXTEND_DISABLED")) {
+	switch strings.ToLower(os.Getenv("KUBUSAN_AUTOEXTEND_DISABLED")) {
 	case "true", "1", "yes", "on":
 		cfg.Enabled = false
 	}
 
-	if v := os.Getenv("KUBESAN_AUTOEXTEND_INTERVAL"); v != "" {
+	if v := os.Getenv("KUBUSAN_AUTOEXTEND_INTERVAL"); v != "" {
 		interval, err := time.ParseDuration(v)
 		if err != nil {
-			logger.Error(err, "invalid KUBESAN_AUTOEXTEND_INTERVAL, using default", "value", v, "default", cfg.Interval)
+			logger.Error(err, "invalid KUBUSAN_AUTOEXTEND_INTERVAL, using default", "value", v, "default", cfg.Interval)
 		} else {
 			cfg.Interval = interval
 		}
 	}
 
-	if v := os.Getenv("KUBESAN_AUTOEXTEND_THRESHOLD"); v != "" {
+	if v := os.Getenv("KUBUSAN_AUTOEXTEND_THRESHOLD"); v != "" {
 		threshold, err := strconv.ParseFloat(v, 64)
 		if err != nil {
-			logger.Error(err, "invalid KUBESAN_AUTOEXTEND_THRESHOLD, using default", "value", v, "default", cfg.Threshold)
+			logger.Error(err, "invalid KUBUSAN_AUTOEXTEND_THRESHOLD, using default", "value", v, "default", cfg.Threshold)
 		} else {
 			cfg.Threshold = threshold
 		}
 	}
 
-	if v := os.Getenv("KUBESAN_AUTOEXTEND_PERCENT"); v != "" {
+	if v := os.Getenv("KUBUSAN_AUTOEXTEND_PERCENT"); v != "" {
 		percent, err := strconv.ParseFloat(v, 64)
 		if err != nil {
-			logger.Error(err, "invalid KUBESAN_AUTOEXTEND_PERCENT, using default", "value", v, "default", cfg.Percent)
+			logger.Error(err, "invalid KUBUSAN_AUTOEXTEND_PERCENT, using default", "value", v, "default", cfg.Percent)
 		} else {
 			cfg.Percent = percent
 		}

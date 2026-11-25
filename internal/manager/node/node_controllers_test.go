@@ -692,7 +692,7 @@ func TestVolumeNodeClientResizeReloadsInPlace(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddSequence("dmsetup",
 		// reality-sync probe sees the designed transition state
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-vol-rwx-client: 0 512 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubusan-lower-vol-rwx-client: 0 512 zero"},
 		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
 	) // remaining dmsetup (create idempotency, load, resume) succeeds
 	fake.Add("lvm", 0, "")
@@ -731,7 +731,7 @@ func TestVolumeNodeClientResizeReloadsInPlace(t *testing.T) {
 // retry, instead of looping on "dmsetup resume -> EINVAL" forever.
 func TestVolumeNodeClientReconnectsStaleSizeDevice(t *testing.T) {
 	fake := fakeexec.New(t)
-	fake.Add("dmsetup", 0, "kubesan-lower-vol-rwx-stale: 0 102400 linear /dev/nbd7 0")
+	fake.Add("dmsetup", 0, "kubusan-lower-vol-rwx-stale: 0 102400 linear /dev/nbd7 0")
 	fake.Add("lvm", 0, "")
 	fake.Add("nbd-client", 0, "Connected /dev/nbd7")
 	// The inherited device still reports the pre-expansion size.

@@ -5,7 +5,7 @@ ARG TARGETARCH
 ARG TARGETPLATFORM
 
 # This file is used to generate the container image to be loaded into
-# a KubeSAN deployment.  It assumes that the caller has already prepared
+# a Kubusan deployment.  It assumes that the caller has already prepared
 # all necessary generated files; for linting, use tests/Containerfile.
 
 ## --target target
@@ -18,13 +18,13 @@ FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:40 AS target
 ## --target nbd
 # Latest release of nbd 3.26 lacks patches we need for 'nbd-client -i'
 # See deps/Containerfile for reproducing this binary
-FROM --platform=$TARGETPLATFORM quay.io/kubesan/nbd-client-i:3.26.92 AS nbd
+FROM --platform=$TARGETPLATFORM quay.io/kubusan/nbd-client-i:3.26.92 AS nbd
 
 ## --target builder
-# This target builds the kubesan binary, possibly with cross-compilation.
+# This target builds the kubusan binary, possibly with cross-compilation.
 FROM --platform=$BUILDPLATFORM quay.io/projectquay/golang:1.24 AS builder
 
-WORKDIR /kubesan
+WORKDIR /kubusan
 
 # Cache the vendoring up front, as that seldom changes.
 COPY go.mod go.sum Makefile ./
@@ -40,7 +40,7 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 
 # We set GOOS and GOARCH so go cross-compiles to the correct os and arch
-RUN GOOS=$TARGETOS GOARCH=$TARGETARCH make bin/kubesan
+RUN GOOS=$TARGETOS GOARCH=$TARGETARCH make bin/kubusan
 
 ## Back to the default target
 FROM target
@@ -49,12 +49,12 @@ FROM target
 # blkid(8) and mkfs are required by k8s.io/mount-utils.
 RUN dnf update -y && dnf install --nodocs --noplugins -qy nbd qemu-img util-linux-core e2fsprogs xfsprogs && dnf clean all
 
-WORKDIR /kubesan
+WORKDIR /kubusan
 
-COPY --from=builder /kubesan/bin/kubesan bin/
+COPY --from=builder /kubusan/bin/kubusan bin/
 COPY --from=nbd /bin/nbd-client /usr/sbin/
 
 # TODO Should we use a nonroot user?
 # USER 65532:65532
 
-ENTRYPOINT [ "/kubesan/bin/kubesan" ]
+ENTRYPOINT [ "/kubusan/bin/kubusan" ]

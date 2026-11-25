@@ -6,7 +6,7 @@ ksan-supported-modes Linear Thin
 # for a new LV.  lvcreate should use -Zy -Wn (forcefully wipe first 4k
 # to zero without interactively asking if wiping is okay).  This also
 # proves that storage starts life as all zeros when first created, but
-# then persists even across unstage; and that kubesan does not try to
+# then persists even across unstage; and that kubusan does not try to
 # mount any filesystem that a pod may have placed in a block device.
 
 ksan-stage 'Provisioning initial volume...'

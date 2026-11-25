@@ -8,12 +8,12 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
-  name: nbdexports.kubesan.io
+  name: nbdexports.kubusan.io
 spec:
-  group: kubesan.io
+  group: kubusan.io
   names:
     categories:
-    - kubesan
+    - kubusan
     kind: NBDExport
     listKind: NBDExportList
     plural: nbdexports

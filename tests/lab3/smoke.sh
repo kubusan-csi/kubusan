@@ -18,7 +18,7 @@ source "${script_dir}/lab3-lib.sh"
 
 lab3_ssh server bash -s <<'REMOTE'
 set -o errexit -o pipefail -o nounset
-img=localhost/kubesan:lab3
+img=localhost/kubusan:lab3
 
 cleanup() {
   local r
@@ -53,7 +53,7 @@ metadata:
   name: smoke-rwo
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi
@@ -103,7 +103,7 @@ metadata:
 spec:
   accessModes: [ReadWriteMany]
   volumeMode: Block
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi
@@ -182,7 +182,7 @@ metadata:
 spec:
   accessModes: [ReadWriteOnce]
   volumeMode: Block
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi
@@ -233,7 +233,7 @@ metadata:
 spec:
   accessModes: [ReadWriteOnce]
   volumeMode: Block
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi
@@ -273,7 +273,7 @@ metadata:
   name: smoke-grow
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi

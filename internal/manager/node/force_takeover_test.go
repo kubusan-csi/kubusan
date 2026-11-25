@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Unit tests for the issue #65 forced takeover protocol: the operator
-// annotation kubesan.io/force-activate commands activation of the
+// annotation kubusan.io/force-activate commands activation of the
 // volume's ThinPoolLv onto the named node, bypassing the issue #60 drain
 // handshake on the assertion that the previous activation owner is fenced.
 // Like the #60 handoff tests these run in package node (to inject the

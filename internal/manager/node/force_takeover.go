@@ -26,7 +26,7 @@ import (
 // cannot restart anywhere else until the dead node rejoins.
 //
 // This file implements the operator-commanded escape hatch.  The Volume CR
-// annotation kubesan.io/force-activate (config.
+// annotation kubusan.io/force-activate (config.
 // ForceActivateAnnotation) carries a node name; when that node reconciles
 // the volume it takes over activation immediately:
 //

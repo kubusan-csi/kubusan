@@ -29,7 +29,7 @@ import (
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/common/dm"
 	"kubusan.io/kubusan/internal/common/nbd"
-	kubesanslices "kubusan.io/kubusan/internal/common/slices"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 	"kubusan.io/kubusan/internal/manager/common/thinpoollv"
 	"kubusan.io/kubusan/internal/manager/common/util"
 	"kubusan.io/kubusan/internal/manager/common/workers"
@@ -67,7 +67,7 @@ func SetUpVolumeNodeReconciler(mgr ctrl.Manager) error {
 		Scheme:        mgr.GetScheme(),
 		workers:       workers.NewWorkers(),
 		ClusterClient: clusterClient,
-		recorder:      mgr.GetEventRecorderFor("kubesan-volume-node"),
+		recorder:      mgr.GetEventRecorderFor("kubusan-volume-node"),
 	}
 
 	b := ctrl.NewControllerManagedBy(mgr).
@@ -79,8 +79,8 @@ func SetUpVolumeNodeReconciler(mgr ctrl.Manager) error {
 	return b.Complete(r)
 }
 
-// +kubebuilder:rbac:groups=kubesan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubesan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
 
 // Ensure that the volume is attached to this node.
 // May fail with WatchPending if another reconcile will trigger progress.
@@ -364,7 +364,7 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 		// what regressed NodeUnstage/detach into a drain-timeout watch (issue
 		// #60).  So request/await the drain only for a real migration; a final
 		// teardown tears the export down synchronously.
-		servingAnotherNode := kubesanslices.Any(
+		servingAnotherNode := kubusanslices.Any(
 			thinpoollv.InterestedNodes(ctx, thinPoolLv, volume.Spec.AttachToNodes),
 			func(n string) bool { return n != config.LocalNodeName })
 
@@ -569,7 +569,7 @@ func (r *VolumeNodeReconciler) updateStatusAttachedToNodes(ctx context.Context, 
 		}
 	} else {
 		if slices.Contains(volume.Status.AttachedToNodes, config.LocalNodeName) {
-			volume.Status.AttachedToNodes = kubesanslices.RemoveAll(volume.Status.AttachedToNodes, config.LocalNodeName)
+			volume.Status.AttachedToNodes = kubusanslices.RemoveAll(volume.Status.AttachedToNodes, config.LocalNodeName)
 			needsUpdate = true
 		}
 	}
@@ -898,7 +898,7 @@ func (r *VolumeNodeReconciler) reconcileLinearProbed(
 	if !isActiveInStatus && isActuallyActive {
 		volume.Status.AttachedToNodes = append(volume.Status.AttachedToNodes, config.LocalNodeName)
 	} else if isActiveInStatus && !isActuallyActive {
-		volume.Status.AttachedToNodes = kubesanslices.RemoveAll(volume.Status.AttachedToNodes, config.LocalNodeName)
+		volume.Status.AttachedToNodes = kubusanslices.RemoveAll(volume.Status.AttachedToNodes, config.LocalNodeName)
 	} else {
 		return nil // done, no need to update Status
 	}

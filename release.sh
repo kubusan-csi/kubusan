@@ -18,8 +18,8 @@ printf "${GREEN}Updating version number in files${RESET}\n"
 sed -i "/Version *= \"${PREV_VERSION}\"/ s/${PREV_VERSION}/${VERSION}/" internal/common/config/config.go
 sed -i "/version: / s/latest/${VERSION}/" deploy/kubernetes/kustomization.yaml
 sed -i "/newTag: / s/latest/${VERSION}/" deploy/kubernetes/kustomization.yaml
-sed -i "s|kubesan/kubesan/deploy/openshift?ref=${PREV_VERSION}|kubesan/kubesan/deploy/openshift?ref=${VERSION}|g" docs/1-getting-started.md
-sed -i "s|kubesan/kubesan/deploy/kubernetes?ref=${PREV_VERSION}|kubesan/kubesan/deploy/kubernetes?ref=${VERSION}|g" docs/1-getting-started.md
+sed -i "s|kubusan/kubusan/deploy/openshift?ref=${PREV_VERSION}|kubusan/kubusan/deploy/openshift?ref=${VERSION}|g" docs/1-getting-started.md
+sed -i "s|kubusan/kubusan/deploy/kubernetes?ref=${PREV_VERSION}|kubusan/kubusan/deploy/kubernetes?ref=${VERSION}|g" docs/1-getting-started.md
 
 git add internal/common/config/config.go deploy/kubernetes/kustomization.yaml docs/1-getting-started.md
 git commit -s -m "Release ${VERSION}" -e
@@ -40,8 +40,8 @@ read status < tmp/build-${VERSION}.status
 
 # Publish container image
 printf "${GREEN}Publish container image${RESET}\n"
-make container-multiarch CONTAINER_TOOL=podman IMG=ghcr.io/kubesan-csi/kubesan:${VERSION}
-podman manifest push ghcr.io/kubesan-csi/kubesan:${VERSION}
+make container-multiarch CONTAINER_TOOL=podman IMG=ghcr.io/kubusan-csi/kubusan:${VERSION}
+podman manifest push ghcr.io/kubusan-csi/kubusan:${VERSION}
 
 # Publish git tag
 printf "${GREEN}Publishing git tag${RESET}\n"

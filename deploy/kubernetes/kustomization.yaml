@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# This kustomization installs KubeSAN in a bare-bones cluster.
+# This kustomization installs Kubusan in a bare-bones cluster.
 
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 images:
-  - name: kubesan
-    newName: ghcr.io/kubesan-csi/kubesan
+  - name: kubusan
+    newName: ghcr.io/kubusan-csi/kubusan
     # To cut a release, bump the version string in
     # internal/common/config/config.go, then copy it here in place of 'latest'.
     newTag: latest
 
 labels:
   - pairs:
-      app.kubernetes.io/name: kubesan
+      app.kubernetes.io/name: kubusan
     includeSelectors: true
     includeTemplates: true
   - pairs:

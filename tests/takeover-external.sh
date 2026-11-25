@@ -7,8 +7,8 @@
 #
 # Scenario: writer pod (fsync counter loop) on a plain RWO filesystem PVC
 # runs on node V.  V is hard-crashed and stays down.  The writer pod is
-# force-deleted and the KubeSAN Volume CR is annotated with
-# kubesan.io/force-activate=<survivor>.  The survivor node must
+# force-deleted and the Kubusan Volume CR is annotated with
+# kubusan.io/force-activate=<survivor>.  The survivor node must
 # take over activation (event ActivationForcedTakeover), the writer must
 # reach Running on the survivor with the data intact, and after V reboots
 # its node controllers must stand down (no deactivation of the volume, no
@@ -127,7 +127,7 @@ kind: PersistentVolumeClaim
 metadata: { name: $1 }
 spec:
   accessModes: ["ReadWriteOnce"]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources: { requests: { storage: "${2:-2Gi}" } }
 EOF
 }
@@ -237,7 +237,7 @@ spec:
     command: [chroot, /host, sh, -c]
     args:
     - |
-      GM=\$(findmnt -n -o TARGET --source /dev/mapper/kubesan-upper-$vol | head -1)
+      GM=\$(findmnt -n -o TARGET --source /dev/mapper/kubusan-upper-$vol | head -1)
       [[ -n "\$GM" ]] && cat "\$GM/counter.txt" 2>/dev/null
     securityContext: { privileged: true }
     volumeMounts: [{ name: host, mountPath: /host }]
@@ -262,7 +262,7 @@ EOF
     echo "$out"
 }
 
-# --- KubeSAN CR helpers --------------------------------------------------------
+# --- Kubusan CR helpers --------------------------------------------------------
 
 counter_live() { # <pvc> <node> — the writer must be ALIVE, not just readable:
     # two samples a few seconds apart must DIFFER.  Identical samples mean the
@@ -345,8 +345,8 @@ spec:
     - |
       while true; do
         echo "T \$(date -u +%H:%M:%S)"
-        dmsetup info -c --noheadings --separator , -o name,uuid,open,major,minor 2>/dev/null | grep -E "kubesan-(upper|lower)-$vol"
-        dmsetup table 2>/dev/null | grep -E "kubesan-(upper|lower)-$vol" | cut -c1-120
+        dmsetup info -c --noheadings --separator , -o name,uuid,open,major,minor 2>/dev/null | grep -E "kubusan-(upper|lower)-$vol"
+        dmsetup table 2>/dev/null | grep -E "kubusan-(upper|lower)-$vol" | cut -c1-120
         sleep 2
       done
     securityContext: { privileged: true }
@@ -412,7 +412,7 @@ scenario_takeover() {
     log "writer rescheduled to $survivors — takeover target"
 
     local ann_deadline=$(( SECONDS + 120 ))
-    until k -n "$NS" annotate "volume/$vol" "kubesan.io/force-activate=$survivors" --overwrite >/dev/null 2>&1; do
+    until k -n "$NS" annotate "volume/$vol" "kubusan.io/force-activate=$survivors" --overwrite >/dev/null 2>&1; do
         (( SECONDS < ann_deadline )) || { echo "TAKEOVER RESULT: FAIL (could not annotate)"; return 1; }
         sleep 5
     done
@@ -492,7 +492,7 @@ scenario_takeover() {
         || { echo "TAKEOVER RESULT: FAIL (counter identical across the rejoin: '$sum')"; return 1; }
 
     # Operator cleanup: remove the annotation, latch releases quietly.
-    k -n "$NS" annotate "volume/$vol" "kubesan.io/force-activate-" >/dev/null
+    k -n "$NS" annotate "volume/$vol" "kubusan.io/force-activate-" >/dev/null
     sleep 15
     if k -n "$NS" get "thinpoollv/$vol" -o json \
             | grep -q '"reason": "TakeoverReleased"'; then
@@ -517,9 +517,9 @@ cleanup() {
     k delete pvc "$PVC" --ignore-not-found --wait=true >/dev/null 2>&1 || true
     # Remove takeover annotations left behind from an earlier interrupted run
     local v
-    for v in $(k -n "$NS" get volumes.kubesan.io -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+    for v in $(k -n "$NS" get volumes.kubusan.io -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
         if k -n "$NS" get "volume/$v" -o json 2>/dev/null | grep -q 'force-activate'; then
-            k -n "$NS" annotate "volume/$v" kubesan.io/force-activate- kubesan.io/force-activate- >/dev/null 2>&1 || true
+            k -n "$NS" annotate "volume/$v" kubusan.io/force-activate- kubusan.io/force-activate- >/dev/null 2>&1 || true
         fi
     done
 }

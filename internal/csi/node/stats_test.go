@@ -80,7 +80,7 @@ func TestNodeGetVolumeStats(t *testing.T) {
 		fake := fakeexec.New(t)
 		// dmsetup table prints "<offset> <sectors> <target> ..."; the
 		// device size is 512 * sectors.
-		fake.Add("dmsetup", 0, "0 2048 linear /dev/mapper/kubesan-lower-pvc-thin 0")
+		fake.Add("dmsetup", 0, "0 2048 linear /dev/mapper/kubusan-lower-pvc-thin 0")
 		vol := newVolume(t, "pvc-thin", func(v *v1alpha1.Volume) {
 			meta.SetStatusCondition(&v.Status.Conditions, metav1.Condition{
 				Type: v1alpha1.VolumeConditionAbnormal, Status: metav1.ConditionTrue,
@@ -107,7 +107,7 @@ func TestNodeGetVolumeStats(t *testing.T) {
 
 	t.Run("thin volume surfaces device probe failure", func(t *testing.T) {
 		fake := fakeexec.New(t)
-		fake.Add("dmsetup", 1, "Device kubesan-upper-pvc-thin not found.")
+		fake.Add("dmsetup", 1, "Device kubusan-upper-pvc-thin not found.")
 		vol := newVolume(t, "pvc-thin", nil)
 		s := newTestNodeServer(t, vol)
 		_, err := s.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{

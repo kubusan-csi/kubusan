@@ -36,11 +36,11 @@ func TestSafeNameGenerated(t *testing.T) {
 
 	got := SafeName("Mein Volume/1", "pvc")
 
-	if !strings.HasPrefix(got, "kubesan-pvc-") {
-		t.Errorf("SafeName() = %q, want prefix %q", got, "kubesan-pvc-")
+	if !strings.HasPrefix(got, "kubusan-pvc-") {
+		t.Errorf("SafeName() = %q, want prefix %q", got, "kubusan-pvc-")
 	}
 
-	hash := strings.TrimPrefix(got, "kubesan-pvc-")
+	hash := strings.TrimPrefix(got, "kubusan-pvc-")
 	if len(hash) != 32 {
 		t.Errorf("SafeName() hash %q has length %d, want 32", hash, len(hash))
 	}

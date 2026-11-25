@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 #
-# Splits the rendered plain-Kubernetes deployment of KubeSAN (output of
+# Splits the rendered plain-Kubernetes deployment of Kubusan (output of
 # "kubectl kustomize config/operator") into an OLM operator bundle:
 #
 #   bundle/manifests/   CSV + owned CRDs
@@ -51,10 +51,10 @@ SPDX_HEADER = (
 
 DAEMONSETS_INTRO = (
     "#\n"
-    "# The KubeSAN node components must run once per node, but OLM's CSV\n"
+    "# The Kubusan node components must run once per node, but OLM's CSV\n"
     "# install strategy only supports Deployments and the OLM bundle\n"
     "# object allow-list does not include DaemonSets. Apply these two\n"
-    "# DaemonSets into the namespace the KubeSAN operator subscription\n"
+    "# DaemonSets into the namespace the Kubusan operator subscription\n"
     "# installs into, e.g.:\n"
     "#\n"
     "#   kubectl -n kubesan-system apply -f daemonsets.yaml\n"
@@ -68,23 +68,23 @@ DAEMONSETS_INTRO = (
 # scope name. Deliberately maintained here (and not in the generated
 # CRD YAMLs) because deploy/kubernetes/crd/ is controller-gen output.
 CRD_DESCRIPTIONS = {
-    "volumes.kubesan.io": (
+    "volumes.kubusan.io": (
         "A Volume is the cluster-side representation of one CSI volume: "
         "size, mode (thin or linear), access modes and desired contents "
-        "(empty, cloned from a volume or snapshot). The KubeSAN "
+        "(empty, cloned from a volume or snapshot). The Kubusan "
         "controllers reconcile it into LVM logical volumes."
     ),
-    "snapshots.kubesan.io": (
+    "snapshots.kubusan.io": (
         "A Snapshot is an LVM thin snapshot of one Volume, created on "
         "demand by the CSI external-snapshotter. It can be referenced "
         "as the contents source of a new Volume."
     ),
-    "thinpoollvs.kubesan.io": (
+    "thinpoollvs.kubusan.io": (
         "A ThinPoolLv describes one LVM thin pool on a shared VG: its "
         "size, the thin LVs it holds and the node the pool is active "
         "on. Normally only managed indirectly through Volumes."
     ),
-    "nbdexports.kubesan.io": (
+    "nbdexports.kubusan.io": (
         "An NbdExport coordinates one qemu-storage-daemon NBD export, "
         "so nodes other than the one holding a thin volume's LVM lock "
         "can attach it over the network. Internal plumbing, rarely "
@@ -93,10 +93,10 @@ CRD_DESCRIPTIONS = {
 }
 
 CRD_DISPLAY_NAMES = {
-    "volumes.kubesan.io": "Volume",
-    "snapshots.kubesan.io": "Snapshot",
-    "thinpoollvs.kubesan.io": "Thin Pool LV",
-    "nbdexports.kubesan.io": "NBD Export",
+    "volumes.kubusan.io": "Volume",
+    "snapshots.kubusan.io": "Snapshot",
+    "thinpoollvs.kubusan.io": "Thin Pool LV",
+    "nbdexports.kubusan.io": "NBD Export",
 }
 
 # The workloads that reconcile the owned CRs, listed in every CRD's
@@ -149,13 +149,13 @@ def spec_descriptors(crd):
     return descriptors
 
 ONE_LINE_DESCRIPTION = (
-    "KubeSAN CSI turns a shared SAN LUN into a pool of LVM-backed "
+    "Kubusan CSI turns a shared SAN LUN into a pool of LVM-backed "
     "Kubernetes volumes with thin provisioning, snapshots and NBD "
     "multi-node access."
 )
 
 LONG_DESCRIPTION = """\
-**KubeSAN** is a CSI driver that turns one large shared block device
+**Kubusan** is a CSI driver that turns one large shared block device
 (typically a single SAN LUN visible on every node) into a pool of
 Kubernetes-managed volumes using LVM.
 
@@ -168,7 +168,7 @@ Kubernetes-managed volumes using LVM.
 * Multi-node access to thin volumes over NBD, coordinated through the
   cluster so that only one node ever holds the LVM lock
 
-**Prerequisites** (see the [getting started guide](https://github.com/kubesan-csi/kubesan/blob/main/docs/1-getting-started.md))
+**Prerequisites** (see the [getting started guide](https://github.com/kubusan-csi/kubusan/blob/main/docs/1-getting-started.md))
 
 * `lvmlockd` + `sanlock` installed and configured on every node, with a
   shared VG already created from the LUN
@@ -176,7 +176,7 @@ Kubernetes-managed volumes using LVM.
 * the external-snapshotter CRDs installed for snapshot support
 
 **After installing this operator** apply the extras from
-[deploy/operator/extras](https://github.com/kubesan-csi/kubesan/tree/main/deploy/operator/extras)
+[deploy/operator/extras](https://github.com/kubusan-csi/kubusan/tree/main/deploy/operator/extras)
 into the install namespace and cluster: the node DaemonSets (OLM install
 strategies only support Deployments), the CSIDriver object, and your
 StorageClasses; OperatorHub subscriptions cannot create those kinds.
@@ -184,11 +184,11 @@ StorageClasses; OperatorHub subscriptions cannot create those kinds.
 
 ALM_EXAMPLES = [
     {
-        "apiVersion": "kubesan.io/v1alpha1",
+        "apiVersion": "kubusan.io/v1alpha1",
         "kind": "Volume",
         "metadata": {"name": "example-volume"},
         "spec": {
-            "vgName": "kubesan",
+            "vgName": "kubusan",
             "sizeBytes": 1073741824,
             "accessModes": ["ReadWriteOnce"],
             "mode": "Thin",
@@ -197,19 +197,19 @@ ALM_EXAMPLES = [
         },
     },
     {
-        "apiVersion": "kubesan.io/v1alpha1",
+        "apiVersion": "kubusan.io/v1alpha1",
         "kind": "Snapshot",
         "metadata": {"name": "example-snapshot"},
-        "spec": {"vgName": "kubesan", "sourceVolume": "example-volume"},
+        "spec": {"vgName": "kubusan", "sourceVolume": "example-volume"},
     },
     {
-        "apiVersion": "kubesan.io/v1alpha1",
+        "apiVersion": "kubusan.io/v1alpha1",
         "kind": "ThinPoolLv",
         "metadata": {"name": "example-pool"},
-        "spec": {"vgName": "kubesan", "sizeBytes": 10737418240},
+        "spec": {"vgName": "kubusan", "sizeBytes": 10737418240},
     },
     {
-        "apiVersion": "kubesan.io/v1alpha1",
+        "apiVersion": "kubusan.io/v1alpha1",
         "kind": "NBDExport",
         "metadata": {"name": "example-export"},
         "spec": {
@@ -324,7 +324,7 @@ def sa_bindings(split):
 
     # ClusterRoles with no subject cannot be expressed as a CSV
     # clusterPermissions entry (they are aggregation-only, like
-    # aggregate-kubesan-view) -> ship as cluster-scoped extra.
+    # aggregate-kubusan-view) -> ship as cluster-scoped extra.
     bound = {b["roleRef"]["name"] for b in split["clusterrolebindings"]}
     for name, role in split["clusterroles"].items():
         if name not in bound:
@@ -369,7 +369,7 @@ def build_csv(args, split, permissions, cluster_permissions):
         "apiVersion": "operators.coreos.com/v1alpha1",
         "kind": "ClusterServiceVersion",
         "metadata": {
-            "name": f"kubesan-operator.v{args.version}",
+            "name": f"kubusan-operator.v{args.version}",
             "namespace": "placeholder",
             "annotations": {
                 "alm-examples": json.dumps(ALM_EXAMPLES),
@@ -379,25 +379,25 @@ def build_csv(args, split, permissions, cluster_permissions):
                 "containerImage": args.image,
                 "createdAt": args.created_at,
                 "description": ONE_LINE_DESCRIPTION,
-                "repository": "https://github.com/kubesan-csi/kubesan",
-                "support": "KubeSAN CSI Community",
+                "repository": "https://github.com/kubusan-csi/kubusan",
+                "support": "Kubusan CSI Community",
             },
-            "labels": {"app.kubernetes.io/name": "kubesan"},
+            "labels": {"app.kubernetes.io/name": "kubusan"},
         },
         "spec": {
-            "displayName": "KubeSAN CSI",
+            "displayName": "Kubusan CSI",
             "description": LONG_DESCRIPTION,
             "keywords": ["storage", "csi", "lvm", "san", "nbd"],
             "maintainers": [
-                {"name": "KubeSAN CSI Community", "email": args.maintainer_email},
+                {"name": "Kubusan CSI Community", "email": args.maintainer_email},
             ],
             "provider": {
-                "name": "KubeSAN CSI Community",
-                "url": "https://github.com/kubesan-csi",
+                "name": "Kubusan CSI Community",
+                "url": "https://github.com/kubusan-csi",
             },
             "links": [
-                {"name": "Community fork", "url": "https://github.com/kubesan-csi/kubesan"},
-                {"name": "Upstream project", "url": "https://gitlab.com/kubesan/kubesan"},
+                {"name": "Community fork", "url": "https://github.com/kubusan-csi/kubusan"},
+                {"name": "Upstream project", "url": "https://gitlab.com/kubusan/kubusan"},
             ],
             "icon": [
                 {"base64data": base64.b64encode(make_icon_bytes()).decode(),
@@ -471,13 +471,13 @@ def main():
     parser.add_argument("--extras-dir", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--image", required=True,
-                        help="operand image the CSV should carry, e.g. ghcr.io/kubesan-csi/kubesan:latest")
+                        help="operand image the CSV should carry, e.g. ghcr.io/kubusan-csi/kubusan:latest")
     parser.add_argument("--created-at", default=None)
     parser.add_argument("--maintainer-email",
-                        default="kubesan-csi@kubesan.io",
+                        default="kubusan-csi@kubusan.io",
                         help="placeholder until the community sets up a real address")
     parser.add_argument("--min-kube-version", default="1.31.0")
-    parser.add_argument("--package", default="kubesan-csi")
+    parser.add_argument("--package", default="kubusan-csi")
     parser.add_argument("--channel", default="stable")
     args = parser.parse_args()
 
@@ -522,7 +522,7 @@ def main():
 
     csv_obj = build_csv(args, split, permissions, cluster_permissions)
     write_yaml(os.path.join(args.bundle_dir, "manifests",
-                            "kubesan-operator.clusterserviceversion.yaml"), csv_obj)
+                            "kubusan-operator.clusterserviceversion.yaml"), csv_obj)
 
     annotations = {
         "annotations": {

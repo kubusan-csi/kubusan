@@ -205,7 +205,7 @@ func TestThinVolumeBecomesAvailable(t *testing.T) {
 	if volume.Status.SizeBytes != 100*mib {
 		t.Errorf("status.sizeBytes = %d, want 100 MiB", volume.Status.SizeBytes)
 	}
-	if want := "/dev/mapper/kubesan-upper-vol-avail"; volume.Status.Path != want {
+	if want := "/dev/mapper/kubusan-upper-vol-avail"; volume.Status.Path != want {
 		t.Errorf("status.path = %q, want %q", volume.Status.Path, want)
 	}
 	if volume.Status.ObservedGeneration != volume.Generation {

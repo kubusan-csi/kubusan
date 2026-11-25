@@ -20,7 +20,7 @@ import (
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
-	kubesanslices "kubusan.io/kubusan/internal/common/slices"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 	"kubusan.io/kubusan/internal/manager/common/blobs"
 	"kubusan.io/kubusan/internal/manager/common/util"
 )
@@ -56,7 +56,7 @@ func SetUpVolumeReconciler(mgr ctrl.Manager) error {
 		Client:        client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
 		Scheme:        mgr.GetScheme(),
 		ClusterClient: clusterClient,
-		Recorder:      mgr.GetEventRecorderFor("kubesan-volume-cluster"),
+		Recorder:      mgr.GetEventRecorderFor("kubusan-volume-cluster"),
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -66,9 +66,9 @@ func SetUpVolumeReconciler(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// +kubebuilder:rbac:groups=kubesan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubesan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubesan.io,resources=volumes/finalizers,verbs=update,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=volumes/finalizers,verbs=update,namespace=kubesan-system
 // The abandoned-CR sweep (issue #39) judges a Volume CR against its claim and
 // its PersistentVolume.  Those live outside the driver namespace, so they need
 // cluster-scoped rules; see deploy/kubernetes/rbac/cluster_controller_clusterrole.yaml.
@@ -451,7 +451,7 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, err
 	}
 
-	if kubesanslices.CountNonNil(
+	if kubusanslices.CountNonNil(
 		volume.Spec.Type.Block,
 		volume.Spec.Type.Filesystem,
 	) != 1 {
@@ -460,7 +460,7 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	switch volume.Spec.Contents.ContentsType {
 	case v1alpha1.VolumeContentsTypeEmpty:
-		if kubesanslices.CountNonNil(
+		if kubusanslices.CountNonNil(
 			volume.Spec.Contents.CloneVolume,
 			volume.Spec.Contents.CloneSnapshot,
 		) != 0 {

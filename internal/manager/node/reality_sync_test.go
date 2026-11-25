@@ -153,7 +153,7 @@ func TestRealitySyncLowerRebuildSequence(t *testing.T) {
 	// dm: status shows the zero table (a suspended device still prints
 	// its table), info reveals the queue is SUSPENDED, then two removes.
 	fake.AddSequence("dmsetup",
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubusan-lower-pvc-1: 0 6291456 zero"},
 		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
 		fakeexec.Result{ExitCode: 0},
 		fakeexec.Result{ExitCode: 0},
@@ -179,13 +179,13 @@ func TestRealitySyncLowerRebuildSequence(t *testing.T) {
 	var idxExtend, idxRemoveUpper, idxRemoveLower, idxStatus = -1, -1, -1, -1
 	for i, call := range order {
 		switch {
-		case strings.Contains(call, "status kubesan-lower-pvc-1"):
+		case strings.Contains(call, "status kubusan-lower-pvc-1"):
 			idxStatus = i
 		case strings.Contains(call, "lvextend"):
 			idxExtend = i
-		case strings.Contains(call, "remove --force kubesan-upper-pvc-1"):
+		case strings.Contains(call, "remove --force kubusan-upper-pvc-1"):
 			idxRemoveUpper = i
-		case strings.Contains(call, "remove kubesan-lower-pvc-1"):
+		case strings.Contains(call, "remove kubusan-lower-pvc-1"):
 			idxRemoveLower = i
 		}
 	}
@@ -203,7 +203,7 @@ func TestRealitySyncLowerRebuildSequence(t *testing.T) {
 func TestRealitySyncLowerRebuildWithoutResizeWhenSizeOk(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddSequence("dmsetup",
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubusan-lower-pvc-1: 0 6291456 zero"},
 		fakeexec.Result{ExitCode: 0, Stdout: "State: [ACTIVE]"},
 		fakeexec.Result{ExitCode: 0},
 		fakeexec.Result{ExitCode: 0},
@@ -220,7 +220,7 @@ func TestRealitySyncLowerRebuildWithoutResizeWhenSizeOk(t *testing.T) {
 	if calls := joinLvmCalls(fake); strings.Contains(calls, "lvextend") {
 		t.Errorf("no grow expected when the LV already meets the spec:\n%s", calls)
 	}
-	if dm := joinDmsetupCalls(fake); !strings.Contains(dm, "remove kubesan-lower-pvc-1") {
+	if dm := joinDmsetupCalls(fake); !strings.Contains(dm, "remove kubusan-lower-pvc-1") {
 		t.Errorf("expected lower teardown:\n%s", dm)
 	}
 }
@@ -228,7 +228,7 @@ func TestRealitySyncLowerRebuildWithoutResizeWhenSizeOk(t *testing.T) {
 func TestRealitySyncLowerWaitsWhenLvGone(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddSequence("dmsetup",
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubusan-lower-pvc-1: 0 6291456 zero"},
 		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
 	)
 	fake.Add("lvm", 1, "Failed to find logical volume vg0/thin-pvc-1")
@@ -247,7 +247,7 @@ func TestRealitySyncLowerWaitsWhenLvGone(t *testing.T) {
 
 func TestRealitySyncLowerAbsentDeviceIsNormalCreate(t *testing.T) {
 	fake := fakeexec.New(t)
-	fake.Add("dmsetup", 1, "Device kubesan-lower-pvc-1 not found.")
+	fake.Add("dmsetup", 1, "Device kubusan-lower-pvc-1 not found.")
 	fake.Add("lvm", 0, "3221225472")
 
 	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
@@ -286,7 +286,7 @@ func joinDmsetupCalls(fake *fakeexec.Fake) string {
 
 func TestRealitySyncLowerHealthyDeviceUntouched(t *testing.T) {
 	fake := fakeexec.New(t)
-	fake.Add("dmsetup", 0, "kubesan-lower-pvc-1: 0 6291456 linear /dev/mapper/vg0-thin--pvc--1 0")
+	fake.Add("dmsetup", 0, "kubusan-lower-pvc-1: 0 6291456 linear /dev/mapper/vg0-thin--pvc--1 0")
 	fake.Add("lvm", 0, "3221225472")
 
 	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
@@ -306,7 +306,7 @@ func TestRealitySyncLowerHealthyDeviceUntouched(t *testing.T) {
 func TestRealitySyncLowerNbdClientLeavesTransitionInPlace(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddSequence("dmsetup",
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 512 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubusan-lower-pvc-1: 0 512 zero"},
 		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
 	)
 	fake.Add("lvm", 0, "3221225472")
@@ -330,7 +330,7 @@ func TestRealitySyncLowerNbdClientLeavesTransitionInPlace(t *testing.T) {
 func TestRealitySyncLowerExpansionPendingNoRebuild(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddSequence("dmsetup",
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubusan-lower-pvc-1: 0 6291456 zero"},
 		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
 	)
 	fake.Add("lvm", 0, "3221225472")
@@ -356,10 +356,10 @@ func TestRealitySyncLowerBusyRemoveFallsBackToInPlaceReload(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddSequence("dmsetup",
 		// status + info show the wedge
-		fakeexec.Result{ExitCode: 0, Stdout: "kubesan-lower-pvc-1: 0 6291456 zero"},
+		fakeexec.Result{ExitCode: 0, Stdout: "kubusan-lower-pvc-1: 0 6291456 zero"},
 		fakeexec.Result{ExitCode: 0, Stdout: "State: [SUSPENDED]"},
 		// the upper device is held open by the consuming pod
-		fakeexec.Result{ExitCode: 1, Stdout: "device-mapper: remove ioctl on kubesan-upper-pvc-1 failed: Device or resource busy"},
+		fakeexec.Result{ExitCode: 1, Stdout: "device-mapper: remove ioctl on kubusan-upper-pvc-1 failed: Device or resource busy"},
 	)
 	// LV reality already matches the demanded size: no grow needed.
 	fake.Add("lvm", 0, "3221225472")

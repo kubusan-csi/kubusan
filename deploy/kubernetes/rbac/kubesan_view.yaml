@@ -2,15 +2,15 @@
 
 # This role allows read-only access to any RoleBinding or
 # ClusterRoleBinding that would like to be able to track (but not
-# modify) the resources that KubeSAN is using.
+# modify) the resources that Kubusan is using.
 
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: aggregate-kubesan-view
+  name: aggregate-kubusan-view
   labels:
     rbac.authorization.k8s.io/aggregate-to-view: "true"
 rules:
-  - apiGroups: [kubesan.io]
+  - apiGroups: [kubusan.io]
     resources: [volumes, snapshots, thinpoollvs, nbdexports]
     verbs: [get, list, watch]

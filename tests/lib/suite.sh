@@ -62,12 +62,12 @@ __suite_write_junit() {
 
     {
         printf '<?xml version="1.0" encoding="UTF-8"?>\n'
-        printf '<testsuites name="kubesan-e2e-%s" tests="%d" failures="%d" skipped="%d" timestamp="%s">\n' \
+        printf '<testsuites name="kubusan-e2e-%s" tests="%d" failures="%d" skipped="%d" timestamp="%s">\n' \
             "$( __suite_xml_escape "${deploy_tool}" )" "${__n}" "${__failures}" "${__skipped}" "${suite_timestamp}"
         printf '  <testsuite name="tests/t" tests="%d" failures="%d" skipped="%d">\n' \
             "${__n}" "${__failures}" "${__skipped}"
         for (( __i = 0; __i < __n; ++__i )); do
-            printf '    <testcase name="%s" classname="kubesan.tests.t" time="%s"' \
+            printf '    <testcase name="%s" classname="kubusan.tests.t" time="%s"' \
                 "$( __suite_xml_escape "${suite_names[__i]}" )" "${suite_seconds[__i]}"
             case "${suite_statuses[__i]}" in
             skip)
@@ -148,17 +148,17 @@ __suite_collect_artifacts() {
     __suite_dump pods get pods --all-namespaces -o wide --show-labels
     __suite_dump pvcs get persistentvolumeclaims --all-namespaces -o wide
     __suite_dump pvs get persistentvolumes -o wide
-    __suite_dump volumes get volumes.kubesan.io --namespace kubesan-system -o wide
-    __suite_dump snapshots get snapshots.kubesan.io --namespace kubesan-system -o wide
-    __suite_dump thinpoollvs get thinpoollvs.kubesan.io --namespace kubesan-system -o wide
-    __suite_dump nbdexports get nbdexports.kubesan.io --namespace kubesan-system -o wide
+    __suite_dump volumes get volumes.kubusan.io --namespace kubesan-system -o wide
+    __suite_dump snapshots get snapshots.kubusan.io --namespace kubesan-system -o wide
+    __suite_dump thinpoollvs get thinpoollvs.kubusan.io --namespace kubesan-system -o wide
+    __suite_dump nbdexports get nbdexports.kubusan.io --namespace kubesan-system -o wide
     __suite_dump volumesnapshotclasses get volumesnapshotclasses.snapshot.storage.k8s.io -o wide
     __suite_dump volumesnapshotcontents get volumesnapshotcontents.snapshot.storage.k8s.io -o wide
     __suite_dump volumesnapshots get volumesnapshots.snapshot.storage.k8s.io --all-namespaces -o wide
     __suite_dump storageclasses get storageclasses -o wide
     __suite_dump events get events --all-namespaces --sort-by=.lastTimestamp
 
-    # KubeSAN driver workloads (incl. the external-snapshotter sidecars
+    # Kubusan driver workloads (incl. the external-snapshotter sidecars
     # in csi-controller-plugin) and the snapshot-controller.
     local __pod
     while read -r __pod; do
@@ -206,7 +206,7 @@ __suite_collect_artifacts() {
 }
 
 # Usage: __suite_leak_check
-# Warn (but do not fail the suite) about leaked KubeSAN custom resources
+# Warn (but do not fail the suite) about leaked Kubusan custom resources
 # left behind by the tests.
 __suite_leak_check() {
     local __kind
@@ -222,7 +222,7 @@ __suite_leak_check() {
 __suite_print_summary() {
     local __i __num_passed=0 __num_failed=0 __num_skipped=0 __status
     printf '\n'
-    printf '=== KubeSAN e2e suite summary (%s) ===\n' "${deploy_tool}"
+    printf '=== Kubusan e2e suite summary (%s) ===\n' "${deploy_tool}"
     printf '%-4s %-36s %10s  %s\n' 'RESULT' 'TEST' 'TIME' 'DETAIL'
     for (( __i = 0; __i < ${#suite_names[@]}; ++__i )); do
         case "${suite_statuses[__i]}" in
@@ -299,22 +299,22 @@ __suite_clean_leftovers() {
 # returns: exits with 0 iff no test failed.
 __suite_run() {
     junit_file="${artifacts_dir}/junit.xml"
-    archive_file="${artifacts_dir}/kubesan-suite-diagnostics.tar.gz"
+    archive_file="${artifacts_dir}/kubusan-suite-diagnostics.tar.gz"
     suite_logs_dir="${artifacts_dir}/suite-logs"
     suite_timestamp="$( date -u +%Y-%m-%dT%H:%M:%SZ )"
-    # run.sh sets uninstall_kubesan from --teardown; the phases below
+    # run.sh sets uninstall_kubusan from --teardown; the phases below
     # must not uninstall between tests, so keep the decision apart.
-    local __do_teardown="${uninstall_kubesan}"
+    local __do_teardown="${uninstall_kubusan}"
 
     rm -f "${junit_file}"
     mkdir -p "${artifacts_dir}" "${suite_logs_dir}"
 
     # ---- deploy phase (reuses the regular deploy path) ---------------
-    __big_log 33 'Suite: deploying KubeSAN...'
+    __big_log 33 'Suite: deploying Kubusan...'
     test_name='<deploy>'
     deploy_only=1
-    install_kubesan=1
-    uninstall_kubesan=0
+    install_kubusan=1
+    uninstall_kubusan=0
     # __run reports the phase result in the global exit_code; its return
     # status only reflects the last statement executed. The :- default
     # covers a run that died before assigning it.
@@ -335,7 +335,7 @@ __suite_run() {
         "${ksan_features:+, features: ${ksan_features}}"
     # The driver stays installed; tests only run against it (with the
     # per-test health re-check that __run performs).
-    install_kubesan=0
+    install_kubusan=0
 
     # ---- test phase ---------------------------------------------------
     local __test __base __log_file __start_ns __end_ns __exit_code __reason
@@ -419,7 +419,7 @@ __suite_run() {
 
     # ---- teardown phase (optional) ------------------------------------
     if (( __do_teardown )); then
-        __big_log 33 'Suite: tearing KubeSAN down (--teardown)...'
+        __big_log 33 'Suite: tearing Kubusan down (--teardown)...'
         __suite_leak_check
         set +o errexit
         if declare -F "__${deploy_tool}_uninstall" > /dev/null; then
@@ -431,7 +431,7 @@ __suite_run() {
         local __uninstall_rc="$?"
         set -o errexit
         if (( __uninstall_rc != 0 )); then
-            __log_yellow 'Uninstalling KubeSAN failed (exit code %d).' "${__uninstall_rc}"
+            __log_yellow 'Uninstalling Kubusan failed (exit code %d).' "${__uninstall_rc}"
         fi
     fi
 

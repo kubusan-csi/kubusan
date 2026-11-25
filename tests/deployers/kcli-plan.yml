@@ -1,6 +1,6 @@
 parameters:
-  info: kubesan kcli test plan
-  cluster: kubesan-test
+  info: kubusan kcli test plan
+  cluster: kubusan-test
   ctlplanes: 1
   workers: 1
   image: almalinux9
@@ -15,7 +15,7 @@ parameters:
 #
 # io_memory_size = 65536 is value intentionally higher than docs,
 # for the sake of proving we do not run out of memory
-kubesan-test:
+kubusan-test:
   type: kube
   ctlplanes: {{ ctlplanes }}
   workers: {{ workers }}
@@ -43,14 +43,14 @@ kubesan-test:
     - systemctl enable --now podman lvmlockd sanlock
 
 # TODO: paramaterize shared storage
-kubesan-test-shared-1.img:
+kubusan-test-shared-1.img:
   type: disk
   thin: false
   size: 5
   pool: default
   vms: {{ cluster|kubenodes(ctlplanes, workers) }}
 
-kubesan-test-shared-2.img:
+kubusan-test-shared-2.img:
   type: disk
   thin: false
   size: 5

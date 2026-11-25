@@ -4,7 +4,7 @@
 apiVersion: security.openshift.io/v1
 kind: SecurityContextConstraints
 metadata:
-  name: kubesan
+  name: kubusan
 allowPrivilegedContainer: true
 allowHostDirVolumePlugin: true
 priority:

@@ -21,7 +21,7 @@ import (
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
-	kubesanslices "kubusan.io/kubusan/internal/common/slices"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 	"kubusan.io/kubusan/internal/csi/common/validate"
 )
 
@@ -343,12 +343,12 @@ func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.Creat
 }
 
 func getVolumeAccessModes(capabilities []*csi.VolumeCapability) ([]v1alpha1.VolumeAccessMode, error) {
-	modes, err := kubesanslices.TryMap(capabilities, getVolumeAccessMode)
+	modes, err := kubusanslices.TryMap(capabilities, getVolumeAccessMode)
 	if err != nil {
 		return nil, err
 	}
 
-	return kubesanslices.Deduplicate(modes), nil
+	return kubusanslices.Deduplicate(modes), nil
 }
 
 func getVolumeAccessMode(capability *csi.VolumeCapability) (v1alpha1.VolumeAccessMode, error) {

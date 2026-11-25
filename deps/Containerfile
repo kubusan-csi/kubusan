@@ -3,30 +3,30 @@ ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETPLATFORM
 
-# This Containerfile exists to package dependencies for kubesan, so that
-# building the kubesan container can pull in pre-built dependencies rather
+# This Containerfile exists to package dependencies for kubusan, so that
+# building the kubusan container can pull in pre-built dependencies rather
 # than having to spend the time rebuilding them every time.  The containers
-# produced by this file are public at quay.io/kubesan/, but are only useful
+# produced by this file are public at quay.io/kubusan/, but are only useful
 # for copying files from the pre-built cache over to another container,
 # and not something you would ever execute on its own.
 
-## --target kubesan-tools
-# Pre-built binaries that are only used for 'make build' of kubesan proper.
+## --target kubusan-tools
+# Pre-built binaries that are only used for 'make build' of kubusan proper.
 #
-# cd path/to/kubesan.git
-# IMG=quay.io/kubesan/kubesan-tools:$VERSION
+# cd path/to/kubusan.git
+# IMG=quay.io/kubusan/kubusan-tools:$VERSION
 # podman manifest create $IMG
-# podman build --all-platforms --manifest $IMG --target kubesan-tools -f deps/Containerfile .
+# podman build --all-platforms --manifest $IMG --target kubusan-tools -f deps/Containerfile .
 # podman manifest push $IMG
 
 FROM --platform=$TARGETPLATFORM quay.io/projectquay/golang:1.24 AS go-builder
 
-WORKDIR /kubesan
+WORKDIR /kubusan
 COPY Makefile ./
 RUN make controller-gen golangci-lint
 
-FROM scratch AS kubesan-tools
-COPY --from=go-builder /kubesan/bin/controller-gen-* /kubesan/bin/golangci-lint-* bin/
+FROM scratch AS kubusan-tools
+COPY --from=go-builder /kubusan/bin/controller-gen-* /kubusan/bin/golangci-lint-* bin/
 
 USER 65532:65532
 
@@ -35,8 +35,8 @@ ENTRYPOINT [ "/bin/false" ]
 ## --target nbd-client-i
 # The latest release of nbd 3.26 lacks patches we need for 'nbd-client -i'.
 #
-# cd path/to/kubesan.git
-# IMG=quay.io/kubesan/nbd-client-i:$VERSION
+# cd path/to/kubusan.git
+# IMG=quay.io/kubusan/nbd-client-i:$VERSION
 # podman manifest create $IMG
 # podman build --all-platforms --manifest $IMG --target nbd-client-i -f deps/Containerfile .
 # podman manifest push $IMG

@@ -410,7 +410,7 @@ func TestHandoffClientResumesAfterReconnect(t *testing.T) {
 	if !strings.Contains(dm, "resume") {
 		t.Errorf("the quiesced dm stack was never resumed after reconnect:\n%s", dm)
 	}
-	if !strings.Contains(dm, "kubesan-lower-vol60-resume") || !strings.Contains(dm, "/dev/nbd7") {
+	if !strings.Contains(dm, "kubusan-lower-vol60-resume") || !strings.Contains(dm, "/dev/nbd7") {
 		t.Errorf("the lower dm table must route onto the reconnected NBD device:\n%s", dm)
 	}
 	if got := getHandoffExport(t, c, replacement.Name); !slices.Contains(got.Spec.Clients, hNodeA) {
@@ -682,7 +682,7 @@ func fightPoolClient(
 			*attempts++
 			if conflictFirst && *attempts == 1 {
 				return apierrors.NewConflict(
-					schema.GroupResource{Group: "kubesan.io", Resource: "thinpoollvs"},
+					schema.GroupResource{Group: "kubusan.io", Resource: "thinpoollvs"},
 					pool.Name, errors.New("simulated conflict"))
 			}
 			return cl.SubResource(subResource).Update(ctx, obj, opts...)

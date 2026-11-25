@@ -4,8 +4,8 @@
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshotClass
 metadata:
-  name: kubesan.io
+  name: kubusan.io
   annotations:
     snapshot.storage.kubernetes.io/is-default-class: "true"
-driver: kubesan.io
+driver: kubusan.io
 deletionPolicy: Delete

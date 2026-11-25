@@ -1,12 +1,12 @@
-# KubeSAN mini-lab (Tier T1)
+# Kubusan mini-lab (Tier T1)
 
 Tiny KVM guest for full-stack smoke E2E on a development machine:
 single-node **k3s** whose "SAN LUN" is a loop-device image (loop → PV →
-VG `kubesan` with per-VG devices file). No libvirt required — plain
+VG `kubusan` with per-VG devices file). No libvirt required — plain
 `qemu-system` + cloud-init seed.
 
 Memory footprint: **2 GiB RAM / 2 vCPU** by default
-(`KUBESAN_LAB_MEM` / `KUBESAN_LAB_SMP` override). The guest needs KVM;
+(`KUBUSAN_LAB_MEM` / `KUBUSAN_LAB_SMP` override). The guest needs KVM;
 inside a container make sure `/dev/kvm` is passed through and
 accessible.
 
@@ -37,7 +37,7 @@ continues after failures and exits non-zero iff a test failed):
 ```console
 $ tests/lab/vm-ctl.sh ssh cat /etc/rancher/k3s/k3s.yaml > /tmp/lab-kubeconfig.yaml
 $ tests/run.sh --use external --kubeconfig /tmp/lab-kubeconfig.yaml \
-      --vg kubesan --image localhost/kubesan:lab suite
+      --vg kubusan --image localhost/kubusan:lab suite
 ```
 
 The `--image` re-deploy is idempotent (same image tag already imported
@@ -48,7 +48,7 @@ attributes; expect roughly 10 PASS and the rest SKIP. After every test
 the driver stays installed (add `--teardown` to uninstall it again).
 Reports: `artifacts/junit.xml` (also rewritten after each test, so an
 interrupted run leaves a usable report) and the
-`artifacts/kubesan-suite-diagnostics.tar.gz` log archive; see
+`artifacts/kubusan-suite-diagnostics.tar.gz` log archive; see
 `tests/run.sh --help` for `--artifacts` and more.
 
 ## Lab facts
@@ -56,13 +56,13 @@ interrupted run leaves a usable report) and the
 * Base: Fedora Cloud Base 44 qcow2 (checksum-pinned in `vm-create.sh`),
   guest disk is a qcow2 overlay — `--reset` reverts everything.
 * cloud-init user `lab` (wheel, NOPASSWD sudo, key
-  `~/.local/share/kubesan-lab/id_ed25519`), SELinux permissive,
+  `~/.local/share/kubusan-lab/id_ed25519`), SELinux permissive,
   firewalld off, host SSH port 2222 via qemu user-net.
-* systemd unit `kubesan-lun.service` recreates the 16 GiB loop LUN and
-  VG `kubesan` at every boot. **Important:** the VG must be created
-  with `vgcreate --devicesfile kubesan` — the driver runs every lvm
+* systemd unit `kubusan-lun.service` recreates the 16 GiB loop LUN and
+  VG `kubusan` at every boot. **Important:** the VG must be created
+  with `vgcreate --devicesfile kubusan` — the driver runs every lvm
   command with `--devicesfile <vg>` and fails if that file is missing.
-* StorageClasses `kubesan-thin` / `kubesan-linear` on VG `kubesan`
+* StorageClasses `kubusan-thin` / `kubusan-linear` on VG `kubusan`
   (from `tests/t-data/storage-class.yaml` with `test-vg1` replaced).
 * The k3s single node cannot place the driver's second replicas;
   `deploy.sh` scales `cluster-controller-manager` and
@@ -116,7 +116,7 @@ covered for the online thin case (ext4); the smoke test grows both a
 at defined operation points and checks post-boot self-healing; findings
 in `docs/4-power-failure-spike.md`. Two environment requirements make
 the measurements truthful — both are already applied to the current
-`kubesan-lab` VM, but a **fresh `vm-create.sh` VM needs them again**:
+`kubusan-lab` VM, but a **fresh `vm-create.sh` VM needs them again**:
 
 * `vm-ctl.sh` boots qemu with `cache=none`; the default writeback cache
   loses writes that the guest already acknowledged (etcd WAL fsync

@@ -37,12 +37,12 @@ spec:
             - pod-template-hash
       containers:
         - name: csi-plugin
-          image: kubesan
+          image: kubusan
           args:
             - csi-controller-plugin
           env:
-            - name: KUBESAN_GROUP
-              value: kubesan.io
+            - name: KUBUSAN_GROUP
+              value: kubusan.io
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
@@ -221,7 +221,7 @@ spec:
       volumes:
         - name: socket-dir
           hostPath:
-            path: /var/lib/kubelet/plugins/kubesan-controller
+            path: /var/lib/kubelet/plugins/kubusan-controller
             type: DirectoryOrCreate
         - name: dev
           hostPath:

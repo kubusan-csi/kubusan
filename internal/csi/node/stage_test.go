@@ -50,7 +50,7 @@ func newVolume(t *testing.T, name string, mutate func(*v1alpha1.Volume)) *v1alph
 		},
 		Status: v1alpha1.VolumeStatus{
 			SizeBytes: 4 * 1024 * 1024,
-			Path:      "/dev/mapper/kubesan-upper-" + name,
+			Path:      "/dev/mapper/kubusan-upper-" + name,
 		},
 	}
 	meta.SetStatusCondition(&v.Status.Conditions, metav1.Condition{

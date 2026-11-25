@@ -12,7 +12,7 @@ metadata:
   name: second
   annotations:
     storageclass.kubernetes.io/is-default-class: "false"
-provisioner: kubesan.io
+provisioner: kubusan.io
 parameters:
   lvmVolumeGroup: test-vg2
   mode: ${mode^}
@@ -41,10 +41,10 @@ make_pvc()
 EOF
 }
 
-make_pvc kubesan-$mode
+make_pvc kubusan-$mode
 make_pvc second
 
-ksan-wait-for-pvc-to-be-bound 60 "test-pvc-kubesan-$mode"
+ksan-wait-for-pvc-to-be-bound 60 "test-pvc-kubusan-$mode"
 ksan-wait-for-pvc-to-be-bound 60 "test-pvc-second"
 
 ksan-stage 'Mounting both volumes read-write...'
@@ -74,7 +74,7 @@ spec:
   volumes:
     - name: pvc1
       persistentVolumeClaim:
-        claimName: test-pvc-kubesan-$mode
+        claimName: test-pvc-kubusan-$mode
     - name: pvc2
       persistentVolumeClaim:
         claimName: test-pvc-second
@@ -87,4 +87,4 @@ ksan-stage 'Unmounting volumes...'
 
 kubectl delete pod "test-pod" --timeout=30s
 
-ksan-delete-volume "test-pvc-kubesan-$mode" "test-pvc-second"
+ksan-delete-volume "test-pvc-kubusan-$mode" "test-pvc-second"

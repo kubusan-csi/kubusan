@@ -82,8 +82,8 @@ func TestLvmLvHasTag(t *testing.T) {
 func TestLvmLvGetCounter(t *testing.T) {
 	fake := fakeexec.New(t)
 
-	fake.Add("lvm", 0, "misc,kubesan/pop=7,kubesan/pop=3,kubesan/pop=abc\n")
-	got, err := commands.LvmLvGetCounter("vg0", "lv1", "kubesan/pop")
+	fake.Add("lvm", 0, "misc,kubusan/pop=7,kubusan/pop=3,kubusan/pop=abc\n")
+	got, err := commands.LvmLvGetCounter("vg0", "lv1", "kubusan/pop")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestLvmLvGetCounter(t *testing.T) {
 
 	// No matching tags means counter 0.
 	fake.Add("lvm", 0, "nothing,here\n")
-	got, err = commands.LvmLvGetCounter("vg0", "lv1", "kubesan/pop")
+	got, err = commands.LvmLvGetCounter("vg0", "lv1", "kubusan/pop")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -187,8 +187,8 @@ func TestLvmLvCreateIdempotent(t *testing.T) {
 func TestLvmListLVs(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("lvm", 0,
-		"pvc-aaa|thin_pool|-|3225411584|2026-11-22 09:00:00 +0000|kubesan.io/managed\n"+
-			"thin-pvc-aaa|thin|pvc-aaa|3221225472|2026-11-22 09:00:01 +0000|kubesan.io/managed,kubesan.io/binding=ns/pvc-aaa\n"+
+		"pvc-aaa|thin_pool|-|3225411584|2026-11-22 09:00:00 +0000|kubusan.io/managed\n"+
+			"thin-pvc-aaa|thin|pvc-aaa|3221225472|2026-11-22 09:00:01 +0000|kubusan.io/managed,kubusan.io/binding=ns/pvc-aaa\n"+
 			"pvc-bbb|thick|-|1073741824|2026-11-22 09:02:03 +0000|-\n")
 
 	lvs, err := commands.LvmListLVs("vg0")
