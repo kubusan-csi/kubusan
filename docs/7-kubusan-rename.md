@@ -82,7 +82,11 @@ this is the last moment the breaking layer below is free).
    is needed on every clone; (c) the blob purge (`docs/6` Step 1) is
    independent and still a force-push.  Then: Quay org `kubusan-csi` +
    `quay.io/kubusan-csi/*` repos (bare `kubusan` is free on Quay but
-   the handles are kept uniform); CSV maintainers/support
+   the handles are kept uniform).  Note: the two dependency images
+   (`nbd-client-i`, `kubusan-tools`) currently publish from the
+   GitLab-era public `quay.io/kubesan` namespace; the `FROM` lines pin
+   there with a TODO until they are rebuilt from `deps/Containerfile`
+   into `kubusan-csi` and re-pointed.  CSV maintainers/support
    `kubusan-csi@kubusan.io` (already live).
 6. **Docs**: mascot section gains the name story above;
    `docs/6-public-migration.md` is executed against the new names
