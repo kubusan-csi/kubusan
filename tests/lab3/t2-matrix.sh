@@ -82,14 +82,18 @@ rejoin_proof() { # <node> — waits ssh, then kubelet re-registration with a
 driver_pods_up_on() { # <node> [rounds]
 	local node=$1 rounds=${2:-36} _
 	for _ in $(seq "${rounds}"); do
-		if v "kubectl -n kubesan-system get pods -o wide --no-headers" |
-			awk -v n="${node}" '$7==n {split($2,a,"/"); if (a[1]==a[2] && $3=="Running") ok++; c++}
-			     END {exit !(c>=2 && ok==c)}'; then
+		if v "kubectl -n kubesan-system get pods -o jsonpath=\"{range .items[*]}{.metadata.name} {.spec.nodeName} {range .status.containerStatuses[*]}{.ready}{\\\" \\\"}{end}{\\\"\n\\\"}{end}\"" |
+			awk -v n="${node}" '$2==n { c++; for (i=3; i<=NF; i++) if ($i != "true") bad=1 }
+			     END {exit !(c>=2 && !bad)}'; then
 			return 0
 		fi
 		sleep 5
 	done
 	return 1
+}
+
+pod_node_table() { # NAME NODE per line; immune to RESTARTS "3 (1m ago)" column shifts
+	v "kubectl -n kubesan-system get pods --no-headers -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName"
 }
 
 volume_cr_of() { # <pvc>
@@ -105,8 +109,7 @@ scenario_s2() {
 	preflight
 	cleanup_res "pvc/s2-a pvc/s2-b pvc/s2-c pvc/s2-d pvc/s2-e pvc/s2-f pod/s2-app1 pod/s2-app2"
 	local victim
-	victim=$(v "kubectl -n kubesan-system get pods -o wide --no-headers" |
-		awk '/^csi-controller-plugin/ {print $7; exit}')
+	victim=$(pod_node_table | awk '$1 ~ /^csi-controller-plugin/ {print $2; exit}')
 	[[ -n "${victim}" ]] || die "csi-controller-plugin pod not found"
 	local old; old=$(boot_id "${victim}")
 	echo "--- s2: controller plugin on ${victim}; applying 6 PVCs, killing mid-batch"
@@ -292,8 +295,7 @@ EOF
 	local c1 c2
 	c1=$(v "kubectl exec s6-app -- cat /data/counter")
 	local plugin
-	plugin=$(v "kubectl -n kubesan-system get pods -o wide --no-headers" |
-		awk -v n="${victim}" '$1 ~ /^csi-node-plugin/ && $7==n {print $1}')
+	plugin=$(pod_node_table | awk -v n="${victim}" '$1 ~ /^csi-node-plugin/ && $2==n {print $1}')
 	[[ -n "${plugin}" ]] || die "no csi-node-plugin pod on ${victim}"
 	echo "--- s6: deleting ${plugin} under load (counter=${c1})"
 	v "kubectl -n kubesan-system delete pod ${plugin} --wait=false"
@@ -505,7 +507,7 @@ EOF
 	driver_pods_up_on "${victim}" || true
 	sleep 60
 	local nlogs
-	nlogs=$(v "for p in \$(kubectl -n kubesan-system get pods -o wide --no-headers | awk -v n=${victim} '\$7==n && (\$1 ~ /^node-controller-manager/ || \$1 ~ /^csi-node-plugin/) {print \$1}'); do
+	nlogs=$(v "for p in \$(kubectl -n kubesan-system get pods --no-headers -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName | awk -v n=${victim} '\$2==n && (\$1 ~ /^node-controller-manager/ || \$1 ~ /^csi-node-plugin/) {print \$1}'); do
 		kubectl -n kubesan-system logs \$p --all-containers --since=15m 2>/dev/null; done")
 	if grep -Eq -- "--activate n[^|]*thin-${vol}|thin-${vol}[^|]*--activate n" <<<"${nlogs}"; then
 		die "rejoined ${victim} deactivated the taken-over LV"
