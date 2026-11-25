@@ -153,7 +153,7 @@ EOF
 	# convergence window: 240 s from rejoin
 	local deadline=$(( SECONDS + 240 ))
 	while (( SECONDS < deadline )); do
-		bound=$(v "kubectl get pvc --no-headers | awk '/^s2-/ {split($2,a,\"/\"); if (a[1]==\"Bound\") n++} END {print n+0}'")
+		bound=$(v "kubectl get pvc --no-headers | awk '/^s2-/ {split(\$2,a,\"/\"); if (a[1]==\"Bound\") n++} END {print n+0}'")
 		(( bound == 6 )) && break
 		sleep 5
 	done
