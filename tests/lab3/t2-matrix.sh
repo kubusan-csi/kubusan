@@ -128,7 +128,7 @@ done)
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: s2-keep }
-data: { x: y }
+data: { x: "y" }
 EOF
 	# wait for the batch to be genuinely in flight (first Bound, rest not),
 	# capture the moment, kill immediately (victim may take the API with it)
