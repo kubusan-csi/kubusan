@@ -16,9 +16,11 @@ script_dir="$(dirname "$(realpath -e "$0")")"
 # shellcheck source=lab3-lib.sh
 source "${script_dir}/lab3-lib.sh"
 
-lab3_ssh server bash -s <<'REMOTE'
+# The image tag must cross the ssh boundary: the quoted heredoc below is
+# executed on the server, so pass the tag via the ssh command line.
+lab3_ssh server "KUBUSAN_LAB3_IMAGE_TAG=${image_tag} bash -s" <<'REMOTE'
 set -o errexit -o pipefail -o nounset
-img=localhost/kubusan:lab3
+img="localhost/kubusan:${KUBUSAN_LAB3_IMAGE_TAG:-lab3}"
 
 cleanup() {
   local r
@@ -143,13 +145,16 @@ kubectl exec rwx-2 -- sh -c "printf '%s' ${m2} > /tmp/d; truncate -s 64k /tmp/d;
 # controllers have wired the consumer's dm layers onto the NBD export.
 # Measured with a clean cluster: 1 s.  Directly after tearing down the
 # previous test's volume the controller path is busy and convergence
-# took 3.5-9+ min in practice — so loop patiently (~15 min) and report
+# took 3.5-9+ min in practice; on the t2-dmpatch run (2026-11-25) the
+# consumer's lower device sat "suspended/zero" (reality-sync) while the
+# attach flow loaded tables in place and converged only after ~12 min,
+# flapping once mid-window - so loop patiently (~25 min) and report
 # wall time.  grep MUST read the full 64k block: grep -q would exit
 # early, SIGPIPE the pipe and - with pipefail - report failure even on
 # a match.
 t0=$(date +%s)
 seen=0
-for round in $(seq 150); do
+for round in $(seq 375); do
   ok1=no ok2=no
   kubectl exec rwx-2 -- dd if=/dev/xblk bs=64k skip=0 count=1 iflag=direct 2>/dev/null |
     grep -q "${m1}" && ok1=yes

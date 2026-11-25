@@ -20,6 +20,12 @@ base_url="https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64
 # Same channel the T1 lab runs (see tests/lab); override to test others.
 k3s_version="${KUBUSAN_LAB3_K3S_VERSION:-v1.37.2+k3s1}"
 
+# Driver image built by deploy.sh and consumed by smoke.sh/power-fail.sh.
+# Override KUBUSAN_LAB3_IMAGE_TAG to pin an immutable per-commit tag
+# (e.g. rb-<shortsha>) instead of the moving "lab3" tag.
+image_tag="${KUBUSAN_LAB3_IMAGE_TAG:-lab3}"
+lab3_image="localhost/kubusan:${image_tag}"
+
 # --- shared LUN (host qemu-storage-daemon NBD export) -------------------
 lun_size="${KUBUSAN_LAB3_LUN_SIZE:-20G}"
 lun_port="${KUBUSAN_LAB3_LUN_PORT:-10888}"
