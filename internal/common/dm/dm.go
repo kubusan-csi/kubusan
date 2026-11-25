@@ -3,6 +3,7 @@
 package dm
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strconv"
@@ -265,7 +266,8 @@ func GetSize(ctx context.Context, name string) (int64, error) {
 		log.Error(err, "dm upper table failed")
 		return 0, err
 	}
-	words := strings.Split(string(output.Combined), " ")
+	// stdout only: libdevmapper warnings on stderr must not corrupt the table.
+	words := strings.Split(string(output.Stdout), " ")
 	if len(words) < 2 {
 		log.Error(err, "dm upper table failed")
 		return 0, errors.NewBadRequest("dm table parse failed")
@@ -311,8 +313,9 @@ func GetStatus(ctx context.Context, name string) (DeviceStatus, error) {
 
 	status := DeviceStatus{Exists: true}
 	// "dmsetup status <dev>" prefixes the state with "<dev>: "; the name
-	// itself can never contain ':'.
-	line := string(output.Combined)
+	// itself can never contain ':'.  Parse stdout only; stderr may carry
+	// libdevmapper warnings (e.g. the DM_DISABLE_UDEV notice).
+	line := string(output.Stdout)
 	if i := strings.IndexByte(line, ':'); i >= 0 {
 		line = line[i+1:]
 	}
@@ -340,7 +343,7 @@ func GetStatus(ctx context.Context, name string) (DeviceStatus, error) {
 			log.Error(infoErr, "dm lower info failed")
 			return DeviceStatus{}, infoErr
 		}
-		for _, l := range strings.Split(string(infoOut.Combined), "\n") {
+		for _, l := range strings.Split(string(infoOut.Stdout), "\n") {
 			if strings.HasPrefix(strings.TrimSpace(l), "State:") &&
 				strings.Contains(l, "SUSPENDED") {
 				status.Suspended = true
@@ -374,5 +377,6 @@ func IsLvmActive(ctx context.Context, vgName string, lvName string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	return string(output.Combined) != "", nil
+	// stdout only: a stderr warning is not a report row.
+	return len(bytes.TrimSpace(output.Stdout)) > 0, nil
 }
