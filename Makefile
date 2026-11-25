@@ -109,13 +109,13 @@ vet: ## Run go vet.
 test-unit: vet lint envtest ## Run unit tests.
 	# WATCH_NAMESPACE is required because the config package resolves
 	# config.Namespace during package init (it panics otherwise).
-	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubesan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./...
+	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubusan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./...
 
 .PHONY: test-cover
 test-cover: vet lint envtest ## Run unit tests writing a coverage profile (cover.out).
 	# WATCH_NAMESPACE is required because the config package resolves
 	# config.Namespace during package init (it panics otherwise).
-	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubesan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -covermode=atomic -coverprofile=cover.out
+	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubusan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -covermode=atomic -coverprofile=cover.out
 	go tool cover -func=cover.out | tail -1
 
 .PHONY: test-e2e
@@ -177,7 +177,7 @@ endef
 # bundle/ is generated from deploy/kubernetes through the config/operator
 # overlay; see docs/5-operator.md before editing anything here.
 BUNDLE_VERSION ?= 0.14.1
-BUNDLE_IMAGE ?= ghcr.io/kubusan-csi/kubusan:v$(BUNDLE_VERSION)
+BUNDLE_IMAGE ?= ghcr.io/kubusan/kubusan:v$(BUNDLE_VERSION)
 BUNDLE_IMG ?= localhost/kubusan-bundle:v$(BUNDLE_VERSION)
 OPERATOR_SDK_VERSION ?= v1.42.3
 OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk-$(OPERATOR_SDK_VERSION)

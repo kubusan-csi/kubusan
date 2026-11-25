@@ -122,9 +122,9 @@ func triggerCleanup(ctx context.Context, c client.Client) error {
 	})
 }
 
-// +kubebuilder:rbac:groups=kubusan.io,resources=nbdexports,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubusan.io,resources=nbdexports/status,verbs=get;update;patch,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubusan.io,resources=nbdexports/finalizers,verbs=update,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=nbdexports,verbs=get;list;watch;create;update;patch;delete,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=nbdexports/status,verbs=get;update;patch,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=nbdexports/finalizers,verbs=update,namespace=kubusan-system
 
 func (r *NBDExportNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx).WithValues("node", config.LocalNodeName)

@@ -49,7 +49,7 @@ done
 
 # find_manager <idx>: return the name of the node manager pod on node idx
 find_manager() {
-    kubectl --namespace kubesan-system get pods --output name \
+    kubectl --namespace kubusan-system get pods --output name \
             --field-selector spec.nodeName=${NODES[$1]} \
             --selector app.kubernetes.io/component=node-controller-manager
 }
@@ -57,7 +57,7 @@ find_manager() {
 ksan-stage 'Forcing restart of secondary node manager...'
 # Kill the node manager...
 victim=$(find_manager 1)
-kubectl delete --namespace kubesan-system ${victim} --timeout=30s
+kubectl delete --namespace kubusan-system ${victim} --timeout=30s
 
 # ...then wait for the DaemonSet to respawn its replacement
 ksan-poll 1 30 "[[ \$(find_manager 1 | wc -l) == 1 && \$(find_manager 1) != ${victim} ]]"
@@ -71,7 +71,7 @@ done
 ksan-stage 'Forcing restart of primary node manager...'
 # Kill the node manager...
 victim=$(find_manager 0)
-kubectl delete --namespace kubesan-system ${victim} --timeout=30s
+kubectl delete --namespace kubusan-system ${victim} --timeout=30s
 
 # ...then wait for the DaemonSet to respawn its replacement
 ksan-poll 1 30 "[[ \$(find_manager 0 | wc -l) == 1 && \$(find_manager 0) != ${victim} ]]"

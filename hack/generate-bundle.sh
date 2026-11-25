@@ -11,7 +11,7 @@ script_dir="$(dirname "$(realpath -e "$0")")"
 repo_root="$(realpath -e "${script_dir}/..")"
 
 version="${BUNDLE_VERSION:-0.11.0}"
-image="${BUNDLE_IMAGE:-ghcr.io/kubusan-csi/kubusan:latest}"
+image="${BUNDLE_IMAGE:-ghcr.io/kubusan/kubusan:latest}"
 min_kube_version="${MIN_KUBE_VERSION:-1.31.0}"
 created_at="${BUNDLE_CREATED_AT:-}"
 kubectl="${KUBECTL:-kubectl}"

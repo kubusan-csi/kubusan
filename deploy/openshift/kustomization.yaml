@@ -16,7 +16,7 @@ resources:
 patches:
   - target:
       kind: Namespace
-      name: kubesan-system
+      name: kubusan-system
     path: delete_namespace.yaml
   - target:
       kind: Deployment

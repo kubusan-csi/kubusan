@@ -40,8 +40,8 @@ read status < tmp/build-${VERSION}.status
 
 # Publish container image
 printf "${GREEN}Publish container image${RESET}\n"
-make container-multiarch CONTAINER_TOOL=podman IMG=ghcr.io/kubusan-csi/kubusan:${VERSION}
-podman manifest push ghcr.io/kubusan-csi/kubusan:${VERSION}
+make container-multiarch CONTAINER_TOOL=podman IMG=ghcr.io/kubusan/kubusan:${VERSION}
+podman manifest push ghcr.io/kubusan/kubusan:${VERSION}
 
 # Publish git tag
 printf "${GREEN}Publishing git tag${RESET}\n"

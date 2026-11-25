@@ -8,14 +8,14 @@ metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
   labels:
-    app.kubernetes.io/name: kubesan
+    app.kubernetes.io/name: kubusan
     app.kubernetes.io/version: latest
-  name: thinpoollvs.kubesan.io
+  name: thinpoollvs.kubusan.io
 spec:
-  group: kubesan.io
+  group: kubusan.io
   names:
     categories:
-    - kubesan
+    - kubusan
     kind: ThinPoolLv
     listKind: ThinPoolLvList
     plural: thinpoollvs

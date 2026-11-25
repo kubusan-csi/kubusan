@@ -15,7 +15,7 @@
 
 set -o errexit -o pipefail -o nounset
 
-NS=kubesan-system
+NS=kubusan-system
 K="${KUBECONFIG:-}"
 [[ -n "$K" ]] || { echo "KUBECONFIG required" >&2; exit 1; }
 

@@ -5,34 +5,34 @@
 apiVersion: operators.coreos.com/v1alpha1
 kind: ClusterServiceVersion
 metadata:
-  name: kubesan-operator.v0.14.1
+  name: kubusan-operator.v0.14.1
   namespace: placeholder
   annotations:
-    alm-examples: '[{"apiVersion": "kubesan.io/v1alpha1", "kind": "Volume", "metadata":
-      {"name": "example-volume"}, "spec": {"vgName": "kubesan", "sizeBytes": 1073741824,
+    alm-examples: '[{"apiVersion": "kubusan.io/v1alpha1", "kind": "Volume", "metadata":
+      {"name": "example-volume"}, "spec": {"vgName": "kubusan", "sizeBytes": 1073741824,
       "accessModes": ["ReadWriteOnce"], "mode": "Thin", "type": {"filesystem":
       {"fsType": "ext4"}}, "contents": {"contentsType": "Empty"}}}, {"apiVersion":
-      "kubesan.io/v1alpha1", "kind": "Snapshot", "metadata": {"name": "example-snapshot"},
-      "spec": {"vgName": "kubesan", "sourceVolume": "example-volume"}}, {"apiVersion":
-      "kubesan.io/v1alpha1", "kind": "ThinPoolLv", "metadata": {"name": "example-pool"},
-      "spec": {"vgName": "kubesan", "sizeBytes": 10737418240}}, {"apiVersion":
-      "kubesan.io/v1alpha1", "kind": "NBDExport", "metadata": {"name": "example-export"},
+      "kubusan.io/v1alpha1", "kind": "Snapshot", "metadata": {"name": "example-snapshot"},
+      "spec": {"vgName": "kubusan", "sourceVolume": "example-volume"}}, {"apiVersion":
+      "kubusan.io/v1alpha1", "kind": "ThinPoolLv", "metadata": {"name": "example-pool"},
+      "spec": {"vgName": "kubusan", "sizeBytes": 10737418240}}, {"apiVersion":
+      "kubusan.io/v1alpha1", "kind": "NBDExport", "metadata": {"name": "example-export"},
       "spec": {"export": "example-volume", "host": "node1", "sizeBytes": 1073741824}}]'
     capabilities: Basic Install
     categories: Storage
     certified: 'false'
-    containerImage: ghcr.io/kubesan-csi/kubesan:v0.14.1
-    createdAt: '2026-11-23T20:52:21Z'
-    description: KubeSAN CSI turns a shared SAN LUN into a pool of LVM-backed
+    containerImage: ghcr.io/kubusan/kubusan:v0.14.1
+    createdAt: '2026-11-25T02:48:11Z'
+    description: Kubusan CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
-    repository: https://github.com/kubesan-csi/kubesan
-    support: KubeSAN CSI Community
+    repository: https://github.com/kubusan/kubusan
+    support: Kubusan CSI Community
   labels:
-    app.kubernetes.io/name: kubesan
+    app.kubernetes.io/name: kubusan
 spec:
-  displayName: KubeSAN CSI
-  description: "**KubeSAN** is a CSI driver that turns one large shared block\
+  displayName: Kubusan CSI
+  description: "**Kubusan** is a CSI driver that turns one large shared block\
     \ device\n(typically a single SAN LUN visible on every node) into a pool of\n\
     Kubernetes-managed volumes using LVM.\n\n**Features**\n\n* Thin provisioning\
     \ with snapshots and fast clones (LVM thin pools),\n  or plain linear volumes\
@@ -40,12 +40,12 @@ spec:
     \ and offline (linear), for block and\n  filesystem modes\n* Multi-node access\
     \ to thin volumes over NBD, coordinated through the\n  cluster so that only\
     \ one node ever holds the LVM lock\n\n**Prerequisites** (see the [getting\
-    \ started guide](https://github.com/kubesan-csi/kubesan/blob/main/docs/1-getting-started.md))\n\
+    \ started guide](https://github.com/kubusan/kubusan/blob/main/docs/1-getting-started.md))\n\
     \n* `lvmlockd` + `sanlock` installed and configured on every node, with a\n\
     \  shared VG already created from the LUN\n* kernel modules `nbd` (kernel\
     \ >= 5.14) and `dm-thin-pool` loaded\n* the external-snapshotter CRDs installed\
     \ for snapshot support\n\n**After installing this operator** apply the extras\
-    \ from\n[deploy/operator/extras](https://github.com/kubesan-csi/kubesan/tree/main/deploy/operator/extras)\n\
+    \ from\n[deploy/operator/extras](https://github.com/kubusan/kubusan/tree/main/deploy/operator/extras)\n\
     into the install namespace and cluster: the node DaemonSets (OLM install\n\
     strategies only support Deployments), the CSIDriver object, and your\nStorageClasses;\
     \ OperatorHub subscriptions cannot create those kinds.\n"
@@ -56,14 +56,14 @@ spec:
   - san
   - nbd
   maintainers:
-  - name: KubeSAN CSI Community
-    email: kubesan-csi@kubesan.io
+  - name: Kubusan CSI Community
+    email: kubusan-csi@kubusan.io
   provider:
-    name: KubeSAN CSI Community
-    url: https://github.com/kubesan-csi
+    name: Kubusan CSI Community
+    url: https://github.com/kubusan
   links:
   - name: Community fork
-    url: https://github.com/kubesan-csi/kubesan
+    url: https://github.com/kubusan/kubusan
   - name: Upstream project
     url: https://gitlab.com/kubesan/kubesan
   icon:
@@ -91,14 +91,14 @@ spec:
           selector:
             matchLabels: &id001
               app.kubernetes.io/component: cluster-controller-manager
-              app.kubernetes.io/name: kubesan
+              app.kubernetes.io/name: kubusan
           template:
             metadata:
               annotations:
                 kubectl.kubernetes.io/default-container: manager
               labels:
                 app.kubernetes.io/component: cluster-controller-manager
-                app.kubernetes.io/name: kubesan
+                app.kubernetes.io/name: kubusan
                 app.kubernetes.io/version: latest
             spec:
               containers:
@@ -106,8 +106,8 @@ spec:
                 - cluster-controller-manager
                 - --leader-elect
                 env:
-                - name: KUBESAN_GROUP
-                  value: kubesan.io
+                - name: KUBUSAN_GROUP
+                  value: kubusan.io
                 - name: NODE_NAME
                   valueFrom:
                     fieldRef:
@@ -120,7 +120,7 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.namespace
-                image: ghcr.io/kubesan-csi/kubesan:v0.14.1
+                image: ghcr.io/kubusan/kubusan:v0.14.1
                 livenessProbe:
                   httpGet:
                     path: /healthz
@@ -150,7 +150,7 @@ spec:
               - labelSelector:
                   matchLabels:
                     app.kubernetes.io/component: cluster-controller-manager
-                    app.kubernetes.io/name: kubesan
+                    app.kubernetes.io/name: kubusan
                 matchLabelKeys:
                 - pod-template-hash
                 maxSkew: 1
@@ -165,22 +165,22 @@ spec:
           selector:
             matchLabels: &id002
               app.kubernetes.io/component: csi-controller-plugin
-              app.kubernetes.io/name: kubesan
+              app.kubernetes.io/name: kubusan
           template:
             metadata:
               annotations:
                 kubectl.kubernetes.io/default-container: csi-plugin
               labels:
                 app.kubernetes.io/component: csi-controller-plugin
-                app.kubernetes.io/name: kubesan
+                app.kubernetes.io/name: kubusan
                 app.kubernetes.io/version: latest
             spec:
               containers:
               - args:
                 - csi-controller-plugin
                 env:
-                - name: KUBESAN_GROUP
-                  value: kubesan.io
+                - name: KUBUSAN_GROUP
+                  value: kubusan.io
                 - name: NODE_NAME
                   valueFrom:
                     fieldRef:
@@ -193,7 +193,7 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.namespace
-                image: ghcr.io/kubesan-csi/kubesan:v0.14.1
+                image: ghcr.io/kubusan/kubusan:v0.14.1
                 livenessProbe:
                   failureThreshold: 5
                   httpGet:
@@ -346,7 +346,7 @@ spec:
               - labelSelector:
                   matchLabels:
                     app.kubernetes.io/component: csi-controller-plugin
-                    app.kubernetes.io/name: kubesan
+                    app.kubernetes.io/name: kubusan
                 matchLabelKeys:
                 - pod-template-hash
                 maxSkew: 1
@@ -356,7 +356,7 @@ spec:
                 whenUnsatisfiable: DoNotSchedule
               volumes:
               - hostPath:
-                  path: /var/lib/kubelet/plugins/kubesan-controller
+                  path: /var/lib/kubelet/plugins/kubusan-controller
                   type: DirectoryOrCreate
                 name: socket-dir
               - hostPath:
@@ -390,7 +390,7 @@ spec:
           - patch
         - &id005
           apiGroups:
-          - kubesan.io
+          - kubusan.io
           resources:
           - nbdexports
           - snapshots
@@ -406,7 +406,7 @@ spec:
           - watch
         - &id006
           apiGroups:
-          - kubesan.io
+          - kubusan.io
           resources:
           - nbdexports/finalizers
           - snapshots/finalizers
@@ -416,7 +416,7 @@ spec:
           - update
         - &id007
           apiGroups:
-          - kubesan.io
+          - kubusan.io
           resources:
           - nbdexports/status
           - snapshots/status
@@ -429,7 +429,7 @@ spec:
       - serviceAccountName: csi-controller-plugin
         rules:
         - apiGroups:
-          - kubesan.io
+          - kubusan.io
           resources:
           - volumes
           verbs:
@@ -440,7 +440,7 @@ spec:
           - update
           - delete
         - apiGroups:
-          - kubesan.io
+          - kubusan.io
           resources:
           - snapshots
           verbs:
@@ -454,7 +454,7 @@ spec:
       - serviceAccountName: csi-node-plugin
         rules:
         - apiGroups:
-          - kubesan.io
+          - kubusan.io
           resources:
           - volumes
           verbs:
@@ -670,7 +670,7 @@ spec:
         - *id008
   customresourcedefinitions:
     owned:
-    - name: nbdexports.kubesan.io
+    - name: nbdexports.kubusan.io
       version: v1alpha1
       kind: NBDExport
       displayName: NBD Export
@@ -704,7 +704,7 @@ spec:
         name: node-controller-manager
         version: v1
         kind: DaemonSet
-    - name: snapshots.kubesan.io
+    - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
       displayName: Snapshot
@@ -724,7 +724,7 @@ spec:
       resources:
       - *id009
       - *id010
-    - name: thinpoollvs.kubesan.io
+    - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
       displayName: Thin Pool LV
@@ -747,13 +747,13 @@ spec:
       resources:
       - *id009
       - *id010
-    - name: volumes.kubesan.io
+    - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
       displayName: Volume
       description: 'A Volume is the cluster-side representation of one CSI volume:
         size, mode (thin or linear), access modes and desired contents (empty,
-        cloned from a volume or snapshot). The KubeSAN controllers reconcile it
+        cloned from a volume or snapshot). The Kubusan controllers reconcile it
         into LVM logical volumes.'
       specDescriptors:
       - path: accessModes

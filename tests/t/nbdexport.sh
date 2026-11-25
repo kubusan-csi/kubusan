@@ -16,7 +16,7 @@ apiVersion: kubusan.io/v1alpha1
 kind: NBDExport
 metadata:
   name: export
-  namespace: kubesan-system
+  namespace: kubusan-system
 spec:
   export: pvc-00000000-0000-0000-0000-000000000000-thin
   # The CRD needs a block device in /dev. Cheat and reuse the second VG
@@ -31,7 +31,7 @@ EOF
 ksan-poll 1 30 '[[ "$(ksan-get-condition nbdexport export Available)" == True ]]'
 
 ksan-stage "Adding client..."
-kubectl patch --namespace kubesan-system nbdexport export --type merge -p "
+kubectl patch --namespace kubusan-system nbdexport export --type merge -p "
 spec:
   clients:
     - $(__ksan-get-node-name 1)
@@ -53,7 +53,7 @@ kubectl create -f - <<EOF
           image: $TEST_IMAGE
           command:
             - ./nbdexport-helper.sh
-            - "$(kubectl -n kubesan-system get nbdexports export -o jsonpath={.status.uri})"
+            - "$(kubectl -n kubusan-system get nbdexports export -o jsonpath={.status.uri})"
             - /dev/vdc
           volumeMounts:
             - name: dev
@@ -76,7 +76,7 @@ jsonpath='{.status.containerStatuses[?(@.name=="test")].state.terminated.exitCod
 ksan-poll 1 60 "[[ \"\$( kubectl get pod test-pod -o jsonpath=\"\${jsonpath}\" )\" = 0 ]]"
 
 ksan-stage "Marking export degraded..."
-kubectl patch --namespace kubesan-system nbdexport export --type merge -p "
+kubectl patch --namespace kubusan-system nbdexport export --type merge -p "
 spec:
   path: ""
 "
@@ -84,11 +84,11 @@ ksan-poll 1 30 '[[ "$(ksan-get-condition nbdexport export Available)" == False ]
 
 ksan-stage "Deleting export..."
 kubectl delete pod test-pod --timeout=30s
-kubectl delete --namespace kubesan-system --wait=false nbdexport export
+kubectl delete --namespace kubusan-system --wait=false nbdexport export
 
 ksan-stage "Dropping client..."
-kubectl patch --namespace kubesan-system nbdexport export --type merge -p "
+kubectl patch --namespace kubusan-system nbdexport export --type merge -p "
 spec:
   clients: []
 "
-ksan-poll 1 30 "[[ -z \"\$(kubectl get --no-headers --namespace kubesan-system nbdexport 2>/dev/null)\" ]]"
+ksan-poll 1 30 "[[ -z \"\$(kubectl get --no-headers --namespace kubusan-system nbdexport 2>/dev/null)\" ]]"

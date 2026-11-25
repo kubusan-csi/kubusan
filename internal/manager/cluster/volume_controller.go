@@ -66,9 +66,9 @@ func SetUpVolumeReconciler(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// +kubebuilder:rbac:groups=kubusan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubusan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubusan.io,resources=volumes/finalizers,verbs=update,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=volumes/finalizers,verbs=update,namespace=kubusan-system
 // The abandoned-CR sweep (issue #39) judges a Volume CR against its claim and
 // its PersistentVolume.  Those live outside the driver namespace, so they need
 // cluster-scoped rules; see deploy/kubernetes/rbac/cluster_controller_clusterrole.yaml.

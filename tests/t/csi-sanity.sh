@@ -37,7 +37,7 @@ spec:
   hostPID: true
   # Must run on a node with csi-controller-plugin, but does not care
   # if that pod won or lost any of the leader elections.
-  nodeName: $(kubectl get pod --namespace kubesan-system \
+  nodeName: $(kubectl get pod --namespace kubusan-system \
         --selector app.kubernetes.io/component==csi-controller-plugin \
         --output custom-columns=NODENAME:.spec.nodeName --no-headers | head -n1)
   containers:

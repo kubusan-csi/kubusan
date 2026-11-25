@@ -21,8 +21,8 @@ resources:
 
 images:
   - name: kubusan
-    newName: ghcr.io/kubusan-csi/kubusan
+    newName: ghcr.io/kubusan/kubusan
     newTag: latest
   - name: quay.io/kubusan/kubusan
-    newName: ghcr.io/kubusan-csi/kubusan
+    newName: ghcr.io/kubusan/kubusan
     newTag: latest
