@@ -6,6 +6,16 @@ OperatorHub.  Prepared before the switch so the day itself is
 mechanical.  Owner: maintainer; steps marked *(user)* need accounts
 only the maintainer controls.
 
+## Step -1 — Kubusan rename sprint (precondition)
+
+Run the full rename **before** any of the steps below (breaking name
+layers are free only while the project is private): scope, rules and
+the name story are in `docs/7-kubusan-rename.md`.  After the sprint,
+every `kubesan*` identifier in this runbook reads as its `kubusan*`
+counterpart (`kubesan-csi` org → `kubusan`, module/CSV/domain
+`kubesan.io` → `kubusan.io`, maintainer mailbox
+`kubusan-csi@kubusan.io` — already live as a forwarder).
+
 ## Step 0 — freeze
 
 * Finish/merge all open PRs; pause feature branches.
