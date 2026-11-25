@@ -3,6 +3,34 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+### Changed
+
+- **The project is now Kubusan** (formerly KubeSAN): Go module and API
+  group `kubusan.io`, CSI driver name `kubusan.io`, namespace
+  `kubusan-system`, RBAC `kubusan-csi-*`, annotations
+  `kubusan.io/<key>`, org `github.com/kubusan-csi`, images
+  `ghcr.io/kubusan-csi/*` and `quay.io/kubusan-csi/*`.
+  **Breaking for existing installations**: there are none - the
+  rename landed before the public launch.  Rationale and the name
+  story: `docs/7-kubusan-rename.md`.
+
+### Added
+
+- Force take-over of an activation owner a node will never release:
+  annotate the Volume `kubusan.io/force-activate=<node>` (issue #65).
+- Drain handshake on the NbdExport CR makes owner handoffs race-free
+  (issue #60).
+
+### Fixed
+
+- Volume attachment no longer wedges when udev creates the
+  `/dev/mapper` node asynchronously after `dmsetup mknodes` (PR #70).
+- LVM/libdevmapper warnings on stderr can no longer poison size
+  parsing and stall thin provisioning (`CombinedOutput` replaced by
+  separate stream capture, PR #71).
+
 ## v0.14.1 — 2026-11-23
 
 ### Fixed
