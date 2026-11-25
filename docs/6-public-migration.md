@@ -6,15 +6,15 @@ OperatorHub.  Prepared before the switch so the day itself is
 mechanical.  Owner: maintainer; steps marked *(user)* need accounts
 only the maintainer controls.
 
-## Step -1 — Kubusan rename sprint (precondition)
+## Step -1 — Kubusan rename sprint (precondition) — **DONE 2026-11-25**
 
-Run the full rename **before** any of the steps below (breaking name
-layers are free only while the project is private): scope, rules and
-the name story are in `docs/7-kubusan-rename.md`.  After the sprint,
-every `kubesan*` identifier in this runbook reads as its `kubusan*`
-counterpart (`kubesan-csi` org → `kubusan`, module/CSV/domain
-`kubesan.io` → `kubusan.io`, maintainer mailbox
-`kubusan-csi@kubusan.io` — already live as a forwarder).
+Executed in place: repo sweep merged (PR #74 et al.), GitHub org
+renamed `kubusan-csi` → `kubusan-csi` and repo → `kubusan` (the bare
+`kubusan` handle is permanently blocked by GitHub, see docs/7), ghcr
+images migrated with the org, Quay org `kubusan-csi` created with the
+rebuilt dependency images, both labs rebuilt green on `kubusan.io`.
+This runbook now speaks the final names throughout; remaining
+`kubesan*` mentions would be historical only.
 
 ## Step 0 — freeze
 
@@ -30,8 +30,8 @@ history.  Purge before making anything public:
 
 ```console
 $ pip install --user git-filter-repo
-$ git clone --mirror git@github.com:kubesan-csi/kubesan.git kubesan-mirror
-$ cd kubesan-mirror
+$ git clone --mirror git@github.com:kubusan-csi/kubusan.git kubusan-mirror
+$ cd kubusan-mirror
 $ git count-objects -v        # note size-in-packfile
 $ git filter-repo --path artifacts/ --invert-paths
 $ git count-objects -v        # should drop by ~127 MB
@@ -53,10 +53,13 @@ dead.  `git fsck` in the mirror before pushing; GH support can run
 ## Step 2 — flip the repo and packages to public *(user)*
 
 * GitHub: repository settings → *Change visibility* → Public.
-* ghcr.io: `ghcr.io/kubesan-csi/kubesan` (+ sidecar images) — packages
-  settings → change visibility to public (applies to all versions).
-  Verify anonymously: `skopeo inspect --raw docker://ghcr.io/kubesan-csi/kubesan:v0.14.0`
-  or `curl -s https://ghcr.io/v2/kubesan-csi/kubesan/manifests/<tag> -H 'Authorization: Bearer $(curl -s "https://ghcr.io/token?scope=repository:kubesan-csi/kubesan:pull" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')'`
+* ghcr.io: `ghcr.io/kubusan-csi/kubesan` (historical package name —
+  it followed the org rename; new pushes land as
+  `ghcr.io/kubusan-csi/kubusan` matching the renamed repo, see docs/7)
+  — packages settings → change visibility to public (applies to all
+  versions).
+  Verify anonymously: `skopeo inspect --raw docker://ghcr.io/kubusan-csi/kubesan:v0.14.0`
+  or `curl -s https://ghcr.io/v2/kubusan-csi/kubesan/manifests/<tag> -H 'Authorization: Bearer $(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubesan:pull" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')'`
   must return the manifest, not 401/DENIED.
 * Re-tag/re-push the current release images if any package version
   was private-only.
@@ -70,15 +73,16 @@ dead.  `git fsck` in the mirror before pushing; GH support can run
 OperatorHub pipelines build/validate bundles from Quay; create a
 public application repository under a Quay org:
 
-* *(user)* Quay org `kubesan-csi` (can log in with the GitHub account)
-  + application repository `kubesan-operator-bundle`, public.
+* *(user)* Quay org `kubusan-csi` — **exists since 2026-11-25**; still
+  needed: public application repository `kubusan-operator-bundle`
+  (Quay robots cannot create repos, so a human creates it once).
 * Build and push:
 
 ```console
 $ make bundle                                   # from the release tag
 $ podman build -f bundle.Dockerfile \
-    -t quay.io/kubesan-csi/kubesan-operator-bundle:v0.14.0
-$ podman push quay.io/kubesan-csi/kubesan-operator-bundle:v0.14.0
+    -t quay.io/kubusan-csi/kubusan-operator-bundle:v0.14.0
+$ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.14.0
 ```
 
 * `operator-sdk bundle validate quay.io/... --select-all --list-validations`
@@ -91,7 +95,7 @@ Submit against the OperatorHub community repository (check
 operatorhub.io "Add your Operator" for the canonical repo and current
 PR template at submission time — it has moved before).
 
-1. Directory `operators/kubesan-csi/<version>/`: copy `manifests/`,
+1. Directory `operators/kubusan-csi/<version>/`: copy `manifests/`,
    `metadata/` and `tests/` from this repo's `bundle/` (scorecard
    config already pins the test image by digest).
 2. First version: `replaces`/`skipRange` empty, `supersedes` omitted.
@@ -100,9 +104,9 @@ PR template at submission time — it has moved before).
    (`basic install`), description already carries the privileged
    node-agent rationale (docs/5-operator.md item 5).
 4. `OWNERS_ALIASES` PR in the same repository adding
-   `kubesan-csi-approvers`/`-reviewers` with the maintainer GitHub
+   `kubusan-csi-approvers`/`-reviewers` with the maintainer GitHub
    handles; CSV `maintainers`/`support` use
-   `kubesan-csi@kubesan.io` (already the generator default).
+   `kubusan-csi@kubesan.io` (already the generator default).
 5. Expect the pipeline to re-run bundle-validation and scorecard;
    budget 1–2 days of review-comment iterations.  Answer on the
    maintainer email promptly — stale maintainers get PRs closed.
