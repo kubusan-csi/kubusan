@@ -9,7 +9,7 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 func TestNodeGetInfo(t *testing.T) {

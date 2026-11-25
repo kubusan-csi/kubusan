@@ -19,10 +19,10 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	kubesanslices "kubesan.io/kubesan/internal/common/slices"
-	"kubesan.io/kubesan/internal/csi/common/validate"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
+	"kubusan.io/kubusan/internal/csi/common/validate"
 )
 
 const (
@@ -343,12 +343,12 @@ func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.Creat
 }
 
 func getVolumeAccessModes(capabilities []*csi.VolumeCapability) ([]v1alpha1.VolumeAccessMode, error) {
-	modes, err := kubesanslices.TryMap(capabilities, getVolumeAccessMode)
+	modes, err := kubusanslices.TryMap(capabilities, getVolumeAccessMode)
 	if err != nil {
 		return nil, err
 	}
 
-	return kubesanslices.Deduplicate(modes), nil
+	return kubusanslices.Deduplicate(modes), nil
 }
 
 func getVolumeAccessMode(capability *csi.VolumeCapability) (v1alpha1.VolumeAccessMode, error) {

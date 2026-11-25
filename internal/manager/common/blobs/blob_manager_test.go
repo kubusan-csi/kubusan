@@ -11,9 +11,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 func TestThinBlobManagerPathAndPolicies(t *testing.T) {
@@ -21,7 +21,7 @@ func TestThinBlobManagerPathAndPolicies(t *testing.T) {
 
 	m := &ThinBlobManager{vgName: "vg0", poolName: "pool-0"}
 
-	if got := m.GetPath("vol-1"); got != "/dev/mapper/kubesan-upper-vol-1" {
+	if got := m.GetPath("vol-1"); got != "/dev/mapper/kubusan-upper-vol-1" {
 		t.Errorf("GetPath() = %q, want dm wrapper path", got)
 	}
 	if m.ExpansionMustBeOffline() {

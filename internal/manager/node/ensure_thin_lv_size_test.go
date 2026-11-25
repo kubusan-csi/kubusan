@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 // ensureThinLvSize is the NF-11 reality-sync hook that runs before the

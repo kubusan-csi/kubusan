@@ -5,7 +5,7 @@ export LC_ALL=C
 
 set -o errexit -o pipefail -o nounset
 
-if [[ -n "${kubesan_tests_run_sh_path:-}" ]]; then
+if [[ -n "${kubusan_tests_run_sh_path:-}" ]]; then
     >&2 echo "You're already running $0"
     exit 1
 fi
@@ -151,7 +151,7 @@ Run each given test against a temporary cluster.
 If invoked with a single \`all\` argument, all .sh files under t/ are run as
 tests.
 
-If invoked with a single \`deploy\` or \`undeploy\` argument, the KubeSAN
+If invoked with a single \`deploy\` or \`undeploy\` argument, the Kubusan
 driver (plus external-snapshotter and StorageClasses) is respectively only
 installed or only removed on the existing cluster; no tests are run.
 This requires --use external.
@@ -173,21 +173,21 @@ with it.
 Options:
    --artifacts <dir>       Directory for suite reports and log archives (default: ./artifacts).
    --fail-fast             Cancel remaining tests after a test fails.
-   --image <ref>           Image reference to deploy (default: ghcr.io/kubesan-csi/kubesan:latest) (only supported for external).
+   --image <ref>           Image reference to deploy (default: ghcr.io/kubusan/kubusan:latest) (only supported for external).
    --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
    --mode Thin|Linear      Select LVM LV type via StorageClass \"mode\" parameter (default: Thin).
    --nodes <n>             Number of nodes in the cluster (default: 2).
    --repeat <n>            Run each test n times (default: 1).
    --pause-on-failure      Launch an interactive shell after a test fails.
    --pause-on-stage        Launch an interactive shell before each stage in a test.
-   --registry <registry>   Registry to pull the kubesan image from, i.e. <registry>/kubesan/kubesan:latest (only supported for external; may also be set via the ksanregistry environment variable).
-   --teardown              Suite only: uninstall KubeSAN again after the run (default: leave it deployed).
+   --registry <registry>   Registry to pull the kubusan image from, i.e. <registry>/kubusan/kubusan:latest (only supported for external; may also be set via the ksanregistry environment variable).
+   --teardown              Suite only: uninstall Kubusan again after the run (default: leave it deployed).
    --use <x>               Backend provider for k8s/openshift deployment (kcli|external|..., default: kcli).
    --use-cache             Use local cache when available (only supported for kcli).
    --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
    --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
    --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes).
-   --test-image <ref>      Reference of the KubeSAN test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
+   --test-image <ref>      Reference of the Kubusan test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
    --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
 
 "
@@ -199,8 +199,8 @@ delete_cache=0
 sandbox=0
 deploy_only=0
 undeploy_only=0
-install_kubesan=0
-uninstall_kubesan=0
+install_kubusan=0
+uninstall_kubusan=0
 
 if (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = create-cache ]]; then
     use_cache=1
@@ -210,18 +210,18 @@ elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = delete-cache ]]; th
     delete_cache=1
 elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = deploy ]]; then
     deploy_only=1
-    install_kubesan=1
+    install_kubusan=1
 elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = undeploy ]]; then
     undeploy_only=1
 elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = sandbox ]]; then
     sandbox=1
-    install_kubesan=1
+    install_kubusan=1
 elif (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = sandbox-no-install ]]; then
     sandbox=1
 elif (( "${#tests_arg[@]}" >= 1 )) && [[ "${tests_arg[0]}" = suite ]]; then
     suite=1
-    install_kubesan=1
-    uninstall_kubesan="${teardown}"
+    install_kubusan=1
+    uninstall_kubusan="${teardown}"
     tests_arg=( "${tests_arg[@]:1}" )
     if (( "${#tests_arg[@]}" == 0 )); then
         tests_arg=()
@@ -237,8 +237,8 @@ elif (( "${#tests_arg[@]}" >= 1 )) && [[ "${tests_arg[0]}" = suite ]]; then
         fi
     done
 else
-    install_kubesan=1
-    uninstall_kubesan=1
+    install_kubusan=1
+    uninstall_kubusan=1
 
     if (( "${#tests_arg[@]}" == 1 )) && [[ "${tests_arg[0]}" = all ]]; then
         tests_arg=()
@@ -314,7 +314,7 @@ if (( undeploy_only )); then
     if declare -F "__${deploy_tool}_uninstall" >/dev/null; then
         __${deploy_tool}_uninstall
     else
-        __log_cyan "Uninstalling KubeSAN..."
+        __log_cyan "Uninstalling Kubusan..."
         kubectl delete --ignore-not-found --timeout=180s \
             -k "${repo_root}/deploy/kubernetes"
     fi
@@ -406,17 +406,17 @@ __run() {
     fi
     export NODE_INDICES=( "${!NODES[@]}" )
 
-    # set current_cluster registry required to install kubesan and test image
+    # set current_cluster registry required to install kubusan and test image
     __get_${deploy_tool}_registry "${current_cluster}"
 
     if [[ -n "${external_test_image}" ]]; then
         # An explicit --test-image wins (registries whose image naming
-        # cannot express <registry>/kubesan/test:test, e.g. OpenShift
+        # cannot express <registry>/kubusan/test:test, e.g. OpenShift
         # image streams, can point at any suitable test image).  The
         # deployer declares the 'test-image' feature for it.
         export TEST_IMAGE=${external_test_image}
     elif [[ -n "${ksanregistry}" ]]; then
-        export TEST_IMAGE=${ksanregistry}/kubesan/test:test
+        export TEST_IMAGE=${ksanregistry}/kubusan/test:test
     elif declare -F "__${deploy_tool}_image" > /dev/null; then
         # Deployers without a registry can still name the image they
         # deploy (external with --image); use it as the test image.
@@ -425,14 +425,14 @@ __run() {
         TEST_IMAGE="$( "__${deploy_tool}_image" )"
         export TEST_IMAGE
     else
-        export TEST_IMAGE=${ksanregistry}/kubesan/test:test
+        export TEST_IMAGE=${ksanregistry}/kubusan/test:test
     fi
 
     # deployers that skip the local build have no locally built image to
     # upload either (they pull from a registry reachable by the cluster).
     if ! (( ${skip_local_build:-0} )); then
-        __log_cyan "Importing KubeSAN images into ${deploy_tool} cluster '%s'..." "${current_cluster}"
-        for image in kubesan test; do
+        __log_cyan "Importing Kubusan images into ${deploy_tool} cluster '%s'..." "${current_cluster}"
+        for image in kubusan test; do
             # copy locally built image to remote registry
             __${deploy_tool}_image_upload "${current_cluster}" "${image}"
         done
@@ -442,17 +442,17 @@ __run() {
     (
         set -o errexit -o pipefail -o nounset +o xtrace
 
-        if (( install_kubesan )); then
+        if (( install_kubusan )); then
             if declare -F "__${deploy_tool}_install" >/dev/null; then
                 __${deploy_tool}_install
             else
-                __log_cyan "Installing KubeSAN..."
+                __log_cyan "Installing Kubusan..."
                 cat >${temp_dir}/kustomization.yaml <<EOF
 resources:
   - $(realpath --relative-to=${temp_dir} ${repo_root})/deploy/kubernetes
 images:
-  - name: ghcr.io/kubesan-csi/kubesan
-    newName: ${ksanregistry}/kubesan/kubesan
+  - name: ghcr.io/kubusan/kubusan
+    newName: ${ksanregistry}/kubusan/kubusan
     newTag: test
 patches:
   # Slow down liveness probe to once a minute, instead of every 2 seconds
@@ -494,29 +494,29 @@ EOF
 
         # If pods aren't healthy quickly, dump some logs before failing to
         # aid in debugging CI
-        __log_cyan "Waiting for KubeSAN pods to be created..."
-        if ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubesan-system pod --no-headers --ignore-not-found)" ]]'; then
+        __log_cyan "Waiting for Kubusan pods to be created..."
+        if ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubusan-system pod --no-headers --ignore-not-found)" ]]'; then
             :
         else
-            __log_red "KubeSAN pods not created!"
+            __log_red "Kubusan pods not created!"
             if (( ! sandbox )); then
                 exit 1
             fi
         fi
 
-        __log_cyan "Waiting for KubeSAN pods to be healthy..."
-        if ksan-poll 1 240 '[[ -z "$(kubectl get --namespace kubesan-system pod --field-selector status.phase!=Running --no-headers --ignore-not-found)" ]]'; then
+        __log_cyan "Waiting for Kubusan pods to be healthy..."
+        if ksan-poll 1 240 '[[ -z "$(kubectl get --namespace kubusan-system pod --field-selector status.phase!=Running --no-headers --ignore-not-found)" ]]'; then
             :
         else
-            __log_red "KubeSAN pods not healthy!"
+            __log_red "Kubusan pods not healthy!"
             if (( ! sandbox )); then
-                kubectl describe --namespace kubesan-system pod
+                kubectl describe --namespace kubusan-system pod
                 exit 1
             fi
         fi
 
         if (( deploy_only )); then
-            __log_cyan "KubeSAN is deployed and ready on the external cluster."
+            __log_cyan "Kubusan is deployed and ready on the external cluster."
         elif (( sandbox )); then
             __log_cyan "Entering sandbox..."
             __shell 32 true
@@ -539,33 +539,33 @@ EOF
 
     elif (( exit_code == 0 )); then
 
-        if (( uninstall_kubesan )); then
-            __log_cyan "Waiting for KubeSAN to quiesce..."
-            if [[ -n "$(kubectl get --namespace kubesan-system volume --ignore-not-found)" ]]; then
+        if (( uninstall_kubusan )); then
+            __log_cyan "Waiting for Kubusan to quiesce..."
+            if [[ -n "$(kubectl get --namespace kubusan-system volume --ignore-not-found)" ]]; then
                 __log_red 'Volumes leaked after test:'
-                kubectl describe --namespace kubesan-system volume
+                kubectl describe --namespace kubusan-system volume
 		exit 1
             fi
-            if [[ -n "$(kubectl get --namespace kubesan-system snapshot --ignore-not-found)" ]]; then
+            if [[ -n "$(kubectl get --namespace kubusan-system snapshot --ignore-not-found)" ]]; then
                 __log_red 'Snapshots leaked after test:'
-                kubectl describe --namespace kubesan-system snapshot
+                kubectl describe --namespace kubusan-system snapshot
 		exit 1
             fi
-            if [[ -n "$(kubectl get --namespace kubesan-system nbdexport --ignore-not-found)" ]]; then
+            if [[ -n "$(kubectl get --namespace kubusan-system nbdexport --ignore-not-found)" ]]; then
                 __log_red 'NbdExports leaked after test:'
-                kubectl describe --namespace kubesan-system nbdexport
+                kubectl describe --namespace kubusan-system nbdexport
 		exit 1
             fi
-            if ksan-poll 1 30 '[[ -z "$(kubectl get --namespace kubesan-system thinpoollv --ignore-not-found)" ]]'; then
+            if ksan-poll 1 30 '[[ -z "$(kubectl get --namespace kubusan-system thinpoollv --ignore-not-found)" ]]'; then
                 :
             else
                 __log_red "ThinPoolLv leaked after Volume and Snapshot deletion"
-                kubectl describe --namespace kubesan-system thinpoollv
+                kubectl describe --namespace kubusan-system thinpoollv
                 exit 1
             fi
 
             # __clean_cluster after test TBD for all deployers
-            __log_cyan "Uninstalling KubeSAN..."
+            __log_cyan "Uninstalling Kubusan..."
             if declare -F "__${deploy_tool}_uninstall" >/dev/null; then
                 __${deploy_tool}_uninstall || exit_code="$?"
             else
@@ -575,7 +575,7 @@ EOF
             fi
 
             if (( exit_code != 0 )); then
-                __failure 'Failed to uninstall KubeSAN.'
+                __failure 'Failed to uninstall Kubusan.'
             fi
         fi
 
@@ -609,7 +609,7 @@ if (( sandbox )); then
     done
 elif (( deploy_only )); then
     test_name='<deploy>'
-    __big_log 33 'Deploying KubeSAN on external cluster...'
+    __big_log 33 'Deploying Kubusan on external cluster...'
     __run
 elif (( suite )); then
     __suite_run

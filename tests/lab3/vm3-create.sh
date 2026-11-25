@@ -36,7 +36,7 @@ mkdir -p "${lab3_dir}"
 # --- ssh key for the lab user -------------------------------------------
 key="${lab3_dir}/id_ed25519"
 if [[ ! -f "${key}" ]]; then
-	ssh-keygen -q -t ed25519 -N '' -C kubesan-lab3 -f "${key}"
+	ssh-keygen -q -t ed25519 -N '' -C kubusan-lab3 -f "${key}"
 fi
 pubkey="$(cat "${key}.pub")"
 
@@ -44,7 +44,7 @@ pubkey="$(cat "${key}.pub")"
 # Reuse the T1 lab's verified copy when present (same pinned build),
 # otherwise download and verify the pinned checksum.
 if [[ ! -f "${lab3_dir}/${base_image}" ]]; then
-	t1_copy="$HOME/.local/share/kubesan-lab/${base_image}"
+	t1_copy="$HOME/.local/share/kubusan-lab/${base_image}"
 	if [[ -f "${t1_copy}" ]]; then
 		echo "reusing base image from the T1 lab (${t1_copy})"
 		cp -p --reflink=auto "${t1_copy}" "${lab3_dir}/${base_image}"
@@ -84,7 +84,7 @@ packages:
   - git
 write_files:
   # Stable names from the second boot on; the first boot still shows
-  # firmware names, so kubesan-set-flannel-iface resolves the cluster
+  # firmware names, so kubusan-set-flannel-iface resolves the cluster
   # NIC by MAC and rewrites k3s' flannel-iface on every start.
   - path: /etc/systemd/network/60-lab3-wan.link
     permissions: '0644'
@@ -100,7 +100,7 @@ write_files:
       MACAddress=$(node_mac_lan "${node}")
       [Link]
       Name=lan0
-  - path: /usr/local/sbin/kubesan-set-flannel-iface
+  - path: /usr/local/sbin/kubusan-set-flannel-iface
     permissions: '0755'
     content: |
       #!/bin/bash
@@ -121,12 +121,12 @@ write_files:
     permissions: '0644'
     content: |
       [Service]
-      ExecStartPre=/usr/local/sbin/kubesan-set-flannel-iface
+      ExecStartPre=/usr/local/sbin/kubusan-set-flannel-iface
   - path: /etc/systemd/system/k3s-agent.service.d/10-flannel-iface.conf
     permissions: '0644'
     content: |
       [Service]
-      ExecStartPre=/usr/local/sbin/kubesan-set-flannel-iface
+      ExecStartPre=/usr/local/sbin/kubusan-set-flannel-iface
 EOF
 }
 
@@ -153,7 +153,7 @@ make_seed() { # <node> <user-data-content-file> <network-config-content-file>
 	# stable instance-id: fresh (reset) disks re-provision, existing ones
 	# do not re-run runcmd when seeds are regenerated.
 	cat >"${sd}/meta-data" <<EOF
-instance-id: kubesan-lab3-${node}
+instance-id: kubusan-lab3-${node}
 local-hostname: ${node}
 EOF
 	xorriso -as mkisofs -quiet -o "$(node_seed "${node}")" \
@@ -168,7 +168,7 @@ gen_server_seed() {
 	nc=$(mktemp)
 	common_user_data "${node}" >"${ud}"
 	cat >>"${ud}" <<EOF
-  - path: /usr/local/sbin/kubesan-lun
+  - path: /usr/local/sbin/kubusan-lun
     permissions: '0755'
     content: |
       #!/bin/bash
@@ -184,18 +184,18 @@ gen_server_seed() {
       # initiator; the agents import the on-disk VG metadata instead).
       # The driver invokes lvm with a per-VG devices file
       # (--devicesfile <vg>); vgcreate with the flag creates it.
-      pvs "\${dev}" >/dev/null 2>&1 || pvcreate --devicesfile kubesan -y "\${dev}"
-      vgs kubesan >/dev/null 2>&1 || vgcreate --devicesfile kubesan kubesan "\${dev}"
-  - path: /etc/systemd/system/kubesan-lun.service
+      pvs "\${dev}" >/dev/null 2>&1 || pvcreate --devicesfile kubusan -y "\${dev}"
+      vgs kubusan >/dev/null 2>&1 || vgcreate --devicesfile kubusan kubusan "\${dev}"
+  - path: /etc/systemd/system/kubusan-lun.service
     permissions: '0644'
     content: |
       [Unit]
-      Description=KubeSAN lab3 shared LUN volume group (server)
+      Description=Kubusan lab3 shared LUN volume group (server)
       Before=k3s.service
       [Service]
       Type=oneshot
       RemainAfterExit=yes
-      ExecStart=/usr/local/sbin/kubesan-lun
+      ExecStart=/usr/local/sbin/kubusan-lun
       [Install]
       WantedBy=multi-user.target
   - path: /etc/rancher/k3s/config.yaml
@@ -210,7 +210,7 @@ gen_server_seed() {
       flannel-iface: lan0
 runcmd:
   - systemctl disable --now firewalld || true
-  - systemctl enable --now kubesan-lun
+  - systemctl enable --now kubusan-lun
   - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=${k3s_version} sh -
 EOF
 	common_network_config "${node}" >"${nc}"
@@ -230,32 +230,32 @@ gen_agent_seed() {
 	nc=$(mktemp)
 	common_user_data "${node}" >"${ud}"
 	cat >>"${ud}" <<EOF
-  - path: /usr/local/sbin/kubesan-lun-import
+  - path: /usr/local/sbin/kubusan-lun-import
     permissions: '0755'
     content: |
       #!/bin/bash
       set -o errexit -o pipefail
       # The VG lives on the shared LUN and is provisioned by the server;
       # agents only import its devices into the per-VG devices file the
-      # driver uses (--devicesfile kubesan).
+      # driver uses (--devicesfile kubusan).
       for _ in \$(seq 120); do
         if [[ -e ${lun_byid} ]]; then
-          if lvm vgimportdevices --devicesfile kubesan kubesan; then exit 0; fi
+          if lvm vgimportdevices --devicesfile kubusan kubusan; then exit 0; fi
         fi
         sleep 2
       done
-      echo "could not import VG kubesan devices" >&2
+      echo "could not import VG kubusan devices" >&2
       exit 1
-  - path: /etc/systemd/system/kubesan-lun.service
+  - path: /etc/systemd/system/kubusan-lun.service
     permissions: '0644'
     content: |
       [Unit]
-      Description=KubeSAN lab3 shared LUN VG import (agent)
+      Description=Kubusan lab3 shared LUN VG import (agent)
       Before=k3s.service
       [Service]
       Type=oneshot
       RemainAfterExit=yes
-      ExecStart=/usr/local/sbin/kubesan-lun-import
+      ExecStart=/usr/local/sbin/kubusan-lun-import
       [Install]
       WantedBy=multi-user.target
   - path: /etc/rancher/k3s/config.yaml
@@ -267,7 +267,7 @@ gen_agent_seed() {
       flannel-iface: lan0
 runcmd:
   - systemctl disable --now firewalld || true
-  - systemctl enable --now kubesan-lun
+  - systemctl enable --now kubusan-lun
   - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=${k3s_version} INSTALL_K3S_EXEC=agent sh -
 EOF
 	common_network_config "${node}" >"${nc}"

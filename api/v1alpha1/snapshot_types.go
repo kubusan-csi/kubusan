@@ -60,7 +60,7 @@ type SnapshotStatus struct {
 }
 
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope=Namespaced,shortName=snap;snaps,categories=kubesan;lv
+// +kubebuilder:resource:scope=Namespaced,shortName=snap;snaps,categories=kubusan;lv
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.sourceVolume`,description='Volume that this snapshot was created on'
 // +kubebuilder:printcolumn:name="Binding",type=string,JSONPath=`.spec.binding`,description='VS object bound to this snapshot',priority=1

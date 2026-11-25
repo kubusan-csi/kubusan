@@ -7,20 +7,20 @@
 # kill  = pull the plug (power-loss simulation, like virsh destroy)
 #
 # Memory footprint is deliberately tiny: default 2 GiB / 2 vCPU,
-# override via KUBESAN_LAB_MEM / KUBESAN_LAB_SMP.
+# override via KUBUSAN_LAB_MEM / KUBUSAN_LAB_SMP.
 
 set -o errexit -o pipefail -o nounset
 
-lab_dir="${KUBESAN_LAB_DIR:-$HOME/.local/share/kubesan-lab}"
+lab_dir="${KUBUSAN_LAB_DIR:-$HOME/.local/share/kubusan-lab}"
 disk="${lab_dir}/vm-disk.qcow2"
 seed="${lab_dir}/seed.iso"
 key="${lab_dir}/id_ed25519"
 pidfile="${lab_dir}/vm.pid"
 monitor="${lab_dir}/vm-monitor.sock"
 console_log="${lab_dir}/vm-console.log"
-mem="${KUBESAN_LAB_MEM:-2048}"
-smp="${KUBESAN_LAB_SMP:-2}"
-ssh_port="${KUBESAN_LAB_SSH_PORT:-2222}"
+mem="${KUBUSAN_LAB_MEM:-2048}"
+smp="${KUBUSAN_LAB_SMP:-2}"
+ssh_port="${KUBUSAN_LAB_SSH_PORT:-2222}"
 
 running() {
 	[[ -f "${pidfile}" ]] && kill -0 "$(cat "${pidfile}")" 2>/dev/null

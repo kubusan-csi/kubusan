@@ -2,58 +2,58 @@
 # This file is used to track the info used to scaffold your project
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
-domain: kubesan.io
+domain: kubusan.io
 layout:
 - go.kubebuilder.io/v4
-projectName: kubesan
-repo: kubesan.io/kubesan
+projectName: kubusan
+repo: kubusan.io/kubusan
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: FatBlob
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: LinearLv
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: NBDExport
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: Snapshot
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: ThinPoolLv
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: kubesan.io
+  domain: kubusan.io
   kind: Volume
-  path: kubesan.io/kubesan/api/v1alpha1
+  path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1
 version: "3"

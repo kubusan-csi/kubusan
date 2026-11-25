@@ -5,7 +5,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: leader-election-role
-  namespace: kubesan-system
+  namespace: kubusan-system
 rules:
 - apiGroups:
   - coordination.k8s.io

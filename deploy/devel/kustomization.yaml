@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# This kustomization deploys a development version of KubeSAN under an
+# This kustomization deploys a development version of Kubusan under an
 # alternative Group, so that it should operate independently of any
-# production KubeSAN already on the same OpenShift cluster. Be sure
+# production Kubusan already on the same OpenShift cluster. Be sure
 # that the namespace and group chosen here are not already in use.
 # Make sure that when using two deployments with different APIs, you
 # MUST be sure that the image loaded into the pods for each deployment
@@ -14,11 +14,11 @@ kind: Kustomization
 # Override this, either here or in another kustomization.yaml that
 # includes this one as a resource, so that images match this deploy.
 images:
-  - name: ghcr.io/kubesan-csi/kubesan
-    newName: ghcr.io/kubesan-csi/kubesan
+  - name: ghcr.io/kubusan/kubusan
+    newName: ghcr.io/kubusan/kubusan
     newTag: devel
 
-namespace: kubesan-devel
+namespace: kubusan-devel
 
 resources:
   - ../openshift
@@ -28,9 +28,9 @@ resources:
 configMapGenerator:
   - name: devel-configmap
     literals:
-      - group-start=devel.kubesan
-      - group=devel.kubesan.io
-      - socket-path-start=/var/lib/kubelet/plugins/devel-kubesan
+      - group-start=devel.kubusan
+      - group=devel.kubusan.io
+      - socket-path-start=/var/lib/kubelet/plugins/devel-kubusan
       - shortname-start=d
 
 replacements:
@@ -94,12 +94,12 @@ replacements:
           - spec.group
       - select:
           kind: Role
-          name: kubesan-csi-controller
+          name: kubusan-csi-controller
         fieldPaths:
           - rules.*.apiGroups.0
       - select:
           kind: Role
-          name: kubesan-csi-node
+          name: kubusan-csi-node
         fieldPaths:
           - rules.*.apiGroups.0
       - select:
@@ -109,17 +109,17 @@ replacements:
           - rules.*.apiGroups.0
       - select:
           kind: ClusterRole
-          name: aggregate-kubesan-view
+          name: aggregate-kubusan-view
         fieldPaths:
           - rules.*.apiGroups.0
       - select:
           kind: DaemonSet
         fieldPaths:
-          - spec.template.spec.containers.0.env.[name=KUBESAN_GROUP].value
+          - spec.template.spec.containers.0.env.[name=KUBUSAN_GROUP].value
       - select:
           kind: Deployment
         fieldPaths:
-          - spec.template.spec.containers.0.env.[name=KUBESAN_GROUP].value
+          - spec.template.spec.containers.0.env.[name=KUBUSAN_GROUP].value
       - select:
           kind: VolumeSnapshotClass
         fieldPaths:

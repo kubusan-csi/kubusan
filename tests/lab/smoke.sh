@@ -30,7 +30,7 @@ metadata:
   name: smoke-thin
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi
@@ -42,7 +42,7 @@ metadata:
 spec:
   containers:
     - name: t
-      image: localhost/kubesan:lab
+      image: localhost/kubusan:lab
       command: ["sleep", "3600"]
       volumeMounts: [{name: d, mountPath: /data}]
   volumes:
@@ -69,7 +69,7 @@ metadata:
 spec:
   accessModes: [ReadWriteOnce]
   volumeMode: Block
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi
@@ -81,7 +81,7 @@ metadata:
 spec:
   containers:
     - name: t
-      image: localhost/kubesan:lab
+      image: localhost/kubusan:lab
       command: ["sleep", "3600"]
       volumeDevices: [{name: d, devicePath: /dev/xblk}]
   volumes:
@@ -126,7 +126,7 @@ metadata:
 spec:
   accessModes: [ReadWriteOnce]
   volumeMode: Block
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi
@@ -142,7 +142,7 @@ metadata:
 spec:
   containers:
     - name: t
-      image: localhost/kubesan:lab
+      image: localhost/kubusan:lab
       command: ["sleep", "3600"]
       volumeDevices: [{name: d, devicePath: /dev/xblk}]
   volumes:

@@ -12,10 +12,10 @@ import (
 	"k8s.io/client-go/tools/record"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/testutil/fakeexec"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 func oldTime() time.Time { return processStart.Add(-time.Hour) }
@@ -122,7 +122,7 @@ func TestDecideOrphanLv(t *testing.T) {
 			want: orphanKeep,
 		},
 		{
-			// Everything says orphan, but there is no proof KubeSAN made
+			// Everything says orphan, but there is no proof Kubusan made
 			// it: pre-tag LV (or someone else's) must only be reported.
 			name: "untagged old volume-named LV: report only",
 			in:   orphanInput{Lv: oldLV("pvc-33333333", "thin_pool", "")},
@@ -153,17 +153,17 @@ func TestDecideOrphanLv(t *testing.T) {
 	}
 }
 
-func TestHasKubesanOwnershipTag(t *testing.T) {
-	if !hasKubesanOwnershipTag([]string{"other", commands.ManagedTag}) {
+func TestHasKubusanOwnershipTag(t *testing.T) {
+	if !hasKubusanOwnershipTag([]string{"other", commands.ManagedTag}) {
 		t.Error("managed tag must prove ownership")
 	}
-	if !hasKubesanOwnershipTag([]string{config.Domain + "/binding=ns/x"}) {
+	if !hasKubusanOwnershipTag([]string{config.Domain + "/binding=ns/x"}) {
 		t.Error("legacy binding tag must prove ownership")
 	}
-	if hasKubesanOwnershipTag([]string{"other", "kubesan.io/something"}) {
+	if hasKubusanOwnershipTag([]string{"other", "kubusan.io/something"}) {
 		t.Error("unrelated tags must not prove ownership")
 	}
-	if hasKubesanOwnershipTag(nil) {
+	if hasKubusanOwnershipTag(nil) {
 		t.Error("no tags must not prove ownership")
 	}
 }

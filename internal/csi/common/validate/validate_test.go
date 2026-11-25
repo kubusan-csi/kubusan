@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 // Note: importing the config package requires WATCH_NAMESPACE to be set
@@ -36,11 +36,11 @@ func TestSafeNameGenerated(t *testing.T) {
 
 	got := SafeName("Mein Volume/1", "pvc")
 
-	if !strings.HasPrefix(got, "kubesan-pvc-") {
-		t.Errorf("SafeName() = %q, want prefix %q", got, "kubesan-pvc-")
+	if !strings.HasPrefix(got, "kubusan-pvc-") {
+		t.Errorf("SafeName() = %q, want prefix %q", got, "kubusan-pvc-")
 	}
 
-	hash := strings.TrimPrefix(got, "kubesan-pvc-")
+	hash := strings.TrimPrefix(got, "kubusan-pvc-")
 	if len(hash) != 32 {
 		t.Errorf("SafeName() hash %q has length %d, want 32", hash, len(hash))
 	}

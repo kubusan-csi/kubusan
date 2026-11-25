@@ -20,8 +20,8 @@ set -o errexit -o pipefail -o nounset
 
 script_dir="$(dirname "$(realpath -e "$0")")"
 vm_ctl="${script_dir}/vm-ctl.sh"
-ns=kubesan-system
-img=localhost/kubesan:lab
+ns=kubusan-system
+img=localhost/kubusan:lab
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -71,7 +71,7 @@ wait_node_ready() {
 	return 1
 }
 
-# wait until all pods in kubesan-system are Ready
+# wait until all pods in kubusan-system are Ready
 wait_drivers_ready() {
 	local
 	for _ in $(seq 90); do
@@ -107,7 +107,7 @@ boot_and_wait() {
 	wait_node_ready
 	echo "--- node Ready after $((SECONDS - t0))s"
 	wait_drivers_ready
-	echo "--- kubesan drivers Ready after $((SECONDS - t0))s"
+	echo "--- kubusan drivers Ready after $((SECONDS - t0))s"
 }
 
 power_kill() {
@@ -134,7 +134,7 @@ metadata:
 spec:
   accessModes: [ReadWriteOnce]
 ${vmode}
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: ${size}
@@ -169,7 +169,7 @@ wait_pod_running() { # $1=pod [$2=rounds]
 }
 
 lvs_state() {
-	v 'sudo lvs --devicesfile kubesan -a -o lv_name,lv_attr,lv_size 2>/dev/null;
+	v 'sudo lvs --devicesfile kubusan -a -o lv_name,lv_attr,lv_size 2>/dev/null;
 	   echo ---; sudo dmsetup ls 2>/dev/null | grep -c . ;
 	   echo ---; lsblk 2>/dev/null | grep nbd || echo "(no nbd devices)"'
 }
@@ -229,7 +229,7 @@ scenario_s2() {
 	echo "=== S2: crash while CreateVolume is in flight ==="
 	cleanup_res pod/s2-app pvc/s2-thin
 	local before
-	before=$(v 'sudo lvs --devicesfile kubesan -a --noheadings -o lv_name 2>/dev/null | grep -c . || true')
+	before=$(v 'sudo lvs --devicesfile kubusan -a --noheadings -o lv_name 2>/dev/null | grep -c . || true')
 	echo "--- creating PVC, killing 2s later (mid CreateVolume)"
 	v "kubectl apply -f - <<'EOT'
 apiVersion: v1
@@ -238,7 +238,7 @@ metadata:
   name: s2-thin
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources:
     requests:
       storage: 2Gi
@@ -260,9 +260,9 @@ EOT"
 		echo "S2-note: pvc did not converge to Bound within 180s"
 		rc=1
 	}
-	after=$(v 'sudo lvs --devicesfile kubesan -a --noheadings -o lv_name 2>/dev/null | grep -c . || true')
-	n_pv=$(v 'kubectl get pv --no-headers 2>/dev/null | grep -c kubesan || true')
-	echo "--- LV count before=${before} after=${after}; kubesan PVs=${n_pv}"
+	after=$(v 'sudo lvs --devicesfile kubusan -a --noheadings -o lv_name 2>/dev/null | grep -c . || true')
+	n_pv=$(v 'kubectl get pv --no-headers 2>/dev/null | grep -c kubusan || true')
+	echo "--- LV count before=${before} after=${after}; kubusan PVs=${n_pv}"
 	# orphan = volume LV (or its thin- layer) whose UUID has no PV object.
 	# each thin volume owns 4 LVs (thin-pvc-X, pvc-X, _tdata, _tmeta) — counting
 	# totals is meaningless, compare UUIDs against PVs (and Volume CRs, which
@@ -270,10 +270,10 @@ EOT"
 	# PVs are cluster-scoped; Volume CRs live in the driver namespace —
 	# a combined "kubectl get pv,volumes..." would silently omit the CRs
 	# (issue #38).
-	orphans=$(v 'comm -23 <(sudo lvs --devicesfile kubesan -a --noheadings -o lv_name 2>/dev/null |
+	orphans=$(v 'comm -23 <(sudo lvs --devicesfile kubusan -a --noheadings -o lv_name 2>/dev/null |
 		grep -oE "(thin-)?pvc-[0-9a-f-]{36}" | sed "s/^thin-//" | sort -u) <(
 		{ kubectl get pv -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}";
-		  kubectl -n kubesan-system get volumes.kubesan.io -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}"; } 2>/dev/null | sort -u)') || true
+		  kubectl -n kubusan-system get volumes.kubusan.io -o jsonpath="{range .items[*]}{.metadata.name}{\"\n\"}{end}"; } 2>/dev/null | sort -u)') || true
 	if [[ -n "$orphans" ]]; then
 		echo "S2-note: orphan LVs without PV/Volume object:"
 		echo "$orphans"
@@ -351,18 +351,18 @@ scenario_s4() {
 		echo "S4-note: expansion did not converge to 3Gi within 180s"
 		rc=1
 	}
-	echo "--- kubesan dm devices vs expected size (1 MiB sectors per GiB):"
+	echo "--- kubusan dm devices vs expected size (1 MiB sectors per GiB):"
 	# shellcheck disable=SC2016  # dmsetup loop runs on the remote host
-	v 'sudo dmsetup ls --columns --noheadings -o name,tables_used 2>/dev/null | grep kubesan-upper |
+	v 'sudo dmsetup ls --columns --noheadings -o name,tables_used 2>/dev/null | grep kubusan-upper |
 	   while read -r n _; do sudo dmsetup table "$n" 2>/dev/null | sed "s|^|$n: |"; done; true'
 	wait_pod_running s4-app 36 || {
 		echo "S4-note: pod not remountable"
 		rc=1
 	}
-	# the kubesan-lower dm device must not survive the crash SUSPENDED:
+	# the kubusan-lower dm device must not survive the crash SUSPENDED:
 	# a suspended device queues consumer I/O forever (D-state hang).
 	pvname=$(v 'kubectl get pvc s4-block -o jsonpath={.spec.volumeName} 2>/dev/null' || true)
-	lower="kubesan-lower-${pvname}"
+	lower="kubusan-lower-${pvname}"
 	lstate=$(v "sudo dmsetup info ${lower} 2>/dev/null | sed -n 's/^State:[[:space:]]*//p'" || true)
 	echo "--- ${lower}: state=${lstate}"
 	# dmsetup reports "ACTIVE" or "SUSPENDED"; only a suspended device is a
@@ -515,7 +515,7 @@ scenario_s7() {
 	echo "--- boot #2 (final)"
 	boot_and_wait
 	local rc=0 phase
-	v 'kubectl get pods -n kubesan-system -o wide 2>&1 | tail -6; true'
+	v 'kubectl get pods -n kubusan-system -o wide 2>&1 | tail -6; true'
 	# k3s/etcd must still be functional
 	v 'kubectl get --raw=/readyz >/dev/null 2>&1' || {
 		echo "S7-note: apiserver not ready"
@@ -532,8 +532,8 @@ scenario_s7() {
 	}
 	v "kubectl exec s7-app -- sh -c 'echo x >> /data/hello; sync'" 2>/dev/null || rc=1
 	echo "--- driver CR state:"
-	v 'kubectl get volumes.kubesan.io -A --no-headers 2>/dev/null | wc -l
-	   kubectl get thinpoollvs.kubesan.io -A -o wide 2>/dev/null | head -3; true'
+	v 'kubectl get volumes.kubusan.io -A --no-headers 2>/dev/null | wc -l
+	   kubectl get thinpoollvs.kubusan.io -A -o wide 2>/dev/null | head -3; true'
 	verdict S7 "$rc" "double crash recovers, k3s+data intact (notes above)"
 }
 

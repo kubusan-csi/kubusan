@@ -22,14 +22,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/common/dm"
-	kubesanslices "kubesan.io/kubesan/internal/common/slices"
-	"kubesan.io/kubesan/internal/manager/common/thinpoollv"
-	"kubesan.io/kubesan/internal/manager/common/util"
-	"kubesan.io/kubesan/internal/manager/node/autoextend"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/dm"
+	kubusanslices "kubusan.io/kubusan/internal/common/slices"
+	"kubusan.io/kubusan/internal/manager/common/thinpoollv"
+	"kubusan.io/kubusan/internal/manager/common/util"
+	"kubusan.io/kubusan/internal/manager/node/autoextend"
 )
 
 type ThinPoolLvNodeReconciler struct {
@@ -56,13 +56,13 @@ func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 		Client:    client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
-		recorder:  mgr.GetEventRecorderFor("kubesan-thinpoollv-node"),
+		recorder:  mgr.GetEventRecorderFor("kubusan-thinpoollv-node"),
 	}
 
 	ops := lvmPoolOps{}
 	r.autoextend = autoextend.NewManager(autoextend.ConfigFromEnv(), ops, ops, r)
 
-	// KubeSAN VGs use their own LVM profile to avoid interfering with the
+	// Kubusan VGs use their own LVM profile to avoid interfering with the
 	// system-wide lvm.conf configuration. This profile is hardcoded here and is
 	// put in place before creating LVs that get their configuration from the
 	// profile.
@@ -73,9 +73,9 @@ func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// +kubebuilder:rbac:groups=kubesan.io,resources=thinpoollvs,verbs=get;list;watch;create;update;patch;delete,namespace=kubesan-system
-// +kubebuilder:rbac:groups=kubesan.io,resources=thinpoollvs/status,verbs=get;update;patch,namespace=kubesan-system
-// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch,namespace=kubesan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs,verbs=get;list;watch;create;update;patch;delete,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs/status,verbs=get;update;patch,namespace=kubusan-system
+// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch,namespace=kubusan-system
 
 func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
@@ -188,7 +188,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		return false, err
 	}
 	thinPoolLvShouldBeActive := thinPoolLv.Spec.ActiveOnNode == config.LocalNodeName &&
-		kubesanslices.Any(thinPoolLv.Spec.ThinLvs, func(spec v1alpha1.ThinLvSpec) bool { return spec.State.Name == v1alpha1.ThinLvSpecStateNameActive })
+		kubusanslices.Any(thinPoolLv.Spec.ThinLvs, func(spec v1alpha1.ThinLvSpec) bool { return spec.State.Name == v1alpha1.ThinLvSpecStateNameActive })
 
 	if thinPoolLvShouldBeActive {
 		// Issue #65: does the Volume command a takeover onto this node?

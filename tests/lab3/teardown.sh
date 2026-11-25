@@ -4,10 +4,10 @@
 # Teardown for the multi-node mini-lab:
 #   teardown.sh          graceful shutdown of all VMs + the LUN server
 #   teardown.sh --kill   hard-kill instead of ACPI shutdown
-#   teardown.sh --all    the above + delete ~/.local/share/kubesan-lab3
+#   teardown.sh --all    the above + delete ~/.local/share/kubusan-lab3
 #                        (VM disks, seeds, LUN image — everything)
 #
-# The single-node T1 lab in ~/.local/share/kubesan-lab is never touched.
+# The single-node T1 lab in ~/.local/share/kubusan-lab is never touched.
 
 set -o errexit -o pipefail -o nounset
 

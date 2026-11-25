@@ -9,7 +9,7 @@
 # deploy/kubernetes/kustomization.yaml does for plain installs.
 #
 # Both image entries below are kept on purpose: the base kustomization
-# renames the bare "kubesan" image name to the registry path, and this
+# renames the bare "kubusan" image name to the registry path, and this
 # overlay renames that result; whichever registry path the base uses
 # must be listed here so the overlay keeps matching.
 
@@ -20,9 +20,9 @@ resources:
   - ../../deploy/kubernetes
 
 images:
-  - name: kubesan
-    newName: ghcr.io/kubesan-csi/kubesan
+  - name: kubusan
+    newName: ghcr.io/kubusan/kubusan
     newTag: latest
-  - name: quay.io/kubesan/kubesan
-    newName: ghcr.io/kubesan-csi/kubesan
+  - name: quay.io/kubusan/kubusan
+    newName: ghcr.io/kubusan/kubusan
     newTag: latest

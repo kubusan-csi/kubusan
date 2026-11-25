@@ -7,16 +7,16 @@ import (
 	"log"
 	"os"
 
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/csi"
-	"kubesan.io/kubesan/internal/manager"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/csi"
+	"kubusan.io/kubusan/internal/manager"
 )
 
 func badUsage() {
-	fmt.Fprintf(os.Stderr, "usage: kubesan csi-controller-plugin [options...]\n")
-	fmt.Fprintf(os.Stderr, "       kubesan csi-node-plugin [options...]\n")
-	fmt.Fprintf(os.Stderr, "       kubesan cluster-controller-manager [options...]\n")
-	fmt.Fprintf(os.Stderr, "       kubesan node-controller-manager [options...]\n")
+	fmt.Fprintf(os.Stderr, "usage: kubusan csi-controller-plugin [options...]\n")
+	fmt.Fprintf(os.Stderr, "       kubusan csi-node-plugin [options...]\n")
+	fmt.Fprintf(os.Stderr, "       kubusan cluster-controller-manager [options...]\n")
+	fmt.Fprintf(os.Stderr, "       kubusan node-controller-manager [options...]\n")
 	os.Exit(2)
 }
 

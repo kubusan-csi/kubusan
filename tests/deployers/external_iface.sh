@@ -9,7 +9,7 @@
 # already-prepared cluster reached through a kubeconfig given on the command
 # line (--kubeconfig). The cluster itself (nodes, shared LVM volume group,
 # etc.) is the user's responsibility; this deployer only installs the
-# KubeSAN driver, the external-snapshotter and the StorageClasses, waits
+# Kubusan driver, the external-snapshotter and the StorageClasses, waits
 # for the driver pods to become ready, and can tear that down again.
 #
 # There is no node/SSH access in this mode, so image builds/uploads and
@@ -76,15 +76,15 @@ __check_options_external() {
     # first volume is provisioned; a wrong VG then shows up as a
     # provisioning failure with the driver's message.
     if [[ -n "${external_test_image}" ]]; then
-        # An explicit --test-image reference publishes the KubeSAN test
+        # An explicit --test-image reference publishes the Kubusan test
         # image at a cluster-reachable path of our choosing (e.g. an
         # OpenShift image stream tag, which cannot spell the
-        # <registry>/kubesan/test:test path).
+        # <registry>/kubusan/test:test path).
         ksan_features+="test-image "
     elif [[ -n "${ksanregistry}" ]]; then
         # With --registry, the test image built alongside the driver
         # image is assumed to be published there too (as
-        # <registry>/kubesan/test:test), like on kcli clusters.
+        # <registry>/kubusan/test:test), like on kcli clusters.
         ksan_features+="test-image "
     fi
     # The driver addresses the volume group through an LVM devices file
@@ -146,9 +146,9 @@ __external_image() {
     if [[ -n "${image_override}" ]]; then
         echo "${image_override}"
     elif [[ -n "${ksanregistry}" ]]; then
-        echo "${ksanregistry}/kubesan/kubesan:latest"
+        echo "${ksanregistry}/kubusan/kubusan:latest"
     else
-        echo "ghcr.io/kubesan-csi/kubesan:latest"
+        echo "ghcr.io/kubusan/kubusan:latest"
     fi
 }
 export -f __external_image
@@ -160,7 +160,7 @@ export -f __external_image
 __external_storage_class_manifest() {
     # shellcheck disable=SC2154
     sed "s/test-vg1/${external_vg}/g" "${script_dir}/t-data/storage-class.yaml" |
-        awk -v wanted="kubesan-${mode}" '
+        awk -v wanted="kubusan-${mode}" '
             function flush_doc() {
                 if (keep) docs[++n] = buf
                 keep = 0
@@ -184,7 +184,7 @@ export -f __external_storage_class_manifest
 
 # Usage: __external_install
 # Install the external-snapshotter (CRDs + snapshot-controller), the
-# KubeSAN driver (deploy/kubernetes, image overridable via --image or
+# Kubusan driver (deploy/kubernetes, image overridable via --image or
 # --registry) and the StorageClass for ${mode} on the external cluster.
 # Idempotent: everything is applied, so re-running is safe.
 __external_install() {
@@ -230,7 +230,7 @@ __external_install() {
         __log_cyan "SecurityContextConstraints detected, granting privileged SCC to the driver service accounts..."
         local sa
         for sa in cluster-controller-manager node-controller-manager csi-node-plugin csi-controller-plugin; do
-            local principal="system:serviceaccount:kubesan-system:${sa}"
+            local principal="system:serviceaccount:kubusan-system:${sa}"
             if ! kubectl get securitycontextconstraints privileged \
                     -o jsonpath='{.users}' | grep -qF "${principal}"; then
                 kubectl patch securitycontextconstraints privileged --type=json \
@@ -239,17 +239,17 @@ __external_install() {
         done
     fi
 
-    __log_cyan "Deploying KubeSAN driver (image '%s')..." "${image}"
+    __log_cyan "Deploying Kubusan driver (image '%s')..." "${image}"
     # A previous teardown may still be in progress; applying into a
     # terminating namespace fails with Forbidden errors.
-    if [[ "$( kubectl get namespace kubesan-system -o jsonpath='{.status.phase}' --ignore-not-found )" = Terminating ]]; then
-        __log_cyan "Namespace kubesan-system is terminating, waiting for it to be gone..."
-        kubectl wait --for=delete namespace/kubesan-system --timeout=180s
+    if [[ "$( kubectl get namespace kubusan-system -o jsonpath='{.status.phase}' --ignore-not-found )" = Terminating ]]; then
+        __log_cyan "Namespace kubusan-system is terminating, waiting for it to be gone..."
+        kubectl wait --for=delete namespace/kubusan-system --timeout=180s
     fi
-    # deploy/kubernetes/kustomization.yaml rewrites 'image: kubesan' to the
+    # deploy/kubernetes/kustomization.yaml rewrites 'image: kubusan' to the
     # upstream quay.io image; replace that reference with the requested one.
     kubectl kustomize "${repo_root}/deploy/kubernetes" |
-        sed "s#^\([[:space:]]*image:[[:space:]]*\)[^[:space:]]*kubesan[^[:space:]]*#\1${image}#" |
+        sed "s#^\([[:space:]]*image:[[:space:]]*\)[^[:space:]]*kubusan[^[:space:]]*#\1${image}#" |
         kubectl apply -f -
 
     # The controller deployments default to 2 replicas for HA. A cluster
@@ -259,53 +259,53 @@ __external_install() {
     nodes="$( kubectl get nodes --no-headers --ignore-not-found | wc -l )"
     if (( nodes < 2 )); then
         __log_cyan "Single-node cluster detected, scaling controller deployments to 1 replica..."
-        kubectl --namespace kubesan-system scale \
+        kubectl --namespace kubusan-system scale \
             deployment/cluster-controller-manager \
             deployment/csi-controller-plugin \
             --replicas=1
     fi
 
-    __log_cyan "Applying StorageClass kubesan-%s (volume group '%s')..." \
+    __log_cyan "Applying StorageClass kubusan-%s (volume group '%s')..." \
         "${mode}" "${external_vg}"
     __external_storage_class_manifest | kubectl apply -f -
 
-    __log_cyan "Waiting for KubeSAN pods to be created..."
-    if ! ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubesan-system pod --no-headers --ignore-not-found)" ]]'; then
-        __log_red "KubeSAN pods not created!"
-        kubectl get pods --namespace kubesan-system --output wide || true
+    __log_cyan "Waiting for Kubusan pods to be created..."
+    if ! ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubusan-system pod --no-headers --ignore-not-found)" ]]'; then
+        __log_red "Kubusan pods not created!"
+        kubectl get pods --namespace kubusan-system --output wide || true
         return 1
     fi
 
-    __log_cyan "Waiting for KubeSAN workloads to be ready..."
+    __log_cyan "Waiting for Kubusan workloads to be ready..."
     # Poll the workload status numbers instead of using kubectl wait:
     # during a re-deploy `wait pod --all` fails on the pods the rollout
     # deletes underneath it, and some clusters (OpenShift) do not
     # populate the DaemonSet Ready condition at all.
     if ! ksan-poll 5 60 '
         ready=true  nds=0  ndep=0
-        for ds in $(kubectl get --namespace kubesan-system daemonset --output=name); do
-            read -r desired curready <<< "$(kubectl get --namespace kubesan-system "$ds" --output=jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")"
+        for ds in $(kubectl get --namespace kubusan-system daemonset --output=name); do
+            read -r desired curready <<< "$(kubectl get --namespace kubusan-system "$ds" --output=jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")"
             [[ -n "${desired:-}" && "$desired" == "$curready" ]] || ready=false
             nds=$((nds + 1))
         done
-        for dep in $(kubectl get --namespace kubesan-system deployment --output=name); do
-            read -r replicas available updated <<< "$(kubectl get --namespace kubesan-system "$dep" --output=jsonpath="{.status.replicas} {.status.availableReplicas} {.status.updatedReplicas}")"
+        for dep in $(kubectl get --namespace kubusan-system deployment --output=name); do
+            read -r replicas available updated <<< "$(kubectl get --namespace kubusan-system "$dep" --output=jsonpath="{.status.replicas} {.status.availableReplicas} {.status.updatedReplicas}")"
             [[ -n "${available:-}" && "$available" == "$updated" && "$available" == "$replicas" ]] || ready=false
             ndep=$((ndep + 1))
         done
         $ready && [[ $nds -gt 0 && $ndep -gt 0 ]]
     '; then
-        __log_red "KubeSAN workloads not ready after timeout; current state:"
-        kubectl get pods --namespace kubesan-system --output wide || true
+        __log_red "Kubusan workloads not ready after timeout; current state:"
+        kubectl get pods --namespace kubusan-system --output wide || true
         return 1
     fi
-    __log_green "KubeSAN pods are ready."
+    __log_green "Kubusan pods are ready."
 }
 export -f __external_install
 
 # Usage: __external_uninstall
-# Remove the KubeSAN StorageClasses and the driver (everything installed
-# by __external_install, including the kubesan-system namespace installed
+# Remove the Kubusan StorageClasses and the driver (everything installed
+# by __external_install, including the kubusan-system namespace installed
 # via deploy/kubernetes) from the external cluster. The
 # external-snapshotter CRDs and snapshot-controller are deliberately left
 # installed: deleting the CRDs would cascade-delete VolumeSnapshot objects
@@ -317,7 +317,7 @@ __external_uninstall() {
     # clusters without SecurityContextConstraints).
     local sa idx
     for sa in cluster-controller-manager node-controller-manager csi-node-plugin csi-controller-plugin; do
-        local principal="system:serviceaccount:kubesan-system:${sa}"
+        local principal="system:serviceaccount:kubusan-system:${sa}"
         idx="$( kubectl get securitycontextconstraints privileged \
             -o jsonpath='{range .users[*]}{@}{"\n"}{end}' 2>/dev/null |
             grep -nF "${principal}" | head -1 | cut -d: -f1 )" || true
@@ -327,37 +327,37 @@ __external_uninstall() {
         fi
     done
 
-    __log_cyan "Deleting KubeSAN StorageClasses..."
-    kubectl delete --ignore-not-found storageclass kubesan-thin kubesan-linear
+    __log_cyan "Deleting Kubusan StorageClasses..."
+    kubectl delete --ignore-not-found storageclass kubusan-thin kubusan-linear
 
-    __log_cyan "Deleting KubeSAN driver (deploy/kubernetes)..."
+    __log_cyan "Deleting Kubusan driver (deploy/kubernetes)..."
     if kubectl delete --ignore-not-found --timeout=180s \
         -k "${repo_root}/deploy/kubernetes"; then
         return 0
     fi
 
-    # The usual reason for the above to fail is the kubesan-system
+    # The usual reason for the above to fail is the kubusan-system
     # namespace stuck terminating because custom resources still carry
     # finalizers whose controller was deleted with it (e.g. volumes left
     # over from an interrupted test run, or a driver erroring on volume
     # deletion). Since the controllers are gone by now, such finalizers
     # would never be removed, so force-remove them to let the namespace
     # go away.
-    if [[ "$( kubectl get namespace kubesan-system -o jsonpath='{.status.phase}' --ignore-not-found )" = Terminating ]]; then
-        __log_yellow "Namespace kubesan-system is stuck terminating; force-removing finalizers of remaining KubeSAN resources..."
+    if [[ "$( kubectl get namespace kubusan-system -o jsonpath='{.status.phase}' --ignore-not-found )" = Terminating ]]; then
+        __log_yellow "Namespace kubusan-system is stuck terminating; force-removing finalizers of remaining Kubusan resources..."
         __log_yellow "WARNING: their underlying LVM volumes are NOT removed and may need manual cleanup ('lvs' in the volume group)."
         local kind item
         for kind in volumes snapshots thinpoollvs nbdexports; do
             while read -r item; do
                 [[ -n "${item}" ]] || continue
-                kubectl patch --namespace kubesan-system "${item}" \
+                kubectl patch --namespace kubusan-system "${item}" \
                     --type=merge -p '{"metadata":{"finalizers":null}}' || true
             done < <(
-                kubectl get --namespace kubesan-system \
-                    "${kind}.kubesan.io" --output name 2>/dev/null
+                kubectl get --namespace kubusan-system \
+                    "${kind}.kubusan.io" --output name 2>/dev/null
             )
         done
-        kubectl wait --for=delete namespace/kubesan-system --timeout=180s
+        kubectl wait --for=delete namespace/kubusan-system --timeout=180s
     else
         return 1
     fi

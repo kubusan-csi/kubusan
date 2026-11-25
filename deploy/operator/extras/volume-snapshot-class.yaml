@@ -4,12 +4,12 @@
 # (rendered through the config/operator overlay).
 apiVersion: snapshot.storage.k8s.io/v1
 deletionPolicy: Delete
-driver: kubesan.io
+driver: kubusan.io
 kind: VolumeSnapshotClass
 metadata:
   annotations:
     snapshot.storage.kubernetes.io/is-default-class: 'true'
   labels:
-    app.kubernetes.io/name: kubesan
+    app.kubernetes.io/name: kubusan
     app.kubernetes.io/version: latest
-  name: kubesan.io
+  name: kubusan.io

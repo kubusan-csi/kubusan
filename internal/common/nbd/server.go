@@ -18,8 +18,8 @@ import (
 
 	"github.com/digitalocean/go-qemu/qmp"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 const (
