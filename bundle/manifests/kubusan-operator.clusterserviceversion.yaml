@@ -21,12 +21,12 @@ metadata:
     capabilities: Basic Install
     categories: Storage
     certified: 'false'
-    containerImage: ghcr.io/kubusan/kubusan:v0.14.1
-    createdAt: '2026-11-25T02:58:39Z'
+    containerImage: ghcr.io/kubusan-csi/kubusan:v0.14.1
+    createdAt: '2026-11-25T09:07:24Z'
     description: Kubusan CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
-    repository: https://github.com/kubusan/kubusan
+    repository: https://github.com/kubusan-csi/kubusan
     support: Kubusan CSI Community
   labels:
     app.kubernetes.io/name: kubusan
@@ -40,12 +40,12 @@ spec:
     \ and offline (linear), for block and\n  filesystem modes\n* Multi-node access\
     \ to thin volumes over NBD, coordinated through the\n  cluster so that only\
     \ one node ever holds the LVM lock\n\n**Prerequisites** (see the [getting\
-    \ started guide](https://github.com/kubusan/kubusan/blob/main/docs/1-getting-started.md))\n\
+    \ started guide](https://github.com/kubusan-csi/kubusan/blob/main/docs/1-getting-started.md))\n\
     \n* `lvmlockd` + `sanlock` installed and configured on every node, with a\n\
     \  shared VG already created from the LUN\n* kernel modules `nbd` (kernel\
     \ >= 5.14) and `dm-thin-pool` loaded\n* the external-snapshotter CRDs installed\
     \ for snapshot support\n\n**After installing this operator** apply the extras\
-    \ from\n[deploy/operator/extras](https://github.com/kubusan/kubusan/tree/main/deploy/operator/extras)\n\
+    \ from\n[deploy/operator/extras](https://github.com/kubusan-csi/kubusan/tree/main/deploy/operator/extras)\n\
     into the install namespace and cluster: the node DaemonSets (OLM install\n\
     strategies only support Deployments), the CSIDriver object, and your\nStorageClasses;\
     \ OperatorHub subscriptions cannot create those kinds.\n"
@@ -60,10 +60,10 @@ spec:
     email: kubusan-csi@kubusan.io
   provider:
     name: Kubusan CSI Community
-    url: https://github.com/kubusan
+    url: https://github.com/kubusan-csi
   links:
   - name: Community fork
-    url: https://github.com/kubusan/kubusan
+    url: https://github.com/kubusan-csi/kubusan
   - name: Upstream project
     url: https://gitlab.com/kubesan/kubesan
   icon:
@@ -120,7 +120,7 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.namespace
-                image: ghcr.io/kubusan/kubusan:v0.14.1
+                image: ghcr.io/kubusan-csi/kubusan:v0.14.1
                 livenessProbe:
                   httpGet:
                     path: /healthz
@@ -193,7 +193,7 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.namespace
-                image: ghcr.io/kubusan/kubusan:v0.14.1
+                image: ghcr.io/kubusan-csi/kubusan:v0.14.1
                 livenessProbe:
                   failureThreshold: 5
                   httpGet:
