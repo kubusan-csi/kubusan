@@ -1,11 +1,11 @@
 # Architecture
 
-About KubeSAN's design, its components, and how it works (at the level of
+About Kubusan's design, its components, and how it works (at the level of
 abstraction that admins would care about).
 
 ## Big picture
 
-KubeSAN turns one large shared block device (typically a single LUN on a
+Kubusan turns one large shared block device (typically a single LUN on a
 SAN, visible under the same name on every node) into a pool of
 Kubernetes-managed volumes:
 
@@ -58,8 +58,8 @@ modes:
 Node-visible volumes do not point at `/dev/<vg>/<lv>` directly; they go
 through a two-stage device-mapper stack (`internal/common/dm`):
 
-- `kubesan-lower-<name>` maps 1:1 onto the LV device.
-- `kubesan-upper-<name>` is the device handed to CSI. Its table starts
+- `kubusan-lower-<name>` maps 1:1 onto the LV device.
+- `kubusan-upper-<name>` is the device handed to CSI. Its table starts
   as all-`zero` and is switched to linear-on-lower only when the LV is
   actually activated.
 
@@ -93,7 +93,7 @@ issuing discards before snapshotting (mount option `discard` or
 periodic `fstrim`, in a VM also its guest fstrim) unmaps those blocks
 in the pool so they read as zero and are skipped as well.  A true
 O(1) clone would require volumes to share one thin pool (snapshot LV
-instead of copy); KubeSAN's pools are per volume for isolation and
+instead of copy); Kubusan's pools are per volume for isolation and
 quota accounting, so the copy remains O(written data) with
 O(source size) sequential reads.
 
@@ -101,7 +101,7 @@ O(source size) sequential reads.
 
 `ControllerExpandVolume` grows the `Volume` spec; the cluster and node
 controllers then extend the LV and (for attached thin volumes) swap the
-`kubesan-lower/upper` tables to the new size, exactly the same machinery
+`kubusan-lower/upper` tables to the new size, exactly the same machinery
 for both volume types.  What differs is the last step:
 
 - **Block** volumes are done there — consumers see the grown device
@@ -172,7 +172,7 @@ stays pinned to the dead node until it rejoins, and consumers cannot
 restart anywhere else in the meantime. The escape hatch is an explicit
 operator command (upstream issue #65;
 `internal/manager/node/force_takeover.go`): the annotation
-`kubesan.io/force-activate` on the `Volume` CR, with the
+`kubusan.io/force-activate` on the `Volume` CR, with the
 takeover node's name as its value. The named node then, on its next
 reconcile of the volume:
 
@@ -218,7 +218,7 @@ at all times:
 
 - `lvmlockd` with the `sanlock` backend runs on every node; the VG is a
   shared lockspace on the LUN itself. Every `lvm` invocation uses a
-  per-VG `--devicesfile` (`commands.Lvm*` helpers) so KubeSAN only ever
+  per-VG `--devicesfile` (`commands.Lvm*` helpers) so Kubusan only ever
   touches its own VGs.
 - Volume ownership tags are stored in LVM itself (`lvcreate --addtag
   <domain>/binding=<munge(namespace/name)>`); a tag-based monotonic
@@ -245,7 +245,7 @@ at all times:
 
 ## Crash assumptions (current state)
 
-KubeSAN was developed and tested against API-server failures, not
+Kubusan was developed and tested against API-server failures, not
 against power loss. The following assumptions are *not* enforced in
 code and are the working inventory for a recovery feature (upstream
 roadmap item "Recovery after power failure"):
@@ -270,14 +270,14 @@ roadmap item "Recovery after power failure"):
    `/dev/nbdX` devices; nothing scans for devices whose backend URI
    points at an export that no longer exists.
 6. **Device-mapper tables are assumed consistent after reboot.**
-   `kubesan-lower/upper` devices are created on demand by the node
+   `kubusan-lower/upper` devices are created on demand by the node
    controllers; nothing validates existing dm state against CR status
    after an unclean restart.
 7. **Mid-create population is all-or-nothing.** Copying a data source
    (`DataSourceCompleted`) is restarted from scratch after a crash; a
    half-written destination is not detected as such.
 8. **Dirty page cache is assumed to survive dm table reloads.** Growing
-    an attached volume swaps the `kubesan-lower/upper` linear tables
+    an attached volume swaps the `kubusan-lower/upper` linear tables
     (`internal/common/dm/dm.go` suspends with `--noflush`). Observed in
     the mini-lab: buffered writes that were still cached (visible to the
     consumer pod) never reached the thin LV after an online expansion —
@@ -301,7 +301,7 @@ roadmap item "Recovery after power failure"):
 
 11. **Block-mode staging paths survive device rebuilds.** The node
     plugin replaces kubelet's staging directory with a symlink to the
-    volatile `kubesan-upper` dm device; after a crash the device is gone
+    volatile `kubusan-upper` dm device; after a crash the device is gone
     but the symlink persists, and kubelet's `MkdirAll` fails with "not a
     directory" *before* `NodeStageVolume` is ever called, so the driver
     cannot heal it (mini-lab finding NF-16; fixed by clearing the stale
@@ -321,17 +321,17 @@ Findings from the systematic power-loss spike are tracked in
 
 ## Thin pool auto-expansion
 
-KubeSAN-managed thin pools must grow before they run out of data or
+Kubusan-managed thin pools must grow before they run out of data or
 metadata space; a fully allocated metadata LV (`_tmeta`) wedges the
 entire pool, and a full data LV blocks all new allocations and
 snapshots.  Upstream LVM solves this with the dmeventd `thin` plugin,
 which watches monitored pools and runs `lvextend --use-policies` when
-the `activation/thin_pool_autoextend_*` policy in the `kubesan`
+the `activation/thin_pool_autoextend_*` policy in the `kubusan`
 metadataprofile (threshold 95%, percent 20) is crossed.  **We cannot
 rely on dmeventd:** RHCOS — the base image of OpenShift nodes — ships
 lvm2 *without any event-processing plugins*, so even a correctly
 configured and monitored pool can never auto-extend there
-([issue #22](https://github.com/kubesan-csi/kubesan/issues/22)).
+([issue #22](https://github.com/kubusan/kubusan/issues/22)).
 
 Therefore the node controller performs the expansion itself
 (`internal/manager/node/autoextend`).  After the ThinPoolLv node
@@ -356,7 +356,7 @@ explicit math, capped by the volume group's free space
 
 Polling continues via `ctrl.Result{RequeueAfter: <interval>}` only
 while the pool is active on this node; inactive pools generate no
-periodic work.  The `kubesan` metadataprofile is *not* changed: on
+periodic work.  The `kubusan` metadataprofile is *not* changed: on
 hosts that do run dmeventd with the thin plugin, both mechanisms apply
 the same policy and running them concurrently is harmless (`lvextend`
 errors about an already-matching size are suppressed, so the operation
@@ -371,12 +371,12 @@ in [openshift/topolvm](https://github.com/openshift/topolvm),
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `KUBESAN_AUTOEXTEND_INTERVAL` | `30s` | poll interval for active pools (Go duration) |
-| `KUBESAN_AUTOEXTEND_THRESHOLD` | `95` | usage percent that triggers expansion |
-| `KUBESAN_AUTOEXTEND_PERCENT` | `20` | growth ratio per expansion |
-| `KUBESAN_AUTOEXTEND_DISABLED` | unset | `true` skips the whole feature (tests/debug) |
+| `KUBUSAN_AUTOEXTEND_INTERVAL` | `30s` | poll interval for active pools (Go duration) |
+| `KUBUSAN_AUTOEXTEND_THRESHOLD` | `95` | usage percent that triggers expansion |
+| `KUBUSAN_AUTOEXTEND_PERCENT` | `20` | growth ratio per expansion |
+| `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `true` skips the whole feature (tests/debug) |
 
-Defaults mirror the `kubesan` metadataprofile so in-driver and
+Defaults mirror the `kubusan` metadataprofile so in-driver and
 dmeventd behaviour agree.
 
 ### Operator-visible contract when the VG runs dry
