@@ -18,10 +18,7 @@ FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:40 AS target
 ## --target nbd
 # Latest release of nbd 3.26 lacks patches we need for 'nbd-client -i'
 # See deps/Containerfile for reproducing this binary
-# TODO(migration): rebuild from deps/Containerfile into quay.io/kubusan-csi
-# (Quay org pending) and re-point this line; the existing public copy lives
-# in the GitLab-era quay.io/kubesan namespace.
-FROM --platform=$TARGETPLATFORM quay.io/kubesan/nbd-client-i:3.26.92 AS nbd
+FROM --platform=$TARGETPLATFORM quay.io/kubusan-csi/nbd-client-i:3.26.92 AS nbd
 
 ## --target builder
 # This target builds the kubusan binary, possibly with cross-compilation.
