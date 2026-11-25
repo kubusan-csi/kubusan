@@ -218,7 +218,7 @@ EOF
 	local md5
 	md5=$(v "kubectl exec s4-app -- sh -c '
 		dd if=/dev/urandom of=/dev/s4dev bs=1M count=4 conv=fsync 2>/dev/null
-		sync; md5sum /dev/s4dev | cut -d\" \" -f1' ")
+		sync; dd if=/dev/s4dev bs=1M count=4 2>/dev/null | md5sum' | cut -d\" \" -f1 ")
 	[[ "${md5}" =~ ^[0-9a-f]{32}$ ]] || die "raw marker write failed"
 	echo "--- s4: 4MiB fsynced payload on ${victim}, md5 ${md5}"
 	v "kubectl patch pvc s4-block -p '{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"3Gi\"}}}}'"
