@@ -56,6 +56,21 @@ func TestParsePoolUsage(t *testing.T) {
 			want: &PoolUsage{SizeBytes: 1024, DataPercent: 50.00, MetadataPercent: 1.00, HasData: true, HasMetadata: true},
 		},
 		{
+			// lab3 incident fixture: this exact libdevmapper warning appears
+			// when DM_DISABLE_UDEV=1 is set on a udev-managed host.
+			name: "DM_DISABLE_UDEV warning before the JSON is ignored",
+			out: "  Udev is running and DM_DISABLE_UDEV environment variable is set. " +
+				"Bypassing udev, device-mapper library will manage device nodes in device directory.\n" +
+				`{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1024","data_percent":"50.00","metadata_percent":"1.00"}]}]}`,
+			want: &PoolUsage{SizeBytes: 1024, DataPercent: 50.00, MetadataPercent: 1.00, HasData: true, HasMetadata: true},
+		},
+		{
+			name: "warning with braces after the JSON is ignored",
+			out: `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1024","data_percent":"50.00","metadata_percent":""}]}]}` +
+				"\n  WARNING: chatty {with braces} after the report\n",
+			want: &PoolUsage{SizeBytes: 1024, DataPercent: 50.00, HasData: true},
+		},
+		{
 			name:    "garbage output is an error",
 			out:     "not json at all",
 			wantErr: true,
@@ -140,6 +155,19 @@ func TestParseVGFree(t *testing.T) {
 		{
 			name:    "garbage is an error",
 			out:     "not json at all",
+			wantErr: true,
+		},
+		{
+			name:    "broken JSON starting with a brace is an error",
+			out:     "{report [{\"vg_free\": oops}",
+			wantErr: true,
+		},
+		{
+			// noise must not mask a truncated report: a decodable prefix
+			// alone does not make the missing vg_free acceptable.
+			name: "warning plus truncated JSON body is an error",
+			out: "  WARNING: chatty\n" +
+				`{"report":[{"vg":[{"vg_name":"vg0","vg_free"`,
 			wantErr: true,
 		},
 	}

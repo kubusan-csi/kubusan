@@ -292,15 +292,24 @@ func ParseVGFree(out []byte) (int64, error) {
 	return size, nil
 }
 
-// extractJSON strips any warning/error lines that lvm may mix into the
-// combined command output around the JSON document.
+// extractJSON returns the first complete JSON object embedded in the
+// command output, tolerating warning lines LVM may mix in before or after
+// the report (e.g. "Udev is running and DM_DISABLE_UDEV environment
+// variable is set..." with that env set).  It only locates the document
+// boundary: field values inside the report are still validated strictly,
+// and when no complete JSON object exists nil is returned so the caller's
+// Unmarshal fails loudly with the raw output in the error.
 func extractJSON(out []byte) []byte {
-	first := bytes.IndexByte(out, '{')
-	last := bytes.LastIndexByte(out, '}')
-	if first < 0 || last < first {
-		return nil
+	for i := 0; i < len(out); i++ {
+		if out[i] != '{' {
+			continue
+		}
+		var doc json.RawMessage
+		if err := json.NewDecoder(bytes.NewReader(out[i:])).Decode(&doc); err == nil {
+			return doc
+		}
 	}
-	return out[first : last+1]
+	return nil
 }
 
 // PlanData implements the dmeventd/`lvextend --use-policies` growth math for a
