@@ -16,11 +16,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	csiclient "kubesan.io/kubesan/internal/csi/common/client"
-	"kubesan.io/kubesan/internal/csi/common/validate"
-	"kubesan.io/kubesan/internal/csi/controller"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	csiclient "kubusan.io/kubusan/internal/csi/common/client"
+	"kubusan.io/kubusan/internal/csi/common/validate"
+	"kubusan.io/kubusan/internal/csi/controller"
 )
 
 const (

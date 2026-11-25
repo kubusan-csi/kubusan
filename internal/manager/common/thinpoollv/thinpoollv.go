@@ -15,9 +15,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/manager/common/util"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/manager/common/util"
 )
 
 // Returns the thin LV name given the volume's name. This is necessary because

@@ -11,7 +11,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"k8s.io/mount-utils"
 
-	"kubesan.io/kubesan/api/v1alpha1"
+	"kubusan.io/kubusan/api/v1alpha1"
 )
 
 // The heavy blkid/mkfs/mount orchestration inside mount-utils'

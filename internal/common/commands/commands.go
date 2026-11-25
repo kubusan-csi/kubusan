@@ -18,7 +18,7 @@ import (
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 type Output struct {

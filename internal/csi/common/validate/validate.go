@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"kubesan.io/kubesan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 var (

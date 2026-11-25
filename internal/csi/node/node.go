@@ -9,8 +9,8 @@ import (
 	"k8s.io/mount-utils"
 	"k8s.io/utils/exec"
 
-	"kubesan.io/kubesan/internal/common/config"
-	csiclient "kubesan.io/kubesan/internal/csi/common/client"
+	"kubusan.io/kubusan/internal/common/config"
+	csiclient "kubusan.io/kubusan/internal/csi/common/client"
 )
 
 type NodeServer struct {

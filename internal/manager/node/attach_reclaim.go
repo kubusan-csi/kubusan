@@ -22,11 +22,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/common/dm"
-	kubesanslices "kubesan.io/kubesan/internal/common/slices"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/dm"
+	kubesanslices "kubusan.io/kubusan/internal/common/slices"
 )
 
 // Stale attachToNodes reclamation (issue #44, finding family NF-16).

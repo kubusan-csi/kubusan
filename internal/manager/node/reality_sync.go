@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"strings"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/commands"
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/common/dm"
-	"kubesan.io/kubesan/internal/manager/common/util"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/dm"
+	"kubusan.io/kubusan/internal/manager/common/util"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )

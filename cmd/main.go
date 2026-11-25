@@ -7,9 +7,9 @@ import (
 	"log"
 	"os"
 
-	"kubesan.io/kubesan/internal/common/config"
-	"kubesan.io/kubesan/internal/csi"
-	"kubesan.io/kubesan/internal/manager"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/csi"
+	"kubusan.io/kubusan/internal/manager"
 )
 
 func badUsage() {

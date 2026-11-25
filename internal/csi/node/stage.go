@@ -15,10 +15,10 @@ import (
 	"k8s.io/mount-utils"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"kubesan.io/kubesan/api/v1alpha1"
-	"kubesan.io/kubesan/internal/common/config"
-	kubesanslices "kubesan.io/kubesan/internal/common/slices"
-	"kubesan.io/kubesan/internal/csi/common/validate"
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	kubesanslices "kubusan.io/kubusan/internal/common/slices"
+	"kubusan.io/kubusan/internal/csi/common/validate"
 )
 
 func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {

@@ -15,7 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/mount-utils"
 
-	"kubesan.io/kubesan/api/v1alpha1"
+	"kubusan.io/kubusan/api/v1alpha1"
 )
 
 // failingMounter wraps the fake mounter so a single operation (Mount, or
