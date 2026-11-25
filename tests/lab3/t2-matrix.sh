@@ -16,7 +16,7 @@ script_dir="$(dirname "$(realpath -e "$0")")"
 # shellcheck source=lab3-lib.sh
 source "${script_dir}/lab3-lib.sh"
 
-img="localhost/kubesan:${KUBESAN_LAB3_IMAGE_TAG:-t2-6ce13e9}"
+img="${lab3_image}" # pin via KUBUSAN_LAB3_IMAGE_TAG (lab3-lib.sh), immutable tag per commit
 
 v() { lab3_ssh server "$*"; }
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -41,15 +41,6 @@ wait_pod_running() { # <pod> <rounds>
 	local rounds=$2 _
 	for _ in $(seq "${rounds}"); do
 		[[ "$(v "kubectl get pod $1 -o jsonpath={.status.phase} 2>/dev/null")" == Running ]] && return 0
-		sleep 5
-	done
-	return 1
-}
-
-wait_ssh() { # <node> <rounds> — ssh answers again (VM is booting)
-	local node=$1 rounds=${2:-60} _
-	for _ in $(seq "${rounds}"); do
-		boot_id "${node}" >/dev/null 2>&1 && return 0
 		sleep 5
 	done
 	return 1
@@ -91,7 +82,7 @@ rejoin_proof() { # <node> — waits ssh, then kubelet re-registration with a
 driver_pods_up_on() { # <node> [rounds]
 	local node=$1 rounds=${2:-36} _
 	for _ in $(seq "${rounds}"); do
-		if v "kubectl -n kubesan-system get pods -o jsonpath=\"{range .items[*]}{.metadata.name} {.spec.nodeName} {range .status.containerStatuses[*]}{.ready}{\\\" \\\"}{end}{\\\"\n\\\"}{end}\"" |
+		if v "kubectl -n kubusan-system get pods -o jsonpath=\"{range .items[*]}{.metadata.name} {.spec.nodeName} {range .status.containerStatuses[*]}{.ready}{\\\" \\\"}{end}{\\\"\n\\\"}{end}\"" |
 			awk -v n="${node}" '$2==n { c++; for (i=3; i<=NF; i++) if ($i != "true") bad=1 }
 			     END {exit !(c>=2 && !bad)}'; then
 			return 0
@@ -102,7 +93,7 @@ driver_pods_up_on() { # <node> [rounds]
 }
 
 pod_node_table() { # NAME NODE per line; immune to RESTARTS "3 (1m ago)" column shifts
-	v "kubectl -n kubesan-system get pods --no-headers -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName"
+	v "kubectl -n kubusan-system get pods --no-headers -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName"
 }
 
 volume_cr_of() { # <pvc>
@@ -129,7 +120,7 @@ kind: PersistentVolumeClaim
 metadata: { name: s2-${n} }
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources: { requests: { storage: 2Gi } }
 ---
 PVC
@@ -170,7 +161,7 @@ EOF
 	(( bound == 18 )) || die "PVCs not all Bound 240s after rejoin (${bound}/18)"
 	# orphan check: every pvc-/thin-pvc- LV name must trace to a PV or Volume CR
 	local lvls vols orphan
-	lvls=$(lab3_ssh server 'sudo lvs --devicesfile kubesan -o lv_name --noheadings kubesan 2>/dev/null' |
+	lvls=$(lab3_ssh server 'sudo lvs --devicesfile kubusan -o lv_name --noheadings kubusan 2>/dev/null' |
 		tr -d ' ' | grep -E '^(thin-)?pvc-' | sed 's/^thin-//' | sort -u)
 	vols=$(v "kubectl get pv -o jsonpath='{.items[*].spec.csi.volumeHandle}'" | tr ' ' '\n' | sort -u)
 	orphan=$(comm -23 <(echo "${lvls}") <(echo "${vols}") || true)
@@ -208,7 +199,7 @@ metadata: { name: s4-block }
 spec:
   accessModes: [ReadWriteOnce]
   volumeMode: Block
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources: { requests: { storage: 2Gi } }
 ---
 apiVersion: v1
@@ -245,8 +236,8 @@ EOF
 		uid=$(v "kubectl get pvc s4-block -o jsonpath={.spec.volumeName} 2>/dev/null" || true)
 		uid=${uid#pvc-}
 		if [[ -n "${uid}" ]]; then
-			lvsize=$(lab3_ssh "${victim}" "sudo lvs --devicesfile kubesan --noheadings -o lv_size \
-				kubesan/thin-pvc-${uid} 2>/dev/null" | tr -d ' ' || true)
+			lvsize=$(lab3_ssh "${victim}" "sudo lvs --devicesfile kubusan --noheadings -o lv_size \
+				kubusan/thin-pvc-${uid} 2>/dev/null" | tr -d ' ' || true)
 		fi
 		[[ "${cap}" == 3Gi && "${lvsize}" == 3.00g ]] && break
 		sleep 5
@@ -255,18 +246,18 @@ EOF
 	[[ "${cap}" == 3Gi ]] || die "PVC capacity ${cap:-?} != 3Gi after 240s"
 	[[ "${lvsize}" == 3.00g ]] || die "backing thin LV ${lvsize:-unknown} != 3.00g — NF-11 recurrence (status lies)"
 	local susp
-	susp=$(lab3_ssh "${victim}" 'for d in $(sudo dmsetup ls --noheadings -o dm_name 2>/dev/null | grep kubesan-); do
+	susp=$(lab3_ssh "${victim}" 'for d in $(sudo dmsetup ls --noheadings -o dm_name 2>/dev/null | grep kubusan-); do
 		state=$(sudo dmsetup info "$d" 2>/dev/null | sed -n "s/^State:[[:space:]]*//p")
 		[[ "${state}" == SUSPENDED* ]] && echo "$d"
 		done' || true)
-	[[ -z "${susp}" ]] || die "SUSPENDED kubesan dm device(s) on ${victim} after rejoin: $(echo "${susp}" | tr '\n' ' ')"
+	[[ -z "${susp}" ]] || die "SUSPENDED kubusan dm device(s) on ${victim} after rejoin: $(echo "${susp}" | tr '\n' ' ')"
 	wait_pod_running s4-app 24 || die "block pod did not remount"
 	local md52
 	md52=$(v "timeout 60 kubectl exec s4-app -- sh -c 'dd if=/dev/s4dev bs=1M count=4 2>/dev/null | md5sum'" | cut -d' ' -f1) ||
 		die "bounded read of block device hung/failed (S4 wedge signature)"
 	[[ "${md52}" == "${md5}" ]] || die "payload corrupt after crash-mid-expand: ${md52} != ${md5}"
 	local vsize
-	vsize=$(v "kubectl -n kubesan-system get volume \"$(volume_cr_of s4-block)\" -o jsonpath={.status.sizeBytes}")
+	vsize=$(v "kubectl -n kubusan-system get volume \"$(volume_cr_of s4-block)\" -o jsonpath={.status.sizeBytes}")
 	[[ "${vsize}" == "3221225472" ]] || echo "s4-note: Volume CR status.sizeBytes=${vsize}"
 	cleanup_res "pod/s4-app pvc/s4-block"
 	ok
@@ -285,7 +276,7 @@ kind: PersistentVolumeClaim
 metadata: { name: s6-thin }
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources: { requests: { storage: 2Gi } }
 ---
 apiVersion: v1
@@ -307,7 +298,7 @@ EOF
 	plugin=$(pod_node_table | awk -v n="${victim}" '$1 ~ /^csi-node-plugin/ && $2==n {print $1}')
 	[[ -n "${plugin}" ]] || die "no csi-node-plugin pod on ${victim}"
 	echo "--- s6: deleting ${plugin} under load (counter=${c1})"
-	v "kubectl -n kubesan-system delete pod ${plugin} --wait=false"
+	v "kubectl -n kubusan-system delete pod ${plugin} --wait=false"
 	sleep 15
 	c2=$(v "kubectl exec s6-app -- cat /data/counter")
 	(( c2 > c1 )) || die "AC-S6a: counter froze across plugin kill (${c1} -> ${c2})"
@@ -319,7 +310,7 @@ kind: PersistentVolumeClaim
 metadata: { name: s6-new }
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources: { requests: { storage: 2Gi } }
 ---
 apiVersion: v1
@@ -362,7 +353,7 @@ kind: PersistentVolumeClaim
 metadata: { name: s7-thin }
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources: { requests: { storage: 2Gi } }
 ---
 apiVersion: v1
@@ -428,7 +419,7 @@ kind: PersistentVolumeClaim
 metadata: { name: tk-thin }
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubesan-thin
+  storageClassName: kubusan-thin
   resources: { requests: { storage: 2Gi } }
 ---
 apiVersion: v1
@@ -482,7 +473,7 @@ EOF
 	else
 		echo "--- tk: pinned 150s without annotation (historic dead-node pin reproduced); commanding takeover"
 		local ann_utc; ann_utc=$(now_utc)
-		v "kubectl -n kubesan-system annotate volume/${vol} kubesan.io/force-activate=${survivor} --overwrite" >/dev/null
+		v "kubectl -n kubusan-system annotate volume/${vol} kubusan.io/force-activate=${survivor} --overwrite" >/dev/null
 		echo "--- tk: annotated force-activate=${survivor} at ${ann_utc}"
 		wait_pod_running tk-app 36 || {
 			v "kubectl get events --sort-by=.lastTimestamp | tail -15" || true
@@ -495,7 +486,7 @@ EOF
 	if [[ -z "${ev}" && -z "${auto}" ]]; then die "no ActivationForcedTakeover event for ${vol}"; fi
 	[[ -n "${ev}" ]] && echo "--- tk event: ${ev}"
 	local owner
-	owner=$(v "kubectl -n kubesan-system get thinpoollv/${vol} -o jsonpath={.status.activeOnNode} 2>/dev/null" || true)
+	owner=$(v "kubectl -n kubusan-system get thinpoollv/${vol} -o jsonpath={.status.activeOnNode} 2>/dev/null" || true)
 	[[ "${owner}" == "${survivor}" ]] || die "thinpoollv status.activeOnNode=${owner:-?}, want ${survivor}"
 	echo "--- tk: activation owned by ${survivor}"
 	# writer liveness via exec (no second CSI pod — SELinux relabel trap)
@@ -518,8 +509,8 @@ EOF
 	driver_pods_up_on "${victim}" || true
 	sleep 60
 	local nlogs
-	nlogs=$(v "for p in \$(kubectl -n kubesan-system get pods --no-headers -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName | awk -v n=${victim} '\$2==n && (\$1 ~ /^node-controller-manager/ || \$1 ~ /^csi-node-plugin/) {print \$1}'); do
-		kubectl -n kubesan-system logs \$p --all-containers --since=15m 2>/dev/null; done")
+	nlogs=$(v "for p in \$(kubectl -n kubusan-system get pods --no-headers -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName | awk -v n=${victim} '\$2==n && (\$1 ~ /^node-controller-manager/ || \$1 ~ /^csi-node-plugin/) {print \$1}'); do
+		kubectl -n kubusan-system logs \$p --all-containers --since=15m 2>/dev/null; done")
 	if grep -Eq -- "--activate n[^|]*thin-${vol}|thin-${vol}[^|]*--activate n" <<<"${nlogs}"; then
 		die "rejoined ${victim} deactivated the taken-over LV"
 	fi
@@ -528,17 +519,17 @@ EOF
 	fi
 	if grep -q "standing down" <<<"${nlogs}"; then echo "--- tk: stand-down logged by ${victim}"; else echo "tk-note: no stand-down line (pool not locally active there — also fine)"; fi
 	local spec_owner
-	spec_owner=$(v "kubectl -n kubesan-system get thinpoollv/${vol} -o jsonpath={.spec.activeOnNode}")
-	owner=$(v "kubectl -n kubesan-system get thinpoollv/${vol} -o jsonpath={.status.activeOnNode}")
+	spec_owner=$(v "kubectl -n kubusan-system get thinpoollv/${vol} -o jsonpath={.spec.activeOnNode}")
+	owner=$(v "kubectl -n kubusan-system get thinpoollv/${vol} -o jsonpath={.status.activeOnNode}")
 	[[ "${spec_owner}" == "${survivor}" && "${owner}" == "${survivor}" ]] ||
 		die "after rejoin spec.activeOnNode=${spec_owner} status=${owner}, want ${survivor}"
 	wait_pod_running tk-app 24 || die "writer not Running after victim rejoin"
 	s1=${s2}; s2=$(v "kubectl exec tk-app -- cat /data/counter.txt")
 	[[ "${s2}" != "${s1}" ]] || die "counter identical across the rejoin: '${s1}'"
 	echo "--- tk: still owned by ${survivor}, writer live across victim rejoin ('${s1}' -> '${s2}')"
-	v "kubectl -n kubesan-system annotate volume/${vol} kubesan.io/force-activate-" >/dev/null
+	v "kubectl -n kubusan-system annotate volume/${vol} kubusan.io/force-activate-" >/dev/null
 	sleep 15
-	if v "kubectl -n kubesan-system get thinpoollv/${vol} -o json" | grep -q '"reason": "TakeoverReleased"'; then
+	if v "kubectl -n kubusan-system get thinpoollv/${vol} -o json" | grep -q '"reason": "TakeoverReleased"'; then
 		echo "--- tk: ForceActivated latch released (TakeoverReleased)"
 	fi
 	wait_pod_running tk-app 12 || die "writer died after annotation cleanup"
