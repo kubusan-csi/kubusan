@@ -46,6 +46,15 @@ wait_pod_running() { # <pod> <rounds>
 	return 1
 }
 
+wait_ssh() { # <node> <rounds> — ssh answers again (VM is booting)
+	local node=$1 rounds=${2:-60} _
+	for _ in $(seq "${rounds}"); do
+		boot_id "${node}" >/dev/null 2>&1 && return 0
+		sleep 5
+	done
+	return 1
+}
+
 wait_node_dead() { # <node> <rounds> — observed NotReady (crash evidence #1)
 	local rounds=${2:-30} _
 	for _ in $(seq "${rounds}"); do
@@ -373,7 +382,9 @@ EOF
 	echo "--- s7: first crash of ${victim}"
 	crash_vm "${victim}"
 	wait_node_dead "${victim}" || echo "s7-note: NotReady window missed before first-boot ssh came up"
-	# second crash the moment ssh is back (k3s definitely not Ready)
+	# bring it back so ssh can return, then re-crash the moment ssh is up
+	# (k3s/driver definitely not Ready yet)
+	"${script_dir}/vm3-ctl.sh" "${victim}" start
 	wait_ssh "${victim}" 60 || die "no ssh after first crash"
 	local mid; mid=$(boot_id "${victim}")
 	echo "--- s7: ssh back (first-crash bootID ${mid:0:8}) — crashing again immediately, k3s not Ready"
