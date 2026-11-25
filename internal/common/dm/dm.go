@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -14,6 +15,17 @@ import (
 	"kubesan.io/kubesan/internal/common/commands"
 	"kubesan.io/kubesan/internal/common/config"
 )
+
+// dmMapperPathTimeout is how long to wait for the /dev/mapper symlink
+// to become visible in the host's device tree after a successful
+// dmsetup mknodes, which only schedules the asynchronous udev work.
+// A process mounted with the mknodes security option may also keep a
+// private mount namespace for a while, lagging the host view through
+// /proc/1/root.
+const dmMapperPathTimeout = 10 * time.Second
+
+// dmMapperPathPollInterval is the interval between dm mapper path probes.
+const dmMapperPathPollInterval = 100 * time.Millisecond
 
 // This package provides the code for idempotent manipulation of
 // device mapper wrappers for thin volumes using dmsetup in the host
@@ -76,7 +88,24 @@ func Create(ctx context.Context, name string, sizeBytes int64) error {
 	// probe that cannot read the host's device tree (the node manager
 	// normally can, via hostPID + privileges; unit tests cannot) must
 	// not fail a create that dmsetup itself reported successful.
-	exists, err := commands.PathExistsOnHost(GetDevicePath(name))
+	//
+	// The probe may also briefly report the path missing even though it
+	// can read the host's device tree: udev processing of the dm event
+	// is asynchronous, and a process mounted with the mknodes security
+	// option can keep a private mount namespace for a while, so the
+	// symlink and the dm node that dmsetup created in the host
+	// namespace may not be visible through /proc/1/root yet (os.Stat
+	// follows the symlink, so a not-yet-created target reads as
+	// ENOENT).  Failures here used to tear the device down and make the
+	// reconciler loop, wedging volume attachment on agent nodes; wait
+	// briefly for the path to appear before declaring failure.
+	start := time.Now()
+	exists, err := waitForMapperPath(commands.PathExistsOnHost, GetDevicePath(name),
+		dmMapperPathTimeout, dmMapperPathPollInterval)
+	if err == nil && exists && time.Since(start) > dmMapperPathPollInterval {
+		log.Info("dm mapper path became visible after a delay",
+			"path", GetDevicePath(name), "elapsed", time.Since(start).Round(time.Millisecond).String())
+	}
 	if err == nil && !exists {
 		err = errors.NewBadRequest("missing expected dm mapper path")
 	} else if err != nil {
@@ -90,6 +119,23 @@ func Create(ctx context.Context, name string, sizeBytes int64) error {
 	}
 
 	return nil
+}
+
+// waitForMapperPath polls probe for the /dev/mapper path of a freshly
+// created device until it becomes visible in the host's device tree,
+// probe returns an error, or timeout elapses.  It returns the final
+// probe result; (false, nil) after the timeout means the path never
+// appeared.  Split out from Create so the waiting logic is testable
+// without dmsetup.
+func waitForMapperPath(probe func(string) (bool, error), mapperPath string, timeout, interval time.Duration) (bool, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		exists, err := probe(mapperPath)
+		if err != nil || exists || time.Now().After(deadline) {
+			return exists, err
+		}
+		time.Sleep(interval)
+	}
 }
 
 // Suspend the device by queuing I/O until the next Resume.  Do not try
