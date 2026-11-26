@@ -132,14 +132,14 @@ ksan-vm-purge() {
     if [[ -n "$( kubectl get virtualmachine --namespace "${ns}" --no-headers --ignore-not-found )" ]]; then
         ksan-stage 'Purging VirtualMachines left over from a previous failed run...'
         kubectl delete virtualmachine --all --namespace "${ns}" --ignore-not-found --wait=false
-        ksan-poll 2 90 \
+        ksan-poll 2 46 \
             "[[ -z \"\$( kubectl get virtualmachineinstance --namespace '${ns}' --no-headers --ignore-not-found )\" ]]" || true
     fi
     kubectl delete virtualmachineinstancemigration --all --namespace "${ns}" --ignore-not-found --wait=false
     kubectl delete volumesnapshot --all --namespace "${ns}" --ignore-not-found --wait=false
     kubectl delete datavolume --all --namespace "${ns}" --ignore-not-found --wait=false
     kubectl delete persistentvolumeclaim --all --namespace "${ns}" --ignore-not-found --timeout=120s || true
-    ksan-poll 2 90 \
+    ksan-poll 2 46 \
         "[[ -z \"\$( kubectl get persistentvolumeclaim --namespace '${ns}' --no-headers --ignore-not-found )\" ]]" || true
 }
 export -f ksan-vm-purge
@@ -225,7 +225,8 @@ ksan-vm-wait-dv() {
 
     local name=$1 timeout=$2 t0 elapsed phase
     t0="$( date +%s )"
-    if ! ksan-poll 2 "${timeout}" \
+    # ksan-poll takes <delay> <tries>; convert the seconds budget.
+    if ! ksan-poll 2 "$(( timeout / 2 + 1 ))" \
         "[[ \"\$( kubectl get datavolume \"$name\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Succeeded ]]"; then
         phase="$( kubectl get datavolume "$name" --namespace "${KUBUSAN_VM_NAMESPACE}" -o jsonpath='{.status.phase}' 2> /dev/null || true )"
         echo "DataVolume \"$name\" did not reach Succeeded within ${timeout}s (phase: ${phase:-unknown})" >&2

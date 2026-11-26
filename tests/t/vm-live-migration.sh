@@ -45,7 +45,7 @@ echo "running on ${node_before}"
 
 ksan-stage 'Asserting the VMI is live-migratable (RWX consumer)...'
 for condition in LiveMigratable StorageLiveMigratable; do
-    if ! ksan-poll 2 120 \
+    if ! ksan-poll 2 61 \
         "[[ \"\$( ksan-vm-condition vm-mig '${condition}' )\" == True ]]"; then
         echo "VMI condition ${condition} is not True: '$( ksan-vm-condition vm-mig "${condition}" )'" >&2
         kubectl get virtualmachineinstance vm-mig --namespace "${KUBUSAN_VM_NAMESPACE}" \
@@ -71,7 +71,7 @@ virtctl migrate vm-mig --namespace "${KUBUSAN_VM_NAMESPACE}"
 vmim="$( kubectl get virtualmachineinstancemigration --namespace "${KUBUSAN_VM_NAMESPACE}" \
     -o "jsonpath={.items[?(@.spec.vmiName==\"vm-mig\")].metadata.name}" | tr ' ' '\n' | tail -n 1 )"
 echo "migration object: ${vmim}"
-if ! ksan-poll 2 300 \
+if ! ksan-poll 2 151 \
     "[[ \"\$( kubectl get virtualmachineinstancemigration \"${vmim}\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Succeeded ]]"; then
     echo "migration ${vmim} did not reach Succeeded within 300s" >&2
     kubectl get virtualmachineinstancemigration "${vmim}" --namespace "${KUBUSAN_VM_NAMESPACE}" \
