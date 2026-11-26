@@ -5,9 +5,12 @@
 # lab VM — provision, RWO mount, write, snapshot, clone, block and
 # filesystem expansion. Prints SMOKE PASSED on success.
 #
-# Note: snapshots of *filesystem* volumes are not implemented upstream
-# yet, so the snapshot/clone legs run against block volumes (same as
-# tests/t/snapshot.sh and friends).
+# Note: the snapshot/clone legs below run against block volumes (same
+# as tests/t/snapshot.sh and friends). Snapshots of *filesystem*
+# volumes are implemented since issue #85 (crash-consistent, restores
+# only into the same mode); giving this smoke test a filesystem
+# snapshot/restore cycle is part of the live validation round for that
+# issue.
 
 set -o errexit -o pipefail -o nounset
 

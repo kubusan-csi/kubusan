@@ -39,7 +39,8 @@ vendor CSI plugin.
 
 Features:
 - Dynamic provisioning of `Block` and `Filesystem` volumes
-- Snapshots
+- Snapshots of `Block` and `Filesystem` volumes, taken at the volume
+  layer (crash-consistent; no guest or file-system freeze)
 - Cloning
 - `ReadWriteMany` (RWX) support for `Block` volumes (shared LUN + NBD
   exports across nodes, no external services)

@@ -95,11 +95,14 @@ documented in `docs/5-operator.md`, not here.
   `internal/common/dm/dm.go` "noflush" suspend comment). The smoke test
   snapshots **before** expansion and issues `sync` after writes; this is a
   real recovery-safety concern tracked for the power-loss/recovery work.
-* **Filesystem snapshots are Unimplemented upstream**:
-  `CreateSnapshot` returns "filesystem snapshots not implemented yet", so
-  snapshot/clone run against **block** volumes (matching `tests/t/`).
-  Filesystem *expansion* has since been implemented (ext4/xfs online
-  resize via `NodeExpandVolume`) and the smoke test exercises it.
+* **Filesystem snapshots are implemented (issue #85)**: like block
+  ones they snapshot the whole thin LV, so they are crash-consistent
+  (no guest/fs freeze) and restore only into a matching volume mode.
+  The Tier-T1 snapshot/clone smoke still exercises **block** volumes
+  (matching `tests/t/`); the filesystem cycle is pinned by unit/envtest
+  gates and awaits a live pass.  Filesystem *expansion* has been
+  implemented since (ext4/xfs online resize via `NodeExpandVolume`) and
+  the smoke test exercises it.
 
 ## Not covered here (goes to Tier T2/T3)
 
