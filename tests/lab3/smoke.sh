@@ -157,9 +157,9 @@ seen=0
 for round in $(seq 375); do
   ok1=no ok2=no
   kubectl exec rwx-2 -- dd if=/dev/xblk bs=64k skip=0 count=1 iflag=direct 2>/dev/null |
-    grep -q "${m1}" && ok1=yes
+    grep -c "${m1}" >/dev/null && ok1=yes
   kubectl exec rwx-1 -- dd if=/dev/xblk bs=64k skip=1 count=1 iflag=direct 2>/dev/null |
-    grep -q "${m2}" && ok2=yes
+    grep -c "${m2}" >/dev/null && ok2=yes
   [[ "${ok1}" == yes && "${ok2}" == yes ]] &&
     { seen=1; echo "--- converged after $(( $(date +%s) - t0 ))s"; break; }
   (( round % 16 == 0 )) &&
