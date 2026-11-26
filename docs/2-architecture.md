@@ -77,6 +77,23 @@ attached.  Like any thin LV it can only be *active* where its pool is
 active (dm-thin metadata does not support concurrent activation; this
 is also why multi-node access uses NBD).
 
+Filesystem-mode volumes take exactly this path (issue #85): the thin
+snapshot captures the raw volume, file system included, and on restore
+the file system is simply already there when the destination is first
+staged — `NodeStageVolume` formats only blank volumes (`blkid` detects
+the captured file system, which is also grown onto a larger destination
+on first mount).  Nothing below the CSI controller layer knows about
+file systems; volume mode matters in exactly two places:
+`CreateSnapshot` records the source's file system in
+`Snapshot.spec.filesystem`, and `CreateVolume` rejects restore or clone
+requests whose volume mode (or file system type, when both sides name
+one) cannot consume the captured bytes.  Because no guest or file
+system freeze is performed, Filesystem snapshots are crash-consistent —
+equivalent to the state after an unclean shutdown (user-facing
+explanation: docs/1-getting-started.md, "Snapshots of Filesystem
+volumes").  Quiescing hooks (qemu-guest-agent, fsfreeze) are future
+work, deliberately not approximated here.
+
 Restoring (`Volume.spec.contents.cloneSnapshot` / `cloneVolume`) does
 not pin the new volume to the snapshot's node: the controller creates a
 temporary snapshot of the snapshot, activates the destination pool

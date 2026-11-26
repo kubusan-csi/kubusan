@@ -240,8 +240,9 @@ func getVolumeType(capabilities []*csi.VolumeCapability) (*v1alpha1.VolumeType, 
 }
 
 // Determine what to populate the volume with, and ensure that any source
-// exists in vgName, is not larger than any non-zero limit, and that we
-// are not attempting to convert a block into a filesystem.
+// exists in vgName, is not larger than any non-zero limit, and that the
+// source contents (raw block or a particular file system) match the
+// volume mode being created.
 func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.CreateVolumeRequest, vgName string, limit int64, volumeType *v1alpha1.VolumeType) (*v1alpha1.VolumeContents, error) {
 	volumeContents := &v1alpha1.VolumeContents{}
 
@@ -273,16 +274,16 @@ func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.Creat
 		case volume.Spec.VgName != vgName:
 			// TODO We could possibly relax this for multiple VGs that share a common node in topology
 			return nil, status.Error(codes.InvalidArgument, "source volume does not live in same volume group as destination")
+		}
 
-		case volumeType.Filesystem != nil:
-			return nil, status.Error(codes.InvalidArgument, "cannot create filesystem volume from a block device source")
+		// A clone copies the whole logical volume, so the destination
+		// must be able to consume the source's contents as-is:
+		// Filesystem-from-Filesystem and Block-from-Block.
+		if msg := validateContentSourceContents(volumeType, volume.Spec.Type.Filesystem); msg != "" {
+			return nil, status.Error(codes.InvalidArgument, msg)
+		}
 
-		case volume.Spec.Type.Filesystem != nil:
-			// TODO For now, we simply refuse to support cloning
-			// a block from a filesystem. It might be possible to
-			// support this in the future, though.
-			return nil, status.Error(codes.InvalidArgument, "cannot create block device from a filesystem source")
-
+		switch {
 		case volume.Spec.Mode == v1alpha1.VolumeModeLinear:
 			// Cloning a linear volume is not possible.
 			return nil, status.Error(codes.InvalidArgument, "cannot clone from a linear volume")
@@ -319,11 +320,17 @@ func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.Creat
 		case snapshot.Spec.VgName != vgName:
 			// TODO We could possibly relax this for multiple VGs that share a common node in topology
 			return nil, status.Error(codes.InvalidArgument, "source snapshot does not live in same volume group as destination")
+		}
 
-		case volumeType.Filesystem != nil:
-			// TODO This is true as long as Snapshots can only be created from block devices
-			return nil, status.Error(codes.InvalidArgument, "cannot create filesystem volume from a block device source")
+		// The snapshot captured the whole source logical volume; the
+		// recorded source type (see CreateSnapshot) tells us whether
+		// those contents are raw block or a particular file system, so
+		// obviously doomed restores fail here instead of at mount time.
+		if msg := validateContentSourceContents(volumeType, snapshot.Spec.Filesystem); msg != "" {
+			return nil, status.Error(codes.InvalidArgument, msg)
+		}
 
+		switch {
 		case !meta.IsStatusConditionTrue(snapshot.Status.Conditions, v1alpha1.SnapshotConditionAvailable):
 			return nil, status.Error(codes.NotFound, "source snapshot is not ready yet")
 
@@ -340,6 +347,50 @@ func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.Creat
 	}
 
 	return volumeContents, nil
+}
+
+// defaultFsType is the file system that k8s.io/mount-utils creates, and
+// assumes when mounting, if the volume capability does not name one
+// (see formatAndMountSensitive in mount_linux.go).  Restores must not
+// mix it silently with a differently-formatted snapshot, so the
+// comparison below resolves both sides through it.
+const defaultFsType = "ext4"
+
+// validateContentSourceContents checks whether a volume of the given
+// type can be populated from a source whose captured contents are
+// described by sourceFilesystem (nil for raw block contents).  Returns
+// "" if compatible, or a message describing the incompatibility.
+//
+// Snapshots and clones copy the raw logical volume, so the consumer has
+// to match what was captured: a Filesystem volume restored from a
+// filesystem snapshot simply mounts the file system that is already on
+// the volume (NodeStageVolume formats only when blkid finds nothing),
+// and a Block volume gets raw contents.  Converting between the two -
+// or between file system types, once each side's type is known - would
+// either destroy the captured data (mkfs over the restore) or fail at
+// mount time.
+func validateContentSourceContents(volumeType *v1alpha1.VolumeType, sourceFilesystem *v1alpha1.VolumeTypeFilesystem) string {
+	if volumeType.Filesystem == nil {
+		if sourceFilesystem != nil {
+			return "cannot create block device from a filesystem source"
+		}
+		return ""
+	}
+	if sourceFilesystem == nil {
+		return "cannot create filesystem volume from a block device source"
+	}
+	sourceFsType := sourceFilesystem.FsType
+	if sourceFsType == "" {
+		sourceFsType = defaultFsType
+	}
+	requestedFsType := volumeType.Filesystem.FsType
+	if requestedFsType == "" {
+		requestedFsType = defaultFsType
+	}
+	if requestedFsType != sourceFsType {
+		return fmt.Sprintf("cannot create %s filesystem volume from a %s filesystem source", requestedFsType, sourceFsType)
+	}
+	return ""
 }
 
 func getVolumeAccessModes(capabilities []*csi.VolumeCapability) ([]v1alpha1.VolumeAccessMode, error) {

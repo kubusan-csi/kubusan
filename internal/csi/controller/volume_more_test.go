@@ -113,6 +113,13 @@ func volumeSource(id string) *csi.VolumeContentSource {
 	}}
 }
 
+func mountCaps(fstype string) []*csi.VolumeCapability {
+	return []*csi.VolumeCapability{{
+		AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: fstype}},
+		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+	}}
+}
+
 func TestCreateVolumeContentSourceSnapshot(t *testing.T) {
 	ready := makeSnapshot("snapshot-a0000000-1111-2222-3333-444444444444", "pvc-src", nil)
 	wrongVG := makeSnapshot("snapshot-b0000000-1111-2222-3333-444444444444", "pvc-src", func(s *v1alpha1.Snapshot) {
@@ -126,7 +133,13 @@ func TestCreateVolumeContentSourceSnapshot(t *testing.T) {
 	pending := makeSnapshot("snapshot-d0000000-1111-2222-3333-444444444444", "pvc-src", func(s *v1alpha1.Snapshot) {
 		s.Status.Conditions = nil
 	})
-	s := newServer(t, ready, wrongVG, dying, pending)
+	ext4Snap := makeSnapshot("snapshot-e1000000-1111-2222-3333-444444444444", "pvc-src", func(s *v1alpha1.Snapshot) {
+		s.Spec.Filesystem = &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}
+	})
+	xfsSnap := makeSnapshot("snapshot-e2000000-1111-2222-3333-444444444444", "pvc-src", func(s *v1alpha1.Snapshot) {
+		s.Spec.Filesystem = &v1alpha1.VolumeTypeFilesystem{FsType: "xfs"}
+	})
+	s := newServer(t, ready, wrongVG, dying, pending, ext4Snap, xfsSnap)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -145,6 +158,15 @@ func TestCreateVolumeContentSourceSnapshot(t *testing.T) {
 				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "ext4"}},
 				AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
 			}}
+		}, codes.InvalidArgument},
+		{"block cannot restore filesystem snapshot", snapshotSource(ext4Snap.Name), nil, codes.InvalidArgument},
+		{"ext4 destination from xfs snapshot", snapshotSource(xfsSnap.Name), func(r *csi.CreateVolumeRequest) {
+			r.VolumeCapabilities = mountCaps("ext4")
+		}, codes.InvalidArgument},
+		{"unspecified fstype destination from xfs snapshot", snapshotSource(xfsSnap.Name), func(r *csi.CreateVolumeRequest) {
+			// mount-utils defaults an unnamed fstype to ext4, which
+			// would fail to mount the xfs contents: reject up front.
+			r.VolumeCapabilities = mountCaps("")
 		}, codes.InvalidArgument},
 		{"source larger than limit", snapshotSource(ready.Name), func(r *csi.CreateVolumeRequest) {
 			r.CapacityRange = &csi.CapacityRange{RequiredBytes: 10 * mib, LimitBytes: 20 * mib}
@@ -198,6 +220,63 @@ func TestCreateVolumeSnapshotCloneRecordsContent(t *testing.T) {
 	}
 }
 
+// A Filesystem snapshot restores into a Filesystem volume (issue #85):
+// the created Volume records CloneSnapshot contents plus the requested
+// file system type. The fstype need not be named when the snapshot's
+// contents resolve to the mount-utils default (ext4). Like
+// TestCreateVolumeSnapshotCloneRecordsContent, the watch on the fake
+// cluster times out after the Volume is recorded.
+func TestCreateVolumeRestoreFilesystemFromSnapshot(t *testing.T) {
+	tests := []struct {
+		name          string
+		snapFsType    string
+		requestFsType string
+	}{
+		{"ext4 snapshot to ext4 volume", "ext4", "ext4"},
+		{"xfs snapshot to xfs volume", "xfs", "xfs"},
+		{"ext4 snapshot to unnamed fstype", "ext4", ""},
+		{"unnamed fstype snapshot to ext4 volume", "", "ext4"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := makeSnapshot("snapshot-a0000000-1111-2222-3333-444444444444", "pvc-src", func(s *v1alpha1.Snapshot) {
+				s.Spec.Filesystem = &v1alpha1.VolumeTypeFilesystem{FsType: tc.snapFsType}
+			})
+			fakeClient := buildFakeClient(t, src)
+			s := newControllerServer(fakeClient)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer cancel()
+
+			req := createReq("pvc-clone", 100*mib)
+			req.VolumeCapabilities = mountCaps(tc.requestFsType)
+			req.VolumeContentSource = snapshotSource(src.Name)
+			if _, err := s.CreateVolume(ctx, req); err == nil {
+				t.Fatal("expected watch timeout, got success")
+			}
+
+			list := &v1alpha1.VolumeList{}
+			if err := fakeClient.List(ctx, list); err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Items) != 1 {
+				t.Fatalf("volumes = %d, want 1", len(list.Items))
+			}
+			created := list.Items[0]
+			if created.Spec.Contents.ContentsType != v1alpha1.VolumeContentsTypeCloneSnapshot {
+				t.Errorf("ContentsType = %q, want CloneSnapshot", created.Spec.Contents.ContentsType)
+			}
+			if created.Spec.Type.Filesystem == nil {
+				t.Fatalf("restored volume lost its Filesystem type: %+v", created.Spec.Type)
+			}
+			if created.Spec.Type.Filesystem.FsType != tc.requestFsType {
+				t.Errorf("recorded fsType = %q, want the requested %q",
+					created.Spec.Type.Filesystem.FsType, tc.requestFsType)
+			}
+		})
+	}
+}
+
 func TestCreateVolumeContentSourceVolume(t *testing.T) {
 	ready := makeVolume("pvc-ready", 100*mib, nil)
 	wrongVG := makeVolume("pvc-wrongvg", 100*mib, func(v *v1alpha1.Volume) { v.Spec.VgName = "other" })
@@ -205,13 +284,16 @@ func TestCreateVolumeContentSourceVolume(t *testing.T) {
 	fsSrc := makeVolume("pvc-fssrc", 100*mib, func(v *v1alpha1.Volume) {
 		v.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}}
 	})
+	fsSrcXfs := makeVolume("pvc-fssrc-xfs", 100*mib, func(v *v1alpha1.Volume) {
+		v.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "xfs"}}
+	})
 	dying := makeVolume("pvc-dying", 100*mib, func(v *v1alpha1.Volume) {
 		now := metav1.Now()
 		v.DeletionTimestamp = &now
 		v.Finalizers = []string{config.Finalizer}
 	})
 	pending := makeVolume("pvc-pending", 100*mib, func(v *v1alpha1.Volume) { v.Status.Conditions = nil })
-	s := newServer(t, ready, wrongVG, linear, fsSrc, dying, pending)
+	s := newServer(t, ready, wrongVG, linear, fsSrc, fsSrcXfs, dying, pending)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -225,7 +307,10 @@ func TestCreateVolumeContentSourceVolume(t *testing.T) {
 		{"source deletion in progress", "pvc-dying", nil, codes.NotFound},
 		{"wrong volume group", "pvc-wrongvg", nil, codes.InvalidArgument},
 		{"clone linear volume", "pvc-linear", nil, codes.InvalidArgument},
-		{"clone from filesystem source", "pvc-fssrc", nil, codes.InvalidArgument},
+		{"block destination from filesystem source", "pvc-fssrc", nil, codes.InvalidArgument},
+		{"ext4 destination from xfs filesystem source", "pvc-fssrc-xfs", func(r *csi.CreateVolumeRequest) {
+			r.VolumeCapabilities = mountCaps("ext4")
+		}, codes.InvalidArgument},
 		{"filesystem from block source", "pvc-ready", func(r *csi.CreateVolumeRequest) {
 			r.VolumeCapabilities = []*csi.VolumeCapability{{
 				AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{FsType: "ext4"}},
@@ -255,6 +340,52 @@ func TestCreateVolumeContentSourceVolume(t *testing.T) {
 		_, err := s.CreateVolume(ctx, req)
 		requireCode(t, err, codes.InvalidArgument)
 	})
+}
+
+// Filesystem-to-filesystem cloning works through the same LV-level copy
+// machinery as block cloning (issue #85): the destination records
+// CloneVolume contents and its own file system type; NodeStageVolume
+// will find the copied file system already on the volume. The fake
+// cluster never reconciles, so the watch times out after the create.
+func TestCreateVolumeCloneFilesystemRecordsContent(t *testing.T) {
+	fsSrc := makeVolume("pvc-fssrc", 100*mib, func(v *v1alpha1.Volume) {
+		v.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}}
+	})
+	fakeClient := buildFakeClient(t, fsSrc)
+	s := newControllerServer(fakeClient)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	req := createReq("pvc-clone", 200*mib)
+	req.VolumeCapabilities = mountCaps("ext4")
+	req.VolumeContentSource = volumeSource("pvc-fssrc")
+	if _, err := s.CreateVolume(ctx, req); err == nil {
+		t.Fatal("expected watch timeout, got success")
+	}
+
+	list := &v1alpha1.VolumeList{}
+	if err := fakeClient.List(ctx, list); err != nil {
+		t.Fatal(err)
+	}
+	var created *v1alpha1.Volume
+	for i := range list.Items {
+		if list.Items[i].Name != "pvc-fssrc" {
+			created = &list.Items[i]
+		}
+	}
+	if len(list.Items) != 2 || created == nil {
+		t.Fatalf("volumes = %d, want the source plus one clone", len(list.Items))
+	}
+	if created.Spec.Contents.ContentsType != v1alpha1.VolumeContentsTypeCloneVolume {
+		t.Errorf("ContentsType = %q, want CloneVolume", created.Spec.Contents.ContentsType)
+	}
+	if created.Spec.Contents.CloneVolume == nil || created.Spec.Contents.CloneVolume.SourceVolume != "pvc-fssrc" {
+		t.Errorf("CloneVolume = %+v, want source pvc-fssrc", created.Spec.Contents.CloneVolume)
+	}
+	if created.Spec.Type.Filesystem == nil || created.Spec.Type.Filesystem.FsType != "ext4" {
+		t.Errorf("clone lost its Filesystem type: %+v", created.Spec.Type)
+	}
 }
 
 func TestListVolumes(t *testing.T) {

@@ -18,6 +18,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Snapshots and clones now work for Filesystem-mode volumes**
+  (issue #85).  `VolumeSnapshot` of a thin Filesystem PVC no longer
+  returns `Unimplemented`: the driver takes the same LVM thin snapshot
+  of the whole logical volume as for block volumes, so the file system
+  is captured with its data and mounted back on restore (ext4/xfs both
+  fine).  Such snapshots are *crash-consistent* - no guest or file
+  system freeze is performed; quiescing (e.g. qemu-guest-agent) stays
+  the consumer's tool for application-consistency.  Restores and
+  clones must match the captured mode (and file system type when both
+  sides name one); the internal `Snapshot` CR records it in the new
+  create-once `spec.filesystem`.  Pre-existing block snapshots are
+  unaffected.
 - Force take-over of an activation owner a node will never release:
   annotate the Volume `kubusan.io/force-activate=<node>` (issue #65).
 - Drain handshake on the NbdExport CR makes owner handoffs race-free

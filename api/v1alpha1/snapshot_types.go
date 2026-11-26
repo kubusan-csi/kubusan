@@ -9,6 +9,12 @@ import (
 // Important: Run "make generate" to regenerate code after modifying this file
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// The immutability of spec.filesystem is enforced at the spec level,
+// not on the field itself: field-level transition rules (oldSelf==self)
+// are not evaluated when the field is removed, which would allow
+// clearing the record of what a filesystem snapshot captured.
+//
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.filesystem) || (has(self.filesystem) && self.filesystem == oldSelf.filesystem)",message="spec.filesystem records the contents captured at snapshot time and is create-once"
 type SnapshotSpec struct {
 	// Should be set from creation and never updated.
 	// +kubebuilder:validation:XValidation:rule=oldSelf==self
@@ -33,6 +39,25 @@ type SnapshotSpec struct {
 	// +kubebuilder:validation:Pattern="^[a-z0-9][-a-z0-9]*$"
 	// +required
 	SourceVolume string `json:"sourceVolume"`
+
+	// Filesystem records the file system that was present on the
+	// source volume when the snapshot was taken, if the source was a
+	// Filesystem-mode volume.  The snapshot captures the raw logical
+	// volume, so the file system (and its data) comes back intact on
+	// any restore; it is crash-consistent, i.e. equivalent to what the
+	// file system would look like after an unclean shutdown, because
+	// no guest or file system freeze is performed.
+	//
+	// Block-mode snapshots leave this unset.  Snapshots created by
+	// older drivers also leave it unset and can therefore only be
+	// restored as block volumes (filesystem snapshots did not exist
+	// before this field).  Restores only accept destinations whose
+	// volume mode - and file system type, when both sides name one -
+	// match these contents.
+	//
+	// Should be set from creation and never updated.
+	// +optional
+	Filesystem *VolumeTypeFilesystem `json:"filesystem,omitempty"`
 }
 
 const (

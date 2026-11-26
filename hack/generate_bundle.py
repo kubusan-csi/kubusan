@@ -76,8 +76,11 @@ CRD_DESCRIPTIONS = {
     ),
     "snapshots.kubusan.io": (
         "A Snapshot is an LVM thin snapshot of one Volume, created on "
-        "demand by the CSI external-snapshotter. It can be referenced "
-        "as the contents source of a new Volume."
+        "demand by the CSI external-snapshotter. Both block-mode and "
+        "filesystem-mode volumes can be snapshotted; filesystem "
+        "snapshots are crash-consistent (captured at the volume layer, "
+        "without a file system freeze). A snapshot can be referenced "
+        "as the contents source of a new Volume of the same mode."
     ),
     "thinpoollvs.kubusan.io": (
         "A ThinPoolLv describes one LVM thin pool on a shared VG: its "
@@ -163,6 +166,9 @@ Kubernetes-managed volumes using LVM.
 
 * Thin provisioning with snapshots and fast clones (LVM thin pools),
   or plain linear volumes mountable ReadWriteMany from every node
+* Snapshots of both block and filesystem volumes; filesystem snapshots
+  are crash-consistent (captured at the volume layer, without a file
+  system freeze) and restore into the same volume mode
 * Volumes expandable online (thin) and offline (linear), for block and
   filesystem modes
 * Multi-node access to thin volumes over NBD, coordinated through the

@@ -329,10 +329,9 @@ following parameters:
     it is possible to have shared access to the volume across nodes,
     such access works best if the window of time where more than one
     node is accessing the volume is short-lived (this is tuned for how
-    KubeVirt does live-migration of storage between nodes).  In the
-    current release, support for this mode is incomplete (snapshots
-    and cloning are not yet implemented), but it will be completed
-    before v1.0.0.
+    KubeVirt does live-migration of storage between nodes).  Snapshots,
+    cloning and online resize are supported in this mode, for both
+    `Block` and `Filesystem` volumes.
   - "Linear": Volumes are fully allocated by a linear LV, and can be
     shared across multiple nodes with no overhead.  It is not
     possible to take snapshots of these volumes, and therefore not
@@ -373,12 +372,38 @@ support in a future release:
 | LinearLV Block      | Yes  | Yes  | Planned | No      | Yes     | No         | Yes         |
 | LinearLV Filesystem | Yes  | No   | Planned | No      | Yes     | No         | Planned     |
 | ThinLV Block        | Yes  | Yes  | Planned | Yes     | Yes     | Yes        | Yes         |
-| ThinLV Filesystem   | Yes  | No   | Planned | Yes (ext4/xfs) | Planned | Planned    | Planned     |
+| ThinLV Filesystem   | Yes  | No   | Planned | Yes (ext4/xfs) | Planned | Yes        | Yes         |
 
 There are two parts to volume cloning: Clonable represents whether a
 volume can serve as the source of another volume at creation time,
 while Creation by Contents represents whether a volume can be created
 by specifying contents from a snapshot or a clonable volume.
+
+### Snapshots of Filesystem volumes
+
+A `VolumeSnapshot` of a Filesystem-mode thin volume is captured at the
+LVM layer, exactly like a Block-mode one: the snapshot covers the whole
+logical volume, so the file system travels with its data and comes back
+intact on any restore.  The driver does not freeze the file system or
+the guest before snapshotting, so Filesystem snapshots are
+**crash-consistent**: after a restore the file system recovers the way
+it would after an unclean shutdown (ext4 replays its journal, xfs
+likewise).  This is the consistency level you get when snapshotting a
+running VM without guest-agent support, which makes the combination safe
+for the common CDI/KubeVirt flows but not application-consistent.
+
+For application-consistency, quiesce the consumer before snapshotting:
+in a VM, e.g. `sync` and then freeze the guest's file systems through
+`qemu-guest-agent`; on a bare Pod, stop writes.  Automatic guest
+quiescing (qemu-guest-agent based) is a possible future addition.
+
+Restores must match what the snapshot captured: filesystem snapshots
+restore into Filesystem-mode claims (the captured file system is mounted
+as-is - volumes are only formatted when they are blank - and is grown
+onto a larger claim on first mount), block snapshots into Block-mode
+claims.  When both the snapshot and the restore name a file system
+type, they must be the same.  The driver records what a snapshot
+captured in the internal `Snapshot` object's `spec.filesystem`.
 
 ## Recovering a volume pinned to a dead node (forced takeover)
 
