@@ -46,9 +46,6 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 	case volume.Spec.Mode != v1alpha1.VolumeModeThin:
 		return nil, status.Error(codes.Unimplemented, "snapshots are only supported on thin volumes")
 
-	case volume.Spec.Type.Filesystem != nil:
-		return nil, status.Error(codes.Unimplemented, "filesystem snapshots not implemented yet")
-
 	case !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionAvailable):
 		return nil, status.Error(codes.NotFound, "source volume is not ready yet")
 
@@ -83,6 +80,17 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 	}
 
 	// create snapshot
+	//
+	// Filesystem-mode volumes are snapshotted exactly like block-mode
+	// ones: an LVM thin snapshot of the whole logical volume.  The
+	// snapshot therefore captures the raw bytes of the volume,
+	// including whatever file system the consumer had created on it.
+	// That capture is crash-consistent - equivalent to pulling the
+	// plug and copying the device afterwards - because no guest or
+	// file system freeze is performed (issue #85; see
+	// docs/2-architecture.md "Snapshots and restores").  Recording the
+	// source volume's file system type lets restores reject obviously
+	// mismatched requests even after the source volume itself is gone.
 
 	snapshot := &v1alpha1.Snapshot{
 		ObjectMeta: metav1.ObjectMeta{
@@ -95,6 +103,13 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 			Binding:      binding,
 			SourceVolume: req.SourceVolumeId,
 		},
+	}
+	if volume.Spec.Type.Filesystem != nil {
+		// MountOptions are deliberately not copied: they belong to the
+		// source's provisioning request, not to the captured contents.
+		snapshot.Spec.Filesystem = &v1alpha1.VolumeTypeFilesystem{
+			FsType: volume.Spec.Type.Filesystem.FsType,
+		}
 	}
 	controllerutil.AddFinalizer(snapshot, config.Finalizer)
 
