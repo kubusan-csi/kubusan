@@ -25,12 +25,19 @@ $ tests/run.sh --use external --kubeconfig <path> --vg <vg-name> \
 
 `suite` without an explicit test list picks the VM tests up
 automatically (`all t/*.sh`), so the full combined run is just the
-regular suite command. Single test, classic mode:
+regular suite command. A single VM test also runs through `suite` (clean
+SKIP semantics):
 
 ```console
 $ tests/run.sh --use external --kubeconfig <path> --vg <vg-name> \
-      --image <kubusan-image> tests/t/vm-boot-reattach.sh
+      --image <kubusan-image> suite tests/t/vm-boot-reattach.sh
 ```
+
+(The classic per-test invocation `run.sh <testfile>` works for running
+one VM test while developing against a CNV cluster; its gate handling is
+the pre-existing one for `ksan-requires-*` attributes: counted as a skip
+but announced with a red "failed" banner — `suite` mode evaluates the
+attributes up front and records SKIP with the reason in the report.)
 
 ### Prerequisites for VM tests to RUN (else they SKIP)
 
