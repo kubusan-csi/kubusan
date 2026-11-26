@@ -32,9 +32,9 @@ import (
 // its no-orphans criterion), so the reality-sync pass does not merely
 // report such LVs, it reclaims them under a deliberately narrow predicate:
 //
-//   - only in Kubusan volume groups, known through the ThinPoolLv CRs the
+//   - only in KubuSAN volume groups, known through the ThinPoolLv CRs the
 //     node reconciler handles;
-//   - only LVs with proof of Kubusan ownership: the kubusan.io/managed
+//   - only LVs with proof of KubuSAN ownership: the kubusan.io/managed
 //     tag stamped on every lvcreate, or the legacy kubusan.io/binding=
 //     tag. LVs with neither are only reported, never deleted (they may
 //     predate the tag or belong to someone else);
@@ -67,9 +67,9 @@ const (
 	// orphanKeep: this LV is (or may be) legitimately used.
 	orphanKeep orphanAction = iota
 	// orphanReport: everything says orphan but there is no proof of
-	// Kubusan ownership; emit a Warning event, never delete.
+	// KubuSAN ownership; emit a Warning event, never delete.
 	orphanReport
-	// orphanReclaim: provably dead Kubusan storage, delete it.
+	// orphanReclaim: provably dead KubuSAN storage, delete it.
 	orphanReclaim
 )
 
@@ -143,7 +143,7 @@ func decideOrphanLv(in orphanInput) orphanAction {
 		return orphanKeep
 	}
 
-	// Only reclaim Kubusan-managed name patterns.
+	// Only reclaim KubuSAN-managed name patterns.
 	if !strings.HasPrefix(owner, "pvc-") && !strings.HasPrefix(owner, "snapshot-") {
 		return orphanKeep
 	}
@@ -231,12 +231,12 @@ func scanOrphanLvs(ctx context.Context, c client.Client, recorder record.EventRe
 	// Report-only findings (no ownership proof): loud, but hands off.
 	for i, lv := range lvs {
 		if actions[i] == orphanReport {
-			log.Error(fmt.Errorf("LV %s (%d bytes) matches a Kubusan volume name pattern but has no Volume CR and no ownership tag",
+			log.Error(fmt.Errorf("LV %s (%d bytes) matches a KubuSAN volume name pattern but has no Volume CR and no ownership tag",
 				lv.Name, lv.SizeBytes),
 				"orphan scan: unmanaged volume LV left in place (report only)")
 			if recorder != nil {
 				recorder.Eventf(involved, corev1.EventTypeWarning, "FoundUnmanagedVolumeLv",
-					"logical volume %s (%d bytes) in VG %s matches a Kubusan volume name but has no Volume CR and no ownership tag; left in place",
+					"logical volume %s (%d bytes) in VG %s matches a KubuSAN volume name but has no Volume CR and no ownership tag; left in place",
 					lv.Name, lv.SizeBytes, vgName)
 			}
 		}

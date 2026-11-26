@@ -1,4 +1,4 @@
-# Kubusan operator bundle (OperatorHub / OLM)
+# KubuSAN operator bundle (OperatorHub / OLM)
 
 Status: **foundation** — an offline-validated, static-operand operator
 bundle exists; what is still missing for an OperatorHub pull request is
@@ -31,7 +31,7 @@ re-generation is deterministic (override with `BUNDLE_CREATED_AT`).
 
 ## How it works (static operand style)
 
-Kubusan has no operand CR: the driver works exactly as with plain
+KubuSAN has no operand CR: the driver works exactly as with plain
 `kubectl apply -k deploy/kubernetes`. The bundle therefore only
 re-packages the existing workloads; no operator reconcile loop was
 written and none is needed:
@@ -194,7 +194,7 @@ is in [6-public-migration.md](6-public-migration.md).
    OperatorHub PRs closed.
 2. **Icon** — settled: "Kubu", the hippo whose body is a SAN storage
    array, is original project artwork: hand-drawn vector geometry in
-   `hack/kubu.svg` (Apache-2.0, copyright the Kubusan CSI Community —
+   `hack/kubu.svg` (Apache-2.0, copyright the KubuSAN CSI Community —
    no third-party or traced material; an early reference image was
    fully replaced).  `hack/icon.png` is the 512x512 transparent render
    embedded base64 by `make_icon_bytes()`; regenerate it with the
@@ -257,7 +257,7 @@ is in [6-public-migration.md](6-public-migration.md).
 * The generator fails loudly on unknown kinds/images in the render —
   that is the drift alarm when `deploy/kubernetes` grows; teach
   `hack/generate_bundle.py` the new object on purpose then.
-* Kubusan node agents require kernel ≥ 5.14, lvmlockd+sanlock and the
+* KubuSAN node agents require kernel ≥ 5.14, lvmlockd+sanlock and the
   external-snapshotter CRDs on the cluster regardless of install
   method (see `docs/1-getting-started.md`); the CSV's `minKubeVersion`
   is 1.31 (sidecar/CSI feature baseline).

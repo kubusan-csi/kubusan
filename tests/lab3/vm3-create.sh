@@ -199,7 +199,7 @@ gen_server_seed() {
     permissions: '0644'
     content: |
       [Unit]
-      Description=Kubusan lab3 shared LUN volume group (server)
+      Description=KubuSAN lab3 shared LUN volume group (server)
       Before=k3s.service
       [Service]
       Type=oneshot
@@ -259,7 +259,7 @@ gen_agent_seed() {
     permissions: '0644'
     content: |
       [Unit]
-      Description=Kubusan lab3 shared LUN VG import (agent)
+      Description=KubuSAN lab3 shared LUN VG import (agent)
       Before=k3s.service
       [Service]
       Type=oneshot

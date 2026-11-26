@@ -2,7 +2,7 @@
 
 # This role allows read-only access to any RoleBinding or
 # ClusterRoleBinding that would like to be able to track (but not
-# modify) the resources that Kubusan is using.
+# modify) the resources that KubuSAN is using.
 
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1

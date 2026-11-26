@@ -7,7 +7,7 @@
 #
 # Scenario: writer pod (fsync counter loop) on a plain RWO filesystem PVC
 # runs on node V.  V is hard-crashed and stays down.  The writer pod is
-# force-deleted and the Kubusan Volume CR is annotated with
+# force-deleted and the KubuSAN Volume CR is annotated with
 # kubusan.io/force-activate=<survivor>.  The survivor node must
 # take over activation (event ActivationForcedTakeover), the writer must
 # reach Running on the survivor with the data intact, and after V reboots
@@ -262,7 +262,7 @@ EOF
     echo "$out"
 }
 
-# --- Kubusan CR helpers --------------------------------------------------------
+# --- KubuSAN CR helpers --------------------------------------------------------
 
 counter_live() { # <pvc> <node> — the writer must be ALIVE, not just readable:
     # two samples a few seconds apart must DIFFER.  Identical samples mean the

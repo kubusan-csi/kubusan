@@ -22,17 +22,17 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.14.1
-    createdAt: '2026-11-25T09:07:24Z'
-    description: Kubusan CSI turns a shared SAN LUN into a pool of LVM-backed
+    createdAt: '2026-11-26T00:33:19Z'
+    description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
     repository: https://github.com/kubusan-csi/kubusan
-    support: Kubusan CSI Community
+    support: KubuSAN CSI Community
   labels:
     app.kubernetes.io/name: kubusan
 spec:
-  displayName: Kubusan CSI
-  description: "**Kubusan** is a CSI driver that turns one large shared block\
+  displayName: KubuSAN CSI
+  description: "**KubuSAN** is a CSI driver that turns one large shared block\
     \ device\n(typically a single SAN LUN visible on every node) into a pool of\n\
     Kubernetes-managed volumes using LVM.\n\n**Features**\n\n* Thin provisioning\
     \ with snapshots and fast clones (LVM thin pools),\n  or plain linear volumes\
@@ -56,10 +56,10 @@ spec:
   - san
   - nbd
   maintainers:
-  - name: Kubusan CSI Community
+  - name: KubuSAN CSI Community
     email: kubusan-csi@kubusan.io
   provider:
-    name: Kubusan CSI Community
+    name: KubuSAN CSI Community
     url: https://github.com/kubusan-csi
   links:
   - name: Community fork
@@ -753,7 +753,7 @@ spec:
       displayName: Volume
       description: 'A Volume is the cluster-side representation of one CSI volume:
         size, mode (thin or linear), access modes and desired contents (empty,
-        cloned from a volume or snapshot). The Kubusan controllers reconcile it
+        cloned from a volume or snapshot). The KubuSAN controllers reconcile it
         into LVM logical volumes.'
       specDescriptors:
       - path: accessModes

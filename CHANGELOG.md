@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
-- **The project is now Kubusan** (formerly KubeSAN): Go module and API
+- **The project is now KubuSAN** (formerly KubeSAN): Go module and API
   group `kubusan.io`, CSI driver name `kubusan.io`, namespace
   `kubusan-system`, RBAC `kubusan-csi-*`, annotations
   `kubusan.io/<key>`, org `github.com/kubusan-csi`, images

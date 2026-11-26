@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 #
-# Splits the rendered plain-Kubernetes deployment of Kubusan (output of
+# Splits the rendered plain-Kubernetes deployment of KubuSAN (output of
 # "kubectl kustomize config/operator") into an OLM operator bundle:
 #
 #   bundle/manifests/   CSV + owned CRDs
@@ -51,10 +51,10 @@ SPDX_HEADER = (
 
 DAEMONSETS_INTRO = (
     "#\n"
-    "# The Kubusan node components must run once per node, but OLM's CSV\n"
+    "# The KubuSAN node components must run once per node, but OLM's CSV\n"
     "# install strategy only supports Deployments and the OLM bundle\n"
     "# object allow-list does not include DaemonSets. Apply these two\n"
-    "# DaemonSets into the namespace the Kubusan operator subscription\n"
+    "# DaemonSets into the namespace the KubuSAN operator subscription\n"
     "# installs into, e.g.:\n"
     "#\n"
     "#   kubectl -n kubusan-system apply -f daemonsets.yaml\n"
@@ -71,7 +71,7 @@ CRD_DESCRIPTIONS = {
     "volumes.kubusan.io": (
         "A Volume is the cluster-side representation of one CSI volume: "
         "size, mode (thin or linear), access modes and desired contents "
-        "(empty, cloned from a volume or snapshot). The Kubusan "
+        "(empty, cloned from a volume or snapshot). The KubuSAN "
         "controllers reconcile it into LVM logical volumes."
     ),
     "snapshots.kubusan.io": (
@@ -149,13 +149,13 @@ def spec_descriptors(crd):
     return descriptors
 
 ONE_LINE_DESCRIPTION = (
-    "Kubusan CSI turns a shared SAN LUN into a pool of LVM-backed "
+    "KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed "
     "Kubernetes volumes with thin provisioning, snapshots and NBD "
     "multi-node access."
 )
 
 LONG_DESCRIPTION = """\
-**Kubusan** is a CSI driver that turns one large shared block device
+**KubuSAN** is a CSI driver that turns one large shared block device
 (typically a single SAN LUN visible on every node) into a pool of
 Kubernetes-managed volumes using LVM.
 
@@ -380,19 +380,19 @@ def build_csv(args, split, permissions, cluster_permissions):
                 "createdAt": args.created_at,
                 "description": ONE_LINE_DESCRIPTION,
                 "repository": "https://github.com/kubusan-csi/kubusan",
-                "support": "Kubusan CSI Community",
+                "support": "KubuSAN CSI Community",
             },
             "labels": {"app.kubernetes.io/name": "kubusan"},
         },
         "spec": {
-            "displayName": "Kubusan CSI",
+            "displayName": "KubuSAN CSI",
             "description": LONG_DESCRIPTION,
             "keywords": ["storage", "csi", "lvm", "san", "nbd"],
             "maintainers": [
-                {"name": "Kubusan CSI Community", "email": args.maintainer_email},
+                {"name": "KubuSAN CSI Community", "email": args.maintainer_email},
             ],
             "provider": {
-                "name": "Kubusan CSI Community",
+                "name": "KubuSAN CSI Community",
                 "url": "https://github.com/kubusan-csi",
             },
             "links": [

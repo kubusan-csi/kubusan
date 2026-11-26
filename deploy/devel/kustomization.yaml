@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# This kustomization deploys a development version of Kubusan under an
+# This kustomization deploys a development version of KubuSAN under an
 # alternative Group, so that it should operate independently of any
-# production Kubusan already on the same OpenShift cluster. Be sure
+# production KubuSAN already on the same OpenShift cluster. Be sure
 # that the namespace and group chosen here are not already in use.
 # Make sure that when using two deployments with different APIs, you
 # MUST be sure that the image loaded into the pods for each deployment

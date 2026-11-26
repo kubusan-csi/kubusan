@@ -6,7 +6,7 @@ OperatorHub.  Prepared before the switch so the day itself is
 mechanical.  Owner: maintainer; steps marked *(user)* need accounts
 only the maintainer controls.
 
-## Step -1 — Kubusan rename sprint (precondition) — **DONE 2026-11-25**
+## Step -1 — KubuSAN rename sprint (precondition) — **DONE 2026-11-25**
 
 Executed in place: repo sweep merged (PR #74 et al.), GitHub org
 renamed `kubusan-csi` → `kubusan-csi` and repo → `kubusan` (the bare

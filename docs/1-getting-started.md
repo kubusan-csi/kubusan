@@ -26,11 +26,11 @@ Install the packages OpenShift RHCOS nodes with:
 $ sudo rpm-ostree install lvm2-lockd sanlock && sudo systemctl reboot
 ```
 
-Additionally, before you deploy Kubusan, you need to make sure
+Additionally, before you deploy KubuSAN, you need to make sure
 every node in your cluster provides the global resources that
-Kubusan will be using.
+KubuSAN will be using.
 
-Kubusan depends on kernel modules for nbd and dm-thin-pool
+KubuSAN depends on kernel modules for nbd and dm-thin-pool
 being loaded on all nodes.  If your kernel does not already have these
 built in, you may need to run this on each node:
 
@@ -43,7 +43,7 @@ $ systemctl restart systemd-modules-load.service
 ```
 
 The NBD module requires Linux kernel 5.14 or later on all nodes of the
-cluster; this is so that Kubusan can utilize NBD netlink configuration
+cluster; this is so that KubuSAN can utilize NBD netlink configuration
 for as many NBD devices as needed, rather than having to worry about
 setting the nbds_max module parameter.
 
@@ -61,8 +61,8 @@ $ kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/deplo
 
 ## LVM configuration
 
-Before installing Kubusan, each node in the cluster must have LVM and
-sanlock configured.  Kubusan has been tested with lvm 2.03.25 and
+Before installing KubuSAN, each node in the cluster must have LVM and
+sanlock configured.  KubuSAN has been tested with lvm 2.03.25 and
 2.03.28; older versions are not guaranteed to work.  For best
 performance, use the following non-default settings in /etc/lvm/lvm.conf:
 
@@ -133,7 +133,7 @@ Enable and restart associated services as follows:
 
 ## Shared VG configuration
 
-Finally, Kubusan assumes that you have shared storage visible
+Finally, KubuSAN assumes that you have shared storage visible
 as a shared LVM Volume Group accessible via one or more block devices
 shared to each node of the cluster, such as atop a LUN from a SAN.
 This shared VG and lockspace can be created on any node with access to
@@ -146,9 +146,9 @@ VolumeSnapshots:
 $ sudo vgcreate --devicesfile my-vg --metadatasize 64M --shared my-vg /dev/my-san-lun
 ```
 
-Kubusan assumes that it will be the sole owner of the shared volume
+KubuSAN assumes that it will be the sole owner of the shared volume
 group; you should not assume that any pre-existing data will be
-preserved.  Kubusan also insists that the volume group name be no
+preserved.  KubuSAN also insists that the volume group name be no
 longer than 63 bytes.
 
 Other shared storage solutions, such as an NFS file mounted through
@@ -181,7 +181,7 @@ $ sudo vgchange --devicesfile my-vg --lock-start
 $ sudo vgs --devicesfile my-vg my-vg
 ```
 
-Each node must have a devices file because Kubusan restricts its LVM commands
+Each node must have a devices file because KubuSAN restricts its LVM commands
 to access only devices listed in this file, reducing the chance of interference
 with other users of LVM.
 
@@ -193,18 +193,18 @@ boots, either manually or automatically, such as from a systemd unit:
 $ sudo vgchange --devicesfile my-vg --lock-start
 ```
 
-## Installing Kubusan
+## Installing KubuSAN
 
-**CAUTION: While Kubusan is in alpha (ie. a version string
+**CAUTION: While KubuSAN is in alpha (ie. a version string
   v0._minor_._patch_), there will be breaking changes between minor
   releases.  There are no guarantees that any PVCs or VolumeSnapshots
   you create under one minor version will still work if you upgrade a
-  Kubusan deployment in-place to another minor version.  The only safe
+  KubuSAN deployment in-place to another minor version.  The only safe
   approach to using a new minor version is to completely uninstall the
-  old Kubusan version, then create a fresh volume group before
+  old KubuSAN version, then create a fresh volume group before
   installing the new version.** However, patch-level releases (if any
   are made) should be safe to use with an in-place upgrade.  We do
-  have plans in place to ensure that once Kubusan v1.0.0 is released,
+  have plans in place to ensure that once KubuSAN v1.0.0 is released,
   all future updates will maintain the typical cross-version
   compatibility matrix recommended by Kubernetes.
 
@@ -233,7 +233,7 @@ filesystems) into freshly provisioned PVCs.  Either way, plan a
 maintenance window and verify the copies before decommissioning the
 old cluster's volumes.
 
-Reinstalling on a cluster that previously ran any Kubusan driver
+Reinstalling on a cluster that previously ran any KubuSAN driver
 (cutover, lab reuse, or a failed attempt) requires removing the old
 installation's cluster-scoped objects **first**.  A `StorageClass`
 rejects any change to its `provisioner` (immutable) and a
@@ -261,7 +261,7 @@ Otherwise use the vanilla Kubernetes kustomization:
 $ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.14.1
 ```
 
-Next, create a `StorageClass` that uses the Kubusan CSI plugin and
+Next, create a `StorageClass` that uses the KubuSAN CSI plugin and
 specifies the name of the shared volume group that you previously
 created (here, `my-vg`):
 
@@ -314,11 +314,11 @@ spec:
     persistentVolumeClaimName: my-pvc
 ```
 
-When creating your StorageClass objects, Kubusan understands the
+When creating your StorageClass objects, KubuSAN understands the
 following parameters:
 - lvmVolumeGroup: Mandatory, must be the name of an LVM Volume Group
   already visible to all nodes in the cluster.  (In the future, we
-  plan to add a way to inform Kubusan about topological constraints,
+  plan to add a way to inform KubuSAN about topological constraints,
   such as a volume group visible to only a subset of the cluster)
 - mode: Optional. At present, this defaults to "Thin". Specifies the mode to
   use for each volume created by this storage class, can be:
@@ -339,7 +339,7 @@ following parameters:
     possible to clone from; and volume expansion is only possible
     offline.
 - wipePolicy: Optional, can be 'Full' (default) or 'UnsafeFast'.  This
-  parameter controls whether Kubusan will guarantee that a new empty
+  parameter controls whether KubuSAN will guarantee that a new empty
   Linear volume, as well as any new bytes added when extending that
   volume, will already be wiped, or whether it is permitted to leave
   the prior contents of the volume group visible.  Setting this
@@ -349,7 +349,7 @@ following parameters:
   For Thin volumes and filesystem, new contents always read as zero
   without speed penalty, and regardless of the setting of this parameter.
 
-You can have several Kubusan `StorageClass`es on the same cluster that
+You can have several KubuSAN `StorageClass`es on the same cluster that
 are backed by different shared volume groups, or even multiple classes
 that target the same volume group but differ in the other parameters
 affecting volume creation.  If you use more than one StorageClass, you
@@ -365,7 +365,7 @@ quotas](https://kubernetes.io/docs/concepts/policy/resource-quotas/#viewing-and-
 on your cluster to ensure that persistent volume claims do not request
 unreasonably large amounts of storage.
 
-The following matrix documents setups that Kubusan supports or plans to
+The following matrix documents setups that KubuSAN supports or plans to
 support in a future release:
 
 | Description         | RWO  | RWX  | ROX     | Online Expand  | Offline Expand | Snapshots/Clonable | Creation by Contents    |

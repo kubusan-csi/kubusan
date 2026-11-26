@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# In OpenShift, we stick Kubusan into the pre-existing
+# In OpenShift, we stick KubuSAN into the pre-existing
 # openshift-storage namespace, so we don't need to create (or delete)
 # a namespace object.
 

@@ -35,7 +35,7 @@ export -f ksan-requires-nodes
 # CSI interface. The deployer advertises its capabilities in the
 # ksan_features variable (see tests/deployers/*_iface.sh):
 #
-#   test-image            the dedicated Kubusan test image with the
+#   test-image            the dedicated KubuSAN test image with the
 #                         test helper binaries/scripts is reachable
 #   second-vg             a second volume group 'test-vg2' exists
 #   test-vg1              the first volume group is named 'test-vg1'

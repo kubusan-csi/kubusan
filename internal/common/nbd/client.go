@@ -38,7 +38,7 @@ func Startup() {
 	log := log.FromContext(context.Background())
 
 	// Ignore NBD devices that have a backend we don't recognize,
-	// as they were probably not created by Kubusan.
+	// as they were probably not created by KubuSAN.
 	devices, _ := filepath.Glob("/sys/block/nbd*/backend")
 
 	for _, path := range devices {

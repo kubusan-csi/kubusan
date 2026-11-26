@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build the Kubusan image inside the mini-lab VM, import it into k3s'
+# Build the KubuSAN image inside the mini-lab VM, import it into k3s'
 # containerd, and deploy the driver plus a thin/linear StorageClass on
 # VG "kubusan". Re-runnable: syncs the repo, rebuilds and restarts the
 # driver workloads with the new image.

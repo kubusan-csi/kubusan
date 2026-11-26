@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 __build_images() {
-    __log_cyan "Building Kubusan image (localhost/kubusan/kubusan:test)..."
+    __log_cyan "Building KubuSAN image (localhost/kubusan/kubusan:test)..."
     podman image build -t localhost/kubusan/kubusan:test "${repo_root}"
 
     __log_cyan "Building test image (localhost/kubusan/test:test)..."
