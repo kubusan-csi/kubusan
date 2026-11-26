@@ -225,7 +225,7 @@ func munge(input string) string {
 
 // ManagedTag is stamped onto every logical volume the driver creates.
 // Crash recovery (docs/4-power-failure-spike.md NF-14) requires it as proof
-// of Kubusan ownership before orphan LVs are reclaimed; LVs predating the
+// of KubuSAN ownership before orphan LVs are reclaimed; LVs predating the
 // tag fall back to the binding tag or report-only handling.
 var ManagedTag = config.Domain + "/managed"
 

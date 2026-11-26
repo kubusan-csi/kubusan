@@ -151,7 +151,7 @@ Run each given test against a temporary cluster.
 If invoked with a single \`all\` argument, all .sh files under t/ are run as
 tests.
 
-If invoked with a single \`deploy\` or \`undeploy\` argument, the Kubusan
+If invoked with a single \`deploy\` or \`undeploy\` argument, the KubuSAN
 driver (plus external-snapshotter and StorageClasses) is respectively only
 installed or only removed on the existing cluster; no tests are run.
 This requires --use external.
@@ -181,13 +181,13 @@ Options:
    --pause-on-failure      Launch an interactive shell after a test fails.
    --pause-on-stage        Launch an interactive shell before each stage in a test.
    --registry <registry>   Registry to pull the kubusan image from, i.e. <registry>/kubusan/kubusan:latest (only supported for external; may also be set via the ksanregistry environment variable).
-   --teardown              Suite only: uninstall Kubusan again after the run (default: leave it deployed).
+   --teardown              Suite only: uninstall KubuSAN again after the run (default: leave it deployed).
    --use <x>               Backend provider for k8s/openshift deployment (kcli|external|..., default: kcli).
    --use-cache             Use local cache when available (only supported for kcli).
    --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
    --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
    --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes).
-   --test-image <ref>      Reference of the Kubusan test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
+   --test-image <ref>      Reference of the KubuSAN test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
    --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
 
 "
@@ -314,7 +314,7 @@ if (( undeploy_only )); then
     if declare -F "__${deploy_tool}_uninstall" >/dev/null; then
         __${deploy_tool}_uninstall
     else
-        __log_cyan "Uninstalling Kubusan..."
+        __log_cyan "Uninstalling KubuSAN..."
         kubectl delete --ignore-not-found --timeout=180s \
             -k "${repo_root}/deploy/kubernetes"
     fi
@@ -431,7 +431,7 @@ __run() {
     # deployers that skip the local build have no locally built image to
     # upload either (they pull from a registry reachable by the cluster).
     if ! (( ${skip_local_build:-0} )); then
-        __log_cyan "Importing Kubusan images into ${deploy_tool} cluster '%s'..." "${current_cluster}"
+        __log_cyan "Importing KubuSAN images into ${deploy_tool} cluster '%s'..." "${current_cluster}"
         for image in kubusan test; do
             # copy locally built image to remote registry
             __${deploy_tool}_image_upload "${current_cluster}" "${image}"
@@ -446,7 +446,7 @@ __run() {
             if declare -F "__${deploy_tool}_install" >/dev/null; then
                 __${deploy_tool}_install
             else
-                __log_cyan "Installing Kubusan..."
+                __log_cyan "Installing KubuSAN..."
                 cat >${temp_dir}/kustomization.yaml <<EOF
 resources:
   - $(realpath --relative-to=${temp_dir} ${repo_root})/deploy/kubernetes
@@ -494,21 +494,21 @@ EOF
 
         # If pods aren't healthy quickly, dump some logs before failing to
         # aid in debugging CI
-        __log_cyan "Waiting for Kubusan pods to be created..."
+        __log_cyan "Waiting for KubuSAN pods to be created..."
         if ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubusan-system pod --no-headers --ignore-not-found)" ]]'; then
             :
         else
-            __log_red "Kubusan pods not created!"
+            __log_red "KubuSAN pods not created!"
             if (( ! sandbox )); then
                 exit 1
             fi
         fi
 
-        __log_cyan "Waiting for Kubusan pods to be healthy..."
+        __log_cyan "Waiting for KubuSAN pods to be healthy..."
         if ksan-poll 1 240 '[[ -z "$(kubectl get --namespace kubusan-system pod --field-selector status.phase!=Running --no-headers --ignore-not-found)" ]]'; then
             :
         else
-            __log_red "Kubusan pods not healthy!"
+            __log_red "KubuSAN pods not healthy!"
             if (( ! sandbox )); then
                 kubectl describe --namespace kubusan-system pod
                 exit 1
@@ -516,7 +516,7 @@ EOF
         fi
 
         if (( deploy_only )); then
-            __log_cyan "Kubusan is deployed and ready on the external cluster."
+            __log_cyan "KubuSAN is deployed and ready on the external cluster."
         elif (( sandbox )); then
             __log_cyan "Entering sandbox..."
             __shell 32 true
@@ -540,7 +540,7 @@ EOF
     elif (( exit_code == 0 )); then
 
         if (( uninstall_kubusan )); then
-            __log_cyan "Waiting for Kubusan to quiesce..."
+            __log_cyan "Waiting for KubuSAN to quiesce..."
             if [[ -n "$(kubectl get --namespace kubusan-system volume --ignore-not-found)" ]]; then
                 __log_red 'Volumes leaked after test:'
                 kubectl describe --namespace kubusan-system volume
@@ -565,7 +565,7 @@ EOF
             fi
 
             # __clean_cluster after test TBD for all deployers
-            __log_cyan "Uninstalling Kubusan..."
+            __log_cyan "Uninstalling KubuSAN..."
             if declare -F "__${deploy_tool}_uninstall" >/dev/null; then
                 __${deploy_tool}_uninstall || exit_code="$?"
             else
@@ -575,7 +575,7 @@ EOF
             fi
 
             if (( exit_code != 0 )); then
-                __failure 'Failed to uninstall Kubusan.'
+                __failure 'Failed to uninstall KubuSAN.'
             fi
         fi
 
@@ -609,7 +609,7 @@ if (( sandbox )); then
     done
 elif (( deploy_only )); then
     test_name='<deploy>'
-    __big_log 33 'Deploying Kubusan on external cluster...'
+    __big_log 33 'Deploying KubuSAN on external cluster...'
     __run
 elif (( suite )); then
     __suite_run

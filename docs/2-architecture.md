@@ -1,11 +1,11 @@
 # Architecture
 
-About Kubusan's design, its components, and how it works (at the level of
+About KubuSAN's design, its components, and how it works (at the level of
 abstraction that admins would care about).
 
 ## Big picture
 
-Kubusan turns one large shared block device (typically a single LUN on a
+KubuSAN turns one large shared block device (typically a single LUN on a
 SAN, visible under the same name on every node) into a pool of
 Kubernetes-managed volumes:
 
@@ -93,7 +93,7 @@ issuing discards before snapshotting (mount option `discard` or
 periodic `fstrim`, in a VM also its guest fstrim) unmaps those blocks
 in the pool so they read as zero and are skipped as well.  A true
 O(1) clone would require volumes to share one thin pool (snapshot LV
-instead of copy); Kubusan's pools are per volume for isolation and
+instead of copy); KubuSAN's pools are per volume for isolation and
 quota accounting, so the copy remains O(written data) with
 O(source size) sequential reads.
 
@@ -218,7 +218,7 @@ at all times:
 
 - `lvmlockd` with the `sanlock` backend runs on every node; the VG is a
   shared lockspace on the LUN itself. Every `lvm` invocation uses a
-  per-VG `--devicesfile` (`commands.Lvm*` helpers) so Kubusan only ever
+  per-VG `--devicesfile` (`commands.Lvm*` helpers) so KubuSAN only ever
   touches its own VGs.
 - Volume ownership tags are stored in LVM itself (`lvcreate --addtag
   <domain>/binding=<munge(namespace/name)>`); a tag-based monotonic
@@ -245,7 +245,7 @@ at all times:
 
 ## Crash assumptions (current state)
 
-Kubusan was developed and tested against API-server failures, not
+KubuSAN was developed and tested against API-server failures, not
 against power loss. The following assumptions are *not* enforced in
 code and are the working inventory for a recovery feature (upstream
 roadmap item "Recovery after power failure"):
@@ -321,7 +321,7 @@ Findings from the systematic power-loss spike are tracked in
 
 ## Thin pool auto-expansion
 
-Kubusan-managed thin pools must grow before they run out of data or
+KubuSAN-managed thin pools must grow before they run out of data or
 metadata space; a fully allocated metadata LV (`_tmeta`) wedges the
 entire pool, and a full data LV blocks all new allocations and
 snapshots.  Upstream LVM solves this with the dmeventd `thin` plugin,

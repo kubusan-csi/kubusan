@@ -1,4 +1,4 @@
-# Kubusan mini-lab, multi-node (Tier T2)
+# KubuSAN mini-lab, multi-node (Tier T2)
 
 Three-VM k3s cluster on plain qemu (no libvirt) with a **shared block
 LUN under the same WWID on every node** — the topology the driver

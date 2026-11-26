@@ -62,7 +62,7 @@ func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 	ops := lvmPoolOps{}
 	r.autoextend = autoextend.NewManager(autoextend.ConfigFromEnv(), ops, ops, r)
 
-	// Kubusan VGs use their own LVM profile to avoid interfering with the
+	// KubuSAN VGs use their own LVM profile to avoid interfering with the
 	// system-wide lvm.conf configuration. This profile is hardcoded here and is
 	// put in place before creating LVs that get their configuration from the
 	// profile.

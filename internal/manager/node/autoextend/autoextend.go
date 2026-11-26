@@ -3,7 +3,7 @@
 // Package autoextend implements in-driver thin pool usage monitoring and
 // expansion for the node controller.
 //
-// Historically Kubusan relied on the lvm2 dmeventd thin plugin to grow thin
+// Historically KubuSAN relied on the lvm2 dmeventd thin plugin to grow thin
 // pools automatically (the plugin reads the `thin_pool_autoextend_*` policy
 // from the `kubusan` metadataprofile).  However, RHCOS (and therefore
 // OpenShift nodes) ships lvm2 without any event-processing plugins, so dmeventd

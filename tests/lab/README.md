@@ -1,4 +1,4 @@
-# Kubusan mini-lab (Tier T1)
+# KubuSAN mini-lab (Tier T1)
 
 Tiny KVM guest for full-stack smoke E2E on a development machine:
 single-node **k3s** whose "SAN LUN" is a loop-device image (loop → PV →

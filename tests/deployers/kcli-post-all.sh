@@ -13,7 +13,7 @@ done
 
 cat > /etc/systemd/system/kubusan-lockstart.service << EOF
 [Unit]
-Description=Kubusan lockstart workaround
+Description=KubuSAN lockstart workaround
 Requires=sanlock.service lvmlockd.service
 After=sanlock.service
 After=lvmlockd.service

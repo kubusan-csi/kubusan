@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build the Kubusan driver image once on the host (podman), distribute it
+# Build the KubuSAN driver image once on the host (podman), distribute it
 # to all three lab VMs (k3s ctr images import), and deploy the driver +
 # storage classes + external snapshotter onto the shared VG "kubusan".
 # Re-runnable.

@@ -1,4 +1,4 @@
-# 7. Why *Kubusan* — rename plan and name story
+# 7. Why *KubuSAN* — rename plan and name story
 
 Status: **in flight — repo sweep merged (PR #74); infra rename pending**
 (`docs/6-public-migration.md`, Step 0).  `kubusan.io` is
@@ -7,7 +7,7 @@ maintainer mailbox.  The bare GitHub handle `kubusan` turned out to be
 **permanently unregisterable** — GitHub 404s it (never existed) yet
 refuses it on rename/signup, the standard typosquat protection for
 "Kubernetes".  The GitHub/Quay org is therefore **`kubusan-csi`**; the
-product name, domain, API group and CSI driver name stay `Kubusan` /
+product name, domain, API group and CSI driver name stay `KubuSAN` /
 `kubusan.io`.  Re-verify container namespaces right before the flip.
 
 ## The name
@@ -38,7 +38,7 @@ levels, and the deepest one is not ours:
   looks — [Kubernetes (Wikipedia)](https://en.wikipedia.org/wiki/Kubernetes),
   [GeekWire: the inside story of the name](https://www.geekwire.com/2016/ever-come-kooky-kubernetes-name-heptio/),
   [IBM: history of Kubernetes](https://www.ibm.com/think/topics/kubernetes-history).
-- **Our own layer.** *Kube* + *SAN* → *Kubusan*: a *kubu* (hippo) that
+- **Our own layer.** *Kube* + *SAN* → *KubuSAN*: a *kubu* (hippo) that
   is the storage.  It also retires the "KubeSAN" trademark-shadow risk
   flagged in the project assessment — after the rename we own the whole
   name.

@@ -9,7 +9,7 @@
 # already-prepared cluster reached through a kubeconfig given on the command
 # line (--kubeconfig). The cluster itself (nodes, shared LVM volume group,
 # etc.) is the user's responsibility; this deployer only installs the
-# Kubusan driver, the external-snapshotter and the StorageClasses, waits
+# KubuSAN driver, the external-snapshotter and the StorageClasses, waits
 # for the driver pods to become ready, and can tear that down again.
 #
 # There is no node/SSH access in this mode, so image builds/uploads and
@@ -76,7 +76,7 @@ __check_options_external() {
     # first volume is provisioned; a wrong VG then shows up as a
     # provisioning failure with the driver's message.
     if [[ -n "${external_test_image}" ]]; then
-        # An explicit --test-image reference publishes the Kubusan test
+        # An explicit --test-image reference publishes the KubuSAN test
         # image at a cluster-reachable path of our choosing (e.g. an
         # OpenShift image stream tag, which cannot spell the
         # <registry>/kubusan/test:test path).
@@ -184,7 +184,7 @@ export -f __external_storage_class_manifest
 
 # Usage: __external_install
 # Install the external-snapshotter (CRDs + snapshot-controller), the
-# Kubusan driver (deploy/kubernetes, image overridable via --image or
+# KubuSAN driver (deploy/kubernetes, image overridable via --image or
 # --registry) and the StorageClass for ${mode} on the external cluster.
 # Idempotent: everything is applied, so re-running is safe.
 __external_install() {
@@ -239,7 +239,7 @@ __external_install() {
         done
     fi
 
-    __log_cyan "Deploying Kubusan driver (image '%s')..." "${image}"
+    __log_cyan "Deploying KubuSAN driver (image '%s')..." "${image}"
     # A previous teardown may still be in progress; applying into a
     # terminating namespace fails with Forbidden errors.
     if [[ "$( kubectl get namespace kubusan-system -o jsonpath='{.status.phase}' --ignore-not-found )" = Terminating ]]; then
@@ -269,14 +269,14 @@ __external_install() {
         "${mode}" "${external_vg}"
     __external_storage_class_manifest | kubectl apply -f -
 
-    __log_cyan "Waiting for Kubusan pods to be created..."
+    __log_cyan "Waiting for KubuSAN pods to be created..."
     if ! ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubusan-system pod --no-headers --ignore-not-found)" ]]'; then
-        __log_red "Kubusan pods not created!"
+        __log_red "KubuSAN pods not created!"
         kubectl get pods --namespace kubusan-system --output wide || true
         return 1
     fi
 
-    __log_cyan "Waiting for Kubusan workloads to be ready..."
+    __log_cyan "Waiting for KubuSAN workloads to be ready..."
     # Poll the workload status numbers instead of using kubectl wait:
     # during a re-deploy `wait pod --all` fails on the pods the rollout
     # deletes underneath it, and some clusters (OpenShift) do not
@@ -295,16 +295,16 @@ __external_install() {
         done
         $ready && [[ $nds -gt 0 && $ndep -gt 0 ]]
     '; then
-        __log_red "Kubusan workloads not ready after timeout; current state:"
+        __log_red "KubuSAN workloads not ready after timeout; current state:"
         kubectl get pods --namespace kubusan-system --output wide || true
         return 1
     fi
-    __log_green "Kubusan pods are ready."
+    __log_green "KubuSAN pods are ready."
 }
 export -f __external_install
 
 # Usage: __external_uninstall
-# Remove the Kubusan StorageClasses and the driver (everything installed
+# Remove the KubuSAN StorageClasses and the driver (everything installed
 # by __external_install, including the kubusan-system namespace installed
 # via deploy/kubernetes) from the external cluster. The
 # external-snapshotter CRDs and snapshot-controller are deliberately left
@@ -327,10 +327,10 @@ __external_uninstall() {
         fi
     done
 
-    __log_cyan "Deleting Kubusan StorageClasses..."
+    __log_cyan "Deleting KubuSAN StorageClasses..."
     kubectl delete --ignore-not-found storageclass kubusan-thin kubusan-linear
 
-    __log_cyan "Deleting Kubusan driver (deploy/kubernetes)..."
+    __log_cyan "Deleting KubuSAN driver (deploy/kubernetes)..."
     if kubectl delete --ignore-not-found --timeout=180s \
         -k "${repo_root}/deploy/kubernetes"; then
         return 0
@@ -344,7 +344,7 @@ __external_uninstall() {
     # would never be removed, so force-remove them to let the namespace
     # go away.
     if [[ "$( kubectl get namespace kubusan-system -o jsonpath='{.status.phase}' --ignore-not-found )" = Terminating ]]; then
-        __log_yellow "Namespace kubusan-system is stuck terminating; force-removing finalizers of remaining Kubusan resources..."
+        __log_yellow "Namespace kubusan-system is stuck terminating; force-removing finalizers of remaining KubuSAN resources..."
         __log_yellow "WARNING: their underlying LVM volumes are NOT removed and may need manual cleanup ('lvs' in the volume group)."
         local kind item
         for kind in volumes snapshots thinpoollvs nbdexports; do

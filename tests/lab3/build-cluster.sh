@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build the Kubusan multi-node mini-lab (Tier T2) end to end:
+# Build the KubuSAN multi-node mini-lab (Tier T2) end to end:
 # shared LUN + k3s server, join token import, two agents, Ready check.
 #
 # Idempotent: boot what is down, wait for Ready, re-verify the shared

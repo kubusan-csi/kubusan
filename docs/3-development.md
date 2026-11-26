@@ -1,6 +1,6 @@
 # Development
 
-Information relevant for Kubusan developers.
+Information relevant for KubuSAN developers.
 
 ## Code design
 
@@ -62,7 +62,7 @@ supposed to operate on other nodes.
 #### How blobs are stored
 
 An LVM shared Volume Group (VG) must be pre-created on a shared
-backing device; Kubusan assumes that the LVM global lock will
+backing device; KubuSAN assumes that the LVM global lock will
 already be accessible to each node in the cluster (things should work
 whether the global lock shares the same VG as passed to the
 StorageClass, or is stored in a separate VG to make external
@@ -237,6 +237,6 @@ tasks like retrieving CSI component logs and ssh'ing into cluster nodes.
 ## Sandbox mode for `tests/run.sh`
 
 The test harness also provides a sandbox mode that simply sets up a test cluster
-with Kubusan installed and a corresponding `StorageClass` configured and
+with KubuSAN installed and a corresponding `StorageClass` configured and
 gives you a shell to interact with it, providing the same helpers as the
 `--pause-on-failure` option. This is useful for experimentation and to do demos.

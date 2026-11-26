@@ -105,7 +105,7 @@ write_files:
     permissions: '0644'
     content: |
       [Unit]
-      Description=Kubusan lab loop LUN and volume group
+      Description=KubuSAN lab loop LUN and volume group
       Before=k3s.service
 
       [Service]

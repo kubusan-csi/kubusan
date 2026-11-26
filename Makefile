@@ -60,20 +60,20 @@ help: ## Display this help.
 ##@ Build
 
 .PHONY: build
-build: .generate.timestamp vet lint bin/kubusan ## Generate files and build the Kubusan image locally.
+build: .generate.timestamp vet lint bin/kubusan ## Generate files and build the KubuSAN image locally.
 
 # Even though bin/kubusan is a real file, we don't want to spell out all of
 # the .go file dependencies; it's easier to just run go build unconditionally.
 .PHONY: bin/kubusan
-bin/kubusan: ## Build just the Kubusan image, locally or in a container.
+bin/kubusan: ## Build just the KubuSAN image, locally or in a container.
 	go build -mod=vendor --ldflags "-s -w" -a -o bin/kubusan cmd/main.go
 
 .PHONY: container
-container: ## Build a single-arch Kubusan container, for testing.
+container: ## Build a single-arch KubuSAN container, for testing.
 	$(CONTAINER_TOOL) build -t $(IMG) .
 
 .PHONY: container-multiarch
-container-multiarch: ## Build a multi-arch Kubusan container, for release.
+container-multiarch: ## Build a multi-arch KubuSAN container, for release.
 	$(CONTAINER_TOOL) manifest create --amend $(IMG)
 	$(CONTAINER_TOOL) build $(CONTAINER_PLATFORMS) --manifest $(IMG) .
 

@@ -122,7 +122,7 @@ func TestDecideOrphanLv(t *testing.T) {
 			want: orphanKeep,
 		},
 		{
-			// Everything says orphan, but there is no proof Kubusan made
+			// Everything says orphan, but there is no proof KubuSAN made
 			// it: pre-tag LV (or someone else's) must only be reported.
 			name: "untagged old volume-named LV: report only",
 			in:   orphanInput{Lv: oldLV("pvc-33333333", "thin_pool", "")},

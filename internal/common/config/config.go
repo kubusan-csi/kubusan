@@ -24,7 +24,7 @@ const (
 
 	LvmProfileName = "kubusan"
 	LvmProfile     = "" +
-		"# This file is part of the Kubusan CSI plugin and may be automatically\n" +
+		"# This file is part of the KubuSAN CSI plugin and may be automatically\n" +
 		"# updated. Do not edit!\n" +
 		"\n" +
 		"activation {\n" +

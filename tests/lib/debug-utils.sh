@@ -38,7 +38,7 @@ export -f ksan-ssh-into-node
 ksan-reimage() {
     local -; set -e
     __build_images
-    __log_cyan "Importing Kubusan images into ${deploy_tool} cluster '%s'..." "${current_cluster}"
+    __log_cyan "Importing KubuSAN images into ${deploy_tool} cluster '%s'..." "${current_cluster}"
     for image in kubusan test; do
         # copy locally built image to remote registry
         __${deploy_tool}_image_upload "${current_cluster}" "${image}"
