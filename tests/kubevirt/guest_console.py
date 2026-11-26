@@ -102,9 +102,16 @@ def run_commands(child, args):
     results = []
     for n, cmd in enumerate(args.cmds):
         tag = 70000 + n
-        # printf keeps the digits of the tag out of the echoed command
-        # line, so the marker regex below cannot match the echo itself.
-        child.sendline(f"{cmd}; echo $(printf '__E_%s_' {tag})$?")
+        # printf keeps the tag digits out of the marker literals in the
+        # echoed command line, so neither the begin marker nor the end
+        # marker regex can ever match the echo itself. The begin
+        # marker's *output* is the output boundary: the console echo of
+        # what we typed can arrive split across lines (the tty
+        # sometimes breaks the echoed line mid-command), and dropping
+        # "the first line" then leaves echo fragments in the output.
+        child.sendline(
+            f"echo $(printf '__B_%s_' {tag}); {cmd}; "
+            f"echo $(printf '__E_%s_' {tag})$?")
         try:
             child.expect(rf"__E_{tag}_(\d+)\s", timeout=args.timeout)
         except (pexpect.TIMEOUT, pexpect.EOF):
@@ -113,12 +120,18 @@ def run_commands(child, args):
             child.close(force=True)
             sys.exit(2)
         rc = int(child.match.group(1))
-        lines = child.before.splitlines()
-        # Drop the echoed command line (the console echoes what we type;
-        # the printf trick keeps its first line free of the tag digits).
-        if lines and cmd[:20] in lines[0]:
-            lines = lines[1:]
-        results.append((cmd, rc, "\n".join(lines).strip("\r\n")))
+        text = child.before
+        begin = text.rfind(f"__B_{tag}__")
+        if begin != -1:
+            text = text[begin + len(f"__B_{tag}__"):]
+        else:
+            # Fallback if the begin marker output is missing: at least
+            # drop an echo line that arrived intact.
+            lines = text.splitlines(True)
+            if lines and cmd[:20] in lines[0]:
+                lines = lines[1:]
+            text = "".join(lines)
+        results.append((cmd, rc, text.strip("\r\n")))
     return results
 
 
