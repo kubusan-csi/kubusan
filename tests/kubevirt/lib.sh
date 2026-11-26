@@ -373,12 +373,17 @@ ksan-vm-guest() {
     shift 2
     local deadline=$(( $( date +%s ) + timeout )) out rc
     while :; do
-        if out="$( python3 "${KSAN_VM_CONSOLE}" \
-            --namespace "${KUBUSAN_VM_NAMESPACE}" --strict -- "${name}" "$@" 2>&1 )"; then
+        # NB: capture the status from the substitution itself -- "$?" after
+        # the fi would be the status of the if statement (always 0 when the
+        # condition failed and there is no else branch), silently turning
+        # every guest failure into an rc=0 "retry" until the deadline.
+        rc=0
+        out="$( python3 "${KSAN_VM_CONSOLE}" \
+            --namespace "${KUBUSAN_VM_NAMESPACE}" --strict -- "${name}" "$@" 2>&1 )" || rc=$?
+        if (( rc == 0 )); then
             printf '%s\n' "${out}"
             return 0
         fi
-        rc=$?
         if (( $( date +%s ) >= deadline )); then
             printf '%s\n' "${out}" >&2
             echo "guest console commands on \"$name\" failed within ${timeout}s (VMI phase: $( ksan-vm-phase "$name" ))" >&2
@@ -398,12 +403,15 @@ ksan-vm-guest-out() {
     local name=$1 timeout=$2 cmd=$3
     local deadline=$(( $( date +%s ) + timeout )) out rc
     while :; do
-        if out="$( python3 "${KSAN_VM_CONSOLE}" \
-            --namespace "${KUBUSAN_VM_NAMESPACE}" --out -- "${name}" "${cmd}" 2>&1 )"; then
+        # Same status-capture caveat as ksan-vm-guest: "$?" after the fi
+        # would always be 0, see there.
+        rc=0
+        out="$( python3 "${KSAN_VM_CONSOLE}" \
+            --namespace "${KUBUSAN_VM_NAMESPACE}" --out -- "${name}" "${cmd}" 2>&1 )" || rc=$?
+        if (( rc == 0 )); then
             printf '%s\n' "${out//$'\r'/}"
             return 0
         fi
-        rc=$?
         if (( $( date +%s ) >= deadline )); then
             printf '%s\n' "${out}" >&2
             echo "guest console command on \"$name\" failed within ${timeout}s (VMI phase: $( ksan-vm-phase "$name" )): ${cmd}" >&2

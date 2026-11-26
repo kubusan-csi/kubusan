@@ -36,7 +36,7 @@ ksan-vm-start vm-fs
 ksan-stage 'Writing marker and 32 MiB of random data in the guest...'
 ksan-vm-guest vm-fs 300 \
     "echo '${marker}' > ~/marker.txt" \
-    "dd if=/dev/urandom of=~/data.bin bs=1M count=32" \
+    "dd if=/dev/urandom of=\$HOME/data.bin bs=1M count=32" \
     "sync"
 sha_before="$( ksan-vm-guest-sha256 vm-fs 300 "sha256sum ~/data.bin" )"
 echo "digest before stop: ${sha_before}"

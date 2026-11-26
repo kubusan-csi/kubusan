@@ -42,7 +42,7 @@ ksan-vm-start vm-a
 echo "cycle 1 holder A on $( ksan-vm-node vm-a )"
 ksan-vm-guest vm-a 300 \
     "echo 'writer=vm-a $( date -Is )' > ~/flap.txt" \
-    "dd if=/dev/urandom of=~/flap.bin bs=1M count=8" \
+    "dd if=/dev/urandom of=\$HOME/flap.bin bs=1M count=8" \
     "sync"
 expected='writer=vm-a'
 sha_a="$( ksan-vm-guest-sha256 vm-a 300 "sha256sum ~/flap.bin" )"

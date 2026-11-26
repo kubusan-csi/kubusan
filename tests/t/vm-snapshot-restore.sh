@@ -39,7 +39,7 @@ ksan-vm-create vm-src root-fs
 ksan-vm-start vm-src
 ksan-vm-guest vm-src 300 \
     "echo '${marker}' > ~/marker.txt" \
-    "dd if=/dev/urandom of=~/data.bin bs=1M count=32" \
+    "dd if=/dev/urandom of=\$HOME/data.bin bs=1M count=32" \
     "sync"
 sha_before="$( ksan-vm-guest-sha256 vm-src 300 "sha256sum ~/data.bin" )"
 
