@@ -426,6 +426,26 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 	}
 	err := r.Get(ctx, types.NamespacedName{Name: volume.Status.NBDExport, Namespace: config.Namespace}, nbdExport)
 	if errors.IsNotFound(err) {
+		// Issue #86: the export is gone.  Its server had to stop serving
+		// it before the finalizer let the CR die, so any connection this
+		// node still holds to it is a dead path -- and once the name is
+		// cleared below, nothing will ever look it up again (the early
+		// return at the top of this function is blind to it from then on,
+		// and a manager restart merely inherits it via nbd.Startup()).
+		// Quiesce the consumer stack first -- completing/erroreing
+		// in-flight I/O against the dm target instead of ripping the
+		// device away under it -- then release the dead device.  The
+		// attach flow resumes onto the replacement path as soon as one
+		// exists, or parks with its bounded wake (issue #73).
+		if held := nbd.ExportConnections(volume.Name); len(held) > 0 {
+			log.Error(fmt.Errorf("NbdExport %s vanished while this node was still connected to it", volume.Status.NBDExport),
+				"AUTO-REPAIR: releasing stale NBD client connection to a deleted export",
+				"devices", held)
+			if err := dm.Suspend(ctx, volume.Name, volume.Spec.Type.Block != nil); err != nil {
+				return err
+			}
+			nbd.DisconnectExport(volume.Name)
+		}
 		volume.Status.NBDExport = ""
 		err = r.statusUpdate(ctx, volume)
 	}

@@ -562,3 +562,36 @@ func NBDClientDisconnect(uri, device string) error {
 	_, err := nbdClient("--disconnect", "/dev/"+device)
 	return err
 }
+
+// NBDClientReachable probes the NBD transport behind a client device with a
+// single direct 4 KiB read (issue #86).  The sysfs attributes of an nbd
+// device (backend identifier, pid) SURVIVE a dead socket: the kernel keeps
+// the device configured while anything (our dm stack) references it, so
+// reading the identifier says "connected" even when every data connection
+// to the export has been torn down.  Reading through the device is the only
+// reality check for "the export is still reachable over this connection".
+// Returns:
+//   - true, nil  - the read succeeded: the transport is alive;
+//   - false, nil - the read failed with EIO: the connection is dead and I/O
+//     against it errors immediately;
+//   - false, err - inconclusive (device unopenable, transport HUNG so the
+//     probe timed out, ...): callers must keep treating the connection as
+//     alive and let other signals decide.
+func NBDClientReachable(device string) (bool, error) {
+	const probeSeconds = 5
+	// The outer context deadline is generous: the host-side `timeout`
+	// wrapper fires first, so even a dd stuck in uninterruptible D state
+	// against a hung transport is SIGILL-killed inside the host without
+	// this process having to wait for it.
+	ctx, cancel := context.WithTimeout(context.Background(), (2*probeSeconds+5)*time.Second)
+	defer cancel()
+	output, err := RunOnHostContext(ctx, "timeout", "-s", "KILL", strconv.Itoa(probeSeconds),
+		"dd", "if=/dev/"+device, "of=/dev/null", "bs=4k", "count=1", "iflag=direct")
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(string(output.Combined), "Input/output error") {
+		return false, nil
+	}
+	return false, err
+}

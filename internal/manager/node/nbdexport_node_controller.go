@@ -38,6 +38,13 @@ func SetUpNBDExportNodeReconciler(mgr ctrl.Manager) error {
 
 	nbd.Startup()
 
+	// Issue #86: among the connections inherited from the kernel may be
+	// devices bound to exports that were deleted while this manager was
+	// down -- the volume reconcile no longer knows those names, so such a
+	// connection would never be released again.  Sweep them now, against a
+	// direct API read (the informer cache is not running yet).
+	nbd.SweepGone(context.Background(), mgr.GetAPIReader())
+
 	// We are only interested in NBDExports on this node; set up
 	// an indexer so that we can filter lists.
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.NBDExport{}, "spec.host", func(rawObj client.Object) []string {
