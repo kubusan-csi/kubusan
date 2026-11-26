@@ -57,9 +57,6 @@ func TestCreateSnapshotValidation(t *testing.T) {
 	linear := makeVolume("pvc-lin", 100*mib, func(v *v1alpha1.Volume) {
 		v.Spec.Mode = v1alpha1.VolumeModeLinear
 	})
-	fsVol := makeVolume("pvc-fs", 100*mib, func(v *v1alpha1.Volume) {
-		v.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}}
-	})
 	notReady := makeVolume("pvc-notready", 100*mib, func(v *v1alpha1.Volume) {
 		v.Status.Conditions = nil
 	})
@@ -68,7 +65,7 @@ func TestCreateSnapshotValidation(t *testing.T) {
 		v.DeletionTimestamp = &now
 		v.Finalizers = []string{config.Finalizer}
 	})
-	s := newServer(t, thin, linear, fsVol, notReady, dying)
+	s := newServer(t, thin, linear, notReady, dying)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -80,7 +77,6 @@ func TestCreateSnapshotValidation(t *testing.T) {
 		{"source volume missing", createSnapReq(snapName, "pvc-absent"), codes.NotFound},
 		{"source marked for deletion", createSnapReq(snapName, "pvc-dying"), codes.NotFound},
 		{"linear source", createSnapReq(snapName, "pvc-lin"), codes.Unimplemented},
-		{"filesystem source", createSnapReq(snapName, "pvc-fs"), codes.Unimplemented},
 		{"source not ready", createSnapReq(snapName, "pvc-notready"), codes.NotFound},
 		{"empty snapshot name", createSnapReq("", "pvc-src"), codes.InvalidArgument},
 	}
@@ -194,6 +190,53 @@ func TestCreateSnapshotNewWritesSpec(t *testing.T) {
 	}
 	if len(snapshot.Finalizers) == 0 {
 		t.Error("finalizer missing on created Snapshot")
+	}
+	if snapshot.Spec.Filesystem != nil {
+		t.Errorf("block snapshot must not record a filesystem: %+v", snapshot.Spec.Filesystem)
+	}
+}
+
+// A Filesystem-mode source is snapshotted exactly like a block-mode one
+// (issue #85): the Snapshot CR records the source's file system as the
+// captured contents, so restores can reject obviously mismatched
+// requests even after the source volume is gone. As in
+// TestCreateSnapshotNewWritesSpec, the wait for Available surfaces as a
+// context timeout because nobody reconciles the fake cluster.
+func TestCreateSnapshotFilesystemRecordsContents(t *testing.T) {
+	tests := []struct {
+		name   string
+		fsType string
+	}{
+		{"named fstype recorded", "ext4"},
+		{"xfs recorded", "xfs"},
+		{"default fstype recorded as requested", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := makeVolume("pvc-src", 100*mib, func(v *v1alpha1.Volume) {
+				v.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: tc.fsType}}
+			})
+			fakeClient := buildFakeClient(t, src)
+			s := newControllerServer(fakeClient)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer cancel()
+
+			if _, err := s.CreateSnapshot(ctx, createSnapReq(snapName, "pvc-src")); err == nil {
+				t.Fatal("expected watch timeout error, got success")
+			}
+
+			snapshot := &v1alpha1.Snapshot{}
+			if err := fakeClient.Get(ctx, client.ObjectKey{Name: snapName, Namespace: config.Namespace}, snapshot); err != nil {
+				t.Fatalf("Snapshot CR not found: %v", err)
+			}
+			if snapshot.Spec.Filesystem == nil {
+				t.Fatalf("filesystem contents not recorded on the Snapshot CR")
+			}
+			if snapshot.Spec.Filesystem.FsType != tc.fsType {
+				t.Errorf("recorded fsType = %q, want %q", snapshot.Spec.Filesystem.FsType, tc.fsType)
+			}
+		})
 	}
 }
 
