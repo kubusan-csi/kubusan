@@ -4,3 +4,5 @@ bin
 cover.out
 artifacts/
 /ai-workspace/
+__pycache__/
+*.pyc
