@@ -239,6 +239,26 @@ __external_install() {
         done
     fi
 
+    # CRDs: create them when missing, but never re-apply an existing
+    # CRD from this checkout. Client-side applying an older copy of a
+    # CRD silently PRUNES newer stored fields (found on the first live
+    # lab run: a suite re-install from a branch without the issue #85
+    # Snapshot schema reverted the live CRD, the driver-recorded
+    # spec.filesystem got pruned from stored Snapshots, and every FS
+    # mode restore failed with "cannot create filesystem volume from a
+    # block device source"). Upgrading CRDs of an existing install is
+    # the operator's job -- like the VolumeSnapshot CRDs above, the
+    # live schema wins.
+    local crd_file crd_name
+    for crd_file in "${repo_root}"/deploy/kubernetes/crd/kubusan.io_*.yaml; do
+        crd_name="$( basename "${crd_file%.yaml}" )"
+        crd_name="${crd_name#kubusan.io_}.kubusan.io"
+        if ! kubectl get crd "${crd_name}" >/dev/null 2>&1; then
+            __log_cyan "Creating missing CRD %s..." "${crd_name}"
+            kubectl apply -f "${crd_file}"
+        fi
+    done
+
     __log_cyan "Deploying KubuSAN driver (image '%s')..." "${image}"
     # A previous teardown may still be in progress; applying into a
     # terminating namespace fails with Forbidden errors.
@@ -247,9 +267,13 @@ __external_install() {
         kubectl wait --for=delete namespace/kubusan-system --timeout=180s
     fi
     # deploy/kubernetes/kustomization.yaml rewrites 'image: kubusan' to the
-    # upstream quay.io image; replace that reference with the requested one.
+    # upstream quay.io image; replace that reference with the requested
+    # one. CRD documents are filtered out of the stream: they were dealt
+    # with just above, create-only (see the comment there).
     kubectl kustomize "${repo_root}/deploy/kubernetes" |
         sed "s#^\([[:space:]]*image:[[:space:]]*\)[^[:space:]]*kubusan[^[:space:]]*#\1${image}#" |
+        awk 'BEGIN { RS = "\n---\n"; ORS = "\n---\n" }
+             $0 !~ /(^|\n)kind: CustomResourceDefinition\n/ { print }' |
         kubectl apply -f -
 
     # The controller deployments default to 2 replicas for HA. A cluster

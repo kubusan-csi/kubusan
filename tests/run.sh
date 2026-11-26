@@ -23,6 +23,7 @@ external_vg=""
 external_features=""
 external_test_image=""
 image_override=""
+vm_image=""
 ksanregistry="${ksanregistry:-}"
 extregistry=""
 fail_fast=0
@@ -50,6 +51,10 @@ while (( $# > 0 )); do
         --image)
             shift
             image_override=$1
+            ;;
+        --vm-image)
+            shift
+            vm_image=$1
             ;;
         --kubeconfig)
             shift
@@ -122,6 +127,12 @@ case $mode in
        exit 1;;
 esac
 
+# Containerdisk image the KubeVirt VM tests (tests/t/vm-*.sh) import via
+# CDI; defaults live in tests/kubevirt/lib.sh (see --vm-image and
+# tests/kubevirt/README.md, in particular why cirros and not a fedora
+# containerdisk fits the small test DataVolumes).
+export VM_CONTAINERDISK="${vm_image:-quay.io/kubevirt/cirros-container-disk-demo:latest}"
+
 if [[ -f "${script_dir}/deployers/${deploy_tool}_iface.sh" ]]; then
     source "${script_dir}/deployers/${deploy_tool}_iface.sh"
     if (( requires_external_tool )); then
@@ -159,8 +170,9 @@ This requires --use external.
 If invoked with a \`suite\` argument, the driver is installed once on the
 existing cluster and all .sh files under t/ are run sequentially in one
 unattended (non-interactive) run that continues after failures: each test's
-declarative attributes (ksan-supported-modes, ksan-requires-nodes,
-ksan-requires-feature) decide whether it runs or is skipped (with reason).
+declarative attributes (ksan-supported-modes, ksan-requires-*) decide
+whether it runs or is skipped (with reason); KubeVirt VM tests
+(tests/t/vm-*.sh) therefore skip cleanly on clusters without CNV.
 A JUnit XML report, per-test logs and a diagnostics log archive are written
 under the --artifacts directory, a PASS/FAIL/SKIP summary is printed, and
 the exit code is non-zero if and only if a test failed. Test files may also
@@ -188,6 +200,7 @@ Options:
    --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
    --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes).
    --test-image <ref>      Reference of the KubuSAN test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
+   --vm-image <ref>        Containerdisk image the KubeVirt VM tests (tests/t/vm-*.sh) boot from (default: quay.io/kubevirt/cirros-container-disk-demo:latest; see tests/kubevirt/README.md).
    --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
 
 "
@@ -301,6 +314,16 @@ for f in ${script_dir}/lib/*.sh; do
     # shellcheck disable=SC1090
     source "$f"
 done
+
+# shared KubeVirt VM test helpers (tests/t/vm-*.sh); functions and
+# defaults only, so sourcing is harmless without KubeVirt -- the VM tests
+# skip themselves via ksan-requires-kubevirt. Sourced here (and not only
+# by the VM tests) because the suite eligibility check evaluates the
+# ksan-requires-* attribute lines before the test file is sourced.
+if [[ -f "${script_dir}/kubevirt/lib.sh" ]]; then
+    # shellcheck disable=SC1090,SC1091
+    source "${script_dir}/kubevirt/lib.sh"
+fi
 
 # deployer-specific validation of command line options
 if declare -F "__check_options_${deploy_tool}" >/dev/null; then

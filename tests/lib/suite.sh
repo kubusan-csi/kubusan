@@ -106,7 +106,7 @@ __suite_record() {
 # on rather than silently running or skipping an unintended test).
 __suite_check_eligibility() {
     local __attrs __line
-    __attrs="$( grep -E '^(ksan-supported-modes|ksan-requires-[a-z0-9-]+) ' "$1" || true )"
+    __attrs="$( grep -E '^(ksan-supported-modes|ksan-requires-[a-z0-9-]+)( |$)' "$1" || true )"
     while IFS= read -r __line; do
         [[ -n "${__line}" ]] || continue
         ( eval "${__line}" ) || return "$?"
