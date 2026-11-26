@@ -69,9 +69,11 @@ ksan-vm-dv root-restore ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" snapshot:root-s
 ksan-vm-wait-dv root-restore 900
 
 ksan-stage 'Spot-checking the restored volume data through a VM boot...'
-ksan-vm-create vm-ctl root-restore
-ksan-vm-start vm-ctl
-marker_out="$( ksan-vm-guest-out vm-ctl 300 \
+# Distinct name: the source VM vm-ctl (on root-blk) still exists in the
+# namespace (stopped); virtctl/VM objects are only removed with it.
+ksan-vm-create vm-restore root-restore
+ksan-vm-start vm-restore
+marker_out="$( ksan-vm-guest-out vm-restore 300 \
     "D=\$( lsblk -dn -o NAME | head -n 1 ); sudo dd if=/dev/\$D bs=1M count=1 skip=200 2> /dev/null | head -c 80" )"
 if [[ "${marker_out}" != *"${marker}"* ]]; then
     echo "restored volume lost the marker (got: '${marker_out}')" >&2
@@ -79,5 +81,5 @@ if [[ "${marker_out}" != *"${marker}"* ]]; then
 fi
 echo "controller failure test verified: snapshot completed, restore works, marker intact"
 
-ksan-vm-stop vm-ctl
+ksan-vm-stop vm-restore
 ksan-vm-cleanup
