@@ -16,6 +16,11 @@ ksan-supported-modes Thin
 
 fs_fstype="${KUBUSAN_FSTYPE:-ext4}"
 
+# clean up leftovers of a previously failed run
+kubectl delete volumesnapshot test-vs-1 --ignore-not-found >/dev/null 2>&1 || true
+kubectl delete pod test-pod test-pod-2 --ignore-not-found >/dev/null 2>&1 || true
+kubectl delete pvc test-pvc test-pvc-2 --ignore-not-found >/dev/null 2>&1 || true
+
 ksan-stage 'Provisioning filesystem volume and writing data...'
 
 ksan-create-fs-volume test-pvc 512Mi
@@ -102,4 +107,5 @@ ksan-wait-for-pod-to-succeed 90 "test-pod-2"
 
 ksan-stage 'Cleaning up...'
 kubectl delete pod test-pod test-pod-2
+ksan-delete-snapshot test-vs-1
 ksan-delete-volume test-pvc test-pvc-2
