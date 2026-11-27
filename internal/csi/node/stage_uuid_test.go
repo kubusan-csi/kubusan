@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -32,32 +31,35 @@ func cloneVolume() *v1alpha1.Volume {
 	return volume
 }
 
-// fakeXfsSysfs points xfsSysfsUUIDGlob at a directory tree holding one
-// uuid file per mounted xfs file system.
-func fakeXfsSysfs(t *testing.T, uuids ...string) {
+// fakeProcMounts points the mount table lookup at a file listing the
+// given lines verbatim.
+func fakeProcMounts(t *testing.T, lines ...string) {
 	t.Helper()
 
-	root := t.TempDir()
-	for i, uuid := range uuids {
-		dir := filepath.Join(root, "xfs"+strconv.Itoa(i))
-		if err := os.Mkdir(dir, 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "uuid"), []byte(uuid+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	path := filepath.Join(t.TempDir(), "mounts")
+	content := ""
+	for _, line := range lines {
+		content += line + "\n"
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	old := xfsSysfsUUIDGlob
-	xfsSysfsUUIDGlob = filepath.Join(root, "xfs*", "uuid")
-	t.Cleanup(func() { xfsSysfsUUIDGlob = old })
+	old := procMountsPath
+	procMountsPath = path
+	t.Cleanup(func() { procMountsPath = old })
 }
 
 func TestEnsureUniqueFilesystemUUIDRegeneratesOnConflict(t *testing.T) {
 	fake := fakeexec.New(t)
-	fake.Add("blkid", 0, "DEVNAME="+uuidTestDevice+"\nUUID=aaa\nTYPE=xfs\n")
-	fake.Add("xfs_admin", 0, "Setting changing UUID to ...")
-	fakeXfsSysfs(t, "aaa") // the source is mounted on this node
+	// first call: identity of the copy; then the UUID of the mounted source
+	fake.AddSequence("blkid",
+		fakeexec.Result{Stdout: "DEVNAME=" + uuidTestDevice + " UUID=aaa TYPE=xfs"},
+		fakeexec.Result{Stdout: "aaa"})
+	fake.Add("xfs_admin", 0, "Setting changing UUID")
+	fakeProcMounts(t,
+		"/dev/mapper/kubusan-upper-pvc-source /var/lib/kubelet/.../globalmount xfs rw,relatime 0 0",
+		"/dev/sda1 /sysroot ext4 rw 0 0")
 
 	mounter := mount.NewFakeMounter(nil)
 	s := &NodeServer{mounter: mounter, exec: exec.New()}
@@ -99,8 +101,10 @@ func TestEnsureUniqueFilesystemUUIDRegeneratesOnConflict(t *testing.T) {
 func TestEnsureUniqueFilesystemUUIDNoOps(t *testing.T) {
 	t.Run("no UUID conflict with anything mounted", func(t *testing.T) {
 		fake := fakeexec.New(t)
-		fake.Add("blkid", 0, "DEVNAME="+uuidTestDevice+"\nUUID=aaa\nTYPE=xfs\n")
-		fakeXfsSysfs(t, "zzz") // a different xfs is mounted
+		fake.AddSequence("blkid",
+			fakeexec.Result{Stdout: "DEVNAME=" + uuidTestDevice + " UUID=aaa TYPE=xfs"},
+			fakeexec.Result{Stdout: "zzz"}) // the mounted xfs is a different file system
+		fakeProcMounts(t, "/dev/mapper/other /mnt/other xfs rw 0 0")
 
 		mounter := mount.NewFakeMounter(nil)
 		s := &NodeServer{mounter: mounter, exec: exec.New()}
@@ -118,8 +122,8 @@ func TestEnsureUniqueFilesystemUUIDNoOps(t *testing.T) {
 
 	t.Run("ext4 copies mount fine with a duplicate UUID", func(t *testing.T) {
 		fake := fakeexec.New(t)
-		fake.Add("blkid", 0, "DEVNAME="+uuidTestDevice+"\nUUID=aaa\nTYPE=ext4\n")
-		fakeXfsSysfs(t, "aaa")
+		fake.Add("blkid", 0, "DEVNAME="+uuidTestDevice+" UUID=aaa TYPE=ext4")
+		fakeProcMounts(t, "/dev/mapper/source /mnt/source ext4 rw 0 0")
 
 		mounter := mount.NewFakeMounter(nil)
 		s := &NodeServer{mounter: mounter, exec: exec.New()}
@@ -134,8 +138,8 @@ func TestEnsureUniqueFilesystemUUIDNoOps(t *testing.T) {
 
 	t.Run("unformatted copy is left to formatAndMount", func(t *testing.T) {
 		fake := fakeexec.New(t)
-		fake.Add("blkid", 2, "") // blkid exits 2 on unrecognized content
-		fakeXfsSysfs(t)
+		fake.Add("blkid", 2, "") // blkid exits non-zero on unrecognized content
+		fakeProcMounts(t)
 
 		mounter := mount.NewFakeMounter(nil)
 		s := &NodeServer{mounter: mounter, exec: exec.New()}
@@ -150,7 +154,7 @@ func TestEnsureUniqueFilesystemUUIDNoOps(t *testing.T) {
 
 	t.Run("idempotent re-stage of an already mounted target", func(t *testing.T) {
 		fake := fakeexec.New(t)
-		fakeXfsSysfs(t)
+		fakeProcMounts(t)
 
 		mounter := mount.NewFakeMounter([]mount.MountPoint{{Path: "/staging", Device: uuidTestDevice}})
 		s := &NodeServer{mounter: mounter, exec: exec.New()}
@@ -167,9 +171,11 @@ func TestEnsureUniqueFilesystemUUIDNoOps(t *testing.T) {
 func TestEnsureUniqueFilesystemUUIDFailures(t *testing.T) {
 	t.Run("xfs_admin failure is reported", func(t *testing.T) {
 		fake := fakeexec.New(t)
-		fake.Add("blkid", 0, "DEVNAME="+uuidTestDevice+"\nUUID=aaa\nTYPE=xfs\n")
+		fake.AddSequence("blkid",
+			fakeexec.Result{Stdout: "DEVNAME=" + uuidTestDevice + " UUID=aaa TYPE=xfs"},
+			fakeexec.Result{Stdout: "aaa"})
 		fake.Add("xfs_admin", 1, "filesystem is mounted")
-		fakeXfsSysfs(t, "aaa")
+		fakeProcMounts(t, "/dev/mapper/source /mnt/source xfs rw 0 0")
 
 		mounter := mount.NewFakeMounter(nil)
 		s := &NodeServer{mounter: mounter, exec: exec.New()}
@@ -182,8 +188,10 @@ func TestEnsureUniqueFilesystemUUIDFailures(t *testing.T) {
 
 	t.Run("unmount after recovery is reported", func(t *testing.T) {
 		fake := fakeexec.New(t)
-		fake.Add("blkid", 0, "DEVNAME="+uuidTestDevice+"\nUUID=aaa\nTYPE=xfs\n")
-		fakeXfsSysfs(t, "aaa")
+		fake.AddSequence("blkid",
+			fakeexec.Result{Stdout: "DEVNAME=" + uuidTestDevice + " UUID=aaa TYPE=xfs"},
+			fakeexec.Result{Stdout: "aaa"})
+		fakeProcMounts(t, "/dev/mapper/source /mnt/source xfs rw 0 0")
 
 		mounter := mount.NewFakeMounter(nil)
 		mounter.UnmountFunc = func(string) error { return os.ErrInvalid }

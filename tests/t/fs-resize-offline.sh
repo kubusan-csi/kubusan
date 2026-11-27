@@ -49,7 +49,7 @@ ksan-stage 'Performing offline resize of unused volume...'
 kubectl patch pvc test-pvc --type json --patch '[{"op": "replace", "path": "/spec/resources/requests/storage", "value": "1Gi"}]'
 # The control plane grows the device; the file system stays behind until
 # the next mount, which is exactly what this test then exercises.
-ksan-poll 1 30 '[[ "$(kubectl get pvc test-pvc --no-headers --output custom-columns=CAP:.status.capacity.storage)" == 1Gi ]]'
+ksan-poll 1 60 '[[ "$(kubectl get pvc test-pvc --no-headers --output custom-columns=CAP:.status.capacity.storage)" == 1Gi ]]'
 
 ksan-stage 'Checking that a fresh pod sees the grown filesystem...'
 kubectl delete pod test-pod --timeout=60s

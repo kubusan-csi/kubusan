@@ -2,10 +2,14 @@
 
 ksan-supported-modes Linear Thin
 
+# mkfs.xfs refuses to format volumes below 300 MiB.
+size=64Mi
+[[ "${KUBUSAN_FSTYPE:-ext4}" == ext4 ]] || size=512Mi
+
 ksan-stage 'Provisioning %d volumes...' "${#NODES[@]}"
 
 for i in "${!NODES[@]}"; do
-    ksan-create-fs-volume test-pvc-$i 64Mi
+    ksan-create-fs-volume test-pvc-$i "$size"
 done
 
 ksan-stage 'Mounting each volume read-write on a different node...'
