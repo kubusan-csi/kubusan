@@ -87,12 +87,36 @@ file systems; volume mode matters in exactly two places:
 `CreateSnapshot` records the source's file system in
 `Snapshot.spec.filesystem`, and `CreateVolume` rejects restore or clone
 requests whose volume mode (or file system type, when both sides name
-one) cannot consume the captured bytes.  Because no guest or file
-system freeze is performed, Filesystem snapshots are crash-consistent —
-equivalent to the state after an unclean shutdown (user-facing
-explanation: docs/1-getting-started.md, "Snapshots of Filesystem
-volumes").  Quiescing hooks (qemu-guest-agent, fsfreeze) are future
-work, deliberately not approximated here.
+one) cannot consume the captured bytes.  Without further action a
+Filesystem snapshot is crash-consistent — equivalent to the state after
+an unclean shutdown (user-facing explanation:
+docs/1-getting-started.md, "Snapshots of Filesystem volumes").
+
+Opt-in *quiescing* (issue #97) adds a freeze phase around snapshot
+creation, triggered by the `kubusan.io/quiesce` parameter on the
+`VolumeSnapshotClass` and recorded on `Snapshot.spec.quiesce`.  The
+orchestration follows the driver's division of labour: the cluster
+manager never touches a file system — it requests the freeze on
+`Volume.status.freeze` (requested-by, deadline, one slot per node) and
+holds the request until the snapshot's LV is realised, which only the
+node that takes it can confirm via `Snapshot.status.blob`.  The node
+daemon owns its own mounts: it freezes with the `FIFREEZE`/`FITHAW`
+ioctls (found by device number in its mount table, never by a stale
+path), reports per-node results back onto the request, and runs a
+watchdog that guarantees release — a request whose deadline passed or
+whose snapshot vanished is thawed, and a freeze that survives a crash
+of the node agent itself is caught by the startup sweep, because
+`FITHAW` on an unfrozen file system is a kernel no-op and needs no
+ownership check.  The request window is 30 seconds: a snapshot that
+does not make it inside a window thaws on its own (the nodes release
+at the deadline) and the manager aborts the attempt with a
+`KubusanFreezeTimeout` event, so a hung participant cannot stretch the
+freeze, and a retried attempt freezes fresh.  A file system nobody
+mounts on this node skips its slot: the kernel refuses to freeze a
+mount no process holds, and a partitioned node must not be able to
+hold the snapshot hostage.
+Guest-level quiescing (qemu-guest-agent) stays a complementary feature
+the driver cannot perform from outside the VM.
 
 Restoring (`Volume.spec.contents.cloneSnapshot` / `cloneVolume`) does
 not pin the new volume to the snapshot's node: the controller creates a
