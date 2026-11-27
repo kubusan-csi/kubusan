@@ -354,7 +354,8 @@ following parameters:
   accordingly and grows them online with `resize2fs` / `xfs_growfs`.
   Note that `mkfs.xfs` refuses to format devices smaller than 300 MB,
   so Filesystem claims against an xfs StorageClass should request at
-  least 300Mi.  An example class:
+  least 300Mi.  An example class (also shipped as
+  `deploy/kubernetes/examples/storage-class-xfs.yaml`):
 
 ```yaml
 apiVersion: storage.k8s.io/v1
