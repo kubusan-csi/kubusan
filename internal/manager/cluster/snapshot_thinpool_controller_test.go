@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -129,11 +130,191 @@ func TestSnapshotWaitsForSourceVolume(t *testing.T) {
 }
 
 func TestSnapshotMissingSource(t *testing.T) {
+	// Issue #93: a Snapshot whose source Volume is gone can never become
+	// available; instead of retrying the create forever (which stranded the
+	// CR and pinned the source's storage on the live cluster), the reclaim
+	// deletes the CR: the finalizer makes this a delete request, resolved by
+	// the deletion flow below.
 	mustCreate(t, newSnapshot("snap-orphan", "vol-nowhere"))
 
-	err := reconcileWith(t, snapshotReconciler(), getSnapshot(t, "snap-orphan"))
+	if err := reconcileWith(t, snapshotReconciler(), getSnapshot(t, "snap-orphan")); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	orphan := getSnapshot(t, "snap-orphan")
+	if orphan.DeletionTimestamp == nil {
+		t.Fatal("orphaned Snapshot CR (source never existed) was not reclaimed")
+	}
+	// Second reconcile runs the deletion flow; no ThinPoolLv exists, so the
+	// finalizer is released and the CR is gone.
+	if err := reconcileWith(t, snapshotReconciler(), orphan); err != nil {
+		t.Fatalf("deletion reconcile: %v", err)
+	}
+	err := apiClient.Get(context.Background(),
+		types.NamespacedName{Name: "snap-orphan", Namespace: config.Namespace}, &v1alpha1.Snapshot{})
 	if !errors.IsNotFound(err) {
-		t.Errorf("reconcile err = %v, want NotFound for missing source volume", err)
+		t.Errorf("orphaned Snapshot still exists (err=%v)", err)
+	}
+}
+
+// TestSnapshotOrphanWedgeSelfHeals is the envtest repro of issue #93: a
+// Snapshot CR is mid-creation (its thin LV already requested in the source
+// pool, node not done, CR not Available) when the source Volume CR is
+// deleted. The Volume then waits in its deletion for its blob, and before
+// the fix the Snapshot create failed with "source not found" forever:
+// neither CR could ever complete, and the Released PV behind it leaked.
+// The bound keeps the two CRs alive until their finalizers are released,
+// exactly like the live wedge kept the origin's ThinPoolLv.
+func TestSnapshotOrphanWedgeSelfHeals(t *testing.T) {
+	// Answer the LV reality check with "present": the node must drive the
+	// teardown, AUTO-REPAIR must not fire.
+	fakeWedge := fakeexec.New(t)
+	fakeWedge.Add("lvm", 0, "104857600")
+
+	provision(t, "vol-wedge")
+	mustCreate(t, newSnapshot("snap-wedge", "vol-wedge"))
+	snapR := snapshotReconciler()
+
+	// Snapshot is mid-creation: LV requested in the pool, node has not
+	// confirmed it, so the Snapshot is not Available.
+	if err := reconcileWith(t, snapR, getSnapshot(t, "snap-wedge")); err != nil {
+		t.Fatalf("snapshot create reconcile: %v", err)
+	}
+	pool := getThinPoolLv(t, "vol-wedge")
+	if pool.Spec.FindThinLv("thin-snap-wedge") == nil {
+		t.Fatal("snapshot LV not requested in pool spec")
+	}
+
+	// The consumer disappears with the snapshot still unbound: delete the
+	// source Volume. Its finalizer keeps it (and its pool) Terminating.
+	if err := apiClient.Delete(context.Background(), getVolume(t, "vol-wedge")); err != nil {
+		t.Fatal(err)
+	}
+	volume := getVolume(t, "vol-wedge")
+	if volume.DeletionTimestamp == nil {
+		t.Fatal("source Volume deletion did not park on the finalizer")
+	}
+
+	// Reconciling the Volume now parks on "waiting for blob removal"
+	// (WatchPending surfaces as an error during deletion, retried with
+	// backoff) because the snapshot LV still lives in the pool.
+	if err := reconcile(t, "vol-wedge"); err == nil {
+		t.Fatal("Volume deletion should not complete while the snapshot LV is still requested")
+	}
+
+	// The wedge used to be closed only by manually deleting the orphan.
+	// Since the fix the Snapshot reconcile reclaims it within one bounded
+	// pass, and its own deletion flow releases the snapshot LV from the pool.
+	// The node is played on every pass: once the LV is Removed in the spec
+	// it disappears from the status.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		snapshot := &v1alpha1.Snapshot{}
+		err := apiClient.Get(context.Background(),
+			types.NamespacedName{Name: "snap-wedge", Namespace: config.Namespace}, snapshot)
+		if errors.IsNotFound(err) {
+			break // reclaimed and fully released
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("orphaned Snapshot CR not reclaimed within bounded time")
+		}
+		writeThinPoolLvStatus(t, "vol-wedge",
+			thinLvStatus("thin-vol-wedge", 100*mib, v1alpha1.ThinLvStatusStateNameInactive))
+		if err := reconcileWith(t, snapR, snapshot); err != nil {
+			if _, ok := err.(*util.WatchPending); !ok {
+				t.Fatalf("orphan reclaim reconcile: %v", err)
+			}
+		}
+	}
+
+	// With the snapshot released, the node finishes the origin LV and the
+	// Volume deletion completes: the cascade self-heals. The node's job on
+	// every pass: origin entries that the spec marked Removed are dropped
+	// from the status.
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		writeThinPoolLvStatus(t, "vol-wedge")
+		err := reconcile(t, "vol-wedge")
+		volume := &v1alpha1.Volume{}
+		getErr := apiClient.Get(context.Background(),
+			types.NamespacedName{Name: "vol-wedge", Namespace: config.Namespace}, volume)
+		if errors.IsNotFound(getErr) {
+			break // volume deletion finally completed
+		}
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Volume deletion still wedged after the orphan was reclaimed")
+		}
+		if err != nil {
+			// WatchPending (waiting for the cascade to drain) and the
+			// transient 409 (RemoveBlob marks the now-empty pool for
+			// deletion, racing its own final update — production absorbs
+			// this in the backoff-retry) are both fine; keep going.
+			if _, ok := err.(*util.WatchPending); !ok && !errors.IsConflict(err) {
+				t.Fatalf("volume deletion reconcile: %v", err)
+			}
+		}
+	}
+}
+
+// TestSnapshotStrandedRestoreKept proves the one guard on the reclaim: a
+// restore volume that has not finished its data population still reads the
+// snapshot LV, so the stranded Snapshot must survive until that volume is
+// done with it.
+func TestSnapshotStrandedRestoreKept(t *testing.T) {
+	provision(t, "vol-rg")
+	mustCreate(t, newSnapshot("snap-rg", "vol-rg"))
+	snapR := snapshotReconciler()
+	// One reconcile: the snapshot LV is requested in the pool and the node
+	// realizes it, but the Snapshot CR itself is never reconciled to
+	// Available (the incident's 403-between-lvcreate-and-status window).
+	if err := reconcileWith(t, snapR, getSnapshot(t, "snap-rg")); err != nil {
+		t.Fatal(err)
+	}
+	writeThinPoolLvStatus(t, "vol-rg",
+		thinLvStatus("thin-vol-rg", 100*mib, v1alpha1.ThinLvStatusStateNameInactive),
+		thinLvStatus("thin-snap-rg", 100*mib, v1alpha1.ThinLvStatusStateNameInactive))
+
+	// A restore volume sourced from the snapshot, not done populating.
+	restoring := newThinVolume("vol-restoring")
+	restoring.Spec.Contents = v1alpha1.VolumeContents{
+		ContentsType: v1alpha1.VolumeContentsTypeCloneSnapshot,
+		CloneSnapshot: &v1alpha1.VolumeContentsCloneSnapshot{
+			SourceSnapshot: "snap-rg",
+		},
+	}
+	mustCreate(t, restoring)
+
+	// Source vanishes while the restore is still reading the snapshot LV.
+	if err := apiClient.Delete(context.Background(), getVolume(t, "vol-rg")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reconcileWith(t, snapR, getSnapshot(t, "snap-rg")); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if snapshot := getSnapshot(t, "snap-rg"); snapshot.DeletionTimestamp != nil {
+		t.Error("Snapshot reclaimed while a restore volume was still populating from it")
+	}
+
+	// Restore finished: the reclaim may proceed.
+	restoring = getVolume(t, "vol-restoring")
+	meta.SetStatusCondition(&restoring.Status.Conditions, metav1.Condition{
+		Type: v1alpha1.VolumeConditionDataSourceCompleted, Status: metav1.ConditionTrue,
+		Reason: "Completed", Message: "test",
+	})
+	if err := apiClient.Status().Update(context.Background(), restoring); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileWith(t, snapR, getSnapshot(t, "snap-rg")); err != nil {
+		t.Fatalf("reconcile after restore completed: %v", err)
+	}
+	if snapshot := getSnapshot(t, "snap-rg"); snapshot.DeletionTimestamp == nil {
+		t.Error("Snapshot not reclaimed after the restore volume completed")
 	}
 }
 
