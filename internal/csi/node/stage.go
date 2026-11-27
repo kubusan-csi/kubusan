@@ -5,7 +5,9 @@ package node
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -82,6 +84,15 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// mount filesystem
 	if mount := req.VolumeCapability.GetMount(); mount != nil {
 		path := volume.Status.Path
+
+		// a volume cloned from a snapshot or another volume carries the
+		// source file system's UUID; give it its own before mounting (xfs
+		// refuses to mount a second copy of a UUID it already has mounted)
+		if volume.Spec.Contents.ContentsType != v1alpha1.VolumeContentsTypeEmpty {
+			if err := s.ensureUniqueFilesystemUUID(ctx, volume, path, req.StagingTargetPath); err != nil {
+				return nil, err
+			}
+		}
 
 		// format and mount (Filesystem volumes only)
 		if err := s.formatAndMount(path, req.StagingTargetPath, mount.FsType, mount.MountFlags); err != nil {
@@ -193,6 +204,98 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// success
 
 	return &csi.NodeUnstageVolumeResponse{}, nil
+}
+
+// xfsSysfsUUIDGlob locates the UUID of every mounted xfs file system
+// through sysfs (one tiny read per mounted xfs instead of blkid-ing
+// every device in /proc/mounts).  A variable so tests can fake sysfs.
+var xfsSysfsUUIDGlob = "/sys/fs/xfs/*/uuid"
+
+// ensureUniqueFilesystemUUID gives a file system that was copied from a
+// snapshot or another volume its own UUID while it is still unmounted.
+//
+// The copy is byte-identical to the source, so both carry the same file
+// system UUID.  xfs treats that as an error: the kernel driver refuses
+// to mount a second copy of a UUID it already has mounted ("Filesystem
+// has duplicate UUID ... can't mount", surfaced by mount(8) as the
+// misleading "bad superblock"), which breaks the common flow of
+// restoring a snapshot while the source volume is still mounted on the
+// same node.  ext4 mounts duplicate UUIDs happily, so it needs nothing.
+//
+// Regenerating requires a clean log; a crash-consistent copy may have a
+// dirty one, so the log is replayed through a temporary `nouuid` mount
+// first.  Convergence is automatic: once this volume has its own UUID
+// the conflict check comes up empty and this function does nothing.
+func (s *NodeServer) ensureUniqueFilesystemUUID(ctx context.Context, volume *v1alpha1.Volume, device string, target string) error {
+	// already staged and mounted: nothing to do (idempotent re-stage)
+	if sure, err := s.mounter.IsMountPoint(target); sure && err == nil {
+		return nil
+	}
+
+	// blkid tells us whether this really is an xfs with a UUID; an
+	// unformatted or foreign copy is left to formatAndMount as before.
+	output, err := s.exec.Command("blkid", "-o", "export", device).CombinedOutput()
+	if err != nil {
+		return nil // blkid also fails on unformatted content
+	}
+	fields := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		key, value, found := strings.Cut(line, "=")
+		if found {
+			fields[key] = value
+		}
+	}
+	if fields["TYPE"] != fsTypeXfs || fields["UUID"] == "" {
+		return nil
+	}
+
+	// Only act when the UUID is actually in use on this node: mounting
+	// a copy of an absent file system is fine, and cloning an unmounted
+	// source must not churn the UUID for no reason.
+	mounted, err := filepath.Glob(xfsSysfsUUIDGlob)
+	if err != nil {
+		return nil // an unusable sysfs pattern simply means "no conflict known"
+	}
+	conflict := false
+	for _, uuidFile := range mounted {
+		if data, err := os.ReadFile(uuidFile); err == nil && // #nosec G304 -- names come from our own sysfs glob
+			strings.TrimSpace(string(data)) == fields["UUID"] {
+			conflict = true
+			break
+		}
+	}
+	if !conflict {
+		return nil
+	}
+
+	log.FromContext(ctx).Info(
+		"Regenerating file system UUID: a clone/restore copy of a file system mounted on this node would fail to mount",
+		"volumeId", volume.Name, "device", device, "uuid", fields["UUID"])
+
+	// Replay the (possibly dirty) log, then unmount so xfs_admin accepts
+	// the new identity.
+	tempDir, err := os.MkdirTemp("", "kubusan-fs-uuid-")
+	if err != nil {
+		return status.Errorf(codes.Internal, "failed to create temporary mount point for regenerating the file system UUID of volume %s: %v", volume.Name, err)
+	}
+	defer func() { _ = os.Remove(tempDir) }()
+
+	if err := s.mounter.Mount(device, tempDir, "xfs", []string{"nouuid"}); err != nil {
+		return status.Errorf(codes.Internal,
+			"failed to mount %s for file system UUID regeneration of volume %s: %v", device, volume.Name, err)
+	}
+	if err := mount.CleanupMountPoint(tempDir, s.mounter, true); err != nil {
+		return status.Errorf(codes.Internal,
+			"failed to unmount %s after file system UUID regeneration of volume %s: %v", device, volume.Name, err)
+	}
+
+	if output, err := s.exec.Command("xfs_admin", "-U", "generate", device).CombinedOutput(); err != nil {
+		return status.Errorf(codes.Internal,
+			"xfs_admin failed regenerating the file system UUID of volume %s on %s: %v. xfs_admin output: %s",
+			volume.Name, device, err, output)
+	}
+
+	return nil
 }
 
 // Mount a file system from a device and format it, if necessary.

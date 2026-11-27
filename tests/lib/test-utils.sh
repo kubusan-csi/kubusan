@@ -123,6 +123,47 @@ ksan-create-rwx-volume() {
 }
 export -f ksan-create-rwx-volume
 
+# Usage: ksan-fs-sc
+# Echo the StorageClass used for Filesystem volumes.  Defaults to the
+# mode's class (which formats ext4); set KUBUSAN_FSTYPE (currently ext4
+# or xfs) to select a class created on demand with that file system
+# type, or KUBUSAN_FS_SC to name a class directly.
+ksan-fs-sc() {
+    if [[ -n "${KUBUSAN_FS_SC:-}" ]]; then
+        echo "$KUBUSAN_FS_SC"
+        return
+    fi
+
+    local fstype="${KUBUSAN_FSTYPE:-ext4}"
+    if [[ "$fstype" == ext4 ]]; then
+        echo "kubusan-$mode"
+        return
+    fi
+
+    local sc="kubusan-$fstype"
+    if ! kubectl get storageclass "$sc" --ignore-not-found | grep -q "$sc"; then
+        # Derive the volume group from the mode's own class so this
+        # works on kcli and external clusters alike.
+        local vg
+        vg="$(kubectl get storageclass "kubusan-$mode" -o jsonpath='{.parameters.lvmVolumeGroup}')"
+        ksan-stage "Creating StorageClass \"$sc\" ($fstype on volume group $vg)..."
+        kubectl create -f - <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: $sc
+provisioner: kubusan.io
+parameters:
+  lvmVolumeGroup: $vg
+  mode: Thin
+  csi.storage.k8s.io/fstype: $fstype
+allowVolumeExpansion: true
+EOF
+    fi
+    echo "$sc"
+}
+export -f ksan-fs-sc
+
 # Usage: ksan-create-fs-volume <name> <size>
 ksan-create-fs-volume() {
     [[ $# == 2 ]] || { echo "usage: $FUNCNAME name size"; return 1; }
@@ -138,7 +179,7 @@ kind: PersistentVolumeClaim
 metadata:
   name: $name
 spec:
-  storageClassName: kubusan-$mode
+  storageClassName: $(ksan-fs-sc)
   accessModes:
     - ReadWriteOnce
   resources:
