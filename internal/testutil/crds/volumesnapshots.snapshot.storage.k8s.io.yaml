@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# TEST FIXTURE ONLY - a minimal stand-in for the external-snapshotter's
+# VolumeSnapshot CRD (snapshot.storage.k8s.io/v1). The SnapshotReconciler
+# never reads or writes these objects; it only checks whether the object
+# behind a Snapshot CR's binding exists (issue #92), so the production
+# schema is deliberately not duplicated here. Real clusters install the
+# real CRDs through the external-snapshotter.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: volumesnapshots.snapshot.storage.k8s.io
+  annotations:
+    # Protected API group; same approval as the real external-snapshotter CRD.
+    api-approved.kubernetes.io: https://github.com/kubernetes/enhancements/pull/1209
+spec:
+  group: snapshot.storage.k8s.io
+  scope: Namespaced
+  names:
+    kind: VolumeSnapshot
+    listKind: VolumeSnapshotList
+    plural: volumesnapshots
+    singular: volumesnapshot
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: Simplified test stand-in; real schema lives in the external-snapshotter CRDs.
+          x-kubernetes-preserve-unknown-fields: true

@@ -81,6 +81,10 @@ $ tests/lab3/smoke.sh            # RWO 3-node handoff, RWX cross-node, snapshot
 $ tests/lab3/power-fail.sh       # kill agent1 under fsync I/O; probe (informative)
                                  # cross-node takeover while it stays dead; reboot,
                                  # verify rejoin + checksum intact -> POWER-FAIL PASSED
+$ tests/lab3/pool-full-snapshot.sh  # issue #92: snapshot at a full thin pool
+                                 # self-heals via pool extension; deleting a
+                                 # VolumeSnapshot whose create never bound
+                                 # reclaims the orphaned CR -> PASSED
 $ tests/lab3/vm3-ctl.sh all status|start|stop|kill
 $ tests/lab3/vm3-ctl.sh server ssh
 $ tests/lab3/teardown.sh         # ACPI shutdown + NBD server; --kill; --all = rm state

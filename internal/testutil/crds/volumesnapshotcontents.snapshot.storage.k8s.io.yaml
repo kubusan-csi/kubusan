@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# TEST FIXTURE ONLY - minimal stand-in for the external-snapshotter's
+# VolumeSnapshotContent CRD (snapshot.storage.k8s.io/v1). See the note in
+# volumesnapshots.snapshot.storage.k8s.io.yaml: the driver only checks
+# existence of the content named by a legacy "snapcontent-*" binding
+# (issue #92).
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: volumesnapshotcontents.snapshot.storage.k8s.io
+  annotations:
+    # Protected API group; same approval as the real external-snapshotter CRD.
+    api-approved.kubernetes.io: https://github.com/kubernetes/enhancements/pull/1209
+spec:
+  group: snapshot.storage.k8s.io
+  scope: Cluster
+  names:
+    kind: VolumeSnapshotContent
+    listKind: VolumeSnapshotContentList
+    plural: volumesnapshotcontents
+    singular: volumesnapshotcontent
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: Simplified test stand-in; real schema lives in the external-snapshotter CRDs.
+          x-kubernetes-preserve-unknown-fields: true

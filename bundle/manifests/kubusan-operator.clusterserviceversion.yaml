@@ -22,7 +22,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.15.0
-    createdAt: '2026-11-27T01:32:00Z'
+    createdAt: '2026-11-27T08:37:44Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -490,6 +490,14 @@ spec:
           verbs:
           - get
           - list
+        - &id009
+          apiGroups:
+          - snapshot.storage.k8s.io
+          resources:
+          - volumesnapshotcontents
+          - volumesnapshots
+          verbs:
+          - get
       - serviceAccountName: csi-controller-plugin
         rules:
         - apiGroups:
@@ -670,6 +678,7 @@ spec:
       - serviceAccountName: node-controller-manager
         rules:
         - *id008
+        - *id009
   customresourcedefinitions:
     owned:
     - name: nbdexports.kubusan.io
@@ -698,11 +707,11 @@ spec:
         displayName: Size Bytes
         description: The size of the export. Write-once at creation.
       resources:
-      - &id009
+      - &id010
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id010
+      - &id011
         name: node-controller-manager
         version: v1
         kind: DaemonSet
@@ -739,8 +748,8 @@ spec:
         displayName: Vg Name
         description: Should be set from creation and never updated.
       resources:
-      - *id009
       - *id010
+      - *id011
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -762,8 +771,8 @@ spec:
         displayName: Vg Name
         description: Should be set from creation and never updated.
       resources:
-      - *id009
       - *id010
+      - *id011
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -802,8 +811,8 @@ spec:
         displayName: Wipe Policy
         description: Should be set from creation and never updated.
       resources:
-      - *id009
       - *id010
+      - *id011
     required: []
   apiservicedefinitions:
     owned: []

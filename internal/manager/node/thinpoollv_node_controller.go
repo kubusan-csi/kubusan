@@ -118,10 +118,43 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	log.Info("ThinPoolLv is active on this node, proceeding")
 
+	// Issue #92: run the autoextend pass BEFORE any creation work. A thin
+	// pool at its space threshold refuses lvcreate ("free space in thin
+	// pool ... reached threshold"); when this pass ran after creation,
+	// that failure returned as an error and the growth that is its own
+	// remedy was never reached - snapshot/clone creation livelocked in
+	// exactly the state autoextend exists for (and each error retry also
+	// dropped the periodic usage poll). Growing first gives the lvcreate
+	// calls below room on every pass, and metadata is extended before
+	// data, which is what a new snapshot device consumes.
+	//
+	// Requeue only while the pool is active and probed on this node; a
+	// poll interval of 0 (feature disabled) or an inactive pool stops the
+	// polling (the flag is applied at the end of the pass).
+	autoextendPoll := false
+	if thinPoolLv.DeletionTimestamp == nil {
+		requeue, err := r.autoextend.Check(ctx, thinPoolLv)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		autoextendPoll = requeue
+	}
+
+	// Issue #92: a WatchPending from creation means "thin pool full and
+	// the pass above could not grow it" (VG exhausted). Swallow it and
+	// keep the rest of the pass running - deactivations, removals (which
+	// free pool space) and the orphan scan must never wait behind a
+	// blocked create - then retry on the watch's bounded requeue below.
+	var creationPending *util.WatchPending
 	if thinPoolLv.DeletionTimestamp == nil {
 		err = r.reconcileThinLvCreation(ctx, thinPoolLv)
 		if err != nil {
-			return ctrl.Result{}, err
+			watch, ok := err.(*util.WatchPending)
+			if !ok {
+				return ctrl.Result{}, err
+			}
+			log.Info("thin LV creation waiting", "why", watch.Why)
+			creationPending = watch
 		}
 	}
 
@@ -144,20 +177,6 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		maybeScanOrphans(ctx, r.Client, r.recorder, thinPoolLv.Spec.VgName, thinPoolLv)
 	}
 
-	// Thin pool usage monitoring + auto-expansion (replaces reliance on the
-	// host dmeventd thin plugin, absent on RHCOS). Requeue only while the
-	// pool is active and probed on this node; a poll interval of 0 (feature
-	// disabled) or an inactive pool stops the polling.
-	if thinPoolLv.DeletionTimestamp == nil {
-		requeue, err := r.autoextend.Check(ctx, thinPoolLv)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if requeue {
-			return ctrl.Result{RequeueAfter: r.autoextend.Cfg.Interval}, nil
-		}
-	}
-
 	// lvm v2.03.30 and earlier have a bug where an lvremove of a
 	// thin lv can accidentally leave the thin pool exclusively locked.
 	// See https://gitlab.com/lvmteam/lvm2/-/commit/e3f0af8f1f.
@@ -174,6 +193,17 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			// deactivated and needs no lock-churn workaround either.
 			return ctrl.Result{}, err
 		}
+	}
+
+	// Requeue decisions last, in order of urgency: a waiting creation
+	// retries on its own bounded clock (issue #92: never trust a watch
+	// alone, #73 lesson); otherwise keep polling pool usage while the
+	// pool is active.
+	if creationPending != nil {
+		return watchPendingResult(creationPending), nil
+	}
+	if autoextendPoll {
+		return ctrl.Result{RequeueAfter: r.autoextend.Cfg.Interval}, nil
 	}
 
 	return ctrl.Result{}, nil
@@ -661,7 +691,7 @@ func (r *ThinPoolLvNodeReconciler) createThinLv(ctx context.Context, thinPoolLv 
 			thinPoolLv.Spec.VgName,
 		)
 		if err != nil {
-			return err
+			return thinPoolFullWatchPending(err)
 		}
 
 		// deactivate LVM thin LV (`--activate n` has no effect on `lvcreate --type thin`)
@@ -703,7 +733,7 @@ func (r *ThinPoolLvNodeReconciler) createThinLv(ctx context.Context, thinPoolLv 
 			fmt.Sprintf("%s/%s", thinPoolLv.Spec.VgName, sourceLv),
 		)
 		if err != nil {
-			return err
+			return thinPoolFullWatchPending(err)
 		}
 
 	default:
@@ -734,6 +764,39 @@ func (r *ThinPoolLvNodeReconciler) createThinLv(ctx context.Context, thinPoolLv 
 	log.Info("Successfully created", "thin LV", thinLvSpec.Name)
 
 	return nil
+}
+
+// thinPoolFullRetry is the bounded wakeup used when lvcreate refuses to
+// allocate because the pool is at its space threshold. It only paces the
+// retry of a create the autoextend pass could not unblock on this node
+// (VG free exhausted), so a modest delay is fine and keeps the lvcreate
+// chatter sane.
+const thinPoolFullRetry = 10 * time.Second
+
+// thinPoolFullWatchPending converts LVM's "thin pool at threshold" refusal
+// into a WatchPending error (issue #92).
+//
+// lvcreate refuses new thin volumes (exit code 5) once the pool's data or
+// metadata usage crossed its autoextend threshold - "Cannot create new
+// thin volume, free space in thin pool <pool> reached threshold" (and the
+// metadata-space variants). Unlike a broken request, this is a waitable
+// condition: the autoextend pass grows the pool (metadata before data - a
+// new snapshot device consumes metadata too) and a later pass creates the
+// LV. Returning it as a hard error livelocked snapshot creation before the
+// fix, so Reconcile requeues it with a bounded delay instead. Unknown
+// errors pass through unchanged.
+func thinPoolFullWatchPending(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "free space in thin pool") || strings.Contains(msg, "reached threshold") {
+		return util.NewWatchPendingAfter(
+			"thin pool is at its space threshold and could not be extended on this node; retrying (issue #92)",
+			thinPoolFullRetry,
+		)
+	}
+	return err
 }
 
 func (r *ThinPoolLvNodeReconciler) removeThinLv(_ context.Context, thinPoolLv *v1alpha1.ThinPoolLv, thinLvName string) error {
