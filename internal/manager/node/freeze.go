@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/dm"
+)
+
+// Node-side half of quiesced snapshot creates (issue #97).
+//
+// The cluster SnapshotReconciler parks a bounded freeze request in
+// Volume.status.freeze naming every node the volume is attached to; this
+// reconciler makes this node's part of that request true and keeps it
+// true-or-reverted:
+//
+//   - live request, this node listed and unconfirmed => freeze the
+//     volume's mounted file system here (or confirm there is no mount);
+//   - anything else => ensure the superblock is NOT frozen.
+//
+// The "ensure thaw" is deliberately blind: FITHAW is a documented no-op
+// on an unfrozen superblock, so the watchdog needs no memory of having
+// frozen - a node manager that crashes mid-freeze thaws on its first
+// reconcile after a restart, and a request that expires or vanishes is
+// reverted whatever the controller does or forgets to do.  The freeze
+// window a live request opens is bounded by its deadline: while a
+// request is being honored the reconcile also asks for a requeue just
+// past the deadline, so even an event-less node thaws on time.
+//
+// Freezing happens via the raw FIFREEZE/FITHAW ioctls (fsfreeze(8) is
+// just a wrapper around them) on an fd opened through /proc/1/root, the
+// same host-namespace view PathExistsOnHost uses.  Two guards make the
+// blast radius provably "this volume and nothing else":
+//
+//   - the mountpoint is selected by matching the volume's device
+//     major:minor against the HOST mount table (same technique as the
+//     issue #44 stale-mount sweep), not by guessing kubelet paths; and
+//   - before the ioctl, fstat's st_dev must equal that major:minor, so
+//     a path-resolution surprise (e.g. landing on the underlying root
+//     file system instead of the volume's mount) can never freeze the
+//     wrong superblock.
+
+// FIFREEZE/FITHAW: _IOWR('f', 119/120, int) from linux/fs.h; the ioctl
+// ignores the int argument, fsfreeze(8) passes 0.
+const (
+	ioctlFIFREEZE = 0xC0046677
+	ioctlFITHAW   = 0xC0046678
+)
+
+// freezeWatchdogGrace is added to a live request's deadline for the
+// guaranteed requeue, so the watchdog pass runs just after the nodes'
+// hard auto-thaw time rather than racing it.
+var freezeWatchdogGrace = 2 * time.Second
+
+// freezeRetry is the requeue after an inconclusive pass (host mount
+// table unreadable, status conflict): short enough to keep the freeze
+// window healthy, long enough not to spin.
+var freezeRetry = 5 * time.Second
+
+// freezeNow is the node watchdog's clock; tests replace it.
+var freezeNow = time.Now
+
+// volumeMount is a host mountpoint of a volume's file system plus the
+// device number its superblock must verify against before any ioctl.
+type volumeMount struct {
+	// Path is the mountpoint as spelled in the HOST mount namespace.
+	Path string
+	// MajorMinor is the expected st_dev of everything mounted from the
+	// volume's device, as the mountinfo field "major:minor".
+	MajorMinor string
+}
+
+// freezeOps abstracts the host-facing side effects so unprivileged unit
+// tests can drive the exact decision flow the production code runs.
+type freezeOps struct {
+	// mounts finds this volume's file system mount on the local host,
+	// or (nil, nil) when no such mount exists (anymore).
+	mounts func(volume *v1alpha1.Volume) (*volumeMount, error)
+	freeze func(mount volumeMount) error
+	thaw   func(mount volumeMount) error
+}
+
+var productionFreezeOps = freezeOps{
+	mounts: findHostVolumeMount,
+	freeze: ioctlFreezeMount,
+	thaw:   ioctlThawMount,
+}
+
+// errNoVolumeMount is what the production mount lookup reports when
+// this host has no mounted file system of the volume (device gone, or
+// staged but never mounted).  The ops wrapper normalizes it to a plain
+// (nil, nil) for the state machine.
+var errNoVolumeMount = errors.New("volume file system is not mounted on this host")
+
+func (ops freezeOps) lookup(volume *v1alpha1.Volume) (*volumeMount, error) {
+	mount, err := ops.mounts(volume)
+	if errors.Is(err, errNoVolumeMount) {
+		mount = nil
+		err = nil
+	}
+	return mount, err
+}
+
+// findHostVolumeMount locates the volume's mounted file system on this
+// host: the device (Status.Path, falling back to the dm wrapper) is
+// resolved to its major:minor through the host device tree, and the
+// host mount table is searched for a mount backed by exactly that
+// device.  All bind mounts of one superblock report the same number, so
+// any single match is a valid freeze target; the shallowest is preferred
+// for determinism.
+func findHostVolumeMount(volume *v1alpha1.Volume) (*volumeMount, error) {
+	device := volume.Status.Path
+	if device == "" {
+		device = dm.GetDevicePath(volume.Name)
+	}
+	majorMinor, ok := hostDeviceMajorMinor(device)
+	if !ok {
+		// The device node is not present locally: without it there is
+		// no superblock identity to verify, and a volume whose device
+		// this host does not have cannot be mounted from it (leftover
+		// mounts of vanished devices are the #44 sweep's job).
+		return nil, errNoVolumeMount
+	}
+	mountinfo, err := os.ReadFile("/proc/1/mountinfo")
+	if err != nil {
+		return nil, fmt.Errorf("reading host mount table: %w", err)
+	}
+	mount := pickVolumeMount(string(mountinfo), majorMinor)
+	if mount == nil {
+		return nil, errNoVolumeMount
+	}
+	return mount, nil
+}
+
+// pickVolumeMount is the pure mountinfo selector: shallowest mountpoint
+// whose backing device is majorMinor, or nil.  (Kubelet paths contain
+// no characters mountinfo escapes, so mountpoints are read verbatim.)
+func pickVolumeMount(mountinfo, majorMinor string) *volumeMount {
+	best := ""
+	for _, line := range strings.Split(mountinfo, "\n") {
+		// mountinfo fields: ID parent major:minor root mountpoint options...
+		fields := strings.Fields(line)
+		if len(fields) < 5 || fields[2] != majorMinor {
+			continue
+		}
+		mountpoint := fields[4]
+		if best == "" || fewerSlashes(mountpoint, best) {
+			best = mountpoint
+		}
+	}
+	if best == "" {
+		return nil
+	}
+	return &volumeMount{Path: best, MajorMinor: majorMinor}
+}
+
+func fewerSlashes(a, b string) bool {
+	na, nb := strings.Count(a, "/"), strings.Count(b, "/")
+	if na != nb {
+		return na < nb
+	}
+	return a < b
+}
+
+// hostRootPrefix is the view of the host's root file system available
+// to the manager container (hostPID, as in commands.PathExistsOnHost).
+// A variable so unprivileged unit tests can exercise the superblock
+// guard against real local paths; production never reassigns it.
+var hostRootPrefix = "/proc/1/root"
+
+// ioctlMount opens the host mountpoint, verifies its superblock's
+// device number against the expected one, and issues the freeze or
+// thaw ioctl.  The verification is the wrong-target guard described at
+// the top of this file.
+func ioctlMount(mount volumeMount, request uintptr) error {
+	containerPath := filepath.Join(hostRootPrefix, mount.Path)
+	// #nosec G304 -- the path is our own prefix plus a mountpoint read
+	// from the HOST mount table; whoever can mount paths is root on the
+	// node already, and the st_dev check below additionally proves the
+	// target is the volume's superblock.
+	f, err := os.Open(containerPath)
+	if err != nil {
+		return fmt.Errorf("opening %s: %w", mount.Path, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", mount.Path, err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("stat %s: unsupported stat type", mount.Path)
+	}
+	major, minor := decomposeDevice(stat.Dev)
+	if got := fmt.Sprintf("%d:%d", major, minor); got != mount.MajorMinor {
+		return fmt.Errorf("refusing ioctl on %s: superblock is %s, expected %s",
+			mount.Path, got, mount.MajorMinor)
+	}
+
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), request, 0); errno != 0 {
+		return fmt.Errorf("ioctl on %s: %w", mount.Path, errno)
+	}
+	return nil
+}
+
+func ioctlFreezeMount(mount volumeMount) error {
+	err := ioctlMount(mount, ioctlFIFREEZE)
+	if err != nil && strings.Contains(err.Error(), syscall.EBUSY.Error()) {
+		// Already frozen (our own retry after a lost status write).
+		return nil
+	}
+	return err
+}
+
+// ioctlThawMount unfreezes if needed: FITHAW on an unfrozen superblock
+// is a kernel no-op, which is what makes the blind ensure-thaw safe.
+func ioctlThawMount(mount volumeMount) error {
+	return ioctlMount(mount, ioctlFITHAW)
+}
+
+// freezeMemory is this process's view of the volume's quiesce request:
+// which request we have seen and whether our watchdog already reverted
+// it, so repeated passes over an expired request neither re-signal nor
+// re-think.  It is deliberately NOT the basis of the crash-safety
+// guarantee: that is the startup ensure and the request deadline.
+type freezeMemory struct {
+	owner      string
+	autoThawed bool
+}
+
+// freezeRequests tracks freezeMemory per volume.
+var freezeRequests sync.Map // volume name -> freezeMemory
+
+// volumesSeen tracks whether this process has done its first
+// ensure-thaw pass for each volume: that first pass is the startup
+// sweep that catches a freeze surviving a manager crash.
+var volumesSeen sync.Map // volume name -> struct{}
+
+// resetFreezeWatchdogState clears the in-memory quiesce state (tests).
+func resetFreezeWatchdogState() {
+	freezeRequests.Range(func(k, _ any) bool { freezeRequests.Delete(k); return true })
+	volumesSeen.Range(func(k, _ any) bool { volumesSeen.Delete(k); return true })
+}
+
+// quiesceAction is what this node's watchdog pass must do about this
+// volume's mount.  The mapping from state to action is the pure
+// decideQuiesce below; ensureQuiesceState only executes it.
+type quiesceAction int
+
+const (
+	actionNone quiesceAction = iota
+	// actionFreeze: a live request waits on this node's confirmation.
+	actionFreeze
+	// actionExpiredThaw: our confirmation outlived its request.
+	actionExpiredThaw
+	// actionDeletionThaw: teardown started; never hold it hostage.
+	actionDeletionThaw
+	// actionEnsureThaw: no request, but a freeze might still be ours
+	// (released request, or the first pass since startup).
+	actionEnsureThaw
+)
+
+// quiesceInput is the flattened, decision-relevant view of one volume.
+type quiesceInput struct {
+	Deleting    bool // this Volume is being deleted
+	AnyRequest  bool // some freeze request exists on the volume
+	HasRequest  bool // a freeze request exists naming THIS node
+	Active      bool // its deadline has not passed
+	FrozenAtSet bool // we already confirmed it
+	HasError    bool // we already failed it
+	Attached    bool // volume attached to this node
+	SeenBefore  bool // this process reconciled the volume before
+	HadOwner    bool // we saw a (different or same) request earlier
+}
+
+// decideQuiesce is the watchdog's whole policy as a table: live
+// unconfirmed request => freeze; a confirmation whose request died =>
+// thaw with notice; deletion => thaw now; no request at all while a
+// freeze might still belong to us (we released one, or this is the
+// startup sweep for an attached volume) => blind ensure-thaw.  While a
+// request names other nodes but not us, their window is running: we
+// keep our hands off the host entirely.  Everything else does nothing.
+func decideQuiesce(in quiesceInput) (quiesceAction, string) {
+	switch {
+	case in.Deleting:
+		return actionDeletionThaw, "volume deletion"
+	case in.AnyRequest && !in.HasRequest:
+		return actionNone, ""
+	case in.HasRequest && in.Active && !in.FrozenAtSet && !in.HasError:
+		return actionFreeze, ""
+	case in.HasRequest && in.FrozenAtSet && !in.Active:
+		return actionExpiredThaw, "freeze request expired or failed"
+	case !in.AnyRequest && in.HadOwner:
+		return actionEnsureThaw, "released freeze request"
+	case !in.AnyRequest && !in.SeenBefore && in.Attached:
+		return actionEnsureThaw, "startup ensure"
+	}
+	return actionNone, ""
+}
+
+// ensureQuiesceState reconciles this node's mount of the volume with
+// the freeze request on its status and reports how long from now the
+// watchdog must run again (0 = nothing pending).  It never fails the
+// volume reconcile: every failure mode degrades into a logged problem
+// plus a bounded requeue, and the request's own deadline bounds the
+// worst case (a freeze nobody clears is auto-thawed by the same
+// ensure-thaw path).
+func (r *VolumeNodeReconciler) ensureQuiesceState(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+	ops freezeOps,
+) time.Duration {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	// Quiesce is an FS-mode thin-volume feature; linear volumes and
+	// Block volumes never carry requests (CreateSnapshot rejects the
+	// combination) and need no host probing at all.
+	if volume.Spec.Mode != v1alpha1.VolumeModeThin || volume.Spec.Type.Filesystem == nil {
+		freezeRequests.Delete(volume.Name)
+		return 0
+	}
+
+	freeze := volume.Status.Freeze
+	entry := freeze.FindNode(config.LocalNodeName)
+	now := freezeNow()
+	watchdog := time.Duration(0)
+	if freeze != nil && entry != nil && freeze.Active(now) {
+		watchdog = deadlineWake(freeze.Deadline.Time, now)
+	}
+
+	_, seenBefore := volumesSeen.Load(volume.Name)
+	rawMem, hadMem := freezeRequests.Load(volume.Name)
+	mem, _ := rawMem.(freezeMemory)
+	oldOwner := mem.owner
+	if freeze != nil {
+		if !hadMem || mem.owner != freeze.RequestedBy {
+			mem = freezeMemory{owner: freeze.RequestedBy}
+		}
+		freezeRequests.Store(volume.Name, mem)
+	} else {
+		freezeRequests.Delete(volume.Name)
+	}
+
+	action, reason := decideQuiesce(quiesceInput{
+		Deleting:    volume.DeletionTimestamp != nil,
+		AnyRequest:  freeze != nil,
+		HasRequest:  freeze != nil && entry != nil,
+		Active:      freeze != nil && freeze.Active(now),
+		FrozenAtSet: entry != nil && entry.FrozenAt != nil,
+		HasError:    entry != nil && entry.Error != "",
+		Attached:    volume.Status.IsAttachedToNode(config.LocalNodeName),
+		SeenBefore:  seenBefore,
+		HadOwner:    oldOwner != "",
+	})
+
+	switch action {
+	case actionFreeze:
+		// The snapshot create waits on us: stop writes here.
+		mount, err := ops.lookup(volume)
+		if err != nil {
+			log.Error(err, "quiesce: could not inspect host mounts; retrying shortly")
+			return freezeRetry
+		}
+		if mount == nil {
+			// No mounted file system on this node (staged but never
+			// mounted, or already unmounted): nothing writes here, the
+			// trivially consistent confirmation is the honest answer.
+			log.Info("quiesce: volume's file system is not mounted on this node; confirming without freezing")
+			return r.confirmQuiesce(ctx, volume, entry, "", watchdog)
+		}
+		if err := ops.freeze(*mount); err != nil {
+			log.Error(err, "quiesce: FREEZE FAILED", "path", mount.Path)
+			return r.confirmQuiesce(ctx, volume, entry,
+				fmt.Sprintf("fsfreeze %s: %v", mount.Path, err), watchdog)
+		}
+		log.Info("quiesce: file system frozen", "path", mount.Path,
+			"autoThaw", freeze.Deadline.Time.Format(time.RFC3339))
+		return r.confirmQuiesce(ctx, volume, entry, "", watchdog)
+
+	case actionExpiredThaw:
+		// Our confirmation outlived the request (expired deadline, or
+		// another node failed).  The controller has given up on this
+		// window; thaw immediately instead of waiting for the auto-thaw
+		// time, and say so exactly once per request.
+		if mem.autoThawed {
+			return 0
+		}
+		if err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
+			return freezeRetry
+		}
+		mem.autoThawed = true
+		freezeRequests.Store(volume.Name, mem)
+		if r.recorder != nil {
+			r.recorder.Eventf(volume, corev1.EventTypeWarning, "KubusanThawed",
+				"node %s unfroze the file system: the freeze request of snapshot %s expired or was aborted"+
+					" (hard auto-thaw deadline %s)",
+				config.LocalNodeName, freeze.RequestedBy, freeze.Deadline.Time.Format(time.RFC3339))
+		}
+		return 0
+
+	case actionDeletionThaw:
+		// Teardown must never be held hostage by a freeze, so a failed
+		// thaw is reported and we proceed: the request deadline stays
+		// as the backstop for anything still frozen.
+		if err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
+			log.Error(err, "quiesce: continuing volume teardown after failed thaw")
+		}
+
+	case actionEnsureThaw:
+		// No request right now, but this node might be holding a
+		// freeze: we saw one in this process (the controller released
+		// it), or this is the volume's first pass since the manager
+		// started (the sweep that catches a freeze surviving a crash).
+		// The ioctl is a no-op unless the superblock really is frozen.
+		if err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
+			return freezeRetry
+		}
+	}
+
+	volumesSeen.Store(volume.Name, struct{}{})
+	return watchdog
+}
+
+// confirmQuiesce stamps this node's freeze confirmation (or failure)
+// and keeps the watchdog armed; a status conflict is retried via the
+// returned requeue rather than failing the whole volume reconcile.
+func (r *VolumeNodeReconciler) confirmQuiesce(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+	entry *v1alpha1.VolumeFreezeNode,
+	failure string,
+	watchdog time.Duration,
+) time.Duration {
+	now := metav1.Time{Time: freezeNow()}
+	entry.Error = failure
+	if failure == "" {
+		entry.FrozenAt = &now
+	}
+	volume.Status.ObservedGeneration = volume.Generation
+	if err := r.Status().Update(ctx, volume); err != nil {
+		log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+		log.Error(err, "quiesce: could not record the freeze confirmation; retrying shortly")
+		return freezeRetry
+	}
+	return watchdog
+}
+
+// ensureThawed thaws the volume's superblock if mounted here.  FITHAW
+// is a no-op on an unfrozen file system, so this is the universal
+// "make sure nothing stays frozen" action.
+func (r *VolumeNodeReconciler) ensureThawed(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+	ops freezeOps,
+	reason string,
+) error {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+	mount, err := ops.lookup(volume)
+	if err != nil {
+		log.Error(err, "quiesce: could not inspect host mounts for the thaw-ensure")
+		return err
+	}
+	if mount == nil {
+		return nil
+	}
+	if err := ops.thaw(*mount); err != nil {
+		log.Error(err, "quiesce: THAW FAILED; retrying before the request deadline",
+			"path", mount.Path, "reason", reason)
+		return err
+	}
+	log.Info("quiesce: file system thawed", "path", mount.Path, "reason", reason)
+	return nil
+}
+
+// deadlineWake is the guaranteed watchdog requeue: just past the hard
+// auto-thaw deadline, never negative.  The deadline itself is the
+// controller-provided bound, so this can never drift.
+func deadlineWake(deadline, now time.Time) time.Duration {
+	d := deadline.Sub(now) + freezeWatchdogGrace
+	if d < time.Second {
+		return time.Second
+	}
+	return d
+}
