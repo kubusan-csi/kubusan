@@ -16,6 +16,7 @@ import (
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/csi/controller"
 )
 
 // A name that validate.SafeName passes through unchanged for the
@@ -414,5 +415,97 @@ func TestListSnapshotsErrors(t *testing.T) {
 			StartingToken: "0",
 		})
 		requireCode(t, err, codes.Aborted)
+	})
+}
+
+// The kubusan.io/quiesce VolumeSnapshotClass parameter (issue #97) is
+// accepted for Filesystem sources and recorded on the Snapshot CR spec
+// for the cluster reconciler to orchestrate; it is rejected for Block
+// sources (no mounted file system to freeze) and for any value other
+// than the literals "true"/"false" (a silently ignored typo would sell
+// a weaker snapshot than the class promises).
+func TestCreateSnapshotQuiesceParameter(t *testing.T) {
+	fsSrc := makeVolume("pvc-src", 100*mib, func(v *v1alpha1.Volume) {
+		v.Spec.Type = v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}}
+	})
+	blockSrc := makeVolume("pvc-src", 100*mib, nil)
+
+	t.Run("true recorded for filesystem source", func(t *testing.T) {
+		fakeClient := buildFakeClient(t, fsSrc)
+		s := newControllerServer(fakeClient)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+
+		req := createSnapReq(snapName, "pvc-src")
+		req.Parameters = map[string]string{controller.QuiesceParameter: "true"}
+		if _, err := s.CreateSnapshot(ctx, req); err == nil {
+			t.Fatal("expected watch timeout error, got success")
+		}
+		snapshot := &v1alpha1.Snapshot{}
+		if err := fakeClient.Get(ctx, client.ObjectKey{Name: snapName, Namespace: config.Namespace}, snapshot); err != nil {
+			t.Fatalf("Snapshot CR not found: %v", err)
+		}
+		if !snapshot.Spec.Quiesce {
+			t.Error("spec.quiesce = false, want true")
+		}
+	})
+
+	t.Run("false and absent keep the crash-consistent default", func(t *testing.T) {
+		for _, params := range []map[string]string{nil, {controller.QuiesceParameter: "false"}} {
+			fakeClient := buildFakeClient(t, fsSrc)
+			s := newControllerServer(fakeClient)
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			req := createSnapReq(snapName, "pvc-src")
+			req.Parameters = params
+			if _, err := s.CreateSnapshot(ctx, req); err == nil {
+				t.Fatal("expected watch timeout error, got success")
+			}
+			cancel()
+			snapshot := &v1alpha1.Snapshot{}
+			if err := fakeClient.Get(context.Background(),
+				client.ObjectKey{Name: snapName, Namespace: config.Namespace}, snapshot); err != nil {
+				t.Fatalf("Snapshot CR not found: %v", err)
+			}
+			if snapshot.Spec.Quiesce {
+				t.Errorf("spec.quiesce = true for parameters %v, want false", params)
+			}
+		}
+	})
+
+	t.Run("rejected on block source", func(t *testing.T) {
+		s := newServer(t, blockSrc)
+		req := createSnapReq(snapName, "pvc-src")
+		req.Parameters = map[string]string{controller.QuiesceParameter: "true"}
+		_, err := s.CreateSnapshot(context.Background(), req)
+		requireCode(t, err, codes.InvalidArgument)
+	})
+
+	t.Run("rejected with an unusable value", func(t *testing.T) {
+		for _, raw := range []string{"TRUE", "yes", "1"} {
+			s := newServer(t, fsSrc)
+			req := createSnapReq(snapName, "pvc-src")
+			req.Parameters = map[string]string{controller.QuiesceParameter: raw}
+			_, err := s.CreateSnapshot(context.Background(), req)
+			requireCode(t, err, codes.InvalidArgument)
+		}
+	})
+
+	t.Run("idempotent only for the same setting", func(t *testing.T) {
+		quiet := makeSnapshot(snapName, "pvc-src", func(s *v1alpha1.Snapshot) { s.Spec.Quiesce = true })
+		s := newServer(t, fsSrc, quiet)
+		_, err := s.CreateSnapshot(context.Background(), createSnapReq(snapName, "pvc-src"))
+		requireCode(t, err, codes.AlreadyExists)
+
+		resp, err := s.CreateSnapshot(context.Background(), func() *csi.CreateSnapshotRequest {
+			req := createSnapReq(snapName, "pvc-src")
+			req.Parameters = map[string]string{controller.QuiesceParameter: "true"}
+			return req
+		}())
+		if err != nil {
+			t.Fatalf("same-setting re-create must stay idempotent: %v", err)
+		}
+		if resp.Snapshot.SnapshotId != snapName {
+			t.Errorf("SnapshotId = %q, want %q", resp.Snapshot.SnapshotId, snapName)
+		}
 	})
 }
