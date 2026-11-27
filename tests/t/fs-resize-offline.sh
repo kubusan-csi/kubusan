@@ -48,8 +48,11 @@ ksan-wait-for-pod-to-succeed 60 "test-pod"
 ksan-stage 'Performing offline resize of unused volume...'
 kubectl patch pvc test-pvc --type json --patch '[{"op": "replace", "path": "/spec/resources/requests/storage", "value": "1Gi"}]'
 # The control plane grows the device; the file system stays behind until
-# the next mount, which is exactly what this test then exercises.
-ksan-poll 1 60 '[[ "$(kubectl get pvc test-pvc --no-headers --output custom-columns=CAP:.status.capacity.storage)" == 1Gi ]]'
+# the next mount, which is exactly what this test then exercises.  The
+# resize-status protocol keeps the PVC's status.capacity at the old size
+# while the volume is unmounted ("FileSystemResizePending: waiting for
+# user to (re-)start a pod"), so there is nothing to poll here — the
+# fresh pod below is what completes the expansion.
 
 ksan-stage 'Checking that a fresh pod sees the grown filesystem...'
 kubectl delete pod test-pod --timeout=60s
@@ -68,7 +71,10 @@ kubectl create -f - <<EOF
             - bash
             - -cex
             - |
-              [[ \$(df -B1 /mnt/pvc | awk 'NR==2 {print \$2}') == $((1024*1024*1024)) ]]
+              # Grown total = device size minus format overhead, so a
+              # range check below the device size but far above anything
+              # a 512 MiB file system could report (see fs-resize-rwo.sh).
+              (( \$(df -B1 /mnt/pvc | awk 'NR==2 {print \$2}') > 900*1024*1024 ))
               [[ \$(findmnt -T /mnt/pvc -n -o FSTYPE) == $fs_fstype ]]
               # Data written before the expansion survived...
               cmp <(head -c $((64*1024*1024)) /dev/zero | tr '\\0' 'y') /mnt/pvc/data

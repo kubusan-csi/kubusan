@@ -37,8 +37,15 @@ kubectl create -f - <<EOF
               sha256sum /mnt/pvc/data > /tmp/hash
               # The volume must carry the file system type the class asks for.
               [[ \$(findmnt -T /mnt/pvc -n -o FSTYPE) == $fs_fstype ]]
+              # The grown file system's total is the device size minus
+              # format overhead (ext4: journal + metadata, xfs: AG and
+              # internal log), so it can never be compared against the
+              # exact device size.  A 512 MiB file system cannot exceed
+              # 900 MiB total; anything above that proves the file
+              # system followed the device growth to ~1 GiB, and the
+              # grown-area checks below pin the rest.
               while :; do
-                  if [[ \$(df -B1 /mnt/pvc | awk 'NR==2 {print \$2}') == $fs_size_bytes ]]; then
+                  if (( \$(df -B1 /mnt/pvc | awk 'NR==2 {print \$2}') > 900*1024*1024 )); then
                       break
                   fi
                   sleep 1
