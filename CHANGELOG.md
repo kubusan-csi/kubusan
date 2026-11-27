@@ -3,7 +3,7 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## v0.15.0 — 2026-11-27
 
 ### Changed
 
@@ -42,6 +42,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - LVM/libdevmapper warnings on stderr can no longer poison size
   parsing and stall thin provisioning (`CombinedOutput` replaced by
   separate stream capture, PR #71).
+- **A parked NBD consumer now wakes within seconds after its owner
+  moves** (issue #73).  Parking the consumer device during an owner
+  handoff is by design; the wake however depended on a single watch
+  event without any guaranteed follow-up and read the possibly-stale
+  informer cache - one lost edge meant an unbounded park (observed
+  12-18 min).  Decisions are now validated against uncached API
+  reality (live export + fresh ThinPoolLv) with a guaranteed bounded
+  wake (2 s exponential, 30 s cap); consumer convergence after owner
+  moves measured at 0-4 s.
+- **Stale NBD connections are detected and dropped proactively**
+  (issue #86).  "Device configured in sysfs" is not "connection
+  alive": our own dm-linear target pins the nbd device even after the
+  storage host closed the sockets, so a dead path could be re-attached
+  forever.  Check/Connect now probe device reachability with a direct
+  read, a startup sweep drops inherited connections whose export is
+  gone, and export-gone handling releases bound devices properly.
+  Rationale: `docs/8-stale-nbd0-connection-lifecycle.md`.
+- **Orphaned `Snapshot` CRs no longer wedge volume deletion forever**
+  (issue #93).  A never-bound snapshot whose source volume is gone (or
+  terminating) retried `source not found` endlessly while its blob
+  registration pinned the origin's finalizer - Released PVs leaked
+  until manual cleanup.  Such stranded snapshots are now reclaimed
+  (bounded, observable via AUTO-REPAIR log + event); the snapshot
+  controller additionally watches source volumes and parked creates
+  carry a bounded requeue.  Rationale:
+  `docs/9-orphaned-snapshot-create-wedge.md`.
+
+### Testing
+
+- **Official KubeVirt VM consumer canon** (PR #90): nine suite tests
+  (`tests/t/vm-*.sh`) run real virtual machines on KubuSAN volumes -
+  boot + re-attach, block-mode disks, snapshot/restore (filesystem and
+  block) and clones, RWX live migration, disk hot-plug, plus
+  infrastructure-failure cases (node plugin killed on the VM's node,
+  controller killed mid-snapshot, RWX handoff flap).  One
+  `tests/run.sh ... suite` invocation covers pods and VMs; VM tests
+  self-SKIP where KubeVirt is absent.  See `tests/kubevirt/README.md`.
+- `tests/t/nbd-pod-restart.sh` tolerates the stale-attach sweep's
+  reclaim window instead of failing inside it (issue #72; the driver
+  self-heals via the sweep - the test now verifies the self-heal).
 
 ## v0.14.1 — 2026-11-23
 
