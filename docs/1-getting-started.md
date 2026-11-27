@@ -393,7 +393,7 @@ support in a future release:
 | LinearLV Block      | Yes  | Yes  | Planned | No      | Yes     | No         | Yes         |
 | LinearLV Filesystem | Yes  | No   | Planned | No      | Yes     | No         | Planned     |
 | ThinLV Block        | Yes  | Yes  | Planned | Yes     | Yes     | Yes        | Yes         |
-| ThinLV Filesystem   | Yes  | No   | Planned | Yes (ext4/xfs) | Planned | Yes        | Yes         |
+| ThinLV Filesystem   | Yes  | No   | Planned | Yes (ext4/xfs) | Yes (ext4/xfs, completes on next mount) | Yes        | Yes         |
 
 There are two parts to volume cloning: Clonable represents whether a
 volume can serve as the source of another volume at creation time,
