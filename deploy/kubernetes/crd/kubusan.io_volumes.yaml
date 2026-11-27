@@ -284,6 +284,74 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              freeze:
+                description: |-
+                  Freeze is a bounded file system quiesce request issued by a
+                  snapshot create with the kubusan.io/quiesce parameter (issue #97).
+                  The cluster SnapshotReconciler installs and clears it; the node
+                  agent reconcilers of the listed nodes stamp their confirmations.
+                  Every listed node MUST have thawed its mount by Deadline no matter
+                  what happens to the controller, so a crash anywhere can never leave
+                  the file system frozen beyond that deadline.
+                properties:
+                  deadline:
+                    description: |-
+                      Deadline is the hard auto-thaw deadline: each listed node unfreezes
+                      its mount on its own once this time passes, even if the controller
+                      is gone.
+                    format: date-time
+                    type: string
+                  nodes:
+                    description: |-
+                      Nodes lists the nodes whose mounts must be frozen (the nodes the
+                      volume was attached to when the request was installed).
+                    items:
+                      description: VolumeFreezeNode is one node's part of a quiesce
+                        request.
+                      properties:
+                        error:
+                          description: |-
+                            Error reports that this node could not freeze its mount; the
+                            controller aborts the snapshot create and every node thaws.
+                          maxLength: 512
+                          type: string
+                        frozenAt:
+                          description: |-
+                            FrozenAt is stamped by the node's manager once its mount of this
+                            volume's file system is frozen (or once it proved that no such
+                            mount exists on that node, which is trivially consistent).
+                          format: date-time
+                          type: string
+                        node:
+                          description: Node is the Kubernetes node name.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9][-.a-z0-9]*$
+                          type: string
+                      required:
+                      - node
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - node
+                    x-kubernetes-list-type: map
+                  requestedAt:
+                    description: RequestedAt is when the controller installed the
+                      request.
+                    format: date-time
+                    type: string
+                  requestedBy:
+                    description: RequestedBy is the name of the Snapshot CR that owns
+                      the request.
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z0-9][-a-z0-9]*$
+                    type: string
+                required:
+                - deadline
+                - requestedAt
+                - requestedBy
+                type: object
               nbdExport:
                 description: The name of any NBDExport serving this volume.
                 maxLength: 128
