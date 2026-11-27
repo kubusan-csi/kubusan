@@ -5,13 +5,16 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -37,6 +40,15 @@ type SnapshotReconciler struct {
 	// #93) on the reclaimed Snapshot CR.  When it is nil the events are
 	// skipped and the reclaim still runs.
 	Recorder record.EventRecorder
+
+	// VSReader reads the external VolumeSnapshot / VolumeSnapshotContent
+	// behind the CR's binding (issue #92).  Those objects live outside
+	// the driver namespace (and the content is cluster-scoped), so this
+	// must not be the namespaced client, and it reads straight from the
+	// API server because the manager's cache is restricted to the driver
+	// namespace.  When nil the external check is skipped (uncertainty
+	// means keep).
+	VSReader client.Reader
 }
 
 func SetUpSnapshotReconciler(mgr ctrl.Manager) error {
@@ -44,6 +56,7 @@ func SetUpSnapshotReconciler(mgr ctrl.Manager) error {
 		Client:   client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorderFor("kubusan-snapshot-cluster"),
+		VSReader: mgr.GetAPIReader(),
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -117,6 +130,25 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 
 	if !meta.IsStatusConditionTrue(snapshot.Status.Conditions, v1alpha1.SnapshotConditionAvailable) {
 		log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+		// Issue #92 (second half): the external side can abandon this
+		// create before it ever binds a handle.  CSI CreateSnapshot waits
+		// for Available and returns DeadlineExceeded when the create is
+		// stuck (e.g. the pool-full livelock above); the external
+		// snapshotter then keeps no snapshot handle, and if the
+		// VolumeSnapshot is deleted it never calls DeleteSnapshot - so
+		// nothing would ever delete this CR, and its half-created
+		// snapshot LV would keep pinning the source volume's thin pool.
+		// When the external object behind the binding is provably gone,
+		// this CR can never be handed out: reclaim it exactly like the
+		// #93 stranded creates.  Bound (Available) snapshots are never
+		// touched from here.
+		if abandoned, err := r.externalCreateAbandoned(ctx, snapshot); err != nil {
+			return err
+		} else if abandoned {
+			return r.reclaimStrandedSnapshot(ctx, snapshot,
+				"its external VolumeSnapshot/content is gone while the create never became available")
+		}
 
 		// Ensure the source volume is available.
 		volume := &v1alpha1.Volume{}
@@ -230,6 +262,86 @@ func (r *SnapshotReconciler) reclaimStrandedSnapshot(ctx context.Context, snapsh
 			snapshot.Name, reason)
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, snapshot))
+}
+
+// +kubebuilder:rbac:groups=kubusan.io,resources=snapshots,verbs=get;list;watch;create;update;patch;delete,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=snapshots/status,verbs=get;update;patch,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=snapshots/finalizers,verbs=update,namespace=kubusan-system
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotcontents,verbs=get
+
+// External snapshot objects the bindings of internal Snapshot CRs may
+// refer to (issue #92).  Read as unstructured on purpose: the driver does
+// not import the external-snapshotter client and only ever needs to know
+// whether the object exists.
+var (
+	volumeSnapshotGVK = schema.GroupVersionKind{
+		Group: "snapshot.storage.k8s.io", Version: "v1", Kind: "VolumeSnapshot",
+	}
+	volumeSnapshotContentGVK = schema.GroupVersionKind{
+		Group: "snapshot.storage.k8s.io", Version: "v1", Kind: "VolumeSnapshotContent",
+	}
+)
+
+// externalCreateAbandoned reports whether the external object behind
+// snapshot.Spec.Binding is provably gone (issue #92).
+//
+// CSI CreateSnapshot stores in spec.binding either "<vs-namespace>/<vs-
+// name>" (the external-snapshotter sends a request name the driver
+// accepts verbatim) or, for a hashed request name, the request name
+// itself - a "snapcontent-<uuid>" VolumeSnapshotContent.  Both forms are
+// checked; anything else (empty, the bare "/" a direct CSI caller without
+// extra-create-metadata produces, custom orchestrator names) has no
+// external reference to verify and keeps the CR.
+//
+// This runs exclusively on the never-Available path, which is what makes
+// the reclaim safe: a CR that never reached Available was never returned
+// as a CSI snapshot handle, so no external consumer can be referencing
+// it, and in-cluster restore consumers are guarded by
+// reclaimStrandedSnapshot.  Uncertainty means keep: any read error other
+// than NotFound (including "no matches for kind" when the snapshot API
+// is not installed, or transient API failures) aborts the check.
+func (r *SnapshotReconciler) externalCreateAbandoned(ctx context.Context, snapshot *v1alpha1.Snapshot) (bool, error) {
+	log := log.FromContext(ctx)
+
+	if r.VSReader == nil {
+		return false, nil // not wired: uncertainty means keep
+	}
+
+	var gvk schema.GroupVersionKind
+	var key types.NamespacedName
+	binding := snapshot.Spec.Binding
+	if ns, name, ok := strings.Cut(binding, "/"); ok {
+		if ns == "" || name == "" {
+			return false, nil // malformed binding: no verifiable reference
+		}
+		gvk, key = volumeSnapshotGVK, types.NamespacedName{Namespace: ns, Name: name}
+	} else if strings.HasPrefix(binding, "snapcontent-") {
+		gvk, key = volumeSnapshotContentGVK, types.NamespacedName{Name: binding}
+	} else {
+		return false, nil // no external reference in the binding
+	}
+
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gvk)
+	err := r.VSReader.Get(ctx, key, obj)
+	if errors.IsNotFound(err) {
+		log.Info("external VolumeSnapshot/content behind the binding is gone",
+			"snapshot", snapshot.Name, "binding", binding)
+		return true, nil
+	}
+	if err != nil {
+		if meta.IsNoMatchError(err) {
+			// The snapshot.storage.k8s.io API is not installed (no
+			// external-snapshotter): nothing can delete this CR through
+			// CSI either, but guessing is not reclaiming - keep.
+			log.V(1).Info("snapshot.storage.k8s.io API not installed; skipping external binding check",
+				"snapshot", snapshot.Name)
+			return false, nil
+		}
+		return false, err
+	}
+	return false, nil
 }
 
 func (r *SnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

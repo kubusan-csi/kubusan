@@ -44,7 +44,12 @@ func runSuite(m *testing.M) (int, error) {
 	config.LocalNodeName = "manager-node"
 
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths: []string{"../../../deploy/kubernetes/crd"},
+		CRDDirectoryPaths: []string{
+			"../../../deploy/kubernetes/crd",
+			// Issue #92: the SnapshotReconciler checks the existence of
+			// the external VolumeSnapshot/Content behind a CR's binding.
+			"../../../internal/testutil/crds",
+		},
 	}
 
 	restCfg, err := testEnv.Start()
