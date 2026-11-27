@@ -73,6 +73,7 @@ Roadmap:
 3. [Development](docs/3-development.md)
 4. [Power-failure recovery: design spike & validation matrix](docs/4-power-failure-spike.md)
 5. [OLM operator (bundle, scorecard, OpenShift)](docs/5-operator.md)
+6. [Test & validation status (clusters, VMs, crash scenarios)](docs/10-test-status.md)
 
 ### Reporting issues
 

@@ -1,0 +1,121 @@
+# Test & Validation Status
+
+Maintained catalog of executed tests against **real clusters** —
+container workloads *and* real KubeVirt virtual machines — plus their
+current status.  Update this file whenever an external suite run, a
+power-failure scenario, or a VM canon run completes (append-only
+history, current-state table on top).
+
+Unit/envtest coverage lives in CI (`go test ./internal/...`,
+15 packages, lint, `csi-sanity` where a test image is deployable) and
+is not itemized here.
+
+## Environments
+
+| Env | What it is | Storage backend |
+|---|---|---|
+| **ocp4bm** | Bare-metal OpenShift 4.22, 3 workers (+CNV/OpenShift Virtualization for VM tests) | real shared SAN LUN, LVM VG `test-vg1` (~193 GiB thin) |
+| **lab3** | Local qemu/KVM 3-node k3s cluster (cluster *nodes* are VMs) | qemu `nbd-client`/NBD LUN, VG `kubusan` |
+| T1 mini-lab (historical) | single-node k3s + loopback LUN | loop file |
+
+Reference driver build for the current state below: **v0.15.0**
+(ocp4bm validated on `rb-85-adef920`, lab3 on `c93-144128b` — the
+delta between them is the #93 cluster-manager fix, smoke-verified).
+
+## Current state — container (Pod) tests on ocp4bm
+
+Latest combined suite run 2026-11-26/27
+(`tests/run.sh --use external ... suite`, JUnit archived).  Four
+pod-test FAILs in that single run were traced to an external actor
+deleting `clusterrole/manager-role` mid-run (controller-runtime 403
+backoff ~15-25 min) — they are green in clean runs; the notes keep
+both facts honest.
+
+| Test | Area | Status | Note |
+|---|---|---|---|
+| mount-rwo | RWO mount/IO lifecycle | PASS (48 s) | |
+| fs-mount-rwo | Filesystem-mode RWO | PASS (47 s) | |
+| mount-rwx | RWX multi-attach | PASS baseline | SKIP in the combined run (deployer feature gate); green in dedicated runs, incl. #73 convergence checks (0-4 s after owner move) |
+| rwx-handoff | RWX owner handoff | PASS baseline | 106 s in the #72 validation run |
+| consecutive-nodes | re-attach across nodes | PASS (36 s) | |
+| consecutive-nodes-rwx | RWX across nodes | PASS (37 s) | |
+| fs-consecutive-nodes | FS re-attach across nodes | PASS (39 s) | |
+| fs-fsgroup | fsGroup handling | PASS (30 s) | |
+| snapshot | snapshot create/restore | **known-fail** | issue #92 (thin-pool-full livelock when the fixture fills the pool to 100 %); green otherwise, incl. FS-mode since #85 |
+| snapshot-cross-node | snapshot from second node | PASS (58 s) | |
+| clone | PVC-to-PVC clone | PASS baseline | FAIL only inside the RBAC-sabotage window; green clean |
+| resize-rwo | online RWO expansion | PASS (26 s) | |
+| resize-rwx | online RWX expansion | PASS baseline | FAIL only inside the sabotage window (#58 regression fixed and verified) |
+| resize-offline | offline expansion | PASS (38 s) | |
+| autoextend | auto-extend guard | PASS baseline | FAIL only inside the sabotage window |
+| storage-quota | quota accounting | PASS (113 s) | |
+| storage-reuse | PV reuse | PASS (47 s) | |
+| thinpoollv | pool/LV bookkeeping | PASS (25 s) | |
+| nbd-pod-restart | node plugin restart under IO | PASS (74 s) | tolerates+verifies the #44 sweep self-heal (#72) |
+| nbdexport | NbdExport CR semantics | PASS baseline | SKIP in combined run (feature gate) |
+| two-sc | two storage classes | PASS baseline | SKIP in combined run (second-vg feature gate) |
+| migrate | static PV migration path | SKIP (feature gate) | exercised via takeover-external instead |
+| csi-sanity | CSI spec conformance | SKIP in external mode | runs in CI/T1/T2 where a test image is deployable |
+
+Runner-level external scripts (ocp4bm): `takeover-external.sh`
+(force take-over, issue #65) and `power-fail-external.sh`
+(crash scenarios) — see next section.
+
+## Current state — power-failure scenarios on ocp4bm
+
+`tests/power-fail-external.sh`, real node crashes (sysrq-b from a
+privileged pod, reboot proven via `bootID` change):
+
+| Scenario | Status |
+|---|---|
+| S1 total-outage self-heal | PASS |
+| S2 owner-node crash mid-attach | PASS (was the #37 reality-sync driver) |
+| S4 crash mid-resize | PASS (fork's first mid-resize crash proof) |
+| S6 crash mid-create | PASS |
+| S7 consumer-node crash | PASS |
+
+## Current state — KubeVirt VM tests on ocp4bm (official canon, PR #90)
+
+One command covers pods + VMs; VM tests self-SKIP without CNV.
+Acceptance run 2026-11-26: **9/9 PASS**, FS test green with its
+feature gate (`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`).
+
+| Test | What the VM does | Status |
+|---|---|---|
+| vm-boot-reattach | DataVolume FS root, boot, marker + 32 MiB hash, stop, re-attach, verify | PASS (227 s; boot ~10 s) |
+| vm-block | Block-mode DV as virtio disk, dd region + sha256 across stop/start | PASS (206 s) |
+| vm-clone | clone via PVC `dataSource`, VM sees identical data | PASS (235 s) |
+| vm-snapshot-restore-block | snapshot -> CDI DV-from-snapshot -> clone VM boots, hash matches | PASS (251 s) |
+| vm-snapshot-restore (FS) | same for filesystem DVs (#85), gate `KUBUSAN_FEATURE_FS_SNAPSHOTS=1` | PASS (265 s; VS readyToUse ~3 s) |
+| vm-live-migration | RWX DV, `virtctl migrate`, node changes, uptime + data preserved | PASS (165 s; migration 12 s) |
+| vm-hotplug | add second KubuSAN disk to running VM, mkfs+mount+write | PASS (170 s; visible ~8 s) |
+| vm-failure-node-agent | kill driver node pod on the VM's node | PASS (250 s; guest IO survived, clean re-attach) |
+| vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
+| vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
+
+## Validation history (ad-hoc, pre-canon and feature rounds)
+
+* 2026-11-26 — #85 live validation (ocp4bm): FS snapshot cycle,
+  restore-no-mkfs, grow-on-restore, FS->FS clone, negative block
+  crossing, **upgrade compat for pre-existing block snapshots**,
+  KubeVirt DataVolume-from-snapshot + clone boot (the original
+  blocker).  All PASS.
+* 2026-11-26 — #87 triage: control live-migration on `nfs-csi`
+  (without KubuSAN) failed identically -> lab network (VLAN 2057 not
+  trunked); after switching CNV to the pod network, live migration
+  passes (now covered by `vm-live-migration`).
+* 2026-11-26 — first combined pods+VMs single invocation: 33 tests,
+  all VM verdicts correct (see sabotage-window notes above).
+* 2026-11-2x — v0.14.x era: full pod suite green on ocp4bm (suite
+  runs 1-10), lab3 smoke continuously green per fix (c73/c86/c93
+  tags), T1 mini-lab S1/S2/S4 green, T2/lab3 matrix 6/6.
+
+## Known non-product issues (for honest reading of results)
+
+* **Lab network**: migration VLAN 2057 not trunked between ocp4bm
+  nodes; CNV migration runs on the pod network as workaround (issue
+  #87, closed LAB-INFRA).
+* **External RBAC deleter on ocp4bm**: `manager-role` gets deleted
+  periodically by an outside actor; a watchdog re-applies it, but a
+  suite run hitting a deletion window sees 403-backoff timeouts.
+* `snapshot.sh` fixture fills its thin pool to 100 % -> issue #92.
