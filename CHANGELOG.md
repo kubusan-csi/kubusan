@@ -3,6 +3,46 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+### Fixed
+
+- **A thin pool that refuses new volumes at its "free space in thin
+  pool ... reached threshold" mark no longer livelocks snapshot and
+  volume creation** (issue #92).  The node reconciler ran the pool's
+  auto-extend check *after* LV creation, so the failing `lvcreate`
+  hard-errored the reconcile before the extension could ever happen -
+  and every CSI retry re-failed in exactly the same place, with
+  growing backoff.  Creation now runs *after* the extend check on
+  every pass, and a pool-full refusal is treated as a bounded wait
+  (re-probe every 10 s) instead of an error: the pool extends as soon
+  as its usage crosses the threshold and the pending create succeeds
+  in the same pass, self-healing without operator action.  If the
+  volume group cannot follow, the ThinPoolLv reports
+  `VGFreeExhausted` as before.
+- **Internal `Snapshot` CRs abandoned by external-snapshotter are
+  reclaimed instead of leaking forever** (issue #92).  When a create
+  never binds - e.g. the pool-full livelock above made CSI
+  `CreateSnapshot` time out repeatedly and the user deleted the
+  `VolumeSnapshot` before any content bound - nothing ever called CSI
+  `DeleteSnapshot`, so the internal CR's finalizer never ran and its
+  half-created state pinned the source volume's teardown.  A never
+  Available CR whose external `VolumeSnapshot`/`VolumeSnapshotContent`
+  (per its CSI binding) is provably gone can never be handed out and
+  is now reclaimed through the existing stranded-create path; bound
+  restore sources are never touched, and any doubt about the binding
+  keeps the CR.  The controller needs `get` on
+  `snapshot.storage.k8s.io` VolumeSnapshots/VolumeSnapshotContents
+  (RBAC updated).
+
+### Testing
+
+- New lab3 regression script `tests/lab3/pool-full-snapshot.sh`
+  reproduces both symptoms against the deployed driver (with a
+  self-removing `lvm` wrapper emulating LVM builds without inline
+  thin-pool extension, as lab's 2.03.38 would otherwise mask the
+  pool-full behaviour) and proves both self-heals.
+
 ## v0.15.0 — 2026-11-27
 
 ### Changed
