@@ -23,13 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   the class with a clear error; the freeze attempt times out within
   30 s and reports `KubusanFreezeTimeout`, and persistently failing
   freezes back off between retries (10 s to 60 s).  Design
-  discussion: issue #97..
+  discussion: issue #97.
 - Documented the StorageClass parameter `csi.storage.k8s.io/fstype`
   (supported: `ext4` (default) and `xfs`) with an example class in the
   getting-started guide.
 
 ### Fixed
-
 
 - **Snapshot/clone restores of xfs volumes** now work while the source
   volume is still mounted on the same node.  xfs refuses to mount a
@@ -42,8 +41,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   copy's log through a temporary `nouuid` mount first); a mount failure
   despite a valid xfs superblock triggers the same regeneration and one
   retry.  ext4 mounts duplicate UUIDs happily and is left untouched.
-
-
 - **A thin pool that refuses new volumes at its "free space in thin
   pool ... reached threshold" mark no longer livelocks snapshot and
   volume creation** (issue #92).  The node reconciler ran the pool's
@@ -74,14 +71,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Testing
 
-- New lab3 regression script `tests/lab3/pool-full-snapshot.sh`
-  reproduces both symptoms against the deployed driver (with a
-  self-removing `lvm` wrapper emulating LVM builds without inline
-  thin-pool extension, as lab's 2.03.38 would otherwise mask the
-  pool-full behaviour) and proves both self-heals.
-
-### Testing
-
 - **Filesystem-mode expansion and snapshot coverage for xfs** in the
   e2e suite: `tests/t/fs-resize-rwo.sh`, `fs-resize-offline.sh`, and
   `snapshot-fs.sh` run the Filesystem online/offline expansion and
@@ -90,11 +79,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   `KUBUSAN_FS_SC` select the class; an xfs class is created on demand.
   `fs-mount-rwo.sh` now requests 512Mi under `KUBUSAN_FSTYPE=xfs`
   because `mkfs.xfs` refuses to format volumes below 300 MiB.
-- New lab3 regression script `tests/lab3/pool-full-snapshot.sh`
+- New regression script `tests/lab3/pool-full-snapshot.sh`
   reproduces both symptoms against the deployed driver (with a
   self-removing `lvm` wrapper emulating LVM builds without inline
   thin-pool extension, as lab's 2.03.38 would otherwise mask the
   pool-full behaviour) and proves both self-heals.
+
 ## v0.15.0 — 2026-11-27
 
 ### Changed
