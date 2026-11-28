@@ -94,7 +94,8 @@ ksan-stage 'Unmounting volume from all nodes...'
 # sweeper (issue #44) reclaims the entry at its ~10 min grace.  That
 # self-healing is fine in principle but far slower than the 30 s PV wait of
 # ksan-delete-volume, which made this test intermittently FAIL on the
-# 3-node OCP cluster (seen 3x on ocp4bm, exact reproduction 2026-11-25).
+# 3-node OCP cluster (seen 3x on lab A (OpenShift bare metal), exact
+# reproduction 2026-11-25).
 #
 # Fix (cleanup path only; the test itself never deletes these pods, so the
 # pod spec stays untouched): delete with an explicit positive grace period.
@@ -108,7 +109,7 @@ kubectl delete pod "${NODE_INDICES[@]/#/test-pod-}" --grace-period=30 --timeout=
 # (PV stuck Released while the Volume CR still lists spec.attachToNodes),
 # do not fail like the generic 30 s wait of ksan-delete-volume would --
 # wait the stale-attach sweep out instead.  Timing (measured live on
-# ocp4bm 2026-11-25): the sweep first marks the volume stale up to ~5 min
+# lab A 2026-11-25): the sweep first marks the volume stale up to ~5 min
 # after the pod is gone (it piggybacks on Volume reconciles 5 min apart),
 # reclaims only once the stale observation is older than the 10 min grace
 # AND survives a second pass, and the provisioner then needs one more

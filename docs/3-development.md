@@ -2,241 +2,105 @@
 
 Information relevant for KubuSAN developers.
 
-## Code design
+## Where things live
 
-The CSI plugin implementation is split into two main layers: (1) the
-"manager" layer and (2) the actual CSI gRPC server implementation
-layer. The manager layer knows nothing about CSI or gRPC, while the
-CSI layer relies on the former and knows nothing about LVM or NBD.
+The full architecture — components, CRDs, the blob abstraction, the
+device-mapper stack and the NBD-based pool migration — is documented in
+[docs/2-architecture.md](2-architecture.md); read that first and treat
+it as the source of truth.  This page covers the repository layout and
+the day-to-day build/test loop only.
 
-This leads to a nice separation of concerns, with the manager layer
-managing all storage on the backing shared volume group (including everything
-LVM-, device mapper-, and NBD-related), and the CSI layer implementing
-higher-level functionality like copying data between blobs (volumes/snapshots)
-to implement volume cloning and creating and managing file systems inside blobs
-to provision `Filesystem` volumes for users.
+As before, the code separates a *manager* layer (all storage on the
+backing shared volume group: LVM, device mapper, NBD) from the *CSI
+gRPC* layer (which knows neither LVM nor NBD).  The split now lives in:
 
-### The manager layer
+| Path | Contents |
+|---|---|
+| `cmd/main.go` | one binary for everything; the first argument selects the mode (`csi-controller-plugin`, `csi-node-plugin`, `cluster-controller-manager`, `node-controller-manager`) |
+| `api/v1alpha1` | CRD types: `Volume`, `Snapshot`, `ThinPoolLv`, `NbdExport` |
+| `internal/csi` | CSI identity/controller/node gRPC services |
+| `internal/manager/cluster` | cluster-scoped reconcilers (Volume/Snapshot/ThinPoolLv intent) |
+| `internal/manager/node` | node-scoped reconcilers (the actual LVM/NBD work, QMP `NbdExport` serving) |
+| `internal/manager/common/blobs` | `BlobManager` interface plus the thin- and linear-mode implementations |
+| `internal/common` | shared helpers: `dm`, `nbd`, `commands`, `config`, ... |
+| `config/` | kubebuilder sources (CRDs, RBAC, operator) consumed by `make generate`/`make bundle` |
+| `deploy/kubernetes/` | plain-kustomize install manifests and examples |
+| `tests/` | e2e harness and test canon (see below) |
 
-The manager layer is fully responsible for managing storage on the
-backing shared volume group. It exposes functionality to provide
-several kubernetes Custom Resource Definitions (CRDs) that track the
-various LVM thin pools, volumes, and snapshots in the volume group, as
-well as other resources like NBD exports and device mapper setups.
+Cloning notes: in the default *thin* mode clones and restores are
+native LVM thin snapshots — no data copy; where bytes do need to be
+populated (linear mode, some restore paths) the node controller runs
+`dd` itself as a cancellable reconcile worker, not via a Kubernetes
+`Job` as an early design once did.
 
-A more detailed design document will be provided in a future release,
-once the interactions of the various CRDs is coded up.  The rest of
-this document covers an earlier design prior to the current state of
-CRDs.
+## Day-to-day loop
 
-A "blob" is an LV resource (either volume or snapshot - essentially a
-disk) that will be exposed to CSI.  "Blobs" are named as such instead
-of simply "volumes" to avoid confusion with the concept of Kubernetes
-volumes, as blobs are used to store the contents of both Kubernetes
-volumes and volume snapshots.
+- Build: `go build ./...` or `make build` (also regenerates and lints;
+  binary lands in `bin/kubusan`).
+- Format: `make fmt`; the pinned linter enforces `gofmt`/`goimports`
+  anyway (config: `.golangci.yml`).
+- Lint: `make lint` (`make lint-fix` to auto-fix).  Uses a pinned
+  `golangci-lint` (version `GOLANGCI_LINT_VERSION` in the `Makefile`)
+  that the `Makefile` downloads into `bin/` on first use.  `go vet`
+  runs as `make vet` and as a prerequisite of the test targets.
+- Unit tests (envtest): `make test-unit`.  This runs `vet` and `lint`
+  first, then `go test ./...` with kubebuilder control-plane binaries
+  provided by `setup-envtest`; the `Makefile` fetches the assets (k8s
+  `ENVTEST_K8S_VERSION`, currently 1.29.0) into `bin/` and passes them
+  via `KUBEBUILDER_ASSETS`.  The equivalent manual invocation:
 
-This layer fully resides in the `pkg/kubusan/blobs` package and provides
-a couple types:
+  ```console
+  $ WATCH_NAMESPACE=kubusan-system \
+      KUBEBUILDER_ASSETS="$(bin/setup-envtest-release-0.20 use 1.29.0 --bin-dir bin -p path)" \
+      go test ./...
+  ```
 
-- `Blob`: An opaque blob identifier. Create one with `NewBlob(blobName string,
-  backingVolumeGroup string)`.
-- `BlobManager`: Exposes all functionality around blobs. Create one with
-  `NewBlobManager()`.
+- Coverage: `make test-cover` writes `cover.out`; inspect with
+  `go tool cover -func=cover.out`.  CI enforces a total-coverage floor
+  — raise it together with new tests, never lower it.
+- Regenerate CRDs/deepcopy after touching `api/` or `+kubebuilder`
+  markers: `make generate` (pinned `controller-gen`).  CI fails if
+  generated files are out of date.
+- Container image: `make container` (test) / `container-multiarch`
+  (release), built from `Containerfile`.
 
-Here's a quick summary of `BlobManager`'s API:
+## CI and releases
 
-- Methods to provision new blobs and create copies of existing blobs:
-  - `CreateBlobEmpty(blob *Blob, k8sStorageClassName string, size int64)`
-  - `CreateBlobCopy(blobName string, sourceBlob *Blob)`
-  - `DeleteBlob(blob *Blob)`
-- Methods to make blobs available as block devices on a given node:
-  - `AttachBlob(blob *Blob, node *string, cookie string)`
-  - `DetachBlob(blob *Blob, node string, cookie string)`
-  - `OptimizeBlobAttachmentForNode(blob *Blob, node string)`
-- Other methods:
-  - `GetBlobSize(blob *Blob)`
+- `.github/workflows/ci.yml` runs on every push/PR: generated-files
+  check, lint + vet, unit tests with coverage and the coverage floor,
+  and a container-image build validation.
+- `.github/workflows/release.yml` runs on `v*` tags: publishes the
+  container image to `ghcr.io/kubusan-csi/kubusan` (`<tag>` + `latest`)
+  and creates the GitHub release.  Maintainers can additionally run
+  `release.sh` locally for the multi-arch path and bundle work.
 
-All of these methods can be called in the context of any node, even if they are
-supposed to operate on other nodes.
+## Running e2e tests
 
-#### How blobs are stored
+`tests/run.sh` runs the tests in `tests/t/` either against a fresh VM
+cluster it builds itself (kcli backend) or against an existing cluster
+(`--use external`, with `--kubeconfig` and `--vg`).  Run it without
+arguments for the full usage; highlights:
 
-An LVM shared Volume Group (VG) must be pre-created on a shared
-backing device; KubuSAN assumes that the LVM global lock will
-already be accessible to each node in the cluster (things should work
-whether the global lock shares the same VG as passed to the
-StorageClass, or is stored in a separate VG to make external
-management of global lock handover easier). Whenever a new empty blob
-is created (`CreateBlobEmpty()`), a thin pool Logical Volume (LV) is
-created in the VG, and a thin LV is created in the thin pool. The
-blob's contents reside in that last thin LV.
+- `tests/run.sh all` — every test in a fresh cluster.
+- `tests/run.sh --use external ... suite` — install the driver once on
+  the existing cluster and run the whole canon unattended, with JUnit
+  XML + per-test logs under `--artifacts`.
+- `--pause-on-failure` — interactive shell after a failing test, with
+  helper commands for CSI logs and ssh into cluster nodes.
+- `sandbox` / `sandbox-no-install` — set up a cluster (optionally
+  without installing KubuSAN) and drop you into a shell; useful for
+  experimentation and demos.
 
-Whenever a blob is created by copying another blob (`CreateBlobCopy()`), a thin
-LV snapshotting the source blob's thin LV is created in the latter's pool. This
-means that we can have more than one blob residing in the same thin pool LV.
+The kcli backend provisions real VMs; on libvirt hosts you may need to
+add yourself to the `libvirt` group to avoid repeated password prompts.
 
-#### "Fast" attachments
+Two lighter-weight labs are documented separately:
 
-LVM thin pools can only be active on one node at a time. To allow attaching the
-same blob (or blobs residing in the same thin pool) on several nodes
-simultaneously, `BlobManager` launches an NBD server on the node where the thin
-pool is active, and other nodes wanting to attach the same blob connect to that
-server using the kernel NBD client.
+- `tests/lab/` — single-node mini-lab (Tier T1, loopback LUN).
+- `tests/lab3/` — 3-node k3s-on-qemu mini-lab with a shared block LUN
+  (Tier T2); `build-cluster.sh`, `deploy.sh`, `smoke.sh`,
+  `power-fail.sh`; see its README.
 
-This implies that one of the nodes can access the blob with superior
-performance. We say that the blob has a "fast" attachment on that node.
-
-#### Blob pool migration
-
-When an LVM thin pool no longer needs to be accessed on the node where it is
-active, but other nodes are still accessing it over NBD, a "blob pool migration"
-is triggered. This procedure consists of deactivating the thin pool and
-activating it on one of the nodes that is currently accessing it, increasing the
-latter's I/O performance.
-
-Although currently unused, the implementation can also perform this migration
-while the thin pool is in use on the node where it is active, see
-`BlobManager.OptimizeBlobAttachmentForNode()`.
-
-The diagrams below illustrate the before, midway, and after of a migration:
-
-- **Before** migration:
-
-       +---------- NODE A -----------+     +---------- NODE B -----------+
-       |                             |     |                             |
-       |       Pod                   |     |                    Pod      |
-       |        |                    |     |                     |       |
-       |        ^                    |     |                     ^       |
-       |  dm-multipath               |     |               dm-multipath  |
-       |        |                    |     |                     |       |
-       |        ^                    |     |                     ^       |
-       |    dm-linear   NBD server <---------- nbd.ko <---- dm-linear    |
-       |          |       |          |     |                             |
-       |          ^       ^          |     |                             |
-       |         LVM thin LV         |     |                             |
-       |              |              |     |                             |
-       |              ^              |     |                             |
-       |       LVM thin pool LV      |     |                             |
-       |              |              |     |                             |
-       +--------------|--------------+     +-----------------------------+
-                      |                                   |
-                      |         =================         |
-                      +-------> === shared VG === <-------+
-                                =================
-                                        |
-                                        ^
-                                   ===========
-                                   === SAN ===
-                                   ===========
-
-- **Halfway** through the migration:
-
-       +---------- NODE A -----------+     +---------- NODE B -----------+
-       |                             |     |                             |
-       |       Pod                   |     |                    Pod      |
-       |        |                    |     |                     |       |
-       |        ^                    |     |                     ^       |
-       |  dm-multipath               |     |               dm-multipath  |
-       |        | (disabled path)    |     |     (disabled path) |       |
-       |        ^                    |     |                     ^       |
-       |    dm-error                 |     |                 dm-error    |
-       |                             |     |                             |
-       |                             |     |                             |
-       |                             |     |                             |
-       |                             |     |                             |
-       |                             |     |                             |
-       |                             |     |                             |
-       |                             |     |                             |
-       +-----------------------------+     +-----------------------------+
-                      |                                   |
-                      |         =================         |
-                      +-------> === shared VG === <-------+
-                                =================
-                                        |
-                                        ^
-                                   ===========
-                                   === SAN ===
-                                   ===========
-
-- **After** migration:
-
-       +---------- NODE A -----------+     +---------- NODE B -----------+
-       |                             |     |                             |
-       |       Pod                   |     |                    Pod      |
-       |        |                    |     |                     |       |
-       |        ^                    |     |                     ^       |
-       |  dm-multipath               |     |               dm-multipath  |
-       |        |                    |     |                     |       |
-       |        ^                    |     |                     ^       |
-       |    dm-linear ----> nbd.ko ----------> NBD server   dm-linear    |
-       |                             |     |          |       |          |
-       |                             |     |          ^       ^          |
-       |                             |     |         LVM thin LV         |
-       |                             |     |              |              |
-       |                             |     |              ^              |
-       |                             |     |       LVM thin pool LV      |
-       |                             |     |              |              |
-       +-----------------------------+     +--------------|--------------+
-                      |                                   |
-                      |         =================         |
-                      +-------> === shared VG === <-------+
-                                =================
-                                        |
-                                        ^
-                                   ===========
-                                   === SAN ===
-                                   ===========
-
-In more detail, the migration process involves the following steps:
-
-  - For every blob residing in the thin pool and that is attached to some node:
-    - For every such node:
-      - Pause the corresponding dm-multipath target on all nodes by disabling
-         its path (using `dmsetup message`) so that ongoing and incoming I/O is
-         queued up.
-      - Replace the dm-linear target by a dm-error target so that the underlying
-         LVM thin LV or NBD client device is released.
-      - Disconnect the underlying NBD client device (if applicable).
-    - On the node where the thin pool is currently active:
-      - Stop the blob's NBD server if it is running.
-      - Deactivate the blob's thin LV.
-  - On the node where the thin pool is currently active:
-    - Deactivate the thin pool LV.
-  - On the node where we now want to activate the thin pool:
-    - Activate the thin pool LV.
-  - (... and now essentially do the reverse of the steps above ...)
-
-The dm-linear/dm-error layer exists because we cannot dynamically add or remove
-paths from a dm-multipath target, only enable and disable existing paths.
-
-### The CSI layer
-
-The CSI layer implements the actual CSI gRPCs like `CreateVolume` and
-`NodeStageVolume`. It ends up being relatively simple since most of the
-complexity resides in the blob manager layer.
-
-Higher-level functionality that the blob manager layer doesn't implement itself,
-like creating independent volume clones and supporting `Filesystem` volumes, is
-implemented in this layer.
-
-Cloning volumes and provisioning volumes from snapshots is implemented by
-creating a new empty blob for the new volume and copying over the data from the
-source blob using a Kubernetes `Job` that runs `dd`.
-
-## Running tests against the working tree
-
-To test, run `tests/run.sh all`. You may need to add yourself to the `libvirt`
-group for it to work without prompting you for your password repeatedly.
-
-Run `tests/run.sh` without arguments to see available options. The
-`--pause-on-failure` flag is particularly handy during development. With it,
-when a test fails, the test harness launches a shell through which you can
-inspect the test cluster. The shell also provides several helper commands for
-tasks like retrieving CSI component logs and ssh'ing into cluster nodes.
-
-## Sandbox mode for `tests/run.sh`
-
-The test harness also provides a sandbox mode that simply sets up a test cluster
-with KubuSAN installed and a corresponding `StorageClass` configured and
-gives you a shell to interact with it, providing the same helpers as the
-`--pause-on-failure` option. This is useful for experimentation and to do demos.
+Test-area conventions, the `KUBUSAN_FSTYPE` replay mechanism and the
+feature gates are documented in
+[`tests/README.md`](../tests/README.md).

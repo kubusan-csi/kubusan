@@ -463,8 +463,12 @@ What quiescing guarantees — and what it does not:
   event appears on the volume, and the snapshot is retried
   automatically with a fresh, less insistent window (repeated failures
   back off from 10 s to a minute between attempts).  A partitioned node
-  can delay a snapshot, but never freeze anything indefinitely nor let
-  a torn state slip into a snapshot.  In the happy path the freeze
+  can delay a snapshot, but never freeze anything indefinitely.  The
+  one caveat: the capture itself can race the auto-thaw deadline by a
+  few milliseconds, so a snapshot that starts just after the nodes'
+  watchdogs thawed degrades to crash-consistent — the freeze still
+  flushed the caches, and nothing torn slips in; it merely loses the
+  extra writer-quiescence guarantee.  In the happy path the freeze
   lasts only seconds — creating an LVM snapshot is instantaneous even
   on a busy volume.
 - A frozen file system cannot serve writes *or* an unmount, so

@@ -13,22 +13,6 @@ resources:
     namespaced: true
   controller: true
   domain: kubusan.io
-  kind: FatBlob
-  path: kubusan.io/kubusan/api/v1alpha1
-  version: v1alpha1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: kubusan.io
-  kind: LinearLv
-  path: kubusan.io/kubusan/api/v1alpha1
-  version: v1alpha1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: kubusan.io
   kind: NBDExport
   path: kubusan.io/kubusan/api/v1alpha1
   version: v1alpha1

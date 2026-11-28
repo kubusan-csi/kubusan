@@ -14,15 +14,15 @@ is not itemized here.
 
 | Env | What it is | Storage backend |
 |---|---|---|
-| **ocp4bm** | Bare-metal OpenShift 4.22, 3 workers (+CNV/OpenShift Virtualization for VM tests) | real shared SAN LUN, LVM VG `test-vg1` (~193 GiB thin) |
-| **lab3** | Local qemu/KVM 3-node k3s cluster (cluster *nodes* are VMs) | qemu `nbd-client`/NBD LUN, VG `kubusan` |
+| **lab cluster A (OpenShift bare metal)** | Bare-metal OpenShift 4.22, 3 workers (+CNV/OpenShift Virtualization for VM tests) | real shared SAN LUN, an example fixture VG (ours was named `test-vg1`, ~193 GiB thin) |
+| **lab cluster B (local qemu)** | Local qemu/KVM 3-node k3s cluster (cluster *nodes* are VMs) | qemu `nbd-client`/NBD LUN, VG `kubusan` |
 | T1 mini-lab (historical) | single-node k3s + loopback LUN | loop file |
 
 Reference driver build for the current state below: **v0.15.0**
-(ocp4bm on `rb-85-adef920`, lab3 on `c92-89b39a1`; the `main` branch
+(lab A and lab B each ran dedicated test builds; the `main` branch
 carries #92/#93/#99 and the pending PRs #98).
 
-## Current state — container (Pod) tests on ocp4bm
+## Current state — container (Pod) tests on lab A
 
 Latest combined suite run 2026-11-26/27
 (`tests/run.sh --use external ... suite`, JUnit archived).  Four
@@ -41,7 +41,7 @@ both facts honest.
 | consecutive-nodes-rwx | RWX across nodes | PASS (37 s) | |
 | fs-consecutive-nodes | FS re-attach across nodes | PASS (39 s) | |
 | fs-fsgroup | fsGroup handling | PASS (30 s) | |
-| snapshot | snapshot create/restore | PASS baseline | issue #92 (pool-full livelock + orphaned internal Snapshot CR) fixed via PR #100 - lab3 regression `tests/lab3/pool-full-snapshot.sh` proves both self-heals; ocp4bm re-run confirmation rides the next suite pass |
+| snapshot | snapshot create/restore | PASS baseline | issue #92 (pool-full livelock + orphaned internal Snapshot CR) fixed via PR #100 - lab B regression `tests/lab3/pool-full-snapshot.sh` proves both self-heals; lab A re-run confirmation rides the next suite pass |
 | snapshot-cross-node | snapshot from second node | PASS (58 s) | |
 | clone | PVC-to-PVC clone | PASS baseline | FAIL only inside the RBAC-sabotage window; green clean |
 | resize-rwo | online RWO expansion | PASS (26 s) | |
@@ -57,13 +57,13 @@ both facts honest.
 | migrate | static PV migration path | SKIP (feature gate) | exercised via takeover-external instead |
 | csi-sanity | CSI spec conformance | SKIP in external mode | runs in CI/T1/T2 where a test image is deployable |
 
-## Current state — XFS parity on ocp4bm (2026-11-27)
+## Current state — XFS parity on lab A (2026-11-27)
 
 Filesystem-type support is selected per StorageClass with
 `csi.storage.k8s.io/fstype` (see `docs/1-getting-started.md`); the fs
 test area is replayable for any type via `KUBUSAN_FSTYPE`
-(`tests/README.md`).  Evidence for `kubusan-xfs` (VG `test-vg1`, driver
-build `rb-af5816d`), all with sha256-verified data files:
+(`tests/README.md`).  Evidence for `kubusan-xfs` (on the test VG, a driver
+test build), all with sha256-verified data files:
 
 | Check | Status | Note |
 |---|---|---|
@@ -73,17 +73,17 @@ build `rb-af5816d`), all with sha256-verified data files:
 | Offline expand 1Gi→2Gi | PASS | grew on next mount (kubelet `FileSystemResizePending` flow), both hashes intact, grown area writable |
 | Snapshot of mounted xfs volume | PASS | `readyToUse` ~3 s |
 | Restore while source mounted (same node) | **was broken → fixed** | xfs refuses two mounts of one UUID ("duplicate UUID" → mount's misleading "bad superblock"); driver now regenerates the UUID of clone/restore copies on first staging — see CHANGELOG "Unreleased" |
-| Restore + UUID fix end-to-end (suite `snapshot-fs.sh`) | **PASS** | rb-70e182f 52.6 s and rb-22f1b08 92.6 s with guard log lines (`Found mounted xfs file system with the same UUID ... Regenerating ... gRPC success`); ext4 sanity `snapshot-fs` PASS 49.3 s, `fs-mount-rwo` xfs PASS 52.2 s. Root-cause note: earlier "fix inert" rounds deployed the pre-hardening build (sysfs uuid attribute absent on RHEL 9.8) - `docs/11-xfs-clone-duplicate-uuid.md` |
+| Restore + UUID fix end-to-end (suite `snapshot-fs.sh`) | **PASS** | two test builds: 52.6 s and 92.6 s with guard log lines (`Found mounted xfs file system with the same UUID ... Regenerating ... gRPC success`); ext4 sanity `snapshot-fs` PASS 49.3 s, `fs-mount-rwo` xfs PASS 52.2 s. Root-cause note: earlier "fix inert" rounds deployed the pre-hardening build (sysfs uuid attribute absent on RHEL 9.8) - `docs/11-xfs-clone-duplicate-uuid.md` |
 
 The pre-existing ext4 paths above are unaffected by the UUID logic
 (ext4 mounts duplicate UUIDs by design); a `KUBUSAN_FSTYPE`-default
 (ext4) run of `fs-resize-rwo` + `snapshot-fs` is part of the same
 canon.
 
-Runner-level external scripts (ocp4bm): `takeover-external.sh`(force take-over, issue #65) and `power-fail-external.sh`
+Runner-level external scripts (lab A): `takeover-external.sh`(force take-over, issue #65) and `power-fail-external.sh`
 (crash scenarios) — see next section.
 
-## Current state — power-failure scenarios on ocp4bm
+## Current state — power-failure scenarios on lab A
 
 `tests/power-fail-external.sh`, real node crashes (sysrq-b from a
 privileged pod, reboot proven via `bootID` change):
@@ -96,7 +96,7 @@ privileged pod, reboot proven via `bootID` change):
 | S6 crash mid-create | PASS |
 | S7 consumer-node crash | PASS |
 
-## Current state — KubeVirt VM tests on ocp4bm (official canon, PR #90)
+## Current state — KubeVirt VM tests on lab A (official canon, PR #90)
 
 One command covers pods + VMs; VM tests self-SKIP without CNV.
 Acceptance run 2026-11-26: **9/9 PASS**, FS test green with its
@@ -117,27 +117,27 @@ feature gate (`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`).
 
 ## Validation history (ad-hoc, pre-canon and feature rounds)
 
-* 2026-11-26 — #85 live validation (ocp4bm): FS snapshot cycle,
+* 2026-11-26 — #85 live validation (lab A): FS snapshot cycle,
   restore-no-mkfs, grow-on-restore, FS->FS clone, negative block
   crossing, **upgrade compat for pre-existing block snapshots**,
   KubeVirt DataVolume-from-snapshot + clone boot (the original
   blocker).  All PASS.
 * 2026-11-26 — #87 triage: control live-migration on `nfs-csi`
-  (without KubuSAN) failed identically -> lab network (VLAN 2057 not
-  trunked); after switching CNV to the pod network, live migration
+  (without KubuSAN) failed identically -> the lab's migration VLAN not
+  trunked; after switching CNV to the pod network, live migration
   passes (now covered by `vm-live-migration`).
 * 2026-11-26 — first combined pods+VMs single invocation: 33 tests,
   all VM verdicts correct (see sabotage-window notes above).
-* 2026-11-2x — v0.14.x era: full pod suite green on ocp4bm (suite
-  runs 1-10), lab3 smoke continuously green per fix (c73/c86/c93
-  tags), T1 mini-lab S1/S2/S4 green, T2/lab3 matrix 6/6.
+* 2026-11-2x — v0.14.x era: full pod suite green on lab A (suite
+  runs 1-10), lab B smoke continuously green per successive
+  test builds, T1 mini-lab S1/S2/S4 green, T2/lab B matrix 6/6.
 
 ## Known non-product issues (for honest reading of results)
 
-* **Lab network**: migration VLAN 2057 not trunked between ocp4bm
-  nodes; CNV migration runs on the pod network as workaround (issue
+* **Lab network**: the lab's migration VLAN not trunked between
+  lab A nodes; CNV migration runs on the pod network as workaround (issue
   #87, closed LAB-INFRA).
-* **External RBAC deleter on ocp4bm**: `manager-role` gets deleted
+* **External RBAC cleanup helper in the lab**: `manager-role` gets deleted
   periodically by an outside actor; a watchdog re-applies it, but a
   suite run hitting a deletion window sees 403-backoff timeouts.
 ## Application-consistent snapshots (PR #98, validating 2026-11-27/28)
@@ -148,12 +148,12 @@ Live validation found and fixed a critical ioctl-encoding bug
 (`_IOWR('f',…)` instead of `('X',…)` - freeze silently ENOTTY'd); with
 the fix:
 
-* lab3: freeze window real (probe writes stall, then succeed), event
+* lab B: freeze window real (probe writes stall, then succeed), event
   triple KubusanFreezeRequested/KubusanFrozen/KubusanThawed, auto-thaw
   after controller kill at deadline+2 s, block-mode rejected, fast path
   for never-mounted volumes, unmount-mid-freeze cannot deadlock, smoke
   green.
-* ocp4bm KubeVirt: quiesced VolumeSnapshot of a running VM under dd
+* lab A KubeVirt: quiesced VolumeSnapshot of a running VM under dd
   load -> freeze window ~1-2 s, restored VM boots with clean journal
   replay; baseline (unquiesced) unaffected.
 * Guarantee level is filesystem-level quiescing on the single mounting

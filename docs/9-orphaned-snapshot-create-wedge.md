@@ -1,6 +1,6 @@
 # Issue #93: an orphaned Snapshot CR stuck in creation wedged origin Volume deletion
 
-## Symptom (live run of the VM canon on ocp4bm, driver rb-85-adef920)
+## Symptom (live run of the VM canon on lab cluster A — OpenShift bare metal —, on a test build)
 
 Two internal `Snapshot` CRs in `kubusan-system` sat in their creation path
 with `Reconciler error ... "source not found"` (168 retries, empty status,
@@ -11,7 +11,7 @@ volume reconciler retried `watch pending: waiting for blob removal` for
 the whole cascade immediately (ThinPoolLv -> LV -> Volume -> PV within
 ~3 min).
 
-## Reproduction (lab3, driver c86-061e985)
+## Reproduction (lab cluster B — local qemu —, a pre-fix test build)
 
 The wedge is reproducible without RBAC churn by making the source vanish
 while the snapshot is still unbound (the CSI-visible creation window):
@@ -131,13 +131,13 @@ unchanged bound/CSI-driven flows.
   `TestSnapshotMissingSource` - never-bound orphan with a vanished
   source is reclaimed in two passes;
   `TestSnapshotStrandedRestoreKept` - an in-flight restore keeps it.
-* lab3, before (c86-061e985): the variant-C2 orphan looped
+* lab B, before (pre-fix test build): the variant-C2 orphan looped
   `Reconciler error ... Volume.kubusan.io "repro96-vol" not found` from
   00:37:49 through 00:40:18 (still growing backoff, no
   `deletionTimestamp`, no progress - would have run forever);
   the bound-variant orphan (repro95) held its pool and snapshot LV
   pinned indefinitely.
-* lab3, after (c93-144128b): the pre-fix orphan wedged on the cluster
+* lab B, after (fixed test build): the pre-fix orphan wedged on the cluster
   was reclaimed by the new controller on its first pass after startup
   (00:43:01, `AUTO-REPAIR removing orphaned Snapshot CR` +
   `Warning ReclaimedStrandedSnapshotCr`), and the fresh variant-C2 run
@@ -146,9 +146,9 @@ unchanged bound/CSI-driven flows.
   reality check below it, the whole cascade drained in seconds).
   Re-running variant C showed the same: bounded self-heal, no leaked
   CRs, no leaked LVs.
-* lab3, normal lifecycle (CSI-driven, via `VolumeSnapshot`): create
+* lab B, normal lifecycle (CSI-driven, via `VolumeSnapshot`): create
   snapshot -> readyToUse -> restore PVC with matching data -> delete
   snapshot -> internal Snapshot CR and snapshot LV cleaned up; source
   and restore PVC teardown leaves no `pvc-*` CRs or LVs behind.
-* lab3: `smoke.sh` (RWO 3-node handoff, RWX cross-node, snapshot A ->
-  clone B, expand while mounted) green on c93-144128b.
+* lab B: `smoke.sh` (RWO 3-node handoff, RWX cross-node, snapshot A ->
+  clone B, expand while mounted) green on the fixed build.

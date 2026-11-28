@@ -7,6 +7,12 @@ feature in reproducible facts. Everything below was executed 2026-11-18
 on the lab described here; every scenario is re-runnable via
 [`tests/lab/power-fail.sh`](../tests/lab/power-fail.sh).
 
+> **Note:** this spike predates the November 2026 rename to KubuSAN
+> ([docs/7](7-kubusan-rename.md)); device, namespace and storage-class
+> names below have been swept to the current `kubusan-*` forms so the
+> commands stay copy-pasteable, but narrative references (including the
+> API group in the T3 heading) may still show the old names.
+
 **Reading the verdicts** — per scenario we distinguish:
 
 * **PASS** — after the crash the cluster self-healed with zero manual
@@ -84,14 +90,14 @@ These were required to make the measurements truthful; details in
 | --- | --- |
 | VM ssh reachable | 16–19 s |
 | kubelet freshly registered (node Really Ready) | 17–30 s |
-| kubesan-system driver pods all Ready | 34–56 s |
+| kubusan-system driver pods all Ready | 34–56 s |
 | app pod remounted after crash (S1) | within the 34–56 s window |
 
 The driver is Ready within ~1 minute on a 2 GiB VM; recovery features
 that re-check reality "some seconds after boot" will land inside that
 window.
 
-## T3 matrix results (ocp4bm, 2026-11-23, driver 7e8cab0 incl. #58 fix, kubesan.io)
+## T3 matrix results (lab cluster A — OpenShift bare metal —, 2026-11-23, driver 7e8cab0 incl. #58 fix, kubesan.io)
 
 Executed with `tests/power-fail-external.sh` on the 3-node bare-metal
 OCP cluster with real shared-LUN SAN storage; data integrity through
@@ -126,7 +132,7 @@ Setup: 2 Gi thin volume mounted in a pod; a durable marker written +
 Observed after boot:
 
 * k3s restarted the pod; `NodeStage`/`NodePublish` succeeded without
-  manual input; `findmnt` source `/dev/mapper/kubesan-upper-pvc-…`.
+  manual input; `findmnt` source `/dev/mapper/kubusan-upper-pvc-…`.
 * marker intact, `counter` contained its last synced value, new writes +
   sync worked immediately.
 * LVM: all thin LVs came back **active** (`twi-aotz--`) via ordinary LVM
@@ -152,7 +158,7 @@ yet either.
 After boot the external-provisioner retried and converged:
 
 ```
-s2-thin   Bound   pvc-76022238-…   2Gi   RWO   kubesan-thin
+s2-thin   Bound   pvc-76022238-…   2Gi   RWO   kubusan-thin
 48s  Normal  ProvisioningSucceeded  persistentvolumeclaim/s2-thin  Successfully provisioned volume pvc-76022238-…
 ```
 
@@ -214,7 +220,7 @@ Reality:
 
 * backing thin LV **still 2 Gi** — `lvs`:
   `thin-pvc-6a6…  2.00g` (the post-boot retry never performed the LVM resize);
-* the node controller rebuilt `kubesan-lower-pvc-6a6…` with a
+* the node controller rebuilt `kubusan-lower-pvc-6a6…` with a
   **`0 6291456 zero` placeholder table** and left it **SUSPENDED**:
   `State: SUSPENDED / table: 0 6291456 zero`;
 * every reconcile *does* try to fix it and fails — the correct 3 Gi
@@ -230,10 +236,10 @@ Reality:
 Manual intervention that heals it (verified):
 
 ```
-sudo lvresize --devicesfile kubesan -y -L 3G kubesan/thin-pvc-6a6ee852-…
+sudo lvresize --devicesfile kubusan -y -L 3G kubusan/thin-pvc-6a6ee852-…
 ```
 
-The next reconcile's `load`+`resume` then succeeds; `kubesan-lower`
+The next reconcile's `load`+`resume` then succeeds; `kubusan-lower`
 goes ACTIVE with `0 6291456 linear …`, the pod's device reads the
 pre-crash marker, size 3 Gi. (Second reproduction healed the same way
 and then deleted cleanly.)
@@ -330,7 +336,7 @@ came up (k3s definitely not Ready); boot.
 * **NF-11 — expansion records success before reality**: `Volume` status
   size reaches the new size without the LVM thin LV ever being resized;
   post-crash the node controller loops `dmsetup resume → EINVAL` against
-  a SUSPENDED `kubesan-lower` with a `zero` table, the PVC shows
+  a SUSPENDED `kubusan-lower` with a `zero` table, the PVC shows
   `VolumeResizeSuccessful`, and consumer I/O hangs in D state forever.
   Manual `lvresize` to `spec.sizeBytes` is the only escape. (S4)
 * **NF-12 — `NotFound` from NodeUnpublish poisons kubelet**: infinite
@@ -353,7 +359,7 @@ came up (k3s definitely not Ready); boot.
   `kubectl delete pod --force --grace-period=0` for a pod that had a
   raw-block RWX volume skips `NodeUnpublishVolume`, so kubelet's bind
   mount of `/var/lib/kubelet/.../volume-device` onto the
-  `kubesan-upper-*` device survives; the driver's cleanup then cannot
+  `kubusan-upper-*` device survives; the driver's cleanup then cannot
   remove the dm device (device busy) and re-attaching the volume to
   another node stalls until the stale mount is removed — only a node
   reboot or hand-patching the pod object away clears it.  Recovery
@@ -367,7 +373,7 @@ Grounded only in what was observed above:
 
 1. **Reality-sync at boot (node controllers)** — on startup and
    periodically, diff the world against CRs for:
-   * `kubesan-lower/upper-*` devices: a device that is `SUSPENDED` or
+   * `kubusan-lower/upper-*` devices: a device that is `SUSPENDED` or
      carries a `zero` placeholder table must be torn down and rebuilt
      from LVM reality, not waited on (S4's loop never self-heals).
    * size reality: ensure the thin LV is at `Volume.Spec.SizeBytes`
@@ -408,7 +414,7 @@ scenario:
   Bound and mountable; `comm` of LV UUIDs vs PV+Volume names is empty
   (no orphans).
 * **AC-S4**: after a mid-expansion crash, within 240 s: PVC capacity ==
-  requested AND `lvs` size == requested AND no kubesan dm device is
+  requested AND `lvs` size == requested AND no kubusan dm device is
   SUSPENDED AND a bounded read of the block device returns the
   pre-crash marker (currently FAILS — acceptance means this goes green
   without manual `lvresize`).

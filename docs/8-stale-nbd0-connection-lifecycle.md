@@ -1,6 +1,6 @@
 # Issue #86: stale nbd0 connections to gone/dead exports
 
-## Symptom (reproduced on lab3, driver c73-694326f)
+## Symptom (reproduced on lab cluster B — local qemu —, a pre-fix test build)
 
 An RWX thin volume with activation on agent1 (NbdExport
 `agent1-thin-pvc-e55b51eb...`, URI `nbd://10.42.1.17/...`) and an NBD
@@ -90,22 +90,22 @@ Semantics preserved:
 * #73: every new wait path lands in the bounded-wake attach parking
   (`parkedAttach`); no new timers or polling were introduced.
 
-## Live validation (lab3, driver c86-061e985)
+## Live validation (lab B, the fixed test build)
 
 * Same natural stale state as the repro (manager restart re-inherited
   the dead nbd0 while the CR still existed):
   `nbd-client --disconnect /dev/nbd0` within seconds, fresh connection
   to the recreated export 25 s later, pod I/O verified OK — the state
-  that had persisted for 3 h under c73.
+  that had persisted for 3 h under the pre-fix build.
 * Owner-churn teardown with the client manager frozen (drain times out,
   export CR deleted while the client still holds nbd0): at the next
   manager start, `Inheriting device ... nbd0` at 16:37:20 is followed
   within one second by the disconnect; `dmesg` shows
   `NBD_DISCONNECT ... shutting down sockets`, no stale backend remains
   anywhere, and the remaining consumer converges onto its local LV
-  path with verified I/O.  Under c73 the identical sequence leaves
+  path with verified I/O.  Under the pre-fix build the identical sequence leaves
   nbd0 bound to the deleted export forever.
-* `tests/lab3/smoke.sh` green on c86-061e985 (RWO migration, RWX
+* `tests/lab3/smoke.sh` green on the fixed build (RWO migration, RWX
   cross-node block with NBD exports, snapshot→clone, online expansion).
 
 Unit gates: `go test ./internal/...` (envtest + fakeexec, incl. new
