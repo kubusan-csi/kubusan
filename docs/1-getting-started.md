@@ -405,18 +405,76 @@ by specifying contents from a snapshot or a clonable volume.
 A `VolumeSnapshot` of a Filesystem-mode thin volume is captured at the
 LVM layer, exactly like a Block-mode one: the snapshot covers the whole
 logical volume, so the file system travels with its data and comes back
-intact on any restore.  The driver does not freeze the file system or
-the guest before snapshotting, so Filesystem snapshots are
+intact on any restore.
+
+Taken while writes are in flight, such a snapshot is
 **crash-consistent**: after a restore the file system recovers the way
 it would after an unclean shutdown (ext4 replays its journal, xfs
 likewise).  This is the consistency level you get when snapshotting a
-running VM without guest-agent support, which makes the combination safe
-for the common CDI/KubeVirt flows but not application-consistent.
+running VM without guest-agent support — safe for the file system
+itself, but not application-consistent.
 
-For application-consistency, quiesce the consumer before snapshotting:
-in a VM, e.g. `sync` and then freeze the guest's file systems through
-`qemu-guest-agent`; on a bare Pod, stop writes.  Automatic guest
-quiescing (qemu-guest-agent based) is a possible future addition.
+For a quieter moment, opt in with a `VolumeSnapshotClass` parameter and
+snapshot through that class:
+
+```yaml
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: kubusan-io-quiesced
+driver: kubusan.io
+deletionPolicy: Delete
+parameters:
+  kubusan.io/quiesce: "true"
+```
+
+The driver then freezes the volume's file system on the node that
+mounts it, takes the LVM snapshot inside that window, and thaws again.
+Today a Filesystem volume is mounted by exactly one node — a
+multi-node mount of one is rejected already at NodeStage — so the
+single mounting node of an RWO (or ROX) volume is all quiescing needs
+to cover; the freeze protocol itself already addresses *every* node
+mounting the volume, so it extends to shared Filesystem RWX without a
+change the day that mode lands.  Writes during the freeze
+block briefly instead of failing — the same mechanism as `fsfreeze`,
+built into the driver; nothing extra to deploy.  The freeze and thaw
+appear as `KubusanFreezeRequested`, `KubusanFrozen` and `KubusanThawed`
+events on the volume's `Volume` object.
+
+What quiescing guarantees — and what it does not:
+
+- The node mounting the volume flushes its cached data to storage
+  and nothing new lands on the volume while the snapshot is taken, so
+  the snapshot is a coherent image of the file system as its writers
+  saw it.
+- It is *file-system* consistency, not application atomicity: a
+  program that commits several related changes may have flushed one
+  before the freeze while holding another in its own buffers.  For
+  application-consistent snapshots, combine quiescing with
+  application-level pausing.
+- A VM guest layers its own caches on top of the volume: the freeze
+  covers what the host sees, not what the guest has buffered.  KubeVirt
+  VMs with qemu-guest-agent installed should keep using the guest's
+  own quiescing (`virt-freeze`, or KubeVirt's snapshot mechanisms);
+  combining both gives the deepest consistency.
+- The freeze is bounded: if the freeze is not confirmed by every
+  mounting node before the 30-second deadline — or a node reports it
+  cannot freeze — everything thaws again, a `KubusanFreezeTimeout`
+  event appears on the volume, and the snapshot is retried
+  automatically with a fresh, less insistent window (repeated failures
+  back off from 10 s to a minute between attempts).  A partitioned node
+  can delay a snapshot, but never freeze anything indefinitely nor let
+  a torn state slip into a snapshot.  In the happy path the freeze
+  lasts only seconds — creating an LVM snapshot is instantaneous even
+  on a busy volume.
+- A frozen file system cannot serve writes *or* an unmount, so
+  deleting a pod on the mounting node while the volume is frozen makes
+  that pod's teardown wait for the thaw — bounded by the 30-second
+  auto-thaw deadline, worst case.
+- Quiescing applies to Filesystem volumes only: a snapshot of a
+  Block-mode PVC through a quiescing class is rejected with a clear
+  error, because there is no file system for the driver to freeze —
+  the consumer of a raw block volume must quiesce itself.
 
 Restores must match what the snapshot captured: filesystem snapshots
 restore into Filesystem-mode claims (the captured file system is mounted

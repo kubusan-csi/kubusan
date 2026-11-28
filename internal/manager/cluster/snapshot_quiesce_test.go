@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cluster_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/manager/cluster"
+)
+
+// Cluster-side orchestration of quiesced snapshot creates (issue #97).
+// The freeze request lives on Volume.status.freeze; the node agents
+// confirm per node, the controller captures only with every mounting
+// node frozen and before the auto-thaw deadline, and clears the request
+// once the snapshot LV provably exists.  The envtest API server plays
+// the cluster; the tests play the nodes by writing their status parts.
+
+const (
+	quiesceNodeA = "worker-a"
+	quiesceNodeB = "worker-b"
+)
+
+func quiesceReconciler(rec *record.FakeRecorder) *cluster.SnapshotReconciler {
+	return &cluster.SnapshotReconciler{Client: apiClient, Scheme: config.Scheme, Recorder: rec}
+}
+
+// attachVolume publishes the volume onto two nodes, the way staged
+// workloads do via status.attachedToNodes.
+func attachVolume(t *testing.T, name string, nodes ...string) {
+	t.Helper()
+	volume := getVolume(t, name)
+	volume.Status.AttachedToNodes = nodes
+	if err := apiClient.Status().Update(context.Background(), volume); err != nil {
+		t.Fatalf("attach %s: %v", name, err)
+	}
+}
+
+// confirmFreeze plays one node agent stamping its freeze confirmation
+// (or failure) onto its entry of the request.
+func confirmFreeze(t *testing.T, name, node string, frozenAt *metav1.Time, failure string) {
+	t.Helper()
+	volume := getVolume(t, name)
+	entry := volume.Status.Freeze.FindNode(node)
+	if entry == nil {
+		t.Fatalf("volume %s freeze request has no entry for %s: %+v", name, node, volume.Status.Freeze)
+	}
+	entry.FrozenAt = frozenAt
+	entry.Error = failure
+	if err := apiClient.Status().Update(context.Background(), volume); err != nil {
+		t.Fatalf("confirm freeze of %s on %s: %v", name, node, err)
+	}
+}
+
+func newQuiesceSnapshot(name, sourceVolume string) *v1alpha1.Snapshot {
+	snapshot := newFsSnapshot(name, sourceVolume)
+	snapshot.Spec.Quiesce = true
+	return snapshot
+}
+
+func drainEvents(t *testing.T, rec *record.FakeRecorder) []string {
+	t.Helper()
+	var seen []string
+	for {
+		select {
+		case e := <-rec.Events:
+			seen = append(seen, e)
+		default:
+			return seen
+		}
+	}
+}
+
+func expectEvent(t *testing.T, events []string, reason string) {
+	t.Helper()
+	for _, e := range events {
+		if strings.Contains(e, reason) {
+			return
+		}
+	}
+	t.Errorf("event %s missing; saw: %v", reason, events)
+}
+
+func expectNoEvent(t *testing.T, events []string, reason string) {
+	t.Helper()
+	for _, e := range events {
+		if strings.Contains(e, reason) {
+			t.Errorf("unexpected event %s: %v", reason, events)
+		}
+	}
+}
+
+// The happy path, including RWX multi-node: the request names every
+// mounting node; the snapshot is captured only when ALL confirmed and
+// (crucially) the freeze is HELD until the snapshot thin LV is realized
+// on storage; then the request is cleared and the nodes may thaw.
+func TestQuiesceTwoNodeHappyPath(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qhp"))
+	attachVolume(t, "vol-qhp", quiesceNodeA, quiesceNodeB)
+	mustCreate(t, newQuiesceSnapshot("snap-qhp1", "vol-qhp"))
+
+	rec := record.NewFakeRecorder(32)
+	r := quiesceReconciler(rec)
+
+	// Pass 1: the controller installs the request naming both nodes and
+	// parks; nothing is captured yet.
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qhp1")); err != nil {
+		t.Fatalf("install reconcile: %v", err)
+	}
+	volume := getVolume(t, "vol-qhp")
+	if volume.Status.Freeze == nil {
+		t.Fatal("freeze request not installed")
+	}
+	if volume.Status.Freeze.RequestedBy != "snap-qhp1" {
+		t.Errorf("requestedBy = %q, want snap-qhp1", volume.Status.Freeze.RequestedBy)
+	}
+	if got := len(volume.Status.Freeze.Nodes); got != 2 {
+		t.Fatalf("freeze nodes = %d, want 2: %+v", got, volume.Status.Freeze.Nodes)
+	}
+	if !volume.Status.Freeze.Deadline.After(volume.Status.Freeze.RequestedAt.Time) {
+		t.Errorf("deadline %v must be after requestedAt %v",
+			volume.Status.Freeze.Deadline, volume.Status.Freeze.RequestedAt)
+	}
+	expectEvent(t, drainEvents(t, rec), "KubusanFreezeRequested")
+	if metaAvailable(t, "snap-qhp1") {
+		t.Fatal("snapshot must wait for the freeze")
+	}
+	if pool := getThinPoolLv(t, "vol-qhp"); pool.Spec.FindThinLv("thin-snap-qhp1") != nil {
+		t.Fatal("snapshot LV must not be requested before the nodes confirm")
+	}
+
+	// Node A confirms: still not enough for RWX.
+	confirmFreeze(t, "vol-qhp", quiesceNodeA, &metav1.Time{Time: time.Now()}, "")
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qhp1")); err != nil {
+		t.Fatalf("partial-confirm reconcile: %v", err)
+	}
+	if metaAvailable(t, "snap-qhp1") {
+		t.Fatal("snapshot must wait for the LAST mounting node")
+	}
+	if volume = getVolume(t, "vol-qhp"); volume.Status.Freeze == nil {
+		t.Fatal("freeze request must stay installed while pending")
+	}
+
+	// Node B confirms; the controller requests the snapshot LV, but it
+	// is not yet realized by the pool node: the request must be held.
+	confirmFreeze(t, "vol-qhp", quiesceNodeB, &metav1.Time{Time: time.Now()}, "")
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qhp1")); err != nil {
+		t.Fatalf("all-frozen reconcile: %v", err)
+	}
+	pool := getThinPoolLv(t, "vol-qhp")
+	if pool.Spec.FindThinLv("thin-snap-qhp1") == nil {
+		t.Fatal("snapshot LV not requested although all nodes are frozen")
+	}
+	if volume = getVolume(t, "vol-qhp"); volume.Status.Freeze == nil {
+		t.Fatal("freeze request must be held until the snapshot LV exists on storage")
+	}
+	if metaAvailable(t, "snap-qhp1") {
+		t.Fatal("snapshot must not be Available before the LV is realized")
+	}
+
+	// The pool node realizes the snapshot LV; the create completes and
+	// the freeze is released so the nodes thaw.
+	writeThinPoolLvStatus(t, "vol-qhp",
+		thinLvStatus("thin-vol-qhp", 100*mib, v1alpha1.ThinLvStatusStateNameInactive),
+		thinLvStatus("thin-snap-qhp1", 100*mib, v1alpha1.ThinLvStatusStateNameInactive))
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qhp1")); err != nil {
+		t.Fatalf("completion reconcile: %v", err)
+	}
+	if !metaAvailable(t, "snap-qhp1") {
+		t.Fatal("snapshot not Available after the LV was realized")
+	}
+	if volume = getVolume(t, "vol-qhp"); volume.Status.Freeze != nil {
+		t.Errorf("freeze request must be cleared after capture: %+v", volume.Status.Freeze)
+	}
+	events := drainEvents(t, rec)
+	expectEvent(t, events, "KubusanFrozen")
+	expectEvent(t, events, "KubusanThawed")
+	expectNoEvent(t, events, "KubusanFreezeTimeout")
+}
+
+// A node that never confirms: once the deadline passes the controller
+// aborts (clear request + Warning event + error for the CSI retry) and
+// the NEXT attempt installs a fresh request.  The nodes themselves thaw
+// at the deadline no matter what (covered by the node-side tests).
+func TestQuiesceTimeoutAbortsAndRetries(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qto"))
+	attachVolume(t, "vol-qto", quiesceNodeA, quiesceNodeB)
+	mustCreate(t, newQuiesceSnapshot("snap-qto1", "vol-qto"))
+
+	rec := record.NewFakeRecorder(32)
+	r := quiesceReconciler(rec)
+
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qto1")); err != nil {
+		t.Fatalf("install reconcile: %v", err)
+	}
+	// Node A freezes; node B is silent.  Then the deadline passes -
+	// played by moving the request's deadline into the past, exactly
+	// what the node watchdog reacts to in reality.
+	confirmFreeze(t, "vol-qto", quiesceNodeA, &metav1.Time{Time: time.Now()}, "")
+	volume := getVolume(t, "vol-qto")
+	volume.Status.Freeze.Deadline = metav1.Time{Time: time.Now().Add(-time.Second)}
+	if err := apiClient.Status().Update(context.Background(), volume); err != nil {
+		t.Fatalf("expire the request: %v", err)
+	}
+
+	err := reconcileWith(t, r, getSnapshot(t, "snap-qto1"))
+	if err == nil {
+		t.Fatal("expired freeze must fail the create, not wait forever")
+	}
+	if !strings.Contains(err.Error(), "deadline") {
+		t.Errorf("error should explain the timeout, got: %v", err)
+	}
+	if volume = getVolume(t, "vol-qto"); volume.Status.Freeze != nil {
+		t.Errorf("aborted request must be cleared: %+v", volume.Status.Freeze)
+	}
+	events := drainEvents(t, rec)
+	expectEvent(t, events, "KubusanFreezeTimeout")
+	if metaAvailable(t, "snap-qto1") {
+		t.Fatal("snapshot must not be Available without a complete freeze")
+	}
+	if pool := getThinPoolLv(t, "vol-qto"); pool.Spec.FindThinLv("thin-snap-qto1") != nil {
+		t.Fatal("timed-out create must not capture the snapshot LV")
+	}
+
+	// A retry while the failure backoff is still running must NOT
+	// re-install the request (external-snapshotter calls every second;
+	// the pause ladder keeps those passes quiet - the full ladder is
+	// unit-tested against a fake clock in package cluster).  Parking is
+	// a clean RequeueAfter, i.e. no error out of Reconcile.
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qto1")); err != nil {
+		t.Fatalf("retry during backoff must park cleanly: %v", err)
+	}
+	if volume = getVolume(t, "vol-qto"); volume.Status.Freeze != nil {
+		t.Errorf("retry during backoff must not re-install a request: %+v", volume.Status.Freeze)
+	}
+	expectNoEvent(t, drainEvents(t, rec), "KubusanFreezeRequested")
+
+	// Once the pause has passed (played by clearing the recorded gate),
+	// the retry installs a fresh request and can still succeed once the
+	// nodes confirm and the LV is realized.
+	cluster.ResetQuiesceBackoff("vol-qto")
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qto1")); err != nil {
+		t.Fatalf("retry install reconcile: %v", err)
+	}
+	if volume = getVolume(t, "vol-qto"); volume.Status.Freeze == nil ||
+		volume.Status.Freeze.RequestedBy != "snap-qto1" {
+		t.Fatalf("retry must install a fresh request, got %+v", volume.Status.Freeze)
+	}
+	confirmFreeze(t, "vol-qto", quiesceNodeA, &metav1.Time{Time: time.Now()}, "")
+	confirmFreeze(t, "vol-qto", quiesceNodeB, &metav1.Time{Time: time.Now()}, "")
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qto1")); err != nil {
+		t.Fatalf("retry capture reconcile: %v", err)
+	}
+	writeThinPoolLvStatus(t, "vol-qto",
+		thinLvStatus("thin-vol-qto", 100*mib, v1alpha1.ThinLvStatusStateNameInactive),
+		thinLvStatus("thin-snap-qto1", 100*mib, v1alpha1.ThinLvStatusStateNameInactive))
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qto1")); err != nil {
+		t.Fatalf("retry completion reconcile: %v", err)
+	}
+	if !metaAvailable(t, "snap-qto1") {
+		t.Fatal("retry did not complete the snapshot")
+	}
+	if volume = getVolume(t, "vol-qto"); volume.Status.Freeze != nil {
+		t.Errorf("freeze request must be cleared after the retry captured: %+v", volume.Status.Freeze)
+	}
+}
+
+// A node reports it could not freeze: the create aborts immediately
+// (no reason to wait for the other nodes or the deadline), with the
+// failure in the event, and every node's request goes away so they
+// ensure-thaw.
+func TestQuiesceNodeErrorAborts(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qerr"))
+	attachVolume(t, "vol-qerr", quiesceNodeA, quiesceNodeB)
+	mustCreate(t, newQuiesceSnapshot("snap-qerr1", "vol-qerr"))
+
+	rec := record.NewFakeRecorder(32)
+	r := quiesceReconciler(rec)
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qerr1")); err != nil {
+		t.Fatalf("install reconcile: %v", err)
+	}
+	confirmFreeze(t, "vol-qerr", quiesceNodeA, nil, "fsfreeze /var/lib/kubelet/...: Input/output error")
+
+	err := reconcileWith(t, r, getSnapshot(t, "snap-qerr1"))
+	if err == nil {
+		t.Fatal("a failed freeze must abort the create")
+	}
+	if !strings.Contains(err.Error(), quiesceNodeA) || !strings.Contains(err.Error(), "Input/output error") {
+		t.Errorf("abort should name the failing node, got: %v", err)
+	}
+	if volume := getVolume(t, "vol-qerr"); volume.Status.Freeze != nil {
+		t.Errorf("failed request must be cleared: %+v", volume.Status.Freeze)
+	}
+	events := drainEvents(t, rec)
+	expectEvent(t, events, "KubusanFreezeTimeout")
+	expectNoEvent(t, events, "KubusanFrozen")
+}
+
+// An expired request owned by another (crashed or replaced) snapshot is
+// garbage: the next create clears it quietly and installs its own.
+func TestQuiesceClearsForeignExpiredRequest(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qfor"))
+	attachVolume(t, "vol-qfor", quiesceNodeA)
+	volume := getVolume(t, "vol-qfor")
+	volume.Status.Freeze = &v1alpha1.VolumeFreeze{
+		RequestedBy: "snap-ghost",
+		RequestedAt: metav1.Time{Time: time.Now().Add(-2 * time.Minute)},
+		Deadline:    metav1.Time{Time: time.Now().Add(-time.Minute)},
+		Nodes:       []v1alpha1.VolumeFreezeNode{{Node: quiesceNodeA}},
+	}
+	if err := apiClient.Status().Update(context.Background(), volume); err != nil {
+		t.Fatalf("plant foreign request: %v", err)
+	}
+	mustCreate(t, newQuiesceSnapshot("snap-qfor1", "vol-qfor"))
+
+	rec := record.NewFakeRecorder(32)
+	r := quiesceReconciler(rec)
+
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qfor1")); err != nil {
+		t.Fatalf("clearing reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qfor"); volume.Status.Freeze != nil {
+		t.Fatalf("expired foreign request must be cleared: %+v", volume.Status.Freeze)
+	}
+	expectNoEvent(t, drainEvents(t, rec), "KubusanFreezeTimeout")
+
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qfor1")); err != nil {
+		t.Fatalf("install reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qfor"); volume.Status.Freeze == nil ||
+		volume.Status.Freeze.RequestedBy != "snap-qfor1" {
+		t.Fatalf("own request must be installed after the garbage was cleared: %+v", volume.Status.Freeze)
+	}
+}
+
+// A live foreign request is never double-frozen or stolen; the create
+// just parks until it is gone (its deadline bounds the wait).
+func TestQuiesceWaitsForLiveForeignRequest(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qlive"))
+	attachVolume(t, "vol-qlive", quiesceNodeA)
+	volume := getVolume(t, "vol-qlive")
+	volume.Status.Freeze = &v1alpha1.VolumeFreeze{
+		RequestedBy: "snap-other",
+		RequestedAt: metav1.Time{Time: time.Now()},
+		Deadline:    metav1.Time{Time: time.Now().Add(time.Minute)},
+		Nodes:       []v1alpha1.VolumeFreezeNode{{Node: quiesceNodeA, FrozenAt: &metav1.Time{Time: time.Now()}}},
+	}
+	if err := apiClient.Status().Update(context.Background(), volume); err != nil {
+		t.Fatalf("plant live foreign request: %v", err)
+	}
+	mustCreate(t, newQuiesceSnapshot("snap-qlive1", "vol-qlive"))
+
+	r := quiesceReconciler(record.NewFakeRecorder(32))
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qlive1")); err != nil {
+		t.Fatalf("parking reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qlive"); volume.Status.Freeze == nil ||
+		volume.Status.Freeze.RequestedBy != "snap-other" {
+		t.Errorf("a live foreign request must not be touched: %+v", volume.Status.Freeze)
+	}
+	if metaAvailable(t, "snap-qlive1") {
+		t.Fatal("must not capture while a foreign freeze owns the volume")
+	}
+}
+
+// A quiesce request for a volume that is attached nowhere: an unmounted
+// file system cannot be written, so the capture proceeds immediately
+// without a freeze round-trip.
+func TestQuiesceUnmountedVolumeFastPath(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qoff"))
+	mustCreate(t, newQuiesceSnapshot("snap-qoff1", "vol-qoff"))
+
+	rec := record.NewFakeRecorder(32)
+	r := quiesceReconciler(rec)
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qoff1")); err != nil {
+		t.Fatalf("first reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qoff"); volume.Status.Freeze != nil {
+		t.Errorf("no freeze request expected for an unattached volume: %+v", volume.Status.Freeze)
+	}
+	if pool := getThinPoolLv(t, "vol-qoff"); pool.Spec.FindThinLv("thin-snap-qoff1") == nil {
+		t.Fatal("capture should proceed directly")
+	}
+	expectNoEvent(t, drainEvents(t, rec), "KubusanFreezeRequested")
+
+	writeThinPoolLvStatus(t, "vol-qoff",
+		thinLvStatus("thin-vol-qoff", 100*mib, v1alpha1.ThinLvStatusStateNameInactive),
+		thinLvStatus("thin-snap-qoff1", 100*mib, v1alpha1.ThinLvStatusStateNameInactive))
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qoff1")); err != nil {
+		t.Fatalf("completion reconcile: %v", err)
+	}
+	if !metaAvailable(t, "snap-qoff1") {
+		t.Fatal("snapshot not Available")
+	}
+	// Honesty gate: nothing was ever frozen here, so the release must
+	// not claim it was (PR #98 live validation found exactly that).
+	expectNoEvent(t, drainEvents(t, rec), "KubusanFrozen")
+	expectNoEvent(t, drainEvents(t, rec), "KubusanThawed")
+}
+
+// Defensive: a Block-mode snapshot carrying the flag (the CSI boundary
+// rejects those, but the CR alone must not make the reconciler freeze
+// or park) flows exactly like the crash-consistent path.
+func TestQuiesceOnBlockSourceIsANoOp(t *testing.T) {
+	provisionVolume(t, newThinVolume("vol-qblk"))
+	attachVolume(t, "vol-qblk", quiesceNodeA)
+	snapshot := newSnapshot("snap-qblk1", "vol-qblk")
+	snapshot.Spec.Quiesce = true
+	mustCreate(t, snapshot)
+
+	r := quiesceReconciler(record.NewFakeRecorder(32))
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qblk1")); err != nil {
+		t.Fatalf("first reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qblk"); volume.Status.Freeze != nil {
+		t.Errorf("block volumes must not get freeze requests: %+v", volume.Status.Freeze)
+	}
+	if pool := getThinPoolLv(t, "vol-qblk"); pool.Spec.FindThinLv("thin-snap-qblk1") == nil {
+		t.Fatal("block capture should proceed directly")
+	}
+}
+
+// The create-once API rule (verified by the API server itself): a bound
+// snapshot cannot change its quiesce setting after the fact.
+func TestQuiesceSpecImmutable(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qimm"))
+	snapshot := newQuiesceSnapshot("snap-qimm1", "vol-qimm")
+	mustCreate(t, snapshot)
+
+	fresh := getSnapshot(t, "snap-qimm1")
+	fresh.Spec.Quiesce = false
+	if err := apiClient.Update(context.Background(), fresh); err == nil {
+		t.Error("clearing spec.quiesce after creation must be rejected")
+	}
+
+	plain := newSnapshot("snap-qimm2", "vol-qimm")
+	mustCreate(t, plain)
+	fresh = getSnapshot(t, "snap-qimm2")
+	if fresh.Spec.Quiesce {
+		t.Error("plain creates must default to quiesce=false")
+	}
+	fresh.Spec.Quiesce = true
+	if err := apiClient.Update(context.Background(), fresh); err == nil {
+		t.Error("enabling spec.quiesce after creation must be rejected")
+	}
+}
+
+func metaAvailable(t *testing.T, snapshotName string) bool {
+	t.Helper()
+	snapshot := &v1alpha1.Snapshot{}
+	if err := apiClient.Get(context.Background(),
+		client.ObjectKey{Name: snapshotName, Namespace: config.Namespace}, snapshot); err != nil {
+		t.Fatalf("get Snapshot %s: %v", snapshotName, err)
+	}
+	return meta.IsStatusConditionTrue(snapshot.Status.Conditions, v1alpha1.SnapshotConditionAvailable)
+}

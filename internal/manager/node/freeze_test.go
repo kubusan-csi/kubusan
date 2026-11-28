@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+)
+
+// Node-side quiesce watchdog (issue #97).  The host-facing side effects
+// (mount discovery, FIFREEZE/FITHAW) are injected through freezeOps,
+// mirroring how the node tests fake external commands with fakeexec:
+// the decision flow under test is the production one.
+
+var freezeTestMount = volumeMount{
+	Path:       "/var/lib/kubelet/plugins/kubernetes.io/csi/pv/pvc-q/globalmount",
+	MajorMinor: "253:7",
+}
+
+type freezeSpy struct {
+	freezes []volumeMount
+	thaws   []volumeMount
+	mount   *volumeMount
+	mountsC int
+	// mountErr/freezeErr/thawErr are returned once by the respective
+	// op until reset.
+	mountErr  error
+	freezeErr error
+	thawErr   error
+}
+
+func (s *freezeSpy) ops() freezeOps {
+	return freezeOps{
+		mounts: func(*v1alpha1.Volume) (*volumeMount, error) {
+			s.mountsC++
+			return s.mount, s.mountErr
+		},
+		freeze: func(m volumeMount) error {
+			s.freezes = append(s.freezes, m)
+			err := s.freezeErr
+			s.freezeErr = nil
+			if err == nil {
+				s.mount = nil // frozen state is now the reported reality
+			}
+			return err
+		},
+		thaw: func(m volumeMount) error {
+			s.thaws = append(s.thaws, m)
+			err := s.thawErr
+			s.thawErr = nil
+			if err == nil {
+				s.mount = nil
+			}
+			return err
+		},
+	}
+}
+
+// freezeClock pins freezeNow; returns the base time and a mover.
+func freezeClock(t *testing.T) (time.Time, func(time.Duration)) {
+	t.Helper()
+	base := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	old := freezeNow
+	freezeNow = func() time.Time { return base }
+	oldGrace, oldRetry := freezeWatchdogGrace, freezeRetry
+	freezeWatchdogGrace = 2 * time.Second
+	freezeRetry = 5 * time.Second
+	t.Cleanup(func() {
+		freezeNow = old
+		freezeWatchdogGrace, freezeRetry = oldGrace, oldRetry
+		resetFreezeWatchdogState()
+	})
+	resetFreezeWatchdogState()
+	return base, func(d time.Duration) { base = base.Add(d) }
+}
+
+func quiesceVolume(name string, mutate func(*v1alpha1.Volume)) *v1alpha1.Volume {
+	v := &v1alpha1.Volume{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
+		Spec: v1alpha1.VolumeSpec{
+			VgName:        "vg0",
+			Mode:          v1alpha1.VolumeModeThin,
+			Type:          v1alpha1.VolumeType{Filesystem: &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}},
+			Contents:      v1alpha1.VolumeContents{ContentsType: v1alpha1.VolumeContentsTypeEmpty},
+			AccessModes:   []v1alpha1.VolumeAccessMode{v1alpha1.VolumeAccessModeSingleNodeSingleWriter},
+			SizeBytes:     100 << 20,
+			AttachToNodes: []string{config.LocalNodeName},
+		},
+		Status: v1alpha1.VolumeStatus{
+			SizeBytes:       100 << 20,
+			Path:            "/dev/mapper/kubusan-upper-" + name,
+			AttachedToNodes: []string{config.LocalNodeName},
+		},
+	}
+	meta.SetStatusCondition(&v.Status.Conditions, metav1.Condition{
+		Type: v1alpha1.VolumeConditionAvailable, Status: metav1.ConditionTrue, Reason: "Test",
+	})
+	if mutate != nil {
+		mutate(v)
+	}
+	return v
+}
+
+func quiesceRequest(snapName string, deadline metav1.Time, nodes ...v1alpha1.VolumeFreezeNode) *v1alpha1.VolumeFreeze {
+	if len(nodes) == 0 {
+		nodes = []v1alpha1.VolumeFreezeNode{{Node: config.LocalNodeName}}
+	}
+	return &v1alpha1.VolumeFreeze{
+		RequestedBy: snapName,
+		RequestedAt: metav1.NewTime(deadline.Time.Add(-30 * time.Second)),
+		Deadline:    deadline,
+		Nodes:       nodes,
+	}
+}
+
+func freezeFake(t *testing.T, objs ...client.Object) client.Client {
+	t.Helper()
+	return crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(objs...).
+		WithStatusSubresource(&v1alpha1.Volume{}).
+		Build()
+}
+
+func getVol(t *testing.T, c client.Client, name string) *v1alpha1.Volume {
+	t.Helper()
+	v := &v1alpha1.Volume{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: name, Namespace: config.Namespace}, v); err != nil {
+		t.Fatalf("get %s: %v", name, err)
+	}
+	return v
+}
+
+// Happy path: a live request listing this node freezes the discovered
+// mount, stamps the confirmation, and arms the auto-thaw watchdog.  A
+// steady-state re-run does nothing (the freeze stays held, no extra
+// ioctls, no re-confirmation).
+func TestQuiesceNodeFreezesAndConfirms(t *testing.T) {
+	base, advance := freezeClock(t)
+	volume := quiesceVolume("vol-qf", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qf1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	wake := r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qf"), spy.ops())
+	if len(spy.freezes) != 1 || spy.freezes[0] != freezeTestMount {
+		t.Fatalf("freeze calls = %+v, want the one discovered mount", spy.freezes)
+	}
+	if wake < 30*time.Second || wake > 32*time.Second {
+		t.Errorf("watchdog wake = %v, want ~deadline+grace", wake)
+	}
+	entry := getVol(t, c, "vol-qf").Status.Freeze.FindNode(config.LocalNodeName)
+	if entry == nil || entry.FrozenAt == nil || entry.Error != "" {
+		t.Errorf("confirmation not recorded: %+v", entry)
+	}
+
+	// Steady state: nothing pending, nothing frozen again.
+	wake2 := r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qf"), spy.ops())
+	if len(spy.freezes) != 1 || len(spy.thaws) != 0 {
+		t.Errorf("steady state touched the host: freezes=%d thaws=%d", len(spy.freezes), len(spy.thaws))
+	}
+	if wake2 <= 0 {
+		t.Errorf("watchdog should still be armed, got %v", wake2)
+	}
+	_ = advance
+}
+
+// A node that the volume is attached to but does not actually have it
+// mounted (staged-never-published, or torn down already): honestly
+// confirm without freezing.
+func TestQuiesceNodeConfirmsWithoutMount(t *testing.T) {
+	base, _ := freezeClock(t)
+	volume := quiesceVolume("vol-qnm", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qnm1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: nil}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qnm"), spy.ops())
+	if len(spy.freezes) != 0 {
+		t.Errorf("no mount here means no freeze, got %+v", spy.freezes)
+	}
+	entry := getVol(t, c, "vol-qnm").Status.Freeze.FindNode(config.LocalNodeName)
+	if entry == nil || entry.FrozenAt == nil {
+		t.Errorf("missing mount must still be confirmed: %+v", entry)
+	}
+}
+
+// A failing fsfreeze is reported to the controller via the node entry
+// (which aborts the create) instead of being retried forever here.
+func TestQuiesceNodeReportsFreezeFailure(t *testing.T) {
+	base, _ := freezeClock(t)
+	volume := quiesceVolume("vol-qerr", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qerr1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount, freezeErr: errors.New("Device or resource busy")}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qerr"), spy.ops())
+	entry := getVol(t, c, "vol-qerr").Status.Freeze.FindNode(config.LocalNodeName)
+	if entry == nil || entry.FrozenAt != nil || !strings.Contains(entry.Error, "busy") {
+		t.Errorf("freeze failure not reported: %+v", entry)
+	}
+	// The error keeps the node out of the way: the next pass neither
+	// freezes nor confirms.
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qerr"), spy.ops())
+	if len(spy.freezes) != 1 {
+		t.Errorf("failed node must not retry-freeze: %+v", spy.freezes)
+	}
+}
+
+// The watchdog core: a confirmed freeze whose request has expired gets
+// this node to thaw it immediately, exactly once, with a loud event -
+// even though the controller may be dead and never clears anything.
+func TestQuiesceWatchdogAutoThawsExpiredRequest(t *testing.T) {
+	base, advance := freezeClock(t)
+	volume := quiesceVolume("vol-qwd", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qwd1", metav1.NewTime(base.Add(30*time.Second)),
+			v1alpha1.VolumeFreezeNode{Node: config.LocalNodeName, FrozenAt: &metav1.Time{Time: base}})
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount}
+	rec := record.NewFakeRecorder(16)
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+
+	// Still live: stay frozen.
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qwd"), spy.ops())
+	if len(spy.thaws) != 0 {
+		t.Fatalf("live request must stay frozen, thaws=%+v", spy.thaws)
+	}
+
+	// Past the deadline: the spy still reports the mount frozen.
+	spy.mount = &freezeTestMount
+	advance(31 * time.Second)
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qwd"), spy.ops())
+	if len(spy.thaws) != 1 {
+		t.Fatalf("expired request must thaw the mount, thaws=%+v", spy.thaws)
+	}
+	select {
+	case ev := <-rec.Events:
+		if !strings.Contains(ev, "KubusanThawed") || !strings.Contains(ev, "snap-qwd1") {
+			t.Errorf("unexpected watchdog event: %s", ev)
+		}
+	default:
+		t.Fatal("watchdog must event KubusanThawed")
+	}
+
+	// The next pass (controller still dead, request still sitting
+	// there): no second thaw storm.
+	spy.mount = &freezeTestMount
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qwd"), spy.ops())
+	if len(spy.thaws) != 1 {
+		t.Errorf("auto-thaw must fire once per request, thaws=%+v", spy.thaws)
+	}
+}
+
+// Startup sweep: after a manager crash (fresh in-memory state), the
+// first pass over an attached FS volume without any request still
+// ensures the superblock is thawed - a freeze that survived the crash
+// cannot outlive the restart plus one reconcile.
+func TestQuiesceStartupPassEnsuresThaw(t *testing.T) {
+	_, _ = freezeClock(t)
+	volume := quiesceVolume("vol-qss", nil)
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qss"), spy.ops())
+	if len(spy.thaws) != 1 {
+		t.Fatalf("startup pass must thaw a possibly-surviving freeze, thaws=%+v", spy.thaws)
+	}
+
+	// Steady state afterwards: the hot path must NOT keep ioctling.
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qss"), spy.ops())
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qss"), spy.ops())
+	if len(spy.thaws) != 1 {
+		t.Errorf("steady state must not repeat the startup thaw, thaws=%+v", spy.thaws)
+	}
+}
+
+// Normal completion: the controller releases the request; the node's
+// next pass thaws (once), and later passes do nothing.
+func TestQuiesceReleasedRequestThawsOnce(t *testing.T) {
+	base, _ := freezeClock(t)
+	volume := quiesceVolume("vol-qr", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qr1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qr"), spy.ops()) // freeze + confirm
+	if len(spy.freezes) != 1 {
+		t.Fatalf("expected one freeze, got %+v", spy.freezes)
+	}
+
+	fresh := getVol(t, c, "vol-qr")
+	fresh.Status.Freeze = nil
+	if err := c.Status().Update(context.Background(), fresh); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	spy.mount = &freezeTestMount // still frozen in reality
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qr"), spy.ops())
+	if len(spy.thaws) != 1 {
+		t.Fatalf("released request must thaw once, thaws=%+v", spy.thaws)
+	}
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qr"), spy.ops())
+	if len(spy.thaws) != 1 {
+		t.Errorf("later passes must not re-thaw, thaws=%+v", spy.thaws)
+	}
+}
+
+// A request that does not list this node (the volume attached here
+// concurrently with the snapshot create - a documented limitation):
+// we neither freeze nor report, and nothing on the host is touched.
+func TestQuiesceForeignListNodeDoesNothing(t *testing.T) {
+	base, _ := freezeClock(t)
+	volume := quiesceVolume("vol-qx", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qx1", metav1.NewTime(base.Add(30*time.Second)),
+			v1alpha1.VolumeFreezeNode{Node: "some-other-node"})
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	wake := r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qx"), spy.ops())
+	if len(spy.freezes) != 0 || len(spy.thaws) != 0 {
+		t.Errorf("unlisted node touched the host: freezes=%+v thaws=%+v", spy.freezes, spy.thaws)
+	}
+	if wake != 0 {
+		t.Errorf("unlisted node must not arm a watchdog for someone else's request, got %v", wake)
+	}
+}
+
+// Block-mode volumes never participate: the ensure must not even look
+// at the host.
+func TestQuiesceSkipsBlockVolumes(t *testing.T) {
+	_, _ = freezeClock(t)
+	volume := quiesceVolume("vol-qblk", func(v *v1alpha1.Volume) {
+		v.Spec.Type = v1alpha1.VolumeType{Block: &v1alpha1.VolumeTypeBlock{}}
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qblk"), spy.ops())
+	if spy.mountsC != 0 || len(spy.freezes) != 0 || len(spy.thaws) != 0 {
+		t.Errorf("block volume hit the host: mounts=%d freezes=%+v thaws=%+v",
+			spy.mountsC, spy.freezes, spy.thaws)
+	}
+}
+
+// Deletion must never race a freeze: teardown thaws immediately, even
+// while the request is technically still live.
+func TestQuiesceDeletionThaws(t *testing.T) {
+	base, _ := freezeClock(t)
+	now := metav1.NewTime(base)
+	volume := quiesceVolume("vol-qdel", func(v *v1alpha1.Volume) {
+		v.DeletionTimestamp = &now
+		v.Finalizers = []string{config.Finalizer}
+		v.Status.Freeze = quiesceRequest("snap-qdel1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qdel"), spy.ops())
+	if len(spy.thaws) != 1 || len(spy.freezes) != 0 {
+		t.Errorf("deletion must thaw, not freeze: thaws=%+v freezes=%+v", spy.thaws, spy.freezes)
+	}
+}
+
+// An unreadable host mount table must not wedge the volume reconcile:
+// the pass requeues shortly instead.
+func TestQuiesceMountProbeErrorRequeues(t *testing.T) {
+	base, _ := freezeClock(t)
+	volume := quiesceVolume("vol-qpe", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qpe1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mountErr: errors.New("permission denied")}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	wake := r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qpe"), spy.ops())
+	if wake != freezeRetry {
+		t.Errorf("wake = %v, want the short retry", wake)
+	}
+	entry := getVol(t, c, "vol-qpe").Status.Freeze.FindNode(config.LocalNodeName)
+	if entry.FrozenAt != nil || entry.Error != "" {
+		t.Errorf("an inconclusive pass must report nothing: %+v", entry)
+	}
+}
+
+func TestPickVolumeMount(t *testing.T) {
+	mountinfo := strings.Join([]string{
+		"36 35 253:7 / /var/lib/kubelet/plugins/kubernetes.io/csi/pv/pvc-a/globalmount rw,relatime shared:12 - ext4 /dev/mapper/kubusan-upper-pvc-a rw",
+		"41 1 253:7 /sub /home/extra rw shared:9 - ext4 /dev/mapper/kubusan-upper-pvc-a rw",
+		"42 35 8:3 / /home/other rw shared:4 - ext4 /dev/sda3 rw,seclabel",
+		"43 41 253:7 /sub/deep /var/lib/kubelet/pods/xx/volumes/kubernetes.io~csi/pvc-a/mount rw shared:13 - ext4 /dev/mapper/kubusan-upper-pvc-a rw",
+		"",
+	}, "\n")
+
+	got := pickVolumeMount(mountinfo, "253:7")
+	// The shallowest mount of that superblock (a plain host mount here;
+	// on real nodes typically the kubelet global mount).  Which one is
+	// irrelevant for the freeze - the superblock is one - it must only
+	// be deterministic.
+	if got == nil || got.Path != "/home/extra" || got.MajorMinor != "253:7" {
+		t.Errorf("pickVolumeMount = %+v, want the shallowest 253:7 mount", got)
+	}
+
+	// A bind-mount-only match is still the right superblock to freeze.
+	only := "99 8 253:9 /x /some/pod/bind rw shared:5 - xfs /dev/mapper/kubusan-upper-v rw"
+	if got := pickVolumeMount(only, "253:9"); got == nil || got.Path != "/some/pod/bind" {
+		t.Errorf("bind-only mount = %+v, want /some/pod/bind", got)
+	}
+	if got := pickVolumeMount(mountinfo, "253:99"); got != nil {
+		t.Errorf("no match must yield nil, got %+v", got)
+	}
+}
+
+// The st_dev guard: opening a path whose superblock is NOT the expected
+// device must fail before any ioctl (this is what makes freezing the
+// wrong file system - e.g. the host root - impossible by construction).
+func TestIoctlMountRefusesWrongSuperblock(t *testing.T) {
+	oldPrefix := hostRootPrefix
+	hostRootPrefix = "" // test the guard against real local paths
+	t.Cleanup(func() { hostRootPrefix = oldPrefix })
+
+	dir := t.TempDir() // a real directory on the test's own file system
+	err := ioctlFreezeMount(volumeMount{Path: dir, MajorMinor: "999:999"})
+	if err == nil || !strings.Contains(err.Error(), "refusing ioctl") {
+		t.Fatalf("guard did not reject the mismatched superblock: %v", err)
+	}
+	err = ioctlThawMount(volumeMount{Path: "/definitely-not-here-42", MajorMinor: "253:7"})
+	if err == nil || !strings.Contains(err.Error(), "opening") {
+		t.Fatalf("missing path must report an open failure: %v", err)
+	}
+}
+
+func TestDecideQuiesce(t *testing.T) {
+	live := quiesceInput{HasRequest: true, Active: true}
+	cases := []struct {
+		name string
+		in   quiesceInput
+		want quiesceAction
+	}{
+		{"live unconfirmed request freezes", live, actionFreeze},
+		{"confirmed request does nothing", quiesceInput{HasRequest: true, Active: true, FrozenAtSet: true}, actionNone},
+		{"failed request does not retry until replaced", quiesceInput{HasRequest: true, Active: true, HasError: true}, actionNone},
+		{"expired confirmation thaws with notice", quiesceInput{HasRequest: true, FrozenAtSet: true}, actionExpiredThaw},
+		{"expired unconfirmed request does nothing (controller aborts)", quiesceInput{HasRequest: true}, actionNone},
+		{"foreign live request keeps hands off", quiesceInput{AnyRequest: true, Attached: true}, actionNone},
+		{"deletion beats everything", quiesceInput{Deleting: true, HasRequest: true, Active: true}, actionDeletionThaw},
+		{"released request we owned gets ensure-thaw", quiesceInput{HadOwner: true, SeenBefore: true}, actionEnsureThaw},
+		{"first pass on attached volume gets ensure-thaw", quiesceInput{Attached: true}, actionEnsureThaw},
+		{"first pass on detached volume skips probing", quiesceInput{}, actionNone},
+	}
+	for _, tc := range cases {
+		if got, _ := decideQuiesce(tc.in); got != tc.want {
+			t.Errorf("%s: decideQuiesce(%+v) = %v, want %v", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestFreezeOpsLookupNormalizesMissingMount(t *testing.T) {
+	ops := freezeOps{mounts: func(*v1alpha1.Volume) (*volumeMount, error) {
+		return nil, fmt.Errorf("wrap: %w", errNoVolumeMount)
+	}}
+	mount, err := ops.lookup(&v1alpha1.Volume{})
+	if mount != nil || err != nil {
+		t.Errorf("a missing mount must read as (nil, nil) to the state machine, got (%v, %v)", mount, err)
+	}
+	found := &volumeMount{Path: "/x", MajorMinor: "8:1"}
+	ops.mounts = func(*v1alpha1.Volume) (*volumeMount, error) {
+		return nil, errors.New("mountinfo unreadable")
+	}
+	if _, err := ops.lookup(&v1alpha1.Volume{}); err == nil {
+		t.Error("a real probe failure must stay an error")
+	}
+	ops.mounts = func(*v1alpha1.Volume) (*volumeMount, error) { return found, nil }
+	if got, err := ops.lookup(&v1alpha1.Volume{}); got != found || err != nil {
+		t.Errorf("found mount must pass through, got (%v, %v)", got, err)
+	}
+}

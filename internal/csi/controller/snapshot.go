@@ -58,7 +58,8 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 
 	// At present, we only expect parameters synthesized by
 	// --extra-create-metadata in controller-plugin.yaml, to get at
-	// the VS/VSC name and namespace.
+	// the VS/VSC name and namespace, plus the VolumeSnapshotClass
+	// parameters the driver owns: kubusan.io/quiesce (issue #97).
 	case len(req.Parameters) > 0:
 		for key := range req.Parameters {
 			switch key {
@@ -67,8 +68,21 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 			case "csi.storage.k8s.io/volumesnapshot/name":
 			case "csi.storage.k8s.io/volumesnapshot/namespace":
 			case "csi.storage.k8s.io/volumesnapshotcontent/name":
+			case QuiesceParameter:
 			}
 		}
+	}
+
+	quiesce, err := parseQuiesce(req.Parameters)
+	if err != nil {
+		return nil, err
+	}
+	if quiesce && volume.Spec.Type.Filesystem == nil {
+		// A Block-mode volume has no mounted file system here to
+		// freeze; refusing beats silently returning the
+		// crash-consistent snapshot the user did not ask for.
+		return nil, status.Error(codes.InvalidArgument,
+			"kubusan.io/quiesce requires a Filesystem-mode source volume (a Block volume has no file system to freeze)")
 	}
 
 	name := validate.SafeName(req.Name, "snapshot")
@@ -85,12 +99,15 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 	// ones: an LVM thin snapshot of the whole logical volume.  The
 	// snapshot therefore captures the raw bytes of the volume,
 	// including whatever file system the consumer had created on it.
-	// That capture is crash-consistent - equivalent to pulling the
-	// plug and copying the device afterwards - because no guest or
-	// file system freeze is performed (issue #85; see
-	// docs/2-architecture.md "Snapshots and restores").  Recording the
-	// source volume's file system type lets restores reject obviously
-	// mismatched requests even after the source volume itself is gone.
+	// Without the quiesce parameter that capture is crash-consistent -
+	// equivalent to pulling the plug and copying the device afterwards
+	// (issue #85; see docs/2-architecture.md "Snapshots and restores").
+	// With kubusan.io/quiesce the driver freezes the file system on
+	// every mounting node around the capture; that orchestration runs
+	// in the cluster SnapshotReconciler off the Snapshot.spec.quiesce
+	// flag recorded below (issue #97).  Recording the source volume's
+	// file system type lets restores reject obviously mismatched
+	// requests even after the source volume itself is gone.
 
 	snapshot := &v1alpha1.Snapshot{
 		ObjectMeta: metav1.ObjectMeta{
@@ -102,6 +119,7 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 			VgName:       volume.Spec.VgName,
 			Binding:      binding,
 			SourceVolume: req.SourceVolumeId,
+			Quiesce:      quiesce,
 		},
 	}
 	if volume.Spec.Type.Filesystem != nil {
@@ -122,6 +140,8 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 				err = status.Error(codes.AlreadyExists, "snapshot deletion is already in progress")
 			} else if req.SourceVolumeId != snapshot.Spec.SourceVolume {
 				err = status.Error(codes.AlreadyExists, "snapshot already exists with different source")
+			} else if quiesce != snapshot.Spec.Quiesce {
+				err = status.Error(codes.AlreadyExists, "snapshot already exists with a different quiesce setting")
 			}
 
 		}
@@ -306,5 +326,30 @@ func getListSnapshotEntry(snapshot *v1alpha1.Snapshot, sourceVolume string) *csi
 			CreationTime:   timestamppb.New(cond.LastTransitionTime.Time),
 			ReadyToUse:     true,
 		},
+	}
+}
+
+// QuiesceParameter is the VolumeSnapshotClass parameter that requests an
+// application-adjacent (file-system-consistent) snapshot: the driver
+// freezes the source file system on every node mounting it around the
+// thin snapshot capture (issue #97).  Only its exact literal "true" is
+// accepted as enabling; absent or "false" keep the crash-consistent
+// default, anything else is an InvalidArgument, because a silently
+// ignored typo would sell a weaker snapshot than the class promises.
+const QuiesceParameter = "kubusan.io/quiesce"
+
+func parseQuiesce(parameters map[string]string) (bool, error) {
+	raw, ok := parameters[QuiesceParameter]
+	if !ok || raw == "" {
+		return false, nil
+	}
+	switch raw {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, status.Errorf(codes.InvalidArgument,
+			"parameter %s must be \"true\" or \"false\", got %q", QuiesceParameter, raw)
 	}
 }

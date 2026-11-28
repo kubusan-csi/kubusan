@@ -7,10 +7,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Application-consistent snapshots for Filesystem volumes**
+  (issue #97).  A `VolumeSnapshotClass` with the parameter
+  `kubusan.io/quiesce: "true"` makes snapshot creation freeze the
+  volume's file system on the node that mounts it (the protocol
+  already addresses every mounting node, ready for the day Filesystem
+  RWX lands - today a Filesystem volume is staged on exactly one),
+  take the LVM snapshot inside that quiet window, and thaw again -
+  writes block briefly instead of failing, and a crashed orchestrator
+  cannot leave a frozen file system behind (the freeze is bounded and
+  self-healing).
+  The guarantee is file-system consistency on the host; guest-level
+  quiescing (qemu-guest-agent) and multi-transaction application
+  atomicity remain the consumer's tools.  Block-mode volumes reject
+  the class with a clear error; the freeze attempt times out within
+  30 s and reports `KubusanFreezeTimeout`, and persistently failing
+  freezes back off between retries (10 s to 60 s).  Design
+  discussion: issue #97..
 - Documented the StorageClass parameter `csi.storage.k8s.io/fstype`
   (supported: `ext4` (default) and `xfs`) with an example class in the
   getting-started guide.
-
 
 ### Fixed
 
@@ -79,7 +95,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   self-removing `lvm` wrapper emulating LVM builds without inline
   thin-pool extension, as lab's 2.03.38 would otherwise mask the
   pool-full behaviour) and proves both self-heals.
-
 ## v0.15.0 — 2026-11-27
 
 ### Changed

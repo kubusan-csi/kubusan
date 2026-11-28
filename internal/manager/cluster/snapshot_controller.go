@@ -5,7 +5,9 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -17,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -172,8 +175,28 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 			return util.NewWatchPending("waiting for volume to become available")
 		}
 
+		// Quiesce (issue #97): hold the source file system frozen on every
+		// mounting node across the thin snapshot capture.  The request
+		// lives on the Volume status; the node agents confirm, and they
+		// auto-thaw at the deadline whatever happens to us.
+		quiescing := snapshot.Spec.Quiesce && volume.Spec.Type.Filesystem != nil
+		if quiescing {
+			ready, err := r.reconcileQuiesce(ctx, snapshot, volume)
+			if err != nil {
+				return err
+			}
+			if !ready {
+				return util.NewWatchPending("waiting for the source volume freeze")
+			}
+		}
+
 		err := blobMgr.SnapshotBlob(ctx, snapshot.Name, snapshot.Spec.Binding, snapshot.Spec.SourceVolume, snapshot)
 		if err != nil {
+			// Keep the freeze request exactly as it is on the failure
+			// path: while it has not expired the file systems stay frozen
+			// and a retry completes under the same quiesced window; once
+			// it has expired, the next pass aborts it (nodes thaw at the
+			// deadline regardless) and a fresh attempt re-freezes.
 			return err
 		}
 
@@ -196,9 +219,297 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 		if err := r.statusUpdate(ctx, snapshot); err != nil {
 			return err
 		}
+
+		if quiescing {
+			// The snapshot provably exists on storage: release the freeze
+			// so the nodes unfreeze.  This must never fail the create -
+			// the snapshot is Available - and even a failed release cannot
+			// strand a frozen file system because of the node deadline.
+			r.releaseQuiesce(ctx, snapshot, volume)
+		}
 	}
 
 	return nil
+}
+
+// Quiesce (issue #97) freezes the source file system on every node that
+// mounts it around the thin snapshot capture.  The request is a bounded,
+// self-describing record on Volume.status.freeze: the controller installs
+// it, the node agents stamp per-node confirmations, and every node MUST
+// thaw on its own once the deadline passes - so a controller that dies
+// anywhere can never leave a mounted file system frozen beyond that
+// deadline.  Nothing here blocks: each pass either advances the machine
+// or parks with a requeue guaranteed to wake at the deadline.
+var (
+	// freezeRequestWindow is how long nodes may keep a freeze request:
+	// auto-thaw deadline = RequestedAt + window.
+	freezeRequestWindow = 30 * time.Second
+
+	// freezeNow is the clock; tests replace it.
+	freezeNow = time.Now
+
+	// freezeBackoffStart/freezeBackoffCap bound how quickly a freeze
+	// request that keeps FAILING may be re-issued.  While a CSI
+	// CreateSnapshot call is alive, external-snapshotter retries it
+	// every second, and each pass used to install a fresh request,
+	// re-run the doomed freeze and fire its event pair at that rate
+	// (PR #98 live validation: one KubusanFreezeRequested per second
+	// across the 5-minute call).  The ladder doubles per consecutive
+	// failure from 10 s to a 60 s cap and resets on success.
+	freezeBackoffStart = 10 * time.Second
+	freezeBackoffCap   = 60 * time.Second
+)
+
+// freezeBackoff is the per-volume rate limit on freeze-request (re-)
+// issuance: attempts counts consecutive failed requests (a successful
+// quiesced capture resets it) and notBefore is the earliest moment the
+// next request may be installed.
+type freezeBackoff struct {
+	attempts  int
+	notBefore time.Time
+}
+
+// quiesceBackoffs tracks freezeBackoff per volume name.  Entries are
+// tiny, bounded by the volume count, self-expiring by timestamp and
+// cleared on success, so the map never needs eviction.
+var quiesceBackoffs sync.Map // volume name -> freezeBackoff
+
+// freezeBackoffDelay is the 10 s exponential, 60 s capped ladder for
+// the n-th consecutive failed freeze request (n >= 1).
+func freezeBackoffDelay(n int) time.Duration {
+	d := freezeBackoffStart
+	for i := 1; i < n && d < freezeBackoffCap; i++ {
+		d *= 2
+	}
+	if d > freezeBackoffCap {
+		return freezeBackoffCap
+	}
+	return d
+}
+
+// noteFreezeFailure records one failed freeze request for the volume
+// and returns the pause before the next one may be installed.
+func noteFreezeFailure(volumeName string, now time.Time) time.Duration {
+	raw, _ := quiesceBackoffs.Load(volumeName)
+	b, _ := raw.(freezeBackoff)
+	b.attempts++
+	b.notBefore = now.Add(freezeBackoffDelay(b.attempts))
+	quiesceBackoffs.Store(volumeName, b)
+	return b.notBefore.Sub(now)
+}
+
+// ResetQuiesceBackoff drops the recorded failure backoff of a volume.
+// Tests isolate cases with it; production clears gates on a successful
+// capture and every other gate expires by itself.
+func ResetQuiesceBackoff(volumeName string) { quiesceBackoffs.Delete(volumeName) }
+
+// reconcileQuiesce drives the freeze request for this snapshot and
+// reports whether the capture may proceed right now.  It returns
+// WatchPending (possibly via RequeueAfter, which Reconcile honors) while
+// waiting, and a plain error - after cleaning up and recording a
+// KubusanFreezeTimeout event - when the request expired or a node
+// failed: external-snapshotter then retries CreateSnapshot against the
+// same Snapshot CR, which installs a fresh freeze request, so a slow but
+// live data path eventually succeeds while a dead one eventually times
+// out for the CSI call's context.
+func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1alpha1.Snapshot, volume *v1alpha1.Volume) (bool, error) {
+	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
+	now := freezeNow()
+	freeze := volume.Status.Freeze
+
+	if freeze != nil {
+		expired := !now.Before(freeze.Deadline.Time)
+		switch {
+		case freeze.RequestedBy != snapshot.Name && expired:
+			// A foreign request whose nodes must have thawed anyway:
+			// garbage.  Clear quietly and re-evaluate.
+			log.Info("clearing expired freeze request owned by another snapshot", "requestedBy", freeze.RequestedBy)
+			if err := r.clearFreeze(ctx, volume); err != nil {
+				return false, err
+			}
+			return false, util.NewWatchPending("cleared an expired freeze request")
+		case freeze.RequestedBy != snapshot.Name:
+			// Somebody else's live request owns the file systems: never
+			// double-freeze; wait it out (its deadline is the bound).
+			return false, util.NewWatchPendingAfter(
+				fmt.Sprintf("waiting for freeze request of snapshot %s to end", freeze.RequestedBy),
+				untilOr(freeze.Deadline.Time, now))
+		case freezeNodeErrors(freeze) != "":
+			freezeErr := fmt.Errorf("snapshot %s aborted: node(s) failed to freeze the file system: %s",
+				snapshot.Name, freezeNodeErrors(freeze))
+			log.Error(freezeErr, "quiesce: FREEZE FAILED, thawing",
+				"retryAfter", noteFreezeFailure(volume.Name, now).String())
+			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
+			if err := r.clearFreeze(ctx, volume); err != nil {
+				return false, err
+			}
+			return false, freezeErr
+		case expired:
+			freezeErr := fmt.Errorf("snapshot %s aborted: not every mounting node confirmed the freeze before its deadline (%s);"+
+				" all nodes auto-thaw at that deadline, so the file systems are no longer guaranteed quiesced",
+				snapshot.Name, freeze.Deadline.Time.Format(time.RFC3339))
+			log.Error(freezeErr, "quiesce: FREEZE TIMEOUT",
+				"retryAfter", noteFreezeFailure(volume.Name, now).String())
+			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
+			if err := r.clearFreeze(ctx, volume); err != nil {
+				return false, err
+			}
+			return false, freezeErr
+		case freeze.AllFrozen():
+			// Every mounting node has stopped writers on this volume's
+			// file system and the deadline has not passed: capture now,
+			// and a successful window resets any earlier failure ladder.
+			quiesceBackoffs.Delete(volume.Name)
+			return true, nil
+		default:
+			var pending []string
+			for i := range freeze.Nodes {
+				if freeze.Nodes[i].FrozenAt == nil {
+					pending = append(pending, freeze.Nodes[i].Node)
+				}
+			}
+			log.Info("waiting for freeze confirmations", "pendingNodes", pending,
+				"deadline", freeze.Deadline.Time.Format(time.RFC3339))
+			return false, util.NewWatchPendingAfter("waiting for freeze confirmation", untilOr(freeze.Deadline.Time, now))
+		}
+	}
+
+	// Fresh request.  An unattached volume has no mounted file system on
+	// any node; nothing writes to it, so it is trivially consistent and
+	// the capture may proceed without a freeze round-trip.
+	nodes := freezeNodeList(volume)
+	if len(nodes) == 0 {
+		log.Info("quiesce requested for a volume attached to no node: the file system cannot be written, skipping freeze")
+		return true, nil
+	}
+
+	// A freeze that keeps failing earns this volume a pause before the
+	// next request (external-snapshotter retriggers this path every
+	// second otherwise): park instead of re-issuing, and say nothing -
+	// the KubusanFreezeTimeout event of the failed attempt already told
+	// the whole story, once.
+	if raw, seen := quiesceBackoffs.Load(volume.Name); seen {
+		if gate, ok := raw.(freezeBackoff); ok && now.Before(gate.notBefore) {
+			log.Info("quiesce: backing off before re-issuing a freeze request after failed attempts",
+				"failedAttempts", gate.attempts, "retryAt", gate.notBefore.Format(time.RFC3339))
+			return false, util.NewWatchPendingAfter(
+				fmt.Sprintf("backing off after %d failed freeze request(s)", gate.attempts),
+				untilOr(gate.notBefore, now))
+		}
+	}
+
+	volume.Status.Freeze = &v1alpha1.VolumeFreeze{
+		RequestedBy: snapshot.Name,
+		RequestedAt: metav1.Time{Time: now},
+		Deadline:    metav1.Time{Time: now.Add(freezeRequestWindow)},
+	}
+	for _, node := range nodes {
+		volume.Status.Freeze.Nodes = append(volume.Status.Freeze.Nodes, v1alpha1.VolumeFreezeNode{Node: node})
+	}
+	if err := r.volumeStatusUpdate(ctx, volume); err != nil {
+		// Conflict or blip: nothing has been frozen yet, so a plain retry
+		// is harmless and keeps the whole deadline budget.
+		return false, err
+	}
+	r.emitEvent(volume, corev1.EventTypeNormal, "KubusanFreezeRequested",
+		fmt.Sprintf("snapshot %s requested a file system freeze on nodes %v until %s (auto-thaw at that deadline)",
+			snapshot.Name, nodes, volume.Status.Freeze.Deadline.Time.Format(time.RFC3339)))
+	log.Info("freeze request installed", "nodes", nodes,
+		"deadline", volume.Status.Freeze.Deadline.Time.Format(time.RFC3339))
+	return false, util.NewWatchPendingAfter("waiting for freeze request delivery", untilOr(volume.Status.Freeze.Deadline.Time, now))
+}
+
+// releaseQuiesce clears our own freeze request once the snapshot
+// provably exists, letting the nodes thaw.  Callers must not fail the
+// create on a release failure: the snapshot is already Available, and
+// the per-node auto-thaw deadline guarantees the freeze cannot outlive
+// the window even if clearing keeps failing.
+//
+// Both events are gated on the request this snapshot actually installed
+// AND that was confirmed (all nodes stamped): the fast path for a never-
+// mounted volume never installs one, and must not claim a freeze it did
+// not perform (PR #98 live validation finding).
+func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alpha1.Snapshot, volume *v1alpha1.Volume) {
+	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
+
+	// Conflict-tolerant like the node agents' confirmations: re-read and
+	// clear, because the nodes' KubusanThawed should be a few seconds
+	// away, not the full auto-thaw deadline.
+	cleared, confirmed := false, false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &v1alpha1.Volume{}
+		if err := r.Get(ctx, types.NamespacedName{Name: volume.Name, Namespace: config.Namespace}, fresh); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if fresh.Status.Freeze == nil || fresh.Status.Freeze.RequestedBy != snapshot.Name {
+			return nil // already gone, or a newer request took over (we are Available; not ours anymore)
+		}
+		confirmed = fresh.Status.Freeze.AllFrozen()
+		fresh.Status.Freeze = nil
+		if err := r.Status().Update(ctx, fresh); err != nil {
+			return err
+		}
+		cleared = true
+		return nil
+	})
+	if err != nil {
+		log.Error(err, "quiesce: could not release the freeze request; the nodes auto-thaw at its deadline regardless")
+		return
+	}
+	if !cleared || !confirmed || r.Recorder == nil {
+		return
+	}
+	r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanFrozen",
+		"snapshot %s captured while the file system was frozen on every mounting node", snapshot.Name)
+	r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanThawed",
+		"freeze request of snapshot %s released; mounting nodes are unfreezing the file system", snapshot.Name)
+}
+
+// clearFreeze removes the freeze request from the Volume status.
+func (r *SnapshotReconciler) clearFreeze(ctx context.Context, volume *v1alpha1.Volume) error {
+	volume.Status.Freeze = nil
+	return r.volumeStatusUpdate(ctx, volume)
+}
+
+func (r *SnapshotReconciler) volumeStatusUpdate(ctx context.Context, volume *v1alpha1.Volume) error {
+	volume.Status.ObservedGeneration = volume.Generation
+	return r.Status().Update(ctx, volume)
+}
+
+func (r *SnapshotReconciler) emitEvent(obj client.Object, eventType, reason, message string) {
+	if r.Recorder != nil {
+		r.Recorder.Event(obj, eventType, reason, message)
+	}
+}
+
+// freezeNodeErrors renders every node's freeze failure (empty when all
+// nodes are fine).
+func freezeNodeErrors(freeze *v1alpha1.VolumeFreeze) string {
+	var parts []string
+	for i := range freeze.Nodes {
+		if freeze.Nodes[i].Error != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s", freeze.Nodes[i].Node, freeze.Nodes[i].Error))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// freezeNodeList is the deduplicated, sorted set of nodes whose mounts
+// must be frozen: everything the volume is attached to right now.
+func freezeNodeList(volume *v1alpha1.Volume) []string {
+	nodes := slices.Clone(volume.Status.AttachedToNodes)
+	slices.Sort(nodes)
+	return slices.Compact(nodes)
+}
+
+// untilOr is the bounded wake for a wait with a deadline: exactly at the
+// deadline (never busy-work, never late by more than one pass).
+func untilOr(deadline, now time.Time) time.Duration {
+	d := deadline.Sub(now)
+	if d < time.Second {
+		return time.Second
+	}
+	return d
 }
 
 // reclaimStrandedSnapshot ends the creation loop of a never-bound Snapshot
@@ -375,8 +686,14 @@ func (r *SnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		log.Info("SnapshotReconciler waiting for Watch", "why", watch.Why)
 		// Issue #93: never trust the watch alone (the #73 lesson).  The
 		// Volume watch usually wakes us; this bounded requeue guarantees the
-		// create re-evaluates reality even if that event is lost.
-		return ctrl.Result{RequeueAfter: snapshotWatchPendingRequeue}, nil
+		// create re-evaluates reality even if that event is lost.  A wait
+		// with its own deadline (quiesce freeze windows, issue #97) wakes
+		// at the earlier of the two.
+		requeue := snapshotWatchPendingRequeue
+		if watch.RequeueAfter > 0 && watch.RequeueAfter < requeue {
+			requeue = watch.RequeueAfter
+		}
+		return ctrl.Result{RequeueAfter: requeue}, nil
 	}
 
 	return ctrl.Result{}, err

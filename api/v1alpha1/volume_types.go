@@ -4,6 +4,7 @@ package v1alpha1
 
 import (
 	"slices"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -221,10 +222,119 @@ type VolumeStatus struct {
 	// +kubebuilder:validation:Pattern="^[a-z0-9][-a-z0-9.]*$"
 	// +optional
 	NBDExport string `json:"nbdExport,omitempty"`
+
+	// Freeze is a bounded file system quiesce request issued by a
+	// snapshot create with the kubusan.io/quiesce parameter (issue #97).
+	// The cluster SnapshotReconciler installs and clears it; the node
+	// agent reconcilers of the listed nodes stamp their confirmations.
+	// Every listed node MUST have thawed its mount by Deadline no matter
+	// what happens to the controller, so a crash anywhere can never leave
+	// the file system frozen beyond that deadline.
+	// +optional
+	Freeze *VolumeFreeze `json:"freeze,omitempty"`
+}
+
+// VolumeFreeze describes one in-flight quiesce request.  Ownership of the
+// whole field belongs to the request identified by RequestedBy; a foreign
+// or expired request is garbage that the next snapshot reconcile clears.
+type VolumeFreeze struct {
+	// RequestedBy is the name of the Snapshot CR that owns the request.
+	// + This is one RFC 1123 label name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9][-a-z0-9]*$"
+	// +required
+	RequestedBy string `json:"requestedBy"`
+
+	// RequestedAt is when the controller installed the request.
+	// +required
+	RequestedAt metav1.Time `json:"requestedAt"`
+
+	// Deadline is the hard auto-thaw deadline: each listed node unfreezes
+	// its mount on its own once this time passes, even if the controller
+	// is gone.
+	// +required
+	Deadline metav1.Time `json:"deadline"`
+
+	// Nodes lists the nodes whose mounts must be frozen (the nodes the
+	// volume was attached to when the request was installed).
+	// +listType=map
+	// +listMapKey=node
+	// +optional
+	Nodes []VolumeFreezeNode `json:"nodes,omitempty"`
+}
+
+// VolumeFreezeNode is one node's part of a quiesce request.
+type VolumeFreezeNode struct {
+	// Node is the Kubernetes node name.
+	// + This rule must permit RFC 1123 DNS subdomain names.
+	// + This rule must permit RFC 1123 DNS subdomain names.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[a-z0-9][-.a-z0-9]*$"
+	// +required
+	Node string `json:"node"`
+
+	// FrozenAt is stamped by the node's manager once its mount of this
+	// volume's file system is frozen (or once it proved that no such
+	// mount exists on that node, which is trivially consistent).
+	// +optional
+	FrozenAt *metav1.Time `json:"frozenAt,omitempty"`
+
+	// Error reports that this node could not freeze its mount; the
+	// controller aborts the snapshot create and every node thaws.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Error string `json:"error,omitempty"`
 }
 
 func (v *VolumeStatus) IsAttachedToNode(node string) bool {
 	return slices.Contains(v.AttachedToNodes, node)
+}
+
+// FindNode returns this node's entry of the freeze request, or nil when
+// the node is not part of the request (or no request exists).
+func (f *VolumeFreeze) FindNode(node string) *VolumeFreezeNode {
+	if f == nil {
+		return nil
+	}
+	for i := range f.Nodes {
+		if f.Nodes[i].Node == node {
+			return &f.Nodes[i]
+		}
+	}
+	return nil
+}
+
+// Active reports whether the freeze request still commands a frozen
+// mount: before its auto-thaw deadline and without any node having
+// failed it.  After Deadline every node must have thawed by itself, so
+// the controller may no longer treat the file systems as quiesced.
+func (f *VolumeFreeze) Active(now time.Time) bool {
+	if f == nil || !now.Before(f.Deadline.Time) {
+		return false
+	}
+	for i := range f.Nodes {
+		if f.Nodes[i].Error != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// AllFrozen reports whether every listed node confirmed its freeze.
+// An empty request is not "all frozen": the controller only calls this
+// on requests that have nodes.
+func (f *VolumeFreeze) AllFrozen() bool {
+	if f == nil || len(f.Nodes) == 0 {
+		return false
+	}
+	for i := range f.Nodes {
+		if f.Nodes[i].FrozenAt == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // +kubebuilder:object:root=true

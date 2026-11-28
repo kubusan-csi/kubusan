@@ -58,6 +58,22 @@ type SnapshotSpec struct {
 	// Should be set from creation and never updated.
 	// +optional
 	Filesystem *VolumeTypeFilesystem `json:"filesystem,omitempty"`
+
+	// Quiesce records that the snapshot create requested a driver-side
+	// file system freeze of the source volume before the thin snapshot
+	// LV was captured (VolumeSnapshotClass parameter kubusan.io/quiesce,
+	// issue #97).  The SnapshotReconciler holds its freeze request on the
+	// source Volume's status until the snapshot provably exists, so the
+	// flag must survive controller restarts; for Filesystem-mode sources
+	// written by an older driver (field absent) the create simply ran
+	// crash-consistent, like today's default.
+	//
+	// Should be set from creation and never updated.  Deliberately not
+	// omitempty: a stored false must remain visible to the CEL
+	// transition rule, or clearing it would skip validation entirely.
+	// +kubebuilder:validation:XValidation:rule="oldSelf == self",message="spec.quiesce records the create request and is create-once"
+	// +optional
+	Quiesce bool `json:"quiesce"`
 }
 
 const (
