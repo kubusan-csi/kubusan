@@ -424,16 +424,18 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 // create on a release failure: the snapshot is already Available, and
 // the per-node auto-thaw deadline guarantees the freeze cannot outlive
 // the window even if clearing keeps failing.
+//
+// Both events are gated on the request this snapshot actually installed
+// AND that was confirmed (all nodes stamped): the fast path for a never-
+// mounted volume never installs one, and must not claim a freeze it did
+// not perform (PR #98 live validation finding).
 func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alpha1.Snapshot, volume *v1alpha1.Volume) {
 	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
-	if r.Recorder != nil {
-		r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanFrozen",
-			"snapshot %s captured while the file system was frozen on every mounting node", snapshot.Name)
-	}
 
 	// Conflict-tolerant like the node agents' confirmations: re-read and
 	// clear, because the nodes' KubusanThawed should be a few seconds
 	// away, not the full auto-thaw deadline.
+	cleared, confirmed := false, false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &v1alpha1.Volume{}
 		if err := r.Get(ctx, types.NamespacedName{Name: volume.Name, Namespace: config.Namespace}, fresh); err != nil {
@@ -442,17 +444,25 @@ func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alp
 		if fresh.Status.Freeze == nil || fresh.Status.Freeze.RequestedBy != snapshot.Name {
 			return nil // already gone, or a newer request took over (we are Available; not ours anymore)
 		}
+		confirmed = fresh.Status.Freeze.AllFrozen()
 		fresh.Status.Freeze = nil
-		return r.Status().Update(ctx, fresh)
-	})
-	if err == nil {
-		if r.Recorder != nil {
-			r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanThawed",
-				"freeze request of snapshot %s released; mounting nodes are unfreezing the file system", snapshot.Name)
+		if err := r.Status().Update(ctx, fresh); err != nil {
+			return err
 		}
+		cleared = true
+		return nil
+	})
+	if err != nil {
+		log.Error(err, "quiesce: could not release the freeze request; the nodes auto-thaw at its deadline regardless")
 		return
 	}
-	log.Error(err, "quiesce: could not release the freeze request; the nodes auto-thaw at its deadline regardless")
+	if !cleared || !confirmed || r.Recorder == nil {
+		return
+	}
+	r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanFrozen",
+		"snapshot %s captured while the file system was frozen on every mounting node", snapshot.Name)
+	r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanThawed",
+		"freeze request of snapshot %s released; mounting nodes are unfreezing the file system", snapshot.Name)
 }
 
 // clearFreeze removes the freeze request from the Volume status.

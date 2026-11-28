@@ -401,6 +401,10 @@ func TestQuiesceUnmountedVolumeFastPath(t *testing.T) {
 	if !metaAvailable(t, "snap-qoff1") {
 		t.Fatal("snapshot not Available")
 	}
+	// Honesty gate: nothing was ever frozen here, so the release must
+	// not claim it was (PR #98 live validation found exactly that).
+	expectNoEvent(t, drainEvents(t, rec), "KubusanFrozen")
+	expectNoEvent(t, drainEvents(t, rec), "KubusanThawed")
 }
 
 // Defensive: a Block-mode snapshot carrying the flag (the CSI boundary
