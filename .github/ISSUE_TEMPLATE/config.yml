@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/kubusan-csi/kubusan/security/advisories/new
+    about: >-
+      Please report vulnerabilities privately — see SECURITY.md for the
+      e-mail alternative and disclosure policy.
+  - name: Documentation
+    url: https://github.com/kubusan-csi/kubusan/tree/main/docs
+    about: >-
+      Getting started, architecture, operator and development guides live
+      in docs/ — your question may already be answered there.

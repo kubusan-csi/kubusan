@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Bug report
+description: Report a bug in the KubuSAN driver or operator
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug report!
+
+        Before you post: please check the [existing
+        issues](https://github.com/kubusan-csi/kubusan/issues) and the
+        [documentation](https://github.com/kubusan-csi/kubusan/tree/main/docs).
+
+        > **⚠️ Redact first.** This repository is public. Before pasting
+        > any YAML or logs, remove secrets, keys, tokens, internal host
+        > names/IPs and any other sensitive data. `kubectl get ... -o yaml`
+        > output can contain credentials (e.g. in annotations or managed
+        > fields).
+  - type: textarea
+    id: driver-version
+    attributes:
+      label: KubuSAN driver version
+      description: >-
+        Release tag or the `VendorVersion` reported by the driver's CSI
+        `GetPluginInfo` call. The container images of the running pods show
+        it, e.g.:
+        `kubectl get pods -n kubusan-system -o jsonpath='{range .items[*]}{.spec.containers[*].image}{"\n"}{end}'`
+      placeholder: e.g. v0.16.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Installation method
+      options:
+        - Kustomize manifests (deploy/kubernetes)
+        - OLM operator bundle
+        - Other / custom
+    validations:
+      required: true
+  - type: textarea
+    id: cluster
+    attributes:
+      label: Kubernetes environment
+      description: >-
+        Kubernetes (or OpenShift) version (`kubectl version`) and, if
+        relevant, node OS/distribution and CSI sidecar versions.
+      placeholder: |
+        Client Version: ...
+        Server Version: v1.31.x
+        Node OS: RHCOS 4.17
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the observed behaviour, including when it started.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: >-
+        Minimal steps to reproduce, including the PVC/VolumeSnapshotClass
+        and StorageClass used. If it only happens under specific
+        conditions (node crash, pool full, ...), say which.
+      placeholder: |
+        1. Apply this StorageClass ...
+        2. Create a PVC ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: snippets
+    attributes:
+      label: Relevant resources and logs
+      description: >-
+        Relevant `Volume`/`Snapshot` (kubusan.io) custom resources, PVCs,
+        `VolumeSnapshot` objects, events (`kubectl get events`) and driver
+        logs (node and controller pods). **Redact sensitive data first.**
+      render: yaml
+    validations:
+      required: false
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Redaction confirmation
+      options:
+        - label: >-
+            I have removed all secrets, keys, tokens and sensitive
+            internal identifiers from everything I pasted above.
+          required: true

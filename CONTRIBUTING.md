@@ -1,0 +1,161 @@
+# Contributing to KubuSAN
+
+Thanks for your interest in contributing!  This document covers the
+mechanics: how to build, test and submit changes.  For code design and
+background, see [docs/3-development.md](docs/3-development.md).
+
+## Prerequisites
+
+- **Go** — the version from `go.mod` (`go 1.24.0`, toolchain
+  `go1.24.9` at the time of writing; a newer 1.24.x works too).
+- **make** and **git**.
+- **podman** or **docker** — only needed to build container images
+  (`make container`); the Makefile defaults to podman via
+  `CONTAINER_TOOL`.
+- Nothing else has to be installed by hand: the Makefile downloads its
+  tools into `./bin` with pinned versions (controller-gen,
+  setup-envtest, golangci-lint, operator-sdk).
+
+All commands below run from the repository root.  `make help` lists
+the available targets.
+
+## Building
+
+```console
+$ make build        # runs generate + vet + lint, then builds bin/kubusan
+$ make container    # build a single-arch container image (podman)
+```
+
+## Running the unit tests
+
+```console
+$ make test-unit
+```
+
+The target fetches the envtest kubebuilder assets (via its
+`setup-envtest` target, Kubernetes 1.29 assets) and sets
+`KUBEBUILDER_ASSETS` for you.  It also exports `WATCH_NAMESPACE`
+(default `kubusan-system`) — that variable is required because the
+config package resolves the namespace during package init and panics
+without it.  If you prefer to invoke `go test` directly, you must set
+both variables yourself, mirroring the recipe in the Makefile (after
+`make envtest` has downloaded the assets):
+
+```console
+$ WATCH_NAMESPACE=kubusan-system \
+  KUBEBUILDER_ASSETS="$(bin/setup-envtest-release-0.20 use 1.29.0 --bin-dir bin -p path)" \
+  go test ./...
+```
+
+(The simpler and recommended way is `make test-unit`.)  CI runs
+`make test-cover` and enforces a total-coverage floor of 30%;
+reproduce locally with the same command:
+
+```console
+$ make test-cover
+```
+
+## Linting and formatting
+
+```console
+$ make lint         # golangci-lint (pinned version, in bin/)
+$ make lint-fix     # same, applying auto-fixes where possible
+$ make vet          # go vet
+$ make fmt          # go fmt
+```
+
+`make build` and the test targets run vet and lint as prerequisites,
+so a clean `make test-unit` already covers them.
+
+If you change API types (`api/v1alpha1/*_types.go`) or RBAC markers,
+regenerate the derived files — CI fails if they are out of date:
+
+```console
+$ make generate
+```
+
+## Operator bundle
+
+The OLM bundle under `bundle/` is generated from the kustomize
+manifests; see [docs/5-operator.md](docs/5-operator.md) before
+touching anything in that area.
+
+```console
+$ make bundle            # regenerate bundle/ (hack/generate-bundle.sh)
+$ make bundle-validate   # validate with the pinned operator-sdk in bin/
+$ make bundle-build      # build the bundle image locally
+```
+
+`make bundle-validate` downloads operator-sdk (pinned version,
+checksum-verified) into `bin/` automatically.
+
+## End-to-end tests
+
+The e2e suite lives in [tests/](tests/README.md) and runs against a
+**real Kubernetes cluster** — it cannot run in CI or on a laptop
+without one.  Entry point:
+
+```console
+$ make test-e2e      # = tests/run.sh all; see tests/run.sh --help
+```
+
+See [tests/README.md](tests/README.md) and
+[docs/3-development.md](docs/3-development.md) for cluster setup and
+suite options, and [docs/10-test-status.md](docs/10-test-status.md)
+for what is validated where.
+
+## Developer Certificate of Origin (DCO)
+
+Every commit must be signed off per the [Developer Certificate of
+Origin](https://developercertificate.org/).  Use the `-s` flag:
+
+```console
+$ git commit -s -m "csi: fix the thing"
+```
+
+This appends a trailer like:
+
+```
+Signed-off-by: Jane Doe <jane@example.com>
+```
+
+The name and e-mail in the trailer must match the commit author, and
+signing declares that you have the right to submit the change under
+the project's Apache 2.0 license.  CI enforces this with a `dco` job
+on every pull request.  Forgot to sign a commit?  Fix it with
+`git commit --amend -s` or `git rebase --signoff <base>`.
+
+## Commit message style
+
+History uses a lowercase, imperative subject prefixed with the area
+the change touches, for example:
+
+```
+csi: keep clone/restore UUID regeneration robust
+manager: stop announcing Frozen for freezes that never happened
+docs: application-consistent snapshots are real now
+```
+
+Conventional-commit style scopes (`feat(node):`, `fix(cluster):`) also
+appear; either form is fine as long as the prefix says which part of
+the codebase changed.  Explain the *why* in the body.
+
+## Pull request flow
+
+1. Branch from `main`, make your changes (signed commits, see above).
+2. Before pushing, run at least `make test-unit` (and `make generate`
+   if you touched types/RBAC).
+3. Open a pull request against `main`.  Describe what changed and
+   why; link related issues.
+4. All CI jobs must pass before merge: build/lint/unit tests, the
+   container image build, and the `dco` check.
+5. Maintainers merge pull requests with a **merge commit** — do not
+   squash or rebase a branch after review feedback has been given;
+   address comments in new commits instead.
+
+By contributing you agree that your contributions are licensed under
+the Apache 2.0 license, as stated in [LICENSE](LICENSE).
+
+## Code of conduct
+
+Participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
