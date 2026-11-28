@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# CI for the KubuSAN community fork.  Replaces the upstream Jenkins
-# webhook (wait-for-jenkins.sh) which is not available here.
+# CI for the KubuSAN community fork.  Upstream used to run its tests via a
+# Jenkins webhook on GitLab; that pipeline does not exist here, so this
+# workflow is the project's CI.
 #
-# Container image publication is added in Phase 6 (release.yml).
+# Container image publication lives in release.yml.
 
 name: CI
 
