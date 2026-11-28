@@ -470,8 +470,11 @@ func (r *VolumeNodeReconciler) confirmQuiesce(
 	}
 	volume.Status.ObservedGeneration = volume.Generation
 	if err := r.Status().Update(ctx, volume); err != nil {
+		// A status conflict here is routine (the controller may clear or
+		// rewrite the request concurrently) and the watchdog retries in a
+		// moment - not operator-actionable, so deliberately not Error.
 		log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
-		log.Error(err, "quiesce: could not record the freeze confirmation; retrying shortly")
+		log.Info("quiesce: could not record the freeze confirmation; retrying shortly", "error", err.Error())
 		return freezeRetry
 	}
 	return watchdog
