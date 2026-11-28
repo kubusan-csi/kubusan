@@ -33,14 +33,16 @@ import (
 //     volume's mounted file system here (or confirm there is no mount);
 //   - anything else => ensure the superblock is NOT frozen.
 //
-// The "ensure thaw" is deliberately blind: FITHAW is a documented no-op
-// on an unfrozen superblock, so the watchdog needs no memory of having
-// frozen - a node manager that crashes mid-freeze thaws on its first
-// reconcile after a restart, and a request that expires or vanishes is
-// reverted whatever the controller does or forgets to do.  The freeze
-// window a live request opens is bounded by its deadline: while a
-// request is being honored the reconcile also asks for a requeue just
-// past the deadline, so even an event-less node thaws on time.
+// The "ensure thaw" is deliberately blind: the kernel's answer to a
+// FITHAW on an unfrozen superblock is EINVAL ("nothing frozen"), which
+// ioctlThawMount translates into success - so the watchdog needs no
+// memory of having frozen: a node manager that crashes mid-freeze
+// thaws on its first reconcile after a restart, and a request that
+// expires or vanishes is reverted whatever the controller does or
+// forgets to do.  The freeze window a live request opens is bounded by
+// its deadline: while a request is being honored the reconcile also
+// asks for a requeue just past the deadline, so even an event-less
+// node thaws on time.
 //
 // Freezing happens via the raw FIFREEZE/FITHAW ioctls (fsfreeze(8) is
 // just a wrapper around them) on an fd opened through /proc/1/root, the
@@ -55,11 +57,14 @@ import (
 //     file system instead of the volume's mount) can never freeze the
 //     wrong superblock.
 
-// FIFREEZE/FITHAW: _IOWR('f', 119/120, int) from linux/fs.h; the ioctl
-// ignores the int argument, fsfreeze(8) passes 0.
+// FIFREEZE/FITHAW: _IOWR('X', 119/120, int) from linux/fs.h; the ioctl
+// ignores the int argument, fsfreeze(8) passes 0.  The type is the
+// magic 'X' (0x58) the whole file-system ioctl family shares - with any
+// other letter every kernel answers ENOTTY.  (linux/fs.h spells them
+// FIFREEZE = _IOWR(X, 119, int), FITHAW = _IOWR(X, 120, int).)
 const (
-	ioctlFIFREEZE = 0xC0046677
-	ioctlFITHAW   = 0xC0046678
+	ioctlFIFREEZE = 0xC0045877
+	ioctlFITHAW   = 0xC0045878
 )
 
 // freezeWatchdogGrace is added to a live request's deadline for the
@@ -221,17 +226,28 @@ func ioctlMount(mount volumeMount, request uintptr) error {
 
 func ioctlFreezeMount(mount volumeMount) error {
 	err := ioctlMount(mount, ioctlFIFREEZE)
-	if err != nil && strings.Contains(err.Error(), syscall.EBUSY.Error()) {
+	if errors.Is(err, syscall.EBUSY) {
 		// Already frozen (our own retry after a lost status write).
 		return nil
 	}
 	return err
 }
 
-// ioctlThawMount unfreezes if needed: FITHAW on an unfrozen superblock
-// is a kernel no-op, which is what makes the blind ensure-thaw safe.
+// ioctlThawMount unfreezes if needed.  On an UNfrozen superblock the
+// kernel answers FITHAW with EINVAL (thaw_super demands SB_FROZEN) -
+// exactly the "there was nothing to thaw" case - and this translates
+// that answer into success, which is what makes the blind ensure-thaw
+// safe: the watchdog needs no memory of having frozen and no
+// ownership check.
 func ioctlThawMount(mount volumeMount) error {
-	return ioctlMount(mount, ioctlFITHAW)
+	err := ioctlMount(mount, ioctlFITHAW)
+	if errors.Is(err, syscall.EINVAL) {
+		// Nothing was frozen here (never, or our own retry already
+		// thawed it).  A file system without freeze support answers
+		// the same way - and has nothing to thaw either.
+		return nil
+	}
+	return err
 }
 
 // freezeMemory is this process's view of the volume's quiesce request:
