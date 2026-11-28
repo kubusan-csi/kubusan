@@ -106,6 +106,12 @@ func (r *SnapshotReconciler) mapVolumeToSnapshots(ctx context.Context, obj clien
 func (r *SnapshotReconciler) reconcileDeleting(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
+	// The create is over; if no live snapshot keeps this source volume's
+	// freeze backoff in play, evict it (see evictQuiesceBackoffIfLast).
+	// Runs before RemoveBlob so a blob removal that parks on "waiting
+	// for blob removal" still starts from an evicted gate.
+	r.evictQuiesceBackoffIfLast(ctx, snapshot)
+
 	if err := blobMgr.RemoveBlob(ctx, snapshot.Name, snapshot); err != nil {
 		return err
 	}
@@ -157,6 +163,10 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 		volume := &v1alpha1.Volume{}
 		if err := r.Get(ctx, types.NamespacedName{Name: snapshot.Spec.SourceVolume, Namespace: config.Namespace}, volume); err != nil {
 			if errors.IsNotFound(err) {
+				// The source is gone for good: no future pass can ever
+				// consult its freeze backoff, so evict it here rather
+				// than let it outlive the volume.
+				quiesceBackoffs.Delete(snapshot.Spec.SourceVolume)
 				// Issue #93: the source is gone for good (Volume CR names are
 				// never reused), so this create can never succeed.
 				return r.reclaimStrandedSnapshot(ctx, snapshot, "its source Volume is gone")
@@ -270,8 +280,14 @@ type freezeBackoff struct {
 }
 
 // quiesceBackoffs tracks freezeBackoff per volume name.  Entries are
-// tiny, bounded by the volume count, self-expiring by timestamp and
-// cleared on success, so the map never needs eviction.
+// tiny and self-expiring by timestamp; a successful freeze window
+// clears them, and so does the volume's disappearance: Volume CR names
+// are never reused, so a reconcile that finds a source Volume gone
+// evicts its gate (reconcileNotDeleting), and so does the last snapshot
+// referencing a volume when it enters deletion (reconcileDeleting),
+// since nobody will ever consult the entry again.  For a volume that
+// still exists an armed gate must keep surviving CSI retries and
+// reconciles - that is its whole purpose.
 var quiesceBackoffs sync.Map // volume name -> freezeBackoff
 
 // freezeBackoffDelay is the 10 s exponential, 60 s capped ladder for
@@ -300,8 +316,38 @@ func noteFreezeFailure(volumeName string, now time.Time) time.Duration {
 
 // ResetQuiesceBackoff drops the recorded failure backoff of a volume.
 // Tests isolate cases with it; production clears gates on a successful
-// capture and every other gate expires by itself.
+// capture or when the volume is gone (see quiesceBackoffs), and every
+// other gate expires by itself.
 func ResetQuiesceBackoff(volumeName string) { quiesceBackoffs.Delete(volumeName) }
+
+// evictQuiesceBackoffIfLast forgets the freeze-failure backoff of a
+// deleting snapshot's source volume once no OTHER live snapshot still
+// references it: with the last reference going, nobody will ever consult
+// the gate again, and Volume CR names are never reused, so the entry
+// would leak for the process lifetime.  Snapshots that are themselves
+// being deleted do not count (their freeze attempts are over, and each
+// of them runs this same eviction).  Uncertainty means keep: a failed
+// List just skips, and the next deleting pass retries.  A snapshot
+// created concurrently with the last deletion may miss the armed gate
+// and get one extra freeze attempt - a failure there simply re-arms it.
+func (r *SnapshotReconciler) evictQuiesceBackoffIfLast(ctx context.Context, snapshot *v1alpha1.Snapshot) {
+	if _, armed := quiesceBackoffs.Load(snapshot.Spec.SourceVolume); !armed {
+		return // nothing tracked for this volume: no List, nothing to forget
+	}
+
+	snapshotList := &v1alpha1.SnapshotList{}
+	if err := r.List(ctx, snapshotList); err != nil {
+		log.FromContext(ctx).Error(err, "quiesce: could not list Snapshots to evict the source volume's freeze backoff; keeping it")
+		return
+	}
+	for i := range snapshotList.Items {
+		if snapshotList.Items[i].Spec.SourceVolume == snapshot.Spec.SourceVolume &&
+			snapshotList.Items[i].DeletionTimestamp == nil {
+			return // a live create on the same volume still owns the gate
+		}
+	}
+	quiesceBackoffs.Delete(snapshot.Spec.SourceVolume)
+}
 
 // reconcileQuiesce drives the freeze request for this snapshot and
 // reports whether the capture may proceed right now.  It returns

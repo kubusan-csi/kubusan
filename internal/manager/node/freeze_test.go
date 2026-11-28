@@ -500,3 +500,58 @@ func TestFreezeOpsLookupNormalizesMissingMount(t *testing.T) {
 		t.Errorf("found mount must pass through, got (%v, %v)", got, err)
 	}
 }
+
+// Deleted-volume hygiene: once the Volume CR is gone and this host has
+// no mount of it either, the watchdog's per-volume memory is a pure
+// leak and must be dropped; while a mount is left (or the probe failed)
+// the memory stays - the startup ensure cannot cover a CR-less volume,
+// so forgetting a freeze of a still-mounted volume would be worse than
+// any leak.
+func TestQuiesceEvictStateForDeletedVolume(t *testing.T) {
+	freezeClock(t)
+
+	arm := func(name string) {
+		freezeRequests.Store(name, freezeMemory{owner: "snap-ev", autoThawed: true})
+		volumesSeen.Store(name, struct{}{})
+	}
+	assertForgotten := func(t *testing.T, name string) {
+		t.Helper()
+		if _, ok := freezeRequests.Load(name); ok {
+			t.Errorf("%s: freezeRequests entry survived a deleted, unmounted volume", name)
+		}
+		if _, ok := volumesSeen.Load(name); ok {
+			t.Errorf("%s: volumesSeen entry survived a deleted, unmounted volume", name)
+		}
+	}
+	assertKept := func(t *testing.T, name string) {
+		t.Helper()
+		if _, ok := freezeRequests.Load(name); !ok {
+			t.Errorf("%s: freezeRequests memory must survive while the volume may still be frozen here", name)
+		}
+		if _, ok := volumesSeen.Load(name); !ok {
+			t.Errorf("%s: volumesSeen memory must survive while the volume may still be frozen here", name)
+		}
+	}
+
+	// gone CR, no mount: forgotten.
+	arm("vol-evx")
+	evictQuiesceStateIfGone("vol-evx", (&freezeSpy{mount: nil}).ops())
+	assertForgotten(t, "vol-evx")
+
+	// gone CR, mount still here: kept (watchdog crash-safety).
+	arm("vol-evm")
+	evictQuiesceStateIfGone("vol-evm", (&freezeSpy{mount: &freezeTestMount}).ops())
+	assertKept(t, "vol-evm")
+
+	// gone CR, mount probe fails: uncertainty means keep.
+	arm("vol-eve")
+	evictQuiesceStateIfGone("vol-eve", (&freezeSpy{mountErr: errors.New("mountinfo unreadable")}).ops())
+	assertKept(t, "vol-eve")
+
+	// a volume this node never tracked: evicted without probing hosts.
+	spy := &freezeSpy{}
+	evictQuiesceStateIfGone("vol-evt", spy.ops())
+	if spy.mountsC != 0 {
+		t.Error("untracked volumes must not trigger a host mount probe")
+	}
+}
