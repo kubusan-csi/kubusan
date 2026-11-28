@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Example: a KubuSAN StorageClass that formats Filesystem volumes as xfs
+# instead of the default ext4.  `csi.storage.k8s.io/fstype` is a
+# standard CSI-provisioner parameter: it is recorded on each
+# PersistentVolume and passed by kubelet to the driver, which runs
+# `mkfs.xfs` when staging and grows the file system online with
+# `xfs_growfs`.
+#
+# Caveats compared to ext4:
+# - mkfs.xfs refuses to format volumes smaller than 300 MB, so
+#   Filesystem claims against this class should request at least 300Mi.
+# - Snapshot and clone restores of xfs volumes are byte-identical to
+#   their source and therefore share its file system UUID; the kernel
+#   refuses to mount two copies with one UUID at once.  The driver
+#   handles this for you: restored copies are given a fresh UUID the
+#   first time they are staged.
+#
+# Replace the volume group with your own shared LVM volume group.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kubusan-xfs
+provisioner: kubusan.io
+parameters:
+  lvmVolumeGroup: test-vg1
+  mode: Thin
+  csi.storage.k8s.io/fstype: xfs
+allowVolumeExpansion: true

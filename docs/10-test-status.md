@@ -57,8 +57,30 @@ both facts honest.
 | migrate | static PV migration path | SKIP (feature gate) | exercised via takeover-external instead |
 | csi-sanity | CSI spec conformance | SKIP in external mode | runs in CI/T1/T2 where a test image is deployable |
 
-Runner-level external scripts (ocp4bm): `takeover-external.sh`
-(force take-over, issue #65) and `power-fail-external.sh`
+## Current state — XFS parity on ocp4bm (2026-11-27)
+
+Filesystem-type support is selected per StorageClass with
+`csi.storage.k8s.io/fstype` (see `docs/1-getting-started.md`); the fs
+test area is replayable for any type via `KUBUSAN_FSTYPE`
+(`tests/README.md`).  Evidence for `kubusan-xfs` (VG `test-vg1`, driver
+build `rb-af5816d`), all with sha256-verified data files:
+
+| Check | Status | Note |
+|---|---|---|
+| Provision + mkfs.xfs on stage | PASS | and: `mkfs.xfs` refuses < 300 MB → documented format minimum |
+| Pod IO on xfs | PASS | dd + sha256, `findmnt`/`df -T` show xfs |
+| Online RWO expand 512Mi→1Gi | PASS (19 s) | fs grew online (`xfs_growfs`), data hash intact |
+| Offline expand 1Gi→2Gi | PASS | grew on next mount (kubelet `FileSystemResizePending` flow), both hashes intact, grown area writable |
+| Snapshot of mounted xfs volume | PASS | `readyToUse` ~3 s |
+| Restore while source mounted (same node) | **was broken → fixed** | xfs refuses two mounts of one UUID ("duplicate UUID" → mount's misleading "bad superblock"); driver now regenerates the UUID of clone/restore copies on first staging — see CHANGELOG "Unreleased" |
+| Restore + UUID fix end-to-end (suite `snapshot-fs.sh`) | awaiting live re-run | code fix unit-gated; the first automated run was cut short when the lab kubeconfig token expired mid-run; `KUBUSAN_FSTYPE=xfs tests/run.sh ... suite tests/t/fs-resize-rwo.sh tests/t/fs-resize-offline.sh tests/t/snapshot-fs.sh` on ocp4bm closes this out |
+
+The pre-existing ext4 paths above are unaffected by the UUID logic
+(ext4 mounts duplicate UUIDs by design); a `KUBUSAN_FSTYPE`-default
+(ext4) run of `fs-resize-rwo` + `snapshot-fs` is part of the same
+canon.
+
+Runner-level external scripts (ocp4bm): `takeover-external.sh`(force take-over, issue #65) and `power-fail-external.sh`
 (crash scenarios) — see next section.
 
 ## Current state — power-failure scenarios on ocp4bm

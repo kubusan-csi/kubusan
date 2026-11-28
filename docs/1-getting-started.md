@@ -343,10 +343,31 @@ following parameters:
   volume, will already be wiped, or whether it is permitted to leave
   the prior contents of the volume group visible.  Setting this
   parameter to 'UnsafeFast' should only be done in a cluster where
-  there is no security risk from a prior use of the storage being made
+  there are no security risks from a prior use of the storage being made
   visible to the new use.  Other modes may be added in the future.
   For Thin volumes and filesystem, new contents always read as zero
   without speed penalty, and regardless of the setting of this parameter.
+- csi.storage.k8s.io/fstype: Optional, supported values are "ext4"
+  (default) and "xfs".  This is a standard CSI-provisioner parameter:
+  the provisioner sidecar records it on the PersistentVolume and
+  kubelet passes it to the driver, which formats Filesystem volumes
+  accordingly and grows them online with `resize2fs` / `xfs_growfs`.
+  Note that `mkfs.xfs` refuses to format devices smaller than 300 MB,
+  so Filesystem claims against an xfs StorageClass should request at
+  least 300Mi.  An example class (also shipped as
+  `deploy/kubernetes/examples/storage-class-xfs.yaml`):
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: my-san-xfs
+provisioner: kubusan.io
+parameters:
+  lvmVolumeGroup: my-vg
+  csi.storage.k8s.io/fstype: xfs
+allowVolumeExpansion: true
+```
 
 You can have several KubuSAN `StorageClass`es on the same cluster that
 are backed by different shared volume groups, or even multiple classes
@@ -372,7 +393,7 @@ support in a future release:
 | LinearLV Block      | Yes  | Yes  | Planned | No      | Yes     | No         | Yes         |
 | LinearLV Filesystem | Yes  | No   | Planned | No      | Yes     | No         | Planned     |
 | ThinLV Block        | Yes  | Yes  | Planned | Yes     | Yes     | Yes        | Yes         |
-| ThinLV Filesystem   | Yes  | No   | Planned | Yes (ext4/xfs) | Planned | Yes        | Yes         |
+| ThinLV Filesystem   | Yes  | No   | Planned | Yes (ext4/xfs) | Yes (ext4/xfs, completes on next mount) | Yes        | Yes         |
 
 There are two parts to volume cloning: Clonable represents whether a
 volume can serve as the source of another volume at creation time,

@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -83,8 +84,38 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if mount := req.VolumeCapability.GetMount(); mount != nil {
 		path := volume.Status.Path
 
+		// a volume cloned from a snapshot or another volume carries the
+		// source file system's UUID; give it its own before mounting (xfs
+		// refuses to mount a second copy of a UUID it already has mounted)
+		fromSource := volume.Spec.Contents.ContentsType != v1alpha1.VolumeContentsTypeEmpty
+		if fromSource {
+			if err := s.ensureUniqueFilesystemUUID(ctx, volume, path, req.StagingTargetPath); err != nil {
+				return nil, err
+			}
+		}
+
 		// format and mount (Filesystem volumes only)
 		if err := s.formatAndMount(path, req.StagingTargetPath, mount.FsType, mount.MountFlags); err != nil {
+			// mount(8) refusing what blkid calls a valid xfs is the
+			// signature of the duplicate-UUID conflict coming back as
+			// "bad superblock"; if the pre-check did not see the mount,
+			// regenerate the UUID now and retry once.
+			if fromSource && mountFailureSuggestsUUIDRegen(err, s.blkidFields(path)) {
+				log.FromContext(ctx).Info("Mount failed despite a valid xfs superblock, regenerating the file system UUID and retrying",
+					"volumeId", volume.Name, "device", path)
+				if regenErr := s.regenerateFilesystemUUID(volume, path); regenErr != nil {
+					// keep reporting the original mount failure, but make
+					// the recovery failure visible while debugging
+					log.FromContext(ctx).Error(regenErr, "Could not regenerate the file system UUID after the mount failure",
+						"volumeId", volume.Name, "device", path)
+				} else if retryErr := s.formatAndMount(path, req.StagingTargetPath, mount.FsType, mount.MountFlags); retryErr != nil {
+					log.FromContext(ctx).Error(retryErr, "Mount still failing after file system UUID regeneration",
+						"volumeId", volume.Name, "device", path)
+				} else {
+					return &csi.NodeStageVolumeResponse{}, nil
+				}
+			}
+
 			return nil, err
 		}
 	} else {
@@ -193,6 +224,152 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	// success
 
 	return &csi.NodeUnstageVolumeResponse{}, nil
+}
+
+// procMountsPath is the mounts table used to enumerate the file systems
+// currently mounted on this node.  A variable so tests can fake it.
+// (The node plugin shares the host mount namespace with bidirectional
+// propagation, so kubelet's volume mounts are visible here exactly as
+// kubelet addressed them.)
+var procMountsPath = "/proc/mounts"
+
+// ensureUniqueFilesystemUUID gives a file system that was copied from a
+// snapshot or another volume its own UUID while it is still unmounted.
+//
+// The copy is byte-identical to the source, so both carry the same file
+// system UUID.  xfs treats that as an error: the kernel driver refuses
+// to mount a second copy of a UUID it already has mounted ("Filesystem
+// has duplicate UUID ... can't mount", surfaced by mount(8) as the
+// misleading "bad superblock"), which breaks the common flow of
+// restoring a snapshot while the source volume is still mounted on the
+// same node.  ext4 mounts duplicate UUIDs happily, so it needs nothing.
+//
+// Regenerating requires a clean log; a crash-consistent copy may have a
+// dirty one, so the log is replayed through a temporary `nouuid` mount
+// first.  Convergence is automatic: once this volume has its own UUID
+// the conflict check comes up empty and this function does nothing.
+func (s *NodeServer) ensureUniqueFilesystemUUID(ctx context.Context, volume *v1alpha1.Volume, device string, target string) error {
+	// already staged and mounted: nothing to do (idempotent re-stage)
+	if sure, err := s.mounter.IsMountPoint(target); sure && err == nil {
+		return nil
+	}
+
+	// blkid tells us whether this really is an xfs with a UUID; an
+	// unformatted or foreign copy is left to formatAndMount as before.
+	fields := s.blkidFields(device)
+	if fields["TYPE"] != fsTypeXfs || fields["UUID"] == "" {
+		return nil
+	}
+
+	// Only act when the UUID is actually mounted on this node: a copy of
+	// an unmounted file system mounts fine, so cloning must not churn
+	// UUIDs for no reason.
+	conflict, err := s.mountedFilesystemsUseUUID(ctx, fields["UUID"])
+	if err != nil {
+		return err
+	}
+	if !conflict {
+		return nil
+	}
+
+	log.FromContext(ctx).Info(
+		"Regenerating file system UUID: a clone/restore copy of a file system mounted on this node would fail to mount",
+		"volumeId", volume.Name, "device", device, "uuid", fields["UUID"])
+
+	return s.regenerateFilesystemUUID(volume, device)
+}
+
+// regenerateFilesystemUUID replaces the UUID of an unmounted xfs file
+// system with a fresh one.
+func (s *NodeServer) regenerateFilesystemUUID(volume *v1alpha1.Volume, device string) error {
+	// Replay the (possibly dirty) log, then unmount so xfs_admin accepts
+	// the new identity.
+	tempDir, err := os.MkdirTemp("", "kubusan-fs-uuid-")
+	if err != nil {
+		return status.Errorf(codes.Internal, "failed to create temporary mount point for regenerating the file system UUID of volume %s: %v", volume.Name, err)
+	}
+	defer func() { _ = os.Remove(tempDir) }()
+
+	if err := s.mounter.Mount(device, tempDir, fsTypeXfs, []string{"nouuid"}); err != nil {
+		return status.Errorf(codes.Internal,
+			"failed to mount %s for file system UUID regeneration of volume %s: %v", device, volume.Name, err)
+	}
+	if err := mount.CleanupMountPoint(tempDir, s.mounter, true); err != nil {
+		return status.Errorf(codes.Internal,
+			"failed to unmount %s after file system UUID regeneration of volume %s: %v", device, volume.Name, err)
+	}
+
+	if output, err := s.exec.Command("xfs_admin", "-U", "generate", device).CombinedOutput(); err != nil {
+		return status.Errorf(codes.Internal,
+			"xfs_admin failed regenerating the file system UUID of volume %s on %s: %v. xfs_admin output: %s",
+			volume.Name, device, err, output)
+	}
+
+	return nil
+}
+
+// mountFailureSuggestsUUIDRegen reports whether a formatAndMount failure
+// on a clone/restore volume looks like the duplicate-UUID conflict: a
+// "mount failed" (as opposed to a format or I/O error) on a device that
+// blkid nevertheless reads as a valid xfs file system.  This is the
+// fallback check for the case where the pre-mount lookup did not see the
+// source mount; it deliberately only depends on the error text and the
+// device's own superblock, so it works regardless of how (or whether)
+// other mounts are visible to this process.
+func mountFailureSuggestsUUIDRegen(err error, deviceFields map[string]string) bool {
+	return err != nil && strings.Contains(err.Error(), "mount failed") &&
+		deviceFields["TYPE"] == fsTypeXfs
+}
+
+// blkidFields returns the blkid export fields of a device (TYPE, UUID,
+// ...), or an empty map when blkid cannot make sense of its content.
+func (s *NodeServer) blkidFields(device string) map[string]string {
+	output, err := s.exec.Command("blkid", "-o", "export", device).CombinedOutput()
+	if err != nil {
+		return nil // blkid also exits non-zero on unrecognized content
+	}
+
+	fields := map[string]string{}
+	for _, kv := range strings.Fields(string(output)) {
+		key, value, found := strings.Cut(kv, "=")
+		if found {
+			fields[key] = value
+		}
+	}
+
+	return fields
+}
+
+// mountedFilesystemsUseUUID reports whether any xfs file system
+// currently mounted on this node carries the given UUID.  The mounted
+// devices come from the kernel's mounts table; each xfs one gets a
+// cheap (superblock only) blkid query for its UUID.
+func (s *NodeServer) mountedFilesystemsUseUUID(ctx context.Context, uuid string) (bool, error) {
+	data, err := os.ReadFile(procMountsPath) // #nosec G304 -- fixed path, standard kernel interface
+	if err != nil {
+		return false, status.Errorf(codes.Internal, "failed to read %s to check mounted file system UUIDs: %v", procMountsPath, err)
+	}
+
+	checked := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[2] != fsTypeXfs || checked[fields[0]] {
+			continue
+		}
+		checked[fields[0]] = true
+
+		output, err := s.exec.Command("blkid", "-s", "UUID", "-o", "value", fields[0]).CombinedOutput()
+		if err != nil {
+			continue // device gone or unprobeable: nothing to conflict with
+		}
+		if strings.TrimSpace(string(output)) == uuid {
+			log.FromContext(ctx).Info("Found mounted xfs file system with the same UUID as a clone/restore copy",
+				"uuid", uuid, "mountedDevice", fields[0])
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // Mount a file system from a device and format it, if necessary.
