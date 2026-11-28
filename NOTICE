@@ -1,0 +1,11 @@
+KubuSAN CSI driver
+Copyright 2024 The KubuSAN CSI Community contributors
+
+This product includes code derived from the KubeSAN project
+(upstream: https://gitlab.com/kubesan/kubesan), which this project
+forked and later renamed; portions of this product are copyright
+their authors, including Red Hat, Inc. contributors.  The fork's own
+changes are portions copyright The KubuSAN CSI Community contributors.
+
+The KubeSAN-derived code is licensed under the Apache License,
+Version 2.0 (see the LICENSE file in this repository).
