@@ -100,14 +100,19 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			// signature of the duplicate-UUID conflict coming back as
 			// "bad superblock"; if the pre-check did not see the mount,
 			// regenerate the UUID now and retry once.
-			if fromSource && strings.Contains(err.Error(), "mount failed") &&
-				s.blkidFields(path)["TYPE"] == fsTypeXfs {
+			if fromSource && mountFailureSuggestsUUIDRegen(err, s.blkidFields(path)) {
 				log.FromContext(ctx).Info("Mount failed despite a valid xfs superblock, regenerating the file system UUID and retrying",
 					"volumeId", volume.Name, "device", path)
-				if regenErr := s.regenerateFilesystemUUID(volume, path); regenErr == nil {
-					if retryErr := s.formatAndMount(path, req.StagingTargetPath, mount.FsType, mount.MountFlags); retryErr == nil {
-						return &csi.NodeStageVolumeResponse{}, nil
-					}
+				if regenErr := s.regenerateFilesystemUUID(volume, path); regenErr != nil {
+					// keep reporting the original mount failure, but make
+					// the recovery failure visible while debugging
+					log.FromContext(ctx).Error(regenErr, "Could not regenerate the file system UUID after the mount failure",
+						"volumeId", volume.Name, "device", path)
+				} else if retryErr := s.formatAndMount(path, req.StagingTargetPath, mount.FsType, mount.MountFlags); retryErr != nil {
+					log.FromContext(ctx).Error(retryErr, "Mount still failing after file system UUID regeneration",
+						"volumeId", volume.Name, "device", path)
+				} else {
+					return &csi.NodeStageVolumeResponse{}, nil
 				}
 			}
 
@@ -301,6 +306,19 @@ func (s *NodeServer) regenerateFilesystemUUID(volume *v1alpha1.Volume, device st
 	}
 
 	return nil
+}
+
+// mountFailureSuggestsUUIDRegen reports whether a formatAndMount failure
+// on a clone/restore volume looks like the duplicate-UUID conflict: a
+// "mount failed" (as opposed to a format or I/O error) on a device that
+// blkid nevertheless reads as a valid xfs file system.  This is the
+// fallback check for the case where the pre-mount lookup did not see the
+// source mount; it deliberately only depends on the error text and the
+// device's own superblock, so it works regardless of how (or whether)
+// other mounts are visible to this process.
+func mountFailureSuggestsUUIDRegen(err error, deviceFields map[string]string) bool {
+	return err != nil && strings.Contains(err.Error(), "mount failed") &&
+		deviceFields["TYPE"] == fsTypeXfs
 }
 
 // blkidFields returns the blkid export fields of a device (TYPE, UUID,

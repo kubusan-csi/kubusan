@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -205,4 +206,31 @@ func TestEnsureUniqueFilesystemUUIDFailures(t *testing.T) {
 			t.Errorf("xfs_admin must not run when the recovery mount could not be torn down: %v", calls)
 		}
 	})
+}
+
+func TestMountFailureSuggestsUUIDRegen(t *testing.T) {
+	// The real thing mount-utils reports when the kernel refuses a second
+	// mount of the same xfs UUID ("Filesystem has duplicate UUID" in dmesg,
+	// "bad superblock" from mount(8)).
+	duplicate := errors.New("format and mount failed source=/dev/mapper/kubusan-upper-pvc-x target=/staging fstype=xfs: " +
+		"mount failed: exit status 32\nMounting command: mount\nMounting arguments: -t xfs -o defaults /dev/mapper/kubusan-upper-pvc-x /staging\n" +
+		"Output: mount: /staging: wrong fs type, bad option, bad superblock on /dev/mapper/kubusan-upper-pvc-x, missing codepage or helper program, or other error.")
+
+	xfs := map[string]string{"TYPE": "xfs", "UUID": "aaa"}
+
+	if !mountFailureSuggestsUUIDRegen(duplicate, xfs) {
+		t.Error("a mount failure on a valid xfs superblock must suggest regenerating the UUID")
+	}
+	if mountFailureSuggestsUUIDRegen(nil, xfs) {
+		t.Error("no failure, no regeneration")
+	}
+	if mountFailureSuggestsUUIDRegen(errors.New("format of disk failed: Filesystem must be larger than 300MB"), xfs) {
+		t.Error("a format failure is not a duplicate-UUID conflict")
+	}
+	if mountFailureSuggestsUUIDRegen(duplicate, map[string]string{"TYPE": "ext4", "UUID": "aaa"}) {
+		t.Error("ext4 mounts duplicate UUIDs happily, never regenerate")
+	}
+	if mountFailureSuggestsUUIDRegen(duplicate, nil) {
+		t.Error("a device blkid cannot read must not trigger regeneration")
+	}
 }
