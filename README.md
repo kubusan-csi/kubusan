@@ -81,7 +81,7 @@ Roadmap:
 8. [Issue #86: stale nbd0 connections to gone/dead exports](docs/8-stale-nbd0-connection-lifecycle.md)
 9. [Issue #93: an orphaned Snapshot CR stuck in creation wedged origin Volume deletion](docs/9-orphaned-snapshot-create-wedge.md)
 10. [Test & validation status (clusters, VMs, crash scenarios)](docs/10-test-status.md)
-11. [PR #99: why xfs UUID regeneration never fired on ocp4bm (and what fixed it)](docs/11-xfs-clone-duplicate-uuid.md)
+11. [PR #99: why xfs UUID regeneration never fired on a lab cluster (and what fixed it)](docs/11-xfs-clone-duplicate-uuid.md)
 
 ### Reporting issues
 
