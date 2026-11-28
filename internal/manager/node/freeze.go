@@ -274,6 +274,31 @@ func resetFreezeWatchdogState() {
 	volumesSeen.Range(func(k, _ any) bool { volumesSeen.Delete(k); return true })
 }
 
+// evictQuiesceStateIfGone forgets the watchdog's in-memory state for a
+// volume whose CR a reconcile found gone - but only once this host has
+// no mount of it either.  That second half is what makes the eviction
+// safe: the startup ensure (volumesSeen) can only sweep volumes whose
+// CR exists again, so a vanished volume with a live leftover mount still
+// depends on this process remembering - and on the deadline-bound
+// watchdog - that a freeze of it must never be left standing.  With no
+// CR and no mount nothing can ever observe or revert a freeze here, and
+// mount leftovers of vanished volumes are the issue #44 sweep's job, so
+// the entries are pure leak: drop them.  Uncertainty (a failed mount
+// lookup) means keep.  A volume this node never tracked costs nothing.
+func evictQuiesceStateIfGone(volumeName string, ops freezeOps) {
+	_, seen := volumesSeen.Load(volumeName)
+	_, tracked := freezeRequests.Load(volumeName)
+	if !seen && !tracked {
+		return
+	}
+	mount, err := ops.lookup(&v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Name: volumeName}})
+	if err != nil || mount != nil {
+		return
+	}
+	freezeRequests.Delete(volumeName)
+	volumesSeen.Delete(volumeName)
+}
+
 // quiesceAction is what this node's watchdog pass must do about this
 // volume's mount.  The mapping from state to action is the pure
 // decideQuiesce below; ensureQuiesceState only executes it.

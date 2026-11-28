@@ -1051,6 +1051,13 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	volume := &v1alpha1.Volume{}
 	if err := r.Get(ctx, req.NamespacedName, volume); err != nil {
+		if errors.IsNotFound(err) {
+			// The reconciler sees every Volume deletion here (the watch
+			// event enqueues exactly this name): once the CR is gone and
+			// no mount of it is left on this host, forget its quiesce
+			// state so per-volume memory cannot outlive the volume.
+			evictQuiesceStateIfGone(req.Name, productionFreezeOps)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
