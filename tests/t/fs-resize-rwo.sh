@@ -54,7 +54,9 @@ kubectl create -f - <<EOF
               # The freshly grown area must be writable and read back zero.
               dd if=/dev/urandom of=/mnt/pvc/far bs=1M count=64 seek=768
               sync
-              dd if=/mnt/pvc/far bs=1M count=64 skip=512 2>/dev/null | cmp - /dev/zero
+              # cmp against bare /dev/zero always fails (it never
+              # reaches EOF); compare against a finite zero stream.
+              cmp <(dd if=/mnt/pvc/far bs=1M count=64 skip=512 2>/dev/null) <(head -c $((64*1024*1024)) /dev/zero)
           volumeMounts:
             - name: pvc
               mountPath: /mnt/pvc

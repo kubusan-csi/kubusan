@@ -72,14 +72,24 @@ kubectl create -f - <<EOF
             - -cex
             - |
               # Grown total = device size minus format overhead, so a
-              # range check below the device size but far above anything
-              # a 512 MiB file system could report (see fs-resize-rwo.sh).
-              (( \$(df -B1 /mnt/pvc | awk 'NR==2 {print \$2}') > 900*1024*1024 ))
+              # range check above anything a 512 MiB file system could
+              # report (see fs-resize-rwo.sh).  If this pod beat the
+              # kubelet's resize informer to the mount, the file system
+              # grows underneath within the kubelet's sync interval -
+              # wait up to 150 s for it instead of failing the race.
+              i=0
+              while (( i++ < 150 )); do
+                  (( \$(df -B1 /mnt/pvc | awk 'NR==2 {print \$2}') > 900*1024*1024 )) && break
+                  sleep 1
+              done
+              (( i < 150 ))
               [[ \$(findmnt -T /mnt/pvc -n -o FSTYPE) == $fs_fstype ]]
               # Data written before the expansion survived...
               cmp <(head -c $((64*1024*1024)) /dev/zero | tr '\\0' 'y') /mnt/pvc/data
-              # ...and the grown area is zero-filled and writable.
-              dd if=/mnt/pvc/data bs=1M count=16 skip=64 2>/dev/null | cmp - /dev/zero
+              # ...and the grown area is zero-filled and writable.  cmp
+              # must be length-bounded: /dev/zero never ends, an
+              # unbounded compare against it always reports a mismatch.
+              cmp <(dd if=/mnt/pvc/data bs=1M count=16 skip=64 2>/dev/null) <(head -c $((16*1024*1024)) /dev/zero)
               dd if=/dev/urandom of=/mnt/pvc/far bs=1M count=64 seek=768
           volumeMounts:
             - name: pvc
