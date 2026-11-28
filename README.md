@@ -41,7 +41,7 @@ Features:
 - Dynamic provisioning of `Block` and `Filesystem` volumes
 - Snapshots of `Block` and `Filesystem` volumes, taken at the volume
   layer (crash-consistent by default; opt-in freeze window quiesces
-  `Filesystem` volumes on every mounting node — issue #97)
+  the mounting node of `Filesystem` volumes — issue #97)
 - Cloning
 - `ReadWriteMany` (RWX) support for `Block` volumes (shared LUN + NBD
   exports across nodes, no external services)

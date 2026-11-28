@@ -428,10 +428,14 @@ parameters:
   kubusan.io/quiesce: "true"
 ```
 
-The driver then freezes the volume's file system on **every node that
-mounts it** (a shared RWX volume freezes on all of them, or the
-snapshot aborts rather than capturing a torn state), takes the LVM
-snapshot inside that window, and thaws again.  Writes during the freeze
+The driver then freezes the volume's file system on the node that
+mounts it, takes the LVM snapshot inside that window, and thaws again.
+Today a Filesystem volume is mounted by exactly one node — a
+multi-node mount of one is rejected already at NodeStage — so the
+single mounting node of an RWO (or ROX) volume is all quiescing needs
+to cover; the freeze protocol itself already addresses *every* node
+mounting the volume, so it extends to shared Filesystem RWX without a
+change the day that mode lands.  Writes during the freeze
 block briefly instead of failing — the same mechanism as `fsfreeze`,
 built into the driver; nothing extra to deploy.  The freeze and thaw
 appear as `KubusanFreezeRequested`, `KubusanFrozen` and `KubusanThawed`
@@ -439,9 +443,9 @@ events on the volume's `Volume` object.
 
 What quiescing guarantees — and what it does not:
 
-- Every node mounting the volume flushes its cached data to storage
+- The node mounting the volume flushes its cached data to storage
   and nothing new lands on the volume while the snapshot is taken, so
-  the snapshot is a coherent image of the file system as all writers
+  the snapshot is a coherent image of the file system as its writers
   saw it.
 - It is *file-system* consistency, not application atomicity: a
   program that commits several related changes may have flushed one
@@ -457,11 +461,16 @@ What quiescing guarantees — and what it does not:
   mounting node before the 30-second deadline — or a node reports it
   cannot freeze — everything thaws again, a `KubusanFreezeTimeout`
   event appears on the volume, and the snapshot is retried
-  automatically with a fresh window.  A partitioned node can delay a
-  snapshot, but never freeze anything indefinitely nor let a torn
-  state slip into a snapshot.  In the happy path the freeze lasts
-  only seconds — creating an LVM snapshot is instantaneous even on a
-  busy volume.
+  automatically with a fresh, less insistent window (repeated failures
+  back off from 10 s to a minute between attempts).  A partitioned node
+  can delay a snapshot, but never freeze anything indefinitely nor let
+  a torn state slip into a snapshot.  In the happy path the freeze
+  lasts only seconds — creating an LVM snapshot is instantaneous even
+  on a busy volume.
+- A frozen file system cannot serve writes *or* an unmount, so
+  deleting a pod on the mounting node while the volume is frozen makes
+  that pod's teardown wait for the thaw — bounded by the 30-second
+  auto-thaw deadline, worst case.
 - Quiescing applies to Filesystem volumes only: a snapshot of a
   Block-mode PVC through a quiescing class is rejected with a clear
   error, because there is no file system for the driver to freeze —

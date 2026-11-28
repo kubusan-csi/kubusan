@@ -105,16 +105,23 @@ ioctls (found by device number in its mount table, never by a stale
 path), reports per-node results back onto the request, and runs a
 watchdog that guarantees release — a request whose deadline passed or
 whose snapshot vanished is thawed, and a freeze that survives a crash
-of the node agent itself is caught by the startup sweep, because
-`FITHAW` on an unfrozen file system is a kernel no-op and needs no
-ownership check.  The request window is 30 seconds: a snapshot that
+of the node agent itself is caught by the startup sweep, because a
+FITHAW against an unfrozen superblock - which the kernel answers with
+EINVAL ("nothing frozen"), translated by the driver into success -
+needs no memory and no ownership check.  The request window is 30 seconds: a snapshot that
 does not make it inside a window thaws on its own (the nodes release
 at the deadline) and the manager aborts the attempt with a
 `KubusanFreezeTimeout` event, so a hung participant cannot stretch the
-freeze, and a retried attempt freezes fresh.  A file system nobody
+freeze, and a retried attempt freezes fresh - but a retry that keeps
+failing backs off (10 s, doubling to a 60 s cap, reset by a successful
+window) so a dead data path cannot storm the volume with requests and
+events.  A file system nobody
 mounts on this node skips its slot: the kernel refuses to freeze a
 mount no process holds, and a partitioned node must not be able to
-hold the snapshot hostage.
+hold the snapshot hostage.  (Scope today: staging rejects multi-node
+mounts of a Filesystem volume, so "one slot per node" is exercised by
+exactly one node; the protocol is written for the multi-node case of
+the day Filesystem RWX lands.)
 Guest-level quiescing (qemu-guest-agent) stays a complementary feature
 the driver cannot perform from outside the VM.
 
