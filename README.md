@@ -20,6 +20,8 @@
 
 [KubeSAN project]: https://gitlab.com/kubesan/kubesan
 
+[![DCO](https://img.shields.io/badge/DCO-required-informational)](https://developercertificate.org/)
+
 KubuSAN is a [CSI] plugin for [Kubernetes] that enables you to provision
 volumes backed by a single, cluster-wide, shared block device (*e.g.*, a single
 big LUN on a SAN), exposed as a shared Volume Group under lvm2.
@@ -74,7 +76,12 @@ Roadmap:
 3. [Development](docs/3-development.md)
 4. [Power-failure recovery: design spike & validation matrix](docs/4-power-failure-spike.md)
 5. [OLM operator (bundle, scorecard, OpenShift)](docs/5-operator.md)
-6. [Test & validation status (clusters, VMs, crash scenarios)](docs/10-test-status.md)
+6. [Public migration runbook](docs/6-public-migration.md)
+7. [Why *KubuSAN* — rename plan and name story](docs/7-kubusan-rename.md)
+8. [Issue #86: stale nbd0 connections to gone/dead exports](docs/8-stale-nbd0-connection-lifecycle.md)
+9. [Issue #93: an orphaned Snapshot CR stuck in creation wedged origin Volume deletion](docs/9-orphaned-snapshot-create-wedge.md)
+10. [Test & validation status (clusters, VMs, crash scenarios)](docs/10-test-status.md)
+11. [PR #99: why xfs UUID regeneration never fired on ocp4bm (and what fixed it)](docs/11-xfs-clone-duplicate-uuid.md)
 
 ### Reporting issues
 
@@ -99,6 +106,20 @@ The artwork
 ([hack/kubu.svg](hack/kubu.svg)) is original to this project, under the
 same Apache 2.0 license; please don't reuse it outside the project
 without attribution.
+
+### Contributing
+
+Contributions are welcome — see [CONTRIBUTING](CONTRIBUTING.md) for
+build/test/lint commands, commit style and the required DCO sign-off;
+community ground rules are in the [code of
+conduct](CODE_OF_CONDUCT.md).
+
+### Security
+
+Please report vulnerabilities **privately** as described in
+[SECURITY](SECURITY.md) — not as public issues.  Note that the driver
+runs privileged with host access by design; SECURITY.md links the
+architecture docs covering that surface.
 
 ### License
 

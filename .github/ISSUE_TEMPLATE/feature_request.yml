@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Feature request
+description: Suggest an idea for the KubuSAN driver or operator
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement! Please check the [existing
+        issues](https://github.com/kubusan-csi/kubusan/issues) and the
+        [roadmap in the
+        README](https://github.com/kubusan-csi/kubusan#readme) first —
+        your idea may already be tracked.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: >-
+        What problem would this solve? How are you working around it
+        today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: >-
+        How should it work? User-facing surface (StorageClass parameters,
+        CR fields, CLI flags, ...), and which component(s) it touches
+        (node driver, cluster manager, operator, ...).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other designs or workarounds you evaluated, and why they fall short.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Anything else that helps — links, prior art, cluster setup details.
+    validations:
+      required: false
