@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -246,7 +247,61 @@ var (
 
 	// freezeNow is the clock; tests replace it.
 	freezeNow = time.Now
+
+	// freezeBackoffStart/freezeBackoffCap bound how quickly a freeze
+	// request that keeps FAILING may be re-issued.  While a CSI
+	// CreateSnapshot call is alive, external-snapshotter retries it
+	// every second, and each pass used to install a fresh request,
+	// re-run the doomed freeze and fire its event pair at that rate
+	// (PR #98 live validation: one KubusanFreezeRequested per second
+	// across the 5-minute call).  The ladder doubles per consecutive
+	// failure from 10 s to a 60 s cap and resets on success.
+	freezeBackoffStart = 10 * time.Second
+	freezeBackoffCap   = 60 * time.Second
 )
+
+// freezeBackoff is the per-volume rate limit on freeze-request (re-)
+// issuance: attempts counts consecutive failed requests (a successful
+// quiesced capture resets it) and notBefore is the earliest moment the
+// next request may be installed.
+type freezeBackoff struct {
+	attempts  int
+	notBefore time.Time
+}
+
+// quiesceBackoffs tracks freezeBackoff per volume name.  Entries are
+// tiny, bounded by the volume count, self-expiring by timestamp and
+// cleared on success, so the map never needs eviction.
+var quiesceBackoffs sync.Map // volume name -> freezeBackoff
+
+// freezeBackoffDelay is the 10 s exponential, 60 s capped ladder for
+// the n-th consecutive failed freeze request (n >= 1).
+func freezeBackoffDelay(n int) time.Duration {
+	d := freezeBackoffStart
+	for i := 1; i < n && d < freezeBackoffCap; i++ {
+		d *= 2
+	}
+	if d > freezeBackoffCap {
+		return freezeBackoffCap
+	}
+	return d
+}
+
+// noteFreezeFailure records one failed freeze request for the volume
+// and returns the pause before the next one may be installed.
+func noteFreezeFailure(volumeName string, now time.Time) time.Duration {
+	raw, _ := quiesceBackoffs.Load(volumeName)
+	b, _ := raw.(freezeBackoff)
+	b.attempts++
+	b.notBefore = now.Add(freezeBackoffDelay(b.attempts))
+	quiesceBackoffs.Store(volumeName, b)
+	return b.notBefore.Sub(now)
+}
+
+// ResetQuiesceBackoff drops the recorded failure backoff of a volume.
+// Tests isolate cases with it; production clears gates on a successful
+// capture and every other gate expires by itself.
+func ResetQuiesceBackoff(volumeName string) { quiesceBackoffs.Delete(volumeName) }
 
 // reconcileQuiesce drives the freeze request for this snapshot and
 // reports whether the capture may proceed right now.  It returns
@@ -282,7 +337,8 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 		case freezeNodeErrors(freeze) != "":
 			freezeErr := fmt.Errorf("snapshot %s aborted: node(s) failed to freeze the file system: %s",
 				snapshot.Name, freezeNodeErrors(freeze))
-			log.Error(freezeErr, "quiesce: FREEZE FAILED, thawing")
+			log.Error(freezeErr, "quiesce: FREEZE FAILED, thawing",
+				"retryAfter", noteFreezeFailure(volume.Name, now).String())
 			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
 			if err := r.clearFreeze(ctx, volume); err != nil {
 				return false, err
@@ -292,7 +348,8 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 			freezeErr := fmt.Errorf("snapshot %s aborted: not every mounting node confirmed the freeze before its deadline (%s);"+
 				" all nodes auto-thaw at that deadline, so the file systems are no longer guaranteed quiesced",
 				snapshot.Name, freeze.Deadline.Time.Format(time.RFC3339))
-			log.Error(freezeErr, "quiesce: FREEZE TIMEOUT")
+			log.Error(freezeErr, "quiesce: FREEZE TIMEOUT",
+				"retryAfter", noteFreezeFailure(volume.Name, now).String())
 			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
 			if err := r.clearFreeze(ctx, volume); err != nil {
 				return false, err
@@ -300,7 +357,9 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 			return false, freezeErr
 		case freeze.AllFrozen():
 			// Every mounting node has stopped writers on this volume's
-			// file system and the deadline has not passed: capture now.
+			// file system and the deadline has not passed: capture now,
+			// and a successful window resets any earlier failure ladder.
+			quiesceBackoffs.Delete(volume.Name)
 			return true, nil
 		default:
 			var pending []string
@@ -322,6 +381,21 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 	if len(nodes) == 0 {
 		log.Info("quiesce requested for a volume attached to no node: the file system cannot be written, skipping freeze")
 		return true, nil
+	}
+
+	// A freeze that keeps failing earns this volume a pause before the
+	// next request (external-snapshotter retriggers this path every
+	// second otherwise): park instead of re-issuing, and say nothing -
+	// the KubusanFreezeTimeout event of the failed attempt already told
+	// the whole story, once.
+	if raw, seen := quiesceBackoffs.Load(volume.Name); seen {
+		if gate, ok := raw.(freezeBackoff); ok && now.Before(gate.notBefore) {
+			log.Info("quiesce: backing off before re-issuing a freeze request after failed attempts",
+				"failedAttempts", gate.attempts, "retryAt", gate.notBefore.Format(time.RFC3339))
+			return false, util.NewWatchPendingAfter(
+				fmt.Sprintf("backing off after %d failed freeze request(s)", gate.attempts),
+				untilOr(gate.notBefore, now))
+		}
 	}
 
 	volume.Status.Freeze = &v1alpha1.VolumeFreeze{

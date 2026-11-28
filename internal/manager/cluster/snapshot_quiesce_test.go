@@ -231,9 +231,23 @@ func TestQuiesceTimeoutAbortsAndRetries(t *testing.T) {
 		t.Fatal("timed-out create must not capture the snapshot LV")
 	}
 
-	// The retry (external-snapshotter calls again; we reconcile again)
-	// installs a fresh request and can still succeed once the nodes
-	// confirm and the LV is realized.
+	// A retry while the failure backoff is still running must NOT
+	// re-install the request (external-snapshotter calls every second;
+	// the pause ladder keeps those passes quiet - the full ladder is
+	// unit-tested against a fake clock in package cluster).  Parking is
+	// a clean RequeueAfter, i.e. no error out of Reconcile.
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qto1")); err != nil {
+		t.Fatalf("retry during backoff must park cleanly: %v", err)
+	}
+	if volume = getVolume(t, "vol-qto"); volume.Status.Freeze != nil {
+		t.Errorf("retry during backoff must not re-install a request: %+v", volume.Status.Freeze)
+	}
+	expectNoEvent(t, drainEvents(t, rec), "KubusanFreezeRequested")
+
+	// Once the pause has passed (played by clearing the recorded gate),
+	// the retry installs a fresh request and can still succeed once the
+	// nodes confirm and the LV is realized.
+	cluster.ResetQuiesceBackoff("vol-qto")
 	if err := reconcileWith(t, r, getSnapshot(t, "snap-qto1")); err != nil {
 		t.Fatalf("retry install reconcile: %v", err)
 	}
