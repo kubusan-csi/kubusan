@@ -134,7 +134,7 @@ __start_kcli_cluster() {
         fi
 
         __kcli create plan \
-                --inputfile "$(dirname $0)/deployers/kcli-plan.yml" \
+                --inputfile "$(dirname $0)/deployers/kcli-plan.yml.tmpl" \
                 --threaded \
                 --param image=$defaultimg \
                 --param ctlplanes=$controllers \
