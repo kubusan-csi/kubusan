@@ -19,8 +19,8 @@ is not itemized here.
 | T1 mini-lab (historical) | single-node k3s + loopback LUN | loop file |
 
 Reference driver build for the current state below: **v0.15.0**
-(ocp4bm validated on `rb-85-adef920`, lab3 on `c93-144128b` — the
-delta between them is the #93 cluster-manager fix, smoke-verified).
+(ocp4bm on `rb-85-adef920`, lab3 on `c92-89b39a1`; the `main` branch
+carries #92/#93/#99 and the pending PRs #98).
 
 ## Current state — container (Pod) tests on ocp4bm
 
@@ -41,7 +41,7 @@ both facts honest.
 | consecutive-nodes-rwx | RWX across nodes | PASS (37 s) | |
 | fs-consecutive-nodes | FS re-attach across nodes | PASS (39 s) | |
 | fs-fsgroup | fsGroup handling | PASS (30 s) | |
-| snapshot | snapshot create/restore | **known-fail** | issue #92 (thin-pool-full livelock when the fixture fills the pool to 100 %); green otherwise, incl. FS-mode since #85 |
+| snapshot | snapshot create/restore | PASS baseline | issue #92 (pool-full livelock + orphaned internal Snapshot CR) fixed via PR #100 - lab3 regression `tests/lab3/pool-full-snapshot.sh` proves both self-heals; ocp4bm re-run confirmation rides the next suite pass |
 | snapshot-cross-node | snapshot from second node | PASS (58 s) | |
 | clone | PVC-to-PVC clone | PASS baseline | FAIL only inside the RBAC-sabotage window; green clean |
 | resize-rwo | online RWO expansion | PASS (26 s) | |
@@ -73,7 +73,7 @@ build `rb-af5816d`), all with sha256-verified data files:
 | Offline expand 1Gi→2Gi | PASS | grew on next mount (kubelet `FileSystemResizePending` flow), both hashes intact, grown area writable |
 | Snapshot of mounted xfs volume | PASS | `readyToUse` ~3 s |
 | Restore while source mounted (same node) | **was broken → fixed** | xfs refuses two mounts of one UUID ("duplicate UUID" → mount's misleading "bad superblock"); driver now regenerates the UUID of clone/restore copies on first staging — see CHANGELOG "Unreleased" |
-| Restore + UUID fix end-to-end (suite `snapshot-fs.sh`) | awaiting live re-run | code fix unit-gated; the first automated run was cut short when the lab kubeconfig token expired mid-run; `KUBUSAN_FSTYPE=xfs tests/run.sh ... suite tests/t/fs-resize-rwo.sh tests/t/fs-resize-offline.sh tests/t/snapshot-fs.sh` on ocp4bm closes this out |
+| Restore + UUID fix end-to-end (suite `snapshot-fs.sh`) | **PASS** | rb-70e182f 52.6 s and rb-22f1b08 92.6 s with guard log lines (`Found mounted xfs file system with the same UUID ... Regenerating ... gRPC success`); ext4 sanity `snapshot-fs` PASS 49.3 s, `fs-mount-rwo` xfs PASS 52.2 s. Root-cause note: earlier "fix inert" rounds deployed the pre-hardening build (sysfs uuid attribute absent on RHEL 9.8) - `docs/11-xfs-clone-duplicate-uuid.md` |
 
 The pre-existing ext4 paths above are unaffected by the UUID logic
 (ext4 mounts duplicate UUIDs by design); a `KUBUSAN_FSTYPE`-default
@@ -140,4 +140,22 @@ feature gate (`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`).
 * **External RBAC deleter on ocp4bm**: `manager-role` gets deleted
   periodically by an outside actor; a watchdog re-applies it, but a
   suite run hitting a deletion window sees 403-backoff timeouts.
-* `snapshot.sh` fixture fills its thin pool to 100 % -> issue #92.
+## Application-consistent snapshots (PR #98, validating 2026-11-27/28)
+
+Quiesced snapshots (VolumeSnapshotClass parameter `kubusan.io/quiesce:
+"true"`): node-side FIFREEZE window with a 30 s auto-thaw watchdog.
+Live validation found and fixed a critical ioctl-encoding bug
+(`_IOWR('f',…)` instead of `('X',…)` - freeze silently ENOTTY'd); with
+the fix:
+
+* lab3: freeze window real (probe writes stall, then succeed), event
+  triple KubusanFreezeRequested/KubusanFrozen/KubusanThawed, auto-thaw
+  after controller kill at deadline+2 s, block-mode rejected, fast path
+  for never-mounted volumes, unmount-mid-freeze cannot deadlock, smoke
+  green.
+* ocp4bm KubeVirt: quiesced VolumeSnapshot of a running VM under dd
+  load -> freeze window ~1-2 s, restored VM boots with clean journal
+  replay; baseline (unquiesced) unaffected.
+* Guarantee level is filesystem-level quiescing on the single mounting
+  node (FS-mode multi-node does not exist); guest-agent freeze remains
+  the deeper option (docs/1).
