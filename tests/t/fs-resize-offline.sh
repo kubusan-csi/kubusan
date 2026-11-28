@@ -79,10 +79,12 @@ kubectl create -f - <<EOF
               # wait up to 150 s for it instead of failing the race.
               i=0
               while (( i++ < 150 )); do
-                  (( \$(df -B1 /mnt/pvc | awk 'NR==2 {print \$2}') > 900*1024*1024 )) && break
+                  if (( \$(df -B1 /mnt/pvc | awk 'NR==2 {print \$2}') > 900*1024*1024 )); then
+                      break
+                  fi
                   sleep 1
               done
-              (( i < 150 ))
+              (( i <= 150 ))
               [[ \$(findmnt -T /mnt/pvc -n -o FSTYPE) == $fs_fstype ]]
               # Data written before the expansion survived...
               cmp <(head -c $((64*1024*1024)) /dev/zero | tr '\\0' 'y') /mnt/pvc/data
