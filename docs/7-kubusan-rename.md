@@ -63,7 +63,7 @@ this is the last moment the breaking layer below is free).
 3. **Kubernetes object names** (mechanical): namespace
    `kubesan-system` → `kubusan-system`, RBAC `kubesan-csi-*`, operator
    bundle `kubesan-operator` → `kubusan-operator`, labels,
-   StorageClass parameters, deploy/test scripts, lab3 + ocp4bm.
+   StorageClass parameters, deploy/test scripts, both lab clusters.
 4. **Breaking layer** (only free *before* the public flip): CRD API
    group `kubesan.io` → `kubusan.io` (all CRDs, annotations
    `volumes.kubesan.io/*`, finalizers, RBAC apiGroups) **and** the CSI

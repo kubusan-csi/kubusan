@@ -3,7 +3,8 @@
 #
 # Multi-node power-loss test (Tier T2): hard-kill the agent VM that has
 # an actively fsync-writing consumer pod.  Two questions, mirroring the
-# S1 scenario of tests/lab/power-fail.sh (T1) and the ocp4bm T3 matrix:
+# S1 scenario of tests/lab/power-fail.sh (T1) and the lab A (OpenShift bare
+# metal) T3 matrix:
 #
 #   1) CROSS-NODE TAKEOVER (informative probe, not a verdict): while the
 #      victim stays dead, can the volume be attached on the other agent?

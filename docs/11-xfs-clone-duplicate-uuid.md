@@ -1,6 +1,6 @@
-# PR #99: why xfs UUID regeneration never fired on ocp4bm (and what fixed it)
+# PR #99: why xfs UUID regeneration never fired on lab cluster A (OpenShift bare metal), and what fixed it
 
-## Symptom (live rounds of the xfs suite on ocp4bm, driver rb-af5816d)
+## Symptom (live rounds of the xfs suite on lab A, first-cut driver build)
 
 `tests/t/snapshot-fs.sh` with `KUBUSAN_FSTYPE=xfs` failed deterministically
 (twice): snapshot a live-mounted xfs volume, restore it to a new PVC bound
@@ -19,14 +19,14 @@ post-mount-failure fallback of the UUID-regeneration code did anything.
 
 ## Root cause
 
-Two separate problems compounded; the code deployed as `rb-af5816d` was
+Two separate problems compounded; the code deployed at the time was
 the first cut of the feature (commit `af5816d`, "give restored file
 systems a fresh UUID on first staging"):
 
 1. **The conflict lookup used an interface that does not exist on this
    kernel.**  `af5816d` detected "this UUID is already mounted here" with
    the sysfs glob `/sys/fs/xfs/<fs>/uuid`.  That attribute only exists on
-   newer kernels; on ocp4bm's RHEL 9.8 kernel (5.14.0-687.60.1.el9_8) the
+   newer kernels; on lab A's RHEL 9.8 kernel (5.14.0-687.60.1.el9_8) the
    per-file-system xfs kobj contains only `error`, `log` and `stats`
    (verified live inside the csi-plugin container:
    `ls /sys/fs/xfs/sda4/` -> `error log stats`).  The glob therefore
@@ -38,7 +38,7 @@ systems a fresh UUID on first staging"):
    mounts table instead of sysfs, and regenerate + retry once when the
    mount fails although blkid calls the superblock valid xfs - landed in
    the *next* commit (`451f875` upstream `c69f997`).  Its image
-   (`rb-451f875`) was never built or deployed (the finishing script
+   was never built or deployed (the finishing script
    aborted while waiting for cluster credentials), so every failing
    round ran old code.
 
@@ -51,7 +51,7 @@ the CSI volume context is needed - the node already learns "contents
 came from a snapshot/clone" from the Volume CR (`spec.contents`, written
 by `CreateVolume` from the provisioner's `volume_content_source`).
 
-## Fix and evidence (live, driver rb-70e182f on ocp4bm)
+## Fix and evidence (live, on lab A, the hardened build)
 
 `tests/t/snapshot-fs.sh` with `KUBUSAN_FSTYPE=xfs` passes; the node
 plugin log shows the guard firing on exactly the scenario above (source

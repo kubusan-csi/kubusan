@@ -91,7 +91,7 @@ The driver is Ready within ~1 minute on a 2 GiB VM; recovery features
 that re-check reality "some seconds after boot" will land inside that
 window.
 
-## T3 matrix results (ocp4bm, 2026-11-23, driver 7e8cab0 incl. #58 fix, kubesan.io)
+## T3 matrix results (lab cluster A — OpenShift bare metal —, 2026-11-23, driver 7e8cab0 incl. #58 fix, kubesan.io)
 
 Executed with `tests/power-fail-external.sh` on the 3-node bare-metal
 OCP cluster with real shared-LUN SAN storage; data integrity through

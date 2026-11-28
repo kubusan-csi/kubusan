@@ -45,7 +45,7 @@ $ git push --force --all origin
 $ git push --force --tags origin
 ```
 
-All clones (dev machine, lab VM tooling, ocp4bm jump host) must be
+All clones (dev machine, lab VM tooling, the jump host of lab cluster A — OpenShift bare metal —) must be
 re-cloned; old tags pointing at pre-purge objects should be treated as
 dead.  `git fsck` in the mirror before pushing; GH support can run
 `git gc` on the backend if the repo size does not shrink promptly.
