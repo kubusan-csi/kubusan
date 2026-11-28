@@ -9,7 +9,7 @@ only the maintainer controls.
 ## Step -1 — KubuSAN rename sprint (precondition) — **DONE 2026-11-25**
 
 Executed in place: repo sweep merged (PR #74 et al.), GitHub org
-renamed `kubusan-csi` → `kubusan-csi` and repo → `kubusan` (the bare
+renamed `kubesan-csi` → `kubusan-csi` and repo `kubesan` → `kubusan` (the bare
 `kubusan` handle is permanently blocked by GitHub, see docs/7), ghcr
 images migrated with the org, Quay org `kubusan-csi` created with the
 rebuilt dependency images, both labs rebuilt green on `kubusan.io`.
@@ -106,7 +106,7 @@ PR template at submission time — it has moved before).
 4. `OWNERS_ALIASES` PR in the same repository adding
    `kubusan-csi-approvers`/`-reviewers` with the maintainer GitHub
    handles; CSV `maintainers`/`support` use
-   `kubusan-csi@kubesan.io` (already the generator default).
+   `kubusan-csi@kubusan.io` (already the generator default).
 5. Expect the pipeline to re-run bundle-validation and scorecard;
    budget 1–2 days of review-comment iterations.  Answer on the
    maintainer email promptly — stale maintainers get PRs closed.
