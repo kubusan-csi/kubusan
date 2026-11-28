@@ -88,11 +88,14 @@ kubectl create -f - <<EOF
               [[ \$(findmnt -T /mnt/pvc -n -o FSTYPE) == $fs_fstype ]]
               # Data written before the expansion survived...
               cmp <(head -c $((64*1024*1024)) /dev/zero | tr '\\0' 'y') /mnt/pvc/data
-              # ...and the grown area is zero-filled and writable.  cmp
-              # must be length-bounded: /dev/zero never ends, an
-              # unbounded compare against it always reports a mismatch.
-              cmp <(dd if=/mnt/pvc/data bs=1M count=16 skip=64 2>/dev/null) <(head -c $((16*1024*1024)) /dev/zero)
+              # ...and the grown area is zero-filled and writable: write
+              # at 768 MiB (beyond the pre-expansion size) and read back
+              # a hole region of that file as zeros.  cmp must compare
+              # equally bounded streams: against bare /dev/zero it never
+              # sees the left side's EOF and always reports a mismatch.
               dd if=/dev/urandom of=/mnt/pvc/far bs=1M count=64 seek=768
+              sync
+              cmp <(dd if=/mnt/pvc/far bs=1M count=64 skip=512 2>/dev/null) <(head -c $((64*1024*1024)) /dev/zero)
           volumeMounts:
             - name: pvc
               mountPath: /mnt/pvc
