@@ -533,6 +533,53 @@ func TestQuiesceReleasedRequestThawsOnce(t *testing.T) {
 	}
 }
 
+// Round-2 review Q5: when the thaw for a RELEASED request fails (a
+// transient host error), the owner memory must survive so the 5 s
+// retry re-issues the thaw.  The old code deleted the memory before
+// executing the action, so whether a failed release-thaw was ever
+// retried was an interleaving lottery (it depended on whether some
+// pass had marked the volume seen during the window); losing the
+// lottery left the file system frozen until a process restart.
+func TestQuiesceFailedReleaseThawIsRetried(t *testing.T) {
+	base, _ := freezeClock(t)
+	volume := quiesceVolume("vol-q5", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-r1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &liveHostSpy{}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q5"), spy.ops()) // freeze + confirm
+	// A pass DURING the confirmed window - the losing ticket in the old
+	// interleaving lottery, because it marks the volume seen.
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q5"), spy.ops())
+
+	// Release (the capture succeeded), but the thaw fails.
+	fresh := getVol(t, c, "vol-q5")
+	fresh.Status.Freeze = nil
+	if err := c.Status().Update(context.Background(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	spy.thawFails = true
+	wake := r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q5"), spy.ops())
+	if wake != freezeRetry || spy.thaws != 1 || !spy.frozen {
+		t.Fatalf("release pass must attempt the thaw and retry: wake=%v thaws=%d frozen=%v", wake, spy.thaws, spy.frozen)
+	}
+
+	// The retry pass: the owner memory must still say "this was ours".
+	spy.thawFails = false // the transient host failure cleared
+	wake = r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q5"), spy.ops())
+	if wake != 0 || spy.thaws != 2 || spy.frozen {
+		t.Fatalf("the failed release-thaw must be retried: wake=%v thaws=%d frozen=%v", wake, spy.thaws, spy.frozen)
+	}
+
+	// Steady state afterwards: no repeat ioctls, no wake.
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q5"), spy.ops())
+	if spy.thaws != 2 {
+		t.Errorf("thawed volume must be left alone, thaws=%d", spy.thaws)
+	}
+}
+
 // A request that does not list this node (the volume attached here
 // concurrently with the snapshot create - a documented limitation):
 // we neither freeze nor report, and nothing on the host is touched.

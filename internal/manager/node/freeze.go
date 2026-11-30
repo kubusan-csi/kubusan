@@ -413,9 +413,11 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 			mem = freezeMemory{owner: freeze.RequestedBy, requestedAt: freeze.RequestedAt.Time}
 		}
 		freezeRequests.Store(volume.Name, mem)
-	} else {
-		freezeRequests.Delete(volume.Name)
 	}
+	// A vanished request does NOT forget the owner here: the released-
+	// request ensure-thaw below must stay retryable (round-2 review
+	// Q5 - forgetting made a failed release-thaw un-retryable in this
+	// process), so the entry is deleted only once that thaw succeeded.
 
 	action, reason := decideQuiesce(quiesceInput{
 		Deleting:    volume.DeletionTimestamp != nil,
@@ -497,6 +499,12 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 		// The ioctl is a no-op unless the superblock really is frozen.
 		if _, err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
 			return freezeRetry
+		}
+		// The released owner memory is consumed only now: a failed
+		// thaw above keeps HadOwner set so the 5 s retry re-issues it
+		// (round-2 review Q5).
+		if freeze == nil {
+			freezeRequests.Delete(volume.Name)
 		}
 	}
 
