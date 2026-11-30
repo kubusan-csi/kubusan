@@ -380,3 +380,44 @@ func IsLvmActive(ctx context.Context, vgName string, lvName string) (bool, error
 	// stdout only: a stderr warning is not a report row.
 	return len(bytes.TrimSpace(output.Stdout)) > 0, nil
 }
+
+// OpenCount reports how many times the volume's upper device-mapper wrapper
+// (/dev/mapper/kubusan-upper-<name>) is open on this host right now.  The
+// driver never opens the upper wrapper itself - its table only references the
+// lower wrapper, which is what makes the upper device's count the answer to
+// "does anybody consume this volume here": every mount of the device or of a
+// file system on it counts, and so does a raw opener (a VM process, dd, a
+// mount we did not find in the kubelet tree).
+//
+// A device that does not exist cannot be open, so that reports (0, nil).
+// Anything dmsetup cannot answer confidently - permissions, a locked device
+// state, output that is not a single number - is returned as an error, and
+// callers must treat it like a non-zero count: uncertainty means somebody may
+// be holding the volume.
+func OpenCount(name string) (int, error) {
+	output, err := commands.Dmsetup("info",
+		"--columns",
+		"--noheadings",
+		"--options", "open",
+		upperName(name),
+	)
+	if err != nil {
+		if dmDeviceAbsent(output.Combined) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	fields := strings.Fields(string(output.Stdout))
+	if len(fields) != 1 {
+		return 0, fmt.Errorf("unexpected dmsetup open report for %s: %q",
+			upperName(name), string(output.Stdout))
+	}
+	open, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return 0, fmt.Errorf("could not parse the open count of %s: %w", upperName(name), err)
+	}
+	if open < 0 {
+		return 0, fmt.Errorf("negative open count for %s: %d", upperName(name), open)
+	}
+	return open, nil
+}

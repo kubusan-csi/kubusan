@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/component-helpers/storage/ephemeral"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -49,9 +50,12 @@ import (
 //   - the authoritative "pod actually uses this volume here" chain is EMPTY:
 //     no pod scheduled on the local node (Pods filtered by the
 //     spec.nodeName field selector) references, through its
-//     .spec.volumes[].persistentVolumeClaim claim, a PersistentVolume whose
-//     .spec.csi.volumeHandle is the Volume CR name.  The PV's claimRef ties
-//     claim to handle in one List, so the chain needs no per-claim lookups.
+//     .spec.volumes[].persistentVolumeClaim claim (or, for a generic
+//     ephemeral inline volume, through the claim kubelet derives for it -
+//     issue #44 follow-up K7, see staleAttachUsedHandles), a
+//     PersistentVolume whose .spec.csi.volumeHandle is the Volume CR name.
+//     The PV's claimRef ties claim to handle in one List, so the chain needs
+//     no per-claim lookups.
 //     status.attachedToNodes is NOT consulted: it is a write-only status
 //     that the wedge itself keeps stale (see volume_controller.go deletion
 //     gating).  Any API error on this chain means "in use" — we never
@@ -68,7 +72,14 @@ import (
 //   - the predicate is re-checked against fresh API reads immediately before
 //     the mutation, mirroring reclaimLv's crPresent double-check, and the
 //     Update is conflict-tolerant (a conflict leaves everything in place
-//     for the next pass).
+//     for the next pass);
+//   - and, as the last word before the mutation regardless of what kind of
+//     volume this is, the volume's device-mapper wrapper must be provably
+//     free on this host: dm.OpenCount is 0 (or the device is absent
+//     entirely).  Whatever still has the volume open - a mount that refused
+//     to go away because a process is using it, a raw opener, an export in
+//     flight - vetoes the reclaim, and so does a lookup that cannot answer:
+//     uncertainty means keep (issue #44 follow-up, K7).
 //
 // What is removed is ONLY config.LocalNodeName; entries of other nodes are
 // never touched (their own node controllers own them), and NbdExport CRs are
@@ -205,9 +216,30 @@ func staleAttachUsedHandles(ctx context.Context, clusterClient client.Client) (m
 
 	claims := make(map[string]bool)
 	for i := range pods.Items {
-		for _, v := range pods.Items[i].Spec.Volumes {
-			if v.PersistentVolumeClaim != nil {
-				claims[pods.Items[i].Namespace+"/"+v.PersistentVolumeClaim.ClaimName] = true
+		pod := &pods.Items[i]
+		for j := range pod.Spec.Volumes {
+			v := &pod.Spec.Volumes[j]
+			switch {
+			case v.PersistentVolumeClaim != nil:
+				claims[pod.Namespace+"/"+v.PersistentVolumeClaim.ClaimName] = true
+			case v.Ephemeral != nil:
+				// Generic ephemeral inline volumes reference no claim that
+				// exists yet: the claim is created FOR the pod under a name
+				// upstream derives deterministically from pod and volume
+				// name ("<pod name>-<volume name>"), which is what
+				// k8s.io/component-helpers/storage/ephemeral.VolumeClaimName
+				// encodes and what both the ephemeral-claim controller
+				// (pkg/controller/volume/ephemeral) and the kubelet's
+				// desired-state-of-world populator resolve the volume
+				// through.  Predicting it puts an ephemeral volume on the
+				// same pod -> claim -> PV.handle chain as an ordinary PVC.
+				//
+				// The handle itself cannot be predicted from the pod: the
+				// kubelet asks for the claim, and the CSI volume handle
+				// behind it is external-provisioner's own name for the claim
+				// ("pvc-<claim uid>", or its hashed form), so following the
+				// claim is the only mapping that survives name translation.
+				claims[pod.Namespace+"/"+ephemeral.VolumeClaimName(pod, v)] = true
 			}
 		}
 	}
@@ -371,9 +403,35 @@ func reclaimStaleAttach(
 	// Node-local teardown first, mirroring NodeUnstageVolume (unmount, then
 	// detach): the missed call may have left a mount that would make the
 	// normal detach fail with a busy device.  Failures here are logged, not
-	// fatal — stripping the entry is the recovery that was verified in the
-	// lab, and the detach flow surfaces anything still busy.
+	// fatal; what may not be left behind is an open device, which the guard
+	// below turns into a refusal to strip the entry.
 	staleAttachNodeTeardown(ctx, log, fresh)
+
+	// The last word, and it outranks every observation above: if anything on
+	// this host still has the volume open after the unmount pass, the volume
+	// is live and this node must not let go of it.  The check runs after the
+	// unmount pass rather than before it because a mount is itself an open -
+	// refusing while the zombie mount of a force-deleted pod is still in place
+	// (the very state #44 exists to repair) would make that wedge permanent,
+	// whereas umount cannot harm a live consumer anyway: it fails EBUSY on a
+	// busy mount point and that mount then shows up here.  What survives to
+	// this check is an opener the sweep has no claim on - a raw consumer of
+	// the device, a pod scheduled since the predicate ran, a remote consumer
+	// behind this node's NBD export - and a lookup that cannot answer is
+	// treated exactly the same way.  The entry and its observation are kept,
+	// so the pass reports pending and the next one re-evaluates.
+	if open, err := dm.OpenCount(fresh.Name); err != nil || open > 0 {
+		if err != nil {
+			log.Error(err, "stale attach sweep: could not tell whether the volume is open on this node; leaving the entry in place",
+				"volume", volume.Name, "device", dm.GetDevicePath(fresh.Name))
+		} else {
+			log.Error(fmt.Errorf("device %s is open %d time(s) on this node while no pod on this node claims the volume",
+				dm.GetDevicePath(fresh.Name), open),
+				"stale attach sweep: something still has the volume open; leaving the entry in place",
+				"volume", volume.Name, "open", open)
+		}
+		return
+	}
 
 	staleSince := staleSinceString(fresh.Annotations[config.StaleAttachSinceAnnotation])
 	fresh.Spec.AttachToNodes = kubusanslices.RemoveAll(fresh.Spec.AttachToNodes, config.LocalNodeName)
