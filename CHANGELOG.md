@@ -37,6 +37,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   the export is refused instead of silently serving the wrong device.
   Latent-only on today's pod-coupled architecture; this removes the
   fragility should the daemon ever be decoupled.
+- **The driver never unmounts a frozen file system, and detaching a
+  volume recovers from a freeze that survived an outside umount**
+  (Q8, measured on kernel 6.19).  Unmounting a frozen superblock
+  *succeeds* there yet pins the backing device forever (open=1 with no
+  userspace holder, `dmsetup remove` wedged on EBUSY, and every later
+  mount comes back frozen with the first write in D state).  Every
+  driver unmount - `NodeUnstageVolume` and the stale-attach sweep -
+  now issues a blind, EINVAL-tolerant FITHAW immediately before the
+  umount, whoever froze it; and a detach that meets the leaked state
+  created outside the driver (kubelet racing a mount helper, an
+  operator's umount) - remove EBUSY, no mount, open count > 0 - runs
+  one bounded recovery: temporary mount, thaw, umount, retry, loudly.
+  Any lookup or recovery failure keeps the previous bounded-wait
+  behavior.  An outsider who freezes *and* unmounts by hand must still
+  thaw by hand; the docs say so.
 - **The freeze window is now bounded unconditionally** (round-2 review
   Q1, Q3, Q5).  A node that had frozen the file system but could not
   record its confirmation (the API dying at exactly that write) used
