@@ -506,6 +506,25 @@ claims.  When both the snapshot and the restore name a file system
 type, they must be the same.  The driver records what a snapshot
 captured in the internal `Snapshot` object's `spec.filesystem`.
 
+## Keeping a Retain volume
+
+With `reclaimPolicy: Retain`, deleting the PVC releases the
+PersistentVolume (`Released`) and the driver keeps the underlying
+volume.  To clean up the Kubernetes objects as well, delete the `PV`
+object itself; the data survives and a later PVC bound to it by
+`spec.volumeName` comes back with everything on it.
+
+Since v0.16.1 this is safe against the driver's own housekeeping: the
+sweep that garbage-collects `Volume` CRs left behind by crashed
+provisioning remembers (annotation `kubusan.io/pv-observed`, warning
+event `RetainedByPvObservation`) every CR it ever saw a bound PV for
+and never reclaims those.  Before that version, deleting the `PV`
+object removed the last evidence that the volume was real and the
+sweep deleted the CR - and with it the logical volumes - within about
+five minutes.  A volume keeps only two ways to lose its data: a
+Delete-policy reclaim, or an explicit `kubectl delete volume` on the
+CR.
+
 ## Recovering a volume pinned to a dead node (forced takeover)
 
 When the node that activates a volume's LVM thin LV dies, the volume
