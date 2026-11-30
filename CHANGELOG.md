@@ -30,6 +30,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
 
+- **`NodePublishVolume` honours the CSI `readonly` flag (RO-1).**  A
+  read-only Filesystem publish no longer gets a writable bind mount
+  (mount-utils' bind+remount/ro pair is used), and a read-only Block
+  publish now sets the node's dm device read-only (`BLKROSET`, verified
+  via `--getro`) before the symlink is handed out.  If the read-only
+  mechanism fails, the publish fails - the driver never silently hands
+  out writable for a read-only request.  Block read-only persists until
+  detach; see the "Read-only mounts" note in the getting-started guide.
+
+
 ## v0.16.1 — 2026-11-30
 
 ### Changed

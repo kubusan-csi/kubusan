@@ -406,6 +406,21 @@ volume can serve as the source of another volume at creation time,
 while Creation by Contents represents whether a volume can be created
 by specifying contents from a snapshot or a clonable volume.
 
+### Read-only mounts
+
+A publish with the CSI `readonly` flag is honoured, never silently
+downgraded to writable: Filesystem volumes are bind-mounted read-only,
+and Block volumes are published on a device set read-only at the kernel
+level, so writes fail with `EROFS` on that node.  If the read-only
+mechanism fails, the publish fails.  Block semantics: once a Block
+volume has been published read-only on a node it stays read-only until
+detach (a takeover rebuilds the local device, and later publishes
+re-enforce); the flag is deliberately not cleared for a later writable
+publish, so mixed RW + ROX consumers of one Block volume on the same
+node are not supported.  Enforcement is per consuming node on that
+node's device - remote NBD consumers of an RWX volume are unaffected
+(out of scope).
+
 ### Snapshots of Filesystem volumes
 
 A `VolumeSnapshot` of a Filesystem-mode thin volume is captured at the

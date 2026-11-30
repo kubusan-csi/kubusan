@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 
 	"k8s.io/mount-utils"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -63,7 +64,6 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	if volume.DeletionTimestamp != nil {
 		return nil, status.Error(codes.FailedPrecondition, "volume deletion is already in progress")
 	}
-	// TODO check that volume_capability and readonly are compatible
 
 	// Proceed with publishing
 
@@ -75,12 +75,33 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 			return nil, status.Errorf(codes.Internal, "failed to create target path %s for volume %s: %v", req.TargetPath, req.VolumeId, err)
 		}
 
-		err = s.mounter.Mount(req.StagingTargetPath, req.TargetPath, "none", []string{"bind"})
+		// Honour req.Readonly (finding RO-1): pass "ro" alongside "bind"
+		// and let mount-utils do the bind followed by its
+		// bind+remount+ro pass.  The kernel only applies read-only to a
+		// bind mount at remount time (MS_BIND|MS_REMOUNT|MS_RDONLY);
+		// mount(8) silently ignores "ro" on the initial bind, so passing
+		// it here is what makes the mount actually read-only.  If the
+		// mount fails, the publish fails - kubelet never gets a writable
+		// mount it did not ask for.
+		options := []string{"bind"}
+		if req.Readonly {
+			options = append(options, "ro")
+		}
+
+		err = s.mounter.Mount(req.StagingTargetPath, req.TargetPath, "none", options)
 		if err != nil {
 			_ = os.Remove(req.TargetPath)
 			return nil, status.Errorf(codes.Internal, "failed to bind-mount %s at %s for volume %s: %v", req.StagingTargetPath, req.TargetPath, req.VolumeId, err)
 		}
 	} else {
+		// Block volumes: enforce device-level read-only BEFORE handing
+		// out the path, then create the symlink.
+		if req.Readonly {
+			if err := s.enforceBlockReadOnly(ctx, req); err != nil {
+				return nil, err
+			}
+		}
+
 		// create symlink to device for Kubernetes (replace if there is a file, empty dir, or symlink in its place;
 		// Kubernetes places an empty directory at the path where block volumes should be staged/published)
 
@@ -100,6 +121,61 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	resp := &csi.NodePublishVolumeResponse{}
 
 	return resp, nil
+}
+
+// enforceBlockReadOnly makes a Block volume genuinely read-only on this
+// node for a NodePublishVolume request with readonly=true (finding
+// RO-1).
+//
+// Mechanism: staging symlinks this node's dm upper wrapper
+// (/dev/mapper/kubusan-upper-<volume>), and every consumer on the node
+// shares that one device; there is no per-open read-only layer to hand
+// out.  So the driver sets the kernel's read-only state of the device
+// itself (blockdev(8) BLKROSET) and verifies it took (BLKGETRO via
+// --getro) before the symlink is created.  From then on every write by
+// any consumer on this node fails with EROFS.
+//
+// Documented semantics and supported scope:
+//   - Read-only wins for the lifetime of the device on this node: once
+//     published read-only, the device stays read-only until it is
+//     detached (a takeover rebuilds a fresh - writable - dm wrapper,
+//     and later publishes re-enforce).  A later writable publish of the
+//     same volume on the same node does NOT clear the flag: clearing
+//     it would silently hand out writable underneath a live read-only
+//     consumer, which is the exact thing this finding was about.
+//     Mixed RW + ROX consumers on one node are not supported.
+//   - Enforcement is per consuming node, on that node's dm wrapper.
+//     The NBD export protocol cannot distinguish clients, so remote
+//     consumers of an RWX volume on other nodes are out of scope
+//     (Block RWX remains the supported multi-node data path).
+//   - A node-side dm table reload (size-convergence, issue #58)
+//     re-derives the dm device's read-only state from the table, which
+//     can clear the flag until the next publish; treat RO as enforced
+//     at publish time, and treat expansion of an ROX block volume as
+//     outside the tested scope for now.
+//
+// Any failure fails the publish: kubelet must never see a writable
+// device it did not ask for.
+func (s *NodeServer) enforceBlockReadOnly(ctx context.Context, req *csi.NodePublishVolumeRequest) error {
+	if output, err := s.exec.Command("blockdev", "--setro", req.StagingTargetPath).CombinedOutput(); err != nil {
+		return status.Errorf(codes.Internal,
+			"refusing to publish block volume %s read-only: could not set device %s read-only: %v. blockdev output: %s",
+			req.VolumeId, req.StagingTargetPath, err, output)
+	}
+	output, err := s.exec.Command("blockdev", "--getro", req.StagingTargetPath).CombinedOutput()
+	if err != nil {
+		return status.Errorf(codes.Internal,
+			"refusing to publish block volume %s read-only: could not verify the read-only state of device %s: %v. blockdev output: %s",
+			req.VolumeId, req.StagingTargetPath, err, output)
+	}
+	if strings.TrimSpace(string(output)) != "1" {
+		return status.Errorf(codes.Internal,
+			"refusing to publish block volume %s read-only: device %s is still writable after BLKROSET",
+			req.VolumeId, req.StagingTargetPath)
+	}
+	log.FromContext(ctx).Info("published block volume read-only",
+		"volumeId", req.VolumeId, "device", req.StagingTargetPath)
+	return nil
 }
 
 func (s *NodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
