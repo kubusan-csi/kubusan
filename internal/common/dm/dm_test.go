@@ -5,6 +5,7 @@ package dm
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,67 @@ func TestWaitForMapperPath(t *testing.T) {
 	}
 	if exists {
 		t.Error("waitForMapperPath() = true, want false on probe error")
+	}
+}
+
+// OpenCount is the stale-attach sweep's last guard (issue #44 follow-up, K7),
+// so its answers must be exact: a number, "absent" (nothing can be open), or
+// an error - which callers read as "in use".
+func TestOpenCount(t *testing.T) {
+	tests := []struct {
+		name    string
+		exit    int
+		stdout  string
+		stderr  string
+		want    int
+		wantErr bool
+	}{
+		{name: "closed", stdout: "0\n", want: 0},
+		{name: "mounted", stdout: "1\n", want: 1},
+		{name: "column padding", stdout: "  2 \n", want: 2},
+		{name: "libdevmapper warning", stdout: "3\n",
+			stderr: "  Udev is running and DM_DISABLE_UDEV environment variable is set.\n", want: 3},
+		// Nothing exists that could be opened: the volume is not attached
+		// here, which is a definite "free" and not uncertainty.
+		{name: "absent device", exit: 1, stderr: "Device kubusan-upper-vol not found.", want: 0},
+		{name: "vanished mid-query", exit: 1, stderr: "Device does not exist.", want: 0},
+		// Everything else is uncertainty: the caller must read it as "in
+		// use" rather than as permission to tear the device down.
+		{name: "command fails", exit: 1, stderr: "Command failed while scanning procfs", wantErr: true},
+		{name: "no output", wantErr: true},
+		{name: "unparsable", stdout: "open\n", wantErr: true},
+		{name: "unexpected columns", stdout: "1 2\n", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := fakeexec.New(t)
+			fake.AddWithStderr("dmsetup", tc.exit, tc.stdout, tc.stderr)
+
+			got, err := OpenCount("vol")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("OpenCount() = %d, %v; want error = %v", got, err, tc.wantErr)
+			}
+			if err == nil && got != tc.want {
+				t.Errorf("OpenCount() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+
+	// The guard must ask about the wrapper consumers actually open, not the
+	// backing LV: that is the whole meaning of the number.
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "0")
+	if _, err := OpenCount("vol"); err != nil {
+		t.Fatalf("OpenCount() = %v", err)
+	}
+	calls := fake.Calls("dmsetup")
+	if len(calls) != 1 {
+		t.Fatalf("dmsetup ran %d times, want 1", len(calls))
+	}
+	want := "info --columns --noheadings --options open kubusan-upper-vol"
+	if got := strings.Join(calls[0], " "); got != want {
+		t.Errorf("dmsetup %s, want %s", got, want)
 	}
 }
 

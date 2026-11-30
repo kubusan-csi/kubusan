@@ -22,12 +22,24 @@ import (
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 const (
 	sweepNodeB = "node-b"
 	sweepVg    = "vg0"
 )
+
+// fakeFreeDmDevice answers the open-count guard every reclaim pass runs into
+// (issue #44 follow-up, K7).  Unit tests have no host device tree, and the
+// sweep may only strip an entry it positively knows is not open, so reclaim
+// tests state that the device is absent - which is what a node that has
+// already detached the volume reports.
+func fakeFreeDmDevice(t *testing.T) {
+	t.Helper()
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 1, "Device not found.")
+}
 
 // resetSweepState pins the sweep's clock and tunables and guarantees the
 // package-level state does not leak between tests.
@@ -215,6 +227,7 @@ func TestStaleKubeletMounts(t *testing.T) {
 func TestScanStaleAttachReclaimsAfterSecondPass(t *testing.T) {
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	advance := resetSweepState(t, base, 10*time.Minute)
+	fakeFreeDmDevice(t)
 
 	vol := sweepTestVolume("pvc-wedged", []string{sweepNodeB, config.LocalNodeName}, nil)
 	// The only pod using the volume lives on another node: the local entry
@@ -353,6 +366,7 @@ func TestScanStaleAttachApiErrorAssumesInUse(t *testing.T) {
 func TestScanStaleAttachReclaimsDeletingCr(t *testing.T) {
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	advance := resetSweepState(t, base, 10*time.Minute)
+	fakeFreeDmDevice(t)
 	ctx := context.Background()
 
 	c := sweepFakeClient().Build()
@@ -395,6 +409,7 @@ func TestScanStaleAttachReclaimsDeletingCr(t *testing.T) {
 func TestScanStaleAttachConflictRetriesNextPass(t *testing.T) {
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	advance := resetSweepState(t, base, 10*time.Minute)
+	fakeFreeDmDevice(t)
 	stale := base.Add(-time.Hour).Format(time.RFC3339)
 
 	vol := sweepTestVolume("pvc-conflict", []string{config.LocalNodeName},
@@ -487,5 +502,185 @@ func TestMaybeSweepStaleAttachThrottles(t *testing.T) {
 	}
 	if podLists != 1 {
 		t.Errorf("predicate ran %d times within the interval, want 1", podLists)
+	}
+}
+
+// --- generic ephemeral inline volumes (issue #44 follow-up, K7) -----------
+
+// sweepTestEphemeralPod mirrors what a pod with a generic ephemeral inline
+// volume looks like: no .persistentVolumeClaim anywhere, only the
+// .ephemeral template.  kubelet and the ephemeral-claim controller resolve it
+// to the claim "<pod name>-<volume name>" in the pod's namespace.
+func sweepTestEphemeralPod(namespace, name, nodeName, volumeName string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: corev1.PodSpec{
+			NodeName: nodeName,
+			Volumes: []corev1.Volume{{
+				Name: volumeName,
+				VolumeSource: corev1.VolumeSource{
+					Ephemeral: &corev1.EphemeralVolumeSource{
+						VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{},
+					},
+				},
+			}},
+		},
+	}
+}
+
+// An ephemeral volume's CSI handle is external-provisioner's own name for the
+// generated claim, so nothing in the pod spells out the Volume CR name.  The
+// claim prediction must close the chain anyway: the live volume stays staged.
+func TestScanStaleAttachKeepsGenericEphemeralVolume(t *testing.T) {
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	advance := resetSweepState(t, base, 10*time.Minute)
+	fakeFreeDmDevice(t)
+	stale := base.Add(-time.Hour).Format(time.RFC3339)
+
+	// The handle of the ephemeral volume: what CreateVolume was asked for.
+	const handle = "pvc-9b2f3d4e-5a6b-7c8d-9e0f-1a2b3c4d5e6f"
+	vol := sweepTestVolume(handle, []string{config.LocalNodeName},
+		map[string]string{config.StaleAttachSinceAnnotation: stale})
+	staleAttachFirstSeen.Store(handle, base.Add(-time.Hour))
+
+	c := sweepFakeClient(
+		vol,
+		sweepTestEphemeralPod("default", "vm-0", config.LocalNodeName, "scratch"),
+		// The claim the ephemeral volume owns, and the PV bound to it.
+		sweepTestPV("pv-ephemeral", "default", "vm-0-scratch", handle),
+	).Build()
+	rec := record.NewFakeRecorder(32)
+
+	advance(11 * time.Minute)
+	if pending := scanStaleAttach(context.Background(), c, c, rec); pending {
+		t.Error("a volume its pod's ephemeral source uses must not stay pending")
+	}
+	got := getSweepVolume(t, c, handle)
+	if !slices.Contains(got.Spec.AttachToNodes, config.LocalNodeName) {
+		t.Errorf("the live ephemeral volume was un-staged: %v", got.Spec.AttachToNodes)
+	}
+	if _, ok := got.Annotations[config.StaleAttachSinceAnnotation]; ok {
+		t.Error("the ephemeral volume kept its stale observation")
+	}
+	if events := drainSweepEvents(rec); len(events) != 0 {
+		t.Errorf("events for a volume in use: %v", events)
+	}
+}
+
+// The same chain, once the pod is gone: the ephemeral volume is genuinely
+// stale and the reclaim proceeds (this is what the K6/K7 pair must not break).
+func TestScanStaleAttachReclaimsGoneEphemeralVolume(t *testing.T) {
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	advance := resetSweepState(t, base, 10*time.Minute)
+	fakeFreeDmDevice(t)
+	ctx := context.Background()
+
+	const handle = "pvc-9b2f3d4e-5a6b-7c8d-9e0f-1a2b3c4d5e6f"
+	pod := sweepTestEphemeralPod("default", "vm-0", config.LocalNodeName, "scratch")
+	c := sweepFakeClient(
+		sweepTestVolume(handle, []string{config.LocalNodeName}, nil),
+		pod,
+		sweepTestPV("pv-ephemeral", "default", "vm-0-scratch", handle),
+	).Build()
+
+	// Pass 1: the pod is there, so the volume is in use.
+	if pending := scanStaleAttach(ctx, c, c, record.NewFakeRecorder(32)); pending {
+		t.Error("nothing should be pending while the ephemeral pod uses the volume")
+	}
+	if got := getSweepVolume(t, c, handle); !slices.Contains(got.Spec.AttachToNodes, config.LocalNodeName) {
+		t.Fatal("the entry went away while the pod was alive")
+	}
+
+	// The pod is deleted; its PV lingers for a moment.  The first stale pass
+	// may only record the observation.
+	if err := c.Delete(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	advance(time.Minute)
+	if pending := scanStaleAttach(ctx, c, c, record.NewFakeRecorder(32)); !pending {
+		t.Error("the first stale pass must record the observation and stay pending")
+	}
+	if got := getSweepVolume(t, c, handle); !slices.Contains(got.Spec.AttachToNodes, config.LocalNodeName) {
+		t.Fatal("the entry went away on a single stale pass")
+	}
+
+	// Past the grace period, with the pod still gone: reclaim.
+	advance(11 * time.Minute)
+	if pending := scanStaleAttach(ctx, c, c, record.NewFakeRecorder(32)); pending {
+		t.Error("the reclaim of the gone ephemeral volume should clear pending")
+	}
+	if got := getSweepVolume(t, c, handle); slices.Contains(got.Spec.AttachToNodes, config.LocalNodeName) {
+		t.Errorf("the stale ephemeral entry was not reclaimed: %v", got.Spec.AttachToNodes)
+	}
+}
+
+// --- open-count guard (issue #44 follow-up, K7) ---------------------------
+
+// Whatever the pod chain says, a device that is open on this host right now is
+// in use: the entry, its observation and the pending state are all kept, and
+// nothing is unmounted or stripped.
+func TestScanStaleAttachOpenCountVetoesReclaim(t *testing.T) {
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	advance := resetSweepState(t, base, 10*time.Minute)
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "1")
+	stale := base.Add(-time.Hour).Format(time.RFC3339)
+
+	vol := sweepTestVolume("pvc-open", []string{config.LocalNodeName},
+		map[string]string{config.StaleAttachSinceAnnotation: stale})
+	staleAttachFirstSeen.Store("pvc-open", base.Add(-time.Hour))
+
+	c := sweepFakeClient(vol).Build()
+	rec := record.NewFakeRecorder(32)
+
+	advance(11 * time.Minute)
+	if pending := scanStaleAttach(context.Background(), c, c, rec); !pending {
+		t.Error("a veto must keep the pass pending for the next one")
+	}
+	got := getSweepVolume(t, c, "pvc-open")
+	if !slices.Contains(got.Spec.AttachToNodes, config.LocalNodeName) {
+		t.Errorf("the entry was stripped despite the open device: %v", got.Spec.AttachToNodes)
+	}
+	if got.Annotations[config.StaleAttachSinceAnnotation] != stale {
+		t.Error("the observation was cleared by a vetoed pass")
+	}
+	if events := drainSweepEvents(rec); len(events) != 0 {
+		t.Errorf("a veto emitted events: %v", events)
+	}
+	var asked bool
+	for _, args := range fake.Calls("dmsetup") {
+		if strings.HasSuffix(strings.Join(args, " "), "--options open kubusan-upper-pvc-open") {
+			asked = true
+		}
+	}
+	if !asked {
+		t.Error("the sweep did not ask about the volume's own upper wrapper")
+	}
+}
+
+// An open count that cannot be read is not an open count of zero.
+func TestScanStaleAttachOpenCountErrorVetoesReclaim(t *testing.T) {
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	advance := resetSweepState(t, base, 10*time.Minute)
+	fake := fakeexec.New(t)
+	fake.AddWithStderr("dmsetup", 1, "", "Command failed while scanning procfs")
+	stale := base.Add(-time.Hour).Format(time.RFC3339)
+
+	vol := sweepTestVolume("pvc-unsure-open", []string{config.LocalNodeName},
+		map[string]string{config.StaleAttachSinceAnnotation: stale})
+	staleAttachFirstSeen.Store("pvc-unsure-open", base.Add(-time.Hour))
+
+	c := sweepFakeClient(vol).Build()
+	rec := record.NewFakeRecorder(32)
+
+	advance(11 * time.Minute)
+	if pending := scanStaleAttach(context.Background(), c, c, rec); !pending {
+		t.Error("an unreadable open count must keep the pass pending")
+	}
+	if got := getSweepVolume(t, c, "pvc-unsure-open"); !slices.Contains(got.Spec.AttachToNodes, config.LocalNodeName) {
+		t.Errorf("the entry was reclaimed on an unreadable open count: %v", got.Spec.AttachToNodes)
+	}
+	if events := drainSweepEvents(rec); len(events) != 0 {
+		t.Errorf("a veto emitted events: %v", events)
 	}
 }

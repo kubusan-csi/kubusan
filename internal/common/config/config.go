@@ -58,6 +58,16 @@ var (
 	// the volume comes back into use or when it reclaims the stale entry.
 	StaleAttachSinceAnnotation = Domain + "/staleAttachSince"
 
+	// PvObservedAnnotation records, on a Volume CR that the abandoned-CR
+	// sweep (issue #39) once saw a PersistentVolume for, the RFC3339 time of
+	// that observation.  Deleting the PV object is the documented way to keep
+	// a Retain-policy volume for later reuse, and afterwards the CR looks
+	// exactly like an abandoned provisioning (no PV, no PVC); the annotation
+	// is the evidence that the volume was real and makes it off-limits for
+	// reclamation.  It is written by the sweep in
+	// internal/manager/cluster/volume_gc.go and never removed.
+	PvObservedAnnotation = Domain + "/pv-observed"
+
 	// ForceActivateAnnotation commands a forced activation takeover on the
 	// node named as its value (issue #65): the operator ASSERTS that the
 	// node currently holding the volume's LVM activation is powered off /

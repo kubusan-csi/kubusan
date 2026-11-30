@@ -4,6 +4,8 @@ package cluster
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -22,6 +24,7 @@ import (
 	"kubusan.io/kubusan/internal/common/config"
 	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 	"kubusan.io/kubusan/internal/manager/common/blobs"
+	"kubusan.io/kubusan/internal/manager/common/thinpoollv"
 	"kubusan.io/kubusan/internal/manager/common/util"
 )
 
@@ -157,6 +160,11 @@ func (r *VolumeReconciler) activateDataSource(ctx context.Context, blobMgr blobs
 	// We need to get back to the same dataSrcBlobMgr, even if the
 	// source Volume or Snapshot is deleted in the meantime. Do so
 	// by storing in a label of the destination Volume.
+	//
+	// This label is an optimization and never a permission: a target deleted
+	// between the SnapshotBlob above and this write has already created and
+	// activated its temporary snapshot, and releaseDerivedCloneSources finds
+	// that pool from the LV's deterministic name instead.
 	labels := volume.GetLabels()
 	if labels == nil {
 		labels = make(map[string]string)
@@ -176,6 +184,126 @@ func (r *VolumeReconciler) activateDataSource(ctx context.Context, blobMgr blobs
 	return nil
 }
 
+// releaseCloneSource takes this Volume's temporary clone snapshot out of one
+// source pool: deactivate it, then remove it.  Removing the blob also drops
+// this Volume's owner reference from the pool, which is what lets the pool's
+// activation (ThinPoolLv.spec.activeOnNode) go idle again.
+func (r *VolumeReconciler) releaseCloneSource(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+	poolName string,
+	vgName string,
+) error {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	tmpBlobName := cloneVolumeSnapshotName(volume.Name)
+	dataSrcBlobMgr := blobs.NewThinBlobManager(r.Client, r.Scheme, vgName, poolName)
+
+	log.Info("About to deactivate source blob for cloning",
+		"tmpBlobName", tmpBlobName, "pool", poolName)
+
+	if err := dataSrcBlobMgr.DeactivateBlobForCloneSource(ctx, tmpBlobName, volume); err != nil {
+		return err
+	}
+
+	log.Info("Deactivated source blob for cloning",
+		"tmpBlobName", tmpBlobName, "pool", poolName)
+
+	// delete temporary snapshot
+
+	if err := dataSrcBlobMgr.RemoveBlob(ctx, tmpBlobName, volume); err != nil {
+		return err
+	}
+	log.Info("Removed temporary snapshot for cloning",
+		"tmpBlobName", tmpBlobName, "pool", poolName)
+
+	return nil
+}
+
+// isCloneContents reports whether a Volume was created FROM another blob: the
+// only kind that can have produced a temporary clone snapshot.
+func isCloneContents(volume *v1alpha1.Volume) bool {
+	switch volume.Spec.Contents.ContentsType {
+	case v1alpha1.VolumeContentsTypeCloneVolume, v1alpha1.VolumeContentsTypeCloneSnapshot:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseDerivedCloneSources is the label-free cleanup path of a clone target
+// that is being deleted.
+//
+// activateDataSource writes CloneSourceLabel only after the temporary snapshot
+// exists and both sides are activated, so a target deleted inside that window
+// leaves everything the cleanup needs unrecorded: the temporary snapshot LV is
+// there, Active, in the source pool, and the target owns that pool - while the
+// label-gated cleanup concluded there was nothing to do.  The LV never left
+// Active, so thinpoollv.InterestedNodes kept the source pool pinned to its
+// node forever.
+//
+// Writing the label first would not close the window either (the target can be
+// deleted between "read the source" and "write it down").  Nothing has to be
+// remembered at all: the temporary LV's name is derived from THIS Volume's
+// name (cloneVolumeSnapshotName plus thinpoollv.VolumeToThinLvName), so the
+// pool that carries it is the source pool - no label, and no surviving source
+// Volume or Snapshot CR, required.
+func (r *VolumeReconciler) releaseDerivedCloneSources(ctx context.Context, volume *v1alpha1.Volume) error {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	tempLvName := thinpoollv.VolumeToThinLvName(cloneVolumeSnapshotName(volume.Name))
+	poolList := &v1alpha1.ThinPoolLvList{}
+	if err := r.List(ctx, poolList, client.InNamespace(config.Namespace)); err != nil {
+		// Uncertainty: keep the finalizer and let the reconcile retry.  A
+		// temporary snapshot we cannot look for is not one we may leave
+		// behind, and one we fail to find is storage nobody can account for.
+		return err
+	}
+
+	for i := range poolList.Items {
+		pool := &poolList.Items[i]
+		if pool.Name == volume.Name {
+			continue // our own pool: the ordinary teardown below owns it
+		}
+		if pool.Spec.FindThinLv(tempLvName) != nil {
+			log.Info("No cloneSourcePool label, but this pool holds the temporary clone snapshot",
+				"volume", volume.Name, "pool", pool.Name, "thinLv", tempLvName)
+			if err := r.releaseCloneSource(ctx, volume, pool.Name, pool.Spec.VgName); err != nil {
+				return err
+			}
+			continue
+		}
+		// Our owner reference outlived the LV: the teardown got as far as
+		// forgetting it and lost the last Update.  The reference must go
+		// before this Volume does, or the garbage collector takes the whole
+		// source pool with it.
+		if !slices.ContainsFunc(pool.OwnerReferences, func(ref metav1.OwnerReference) bool {
+			return ref.UID == volume.UID
+		}) {
+			continue
+		}
+		log.Error(fmt.Errorf("ThinPoolLv %s still names clone target %s as its owner "+
+			"although its temporary clone snapshot is gone",
+			pool.Name, volume.Name),
+			"clone cleanup: AUTO-REPAIR dropped the leftover owner reference",
+			"volume", volume.Name)
+		// The copy must be taken BEFORE the mutation: UpdateThinPoolLv only
+		// writes when the pool actually differs from what it was handed as
+		// the old state.
+		formerPool := pool.DeepCopy()
+		if err := controllerutil.RemoveOwnerReference(volume, pool, r.Scheme); err != nil {
+			return err
+		}
+		// UpdateThinPoolLv also re-evaluates spec.activeOnNode: with the
+		// temporary snapshot gone the pool has nothing left to hold a node.
+		if err := thinpoollv.UpdateThinPoolLv(ctx, r.Client, formerPool, pool); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func (r *VolumeReconciler) deactivateDataSource(ctx context.Context, blobMgr blobs.BlobManager, volume *v1alpha1.Volume) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
@@ -186,28 +314,17 @@ func (r *VolumeReconciler) deactivateDataSource(ctx context.Context, blobMgr blo
 	log.Info("Deactivated target blob for cloning", "volumeName", volume.Name)
 
 	labels := volume.GetLabels()
-	if labels == nil {
-		// Assume we already finished cleanup.
-		return nil
-	}
 	if pool, exists := labels[config.CloneSourceLabel]; exists {
-		tmpBlobName := cloneVolumeSnapshotName(volume.Name)
-		dataSrcBlobMgr := blobs.NewThinBlobManager(r.Client, r.Scheme, volume.Spec.VgName, pool)
-
-		log.Info("About to deactivate source blob for cloning", "tmpBlobName", tmpBlobName)
-
-		if err := dataSrcBlobMgr.DeactivateBlobForCloneSource(ctx, tmpBlobName, volume); err != nil {
+		if err := r.releaseCloneSource(ctx, volume, pool, volume.Spec.VgName); err != nil {
 			return err
 		}
-
-		log.Info("Deactivated source blob for cloning", "tmpBlobName", tmpBlobName)
-
-		// delete temporary snapshot
-
-		if err := dataSrcBlobMgr.RemoveBlob(ctx, tmpBlobName, volume); err != nil {
+	} else if volume.DeletionTimestamp != nil && isCloneContents(volume) {
+		// The label is an optimization here, never a precondition: a deleting
+		// clone target must release what it created even when nothing tells
+		// us where it put it.
+		if err := r.releaseDerivedCloneSources(ctx, volume); err != nil {
 			return err
 		}
-		log.Info("Removed temporary snapshot for cloning", "tmpBlobName", tmpBlobName)
 	}
 
 	// clean up labels
@@ -290,9 +407,19 @@ func (r *VolumeReconciler) reconcilePrepareForResize(ctx context.Context, blobMg
 			Reason:  "Resizing",
 			Message: "volume unavailable during expansion",
 		}
-		if meta.SetStatusCondition(&volume.Status.Conditions, condition1) ||
-			meta.SetStatusCondition(&volume.Status.Conditions, condition2) ||
-			meta.SetStatusCondition(&volume.Status.Conditions, condition3) {
+		// All three must be set, in every case, even when the first one
+		// already changed something: '|' short-circuited, so the first pass
+		// of an offline resize flipped DataSourceCompleted and never touched
+		// Available or Abnormal - the volume advertised itself as Available
+		// (and not Abnormal) while its LV was being resized and wiped.
+		changed := meta.SetStatusCondition(&volume.Status.Conditions, condition1)
+		if meta.SetStatusCondition(&volume.Status.Conditions, condition2) {
+			changed = true
+		}
+		if meta.SetStatusCondition(&volume.Status.Conditions, condition3) {
+			changed = true
+		}
+		if changed {
 			needsUpdate = true
 		}
 	}
