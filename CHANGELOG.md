@@ -37,6 +37,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   the export is refused instead of silently serving the wrong device.
   Latent-only on today's pod-coupled architecture; this removes the
   fragility should the daemon ever be decoupled.
+- **The abandoned-CR sweep no longer destroys Retain-policy data.**
+  Deleting the PersistentVolume object - the standard way to keep a
+  Retain volume for later reuse - made the real `Volume` CR look
+  exactly like an abandoned provisioning, and the sweep deleted the CR
+  and with it the logical volumes within one sweep interval.  The
+  sweep now permanently stamps a `kubusan.io/pv-observed` annotation
+  on every CR it has ever seen a bound PV for (warning event
+  `RetainedByPvObservation`) and refuses to reclaim those; only
+  volumes that never bound at all stay reclaimable.
+- **Generic ephemeral inline volumes are no longer reclaimed while
+  live.**  The stale-attach sweep followed only `persistentVolumeClaim`
+  references, so a pod's ephemeral volume lost its in-use marker and
+  was unmounted and detached after the grace period.  The sweep now
+  resolves a pod's ephemeral claims through the claim object to its
+  bound volume (same name derivation as the kubelet, vendored from
+  upstream), and an open-count check immediately before mutating
+  refuses the teardown while the device-mapper device still has
+  holders.
+- **Offline resize no longer advertised `Available=True` during the
+  tail wipe.**  Three status-condition updates were chained with Go's
+  short-circuit `||`, so whenever the first one changed, the
+  `Available=False` and `Abnormal=True` updates never ran - the volume
+  claimed full availability while its file system was still being
+  grown.  All three are now evaluated independently.
+- **A clone deleted before it finished can no longer leak its
+  temporary snapshot and pin the source pool.**  The cleanup trusted a
+  label that was only written after both activations; a target deleted
+  inside that window left the temporary `thin-clone-*` LV active
+  forever and pinned its pool's activation to one node.  Cleanup now
+  derives the temporary LV and its pool from the target's name
+  (deterministic), keeps the label only as a fast path, and cuts
+  dangling owner references so the GC cascade can never delete the
+  source pool itself.
 - **The driver never unmounts a frozen file system, and detaching a
   volume recovers from a freeze that survived an outside umount**
   (Q8, measured on kernel 6.19).  Unmounting a frozen superblock
