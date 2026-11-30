@@ -30,6 +30,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
 
+- **`NodeUnstageVolume` no longer fails forever once the staging path
+  is gone.**  The mount-point probe reported the missing path as
+  `Internal`, which kubelet retried endlessly, so the volume never
+  detached although nothing was left to unmount.  `fs.ErrNotExist` is
+  now treated as already-unstaged and the detach bookkeeping proceeds,
+  mirroring the gone-volume handling.
+
 - **`NodePublishVolume` is idempotent.**  Kubelet replays the call
   across its restarts; the unconditional bind used to stack one more
   mount on the target per replay (unpublish only removes the top one),
