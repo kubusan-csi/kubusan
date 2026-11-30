@@ -74,8 +74,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Validation only; pushing multi-arch images to quay.io is part of
-      # the Phase 6 release pipeline.
+      # Validation only; publishing happens in release.yml on v* tags
+      # (ghcr.io, linux/amd64 only for now).
       - name: Build image
         run: docker build -f Containerfile -t kubusan:ci .
 

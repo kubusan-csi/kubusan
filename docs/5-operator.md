@@ -226,9 +226,10 @@ is in [6-public-migration.md](6-public-migration.md).
    (CRDs included? — CRs of owned CRDs must not be deleted; verify OLM
    adopts the CRDs when they carry no owner references), install the
    operator, apply extras (~0.5 d incl. lab test).
-7. **Multi-arch bundle** — the operand images are multi-arch already
-   (`make container-multiarch`); the bundle image is content-addressed
-   YAML in `scratch`, but build it with
+7. **Multi-arch bundle** — the published operand image is amd64-only
+   today (`make container-multiarch` builds multi-arch locally, but no
+   pipeline publishes it); the bundle image is content-addressed YAML
+   in `scratch`, so build it with
    `--platform=linux/amd64,linux/arm64,...` (or `--all-platforms`) when
    publishing to ghcr so the index entry has no arch skew (~1 h).
 8. **CSIDriver/StorageClass UX** — extras are applied manually today;
