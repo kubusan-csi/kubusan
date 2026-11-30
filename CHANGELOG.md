@@ -61,6 +61,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   `Available=False` and `Abnormal=True` updates never ran - the volume
   claimed full availability while its file system was still being
   grown.  All three are now evaluated independently.
+- **A Linear clone or restore no longer exposes the previous tenant's
+  bytes inside the copied range** (round-2 review K8).  The population
+  copy runs `dd conv=sparse`, which skips zero blocks in the *source* -
+  so wherever the snapshot had zeros, the target LV kept whatever it
+  held before, and the tail wipe only covered
+  `[sourceSize, targetSize)`.  The copy work now zeroes the *whole*
+  target LV first (`blkdiscard --zeroout`, with a full-size `dd`
+  zero-fill fallback for devices without discard support) before
+  copying; post-wipe reads return zeros, so the sparse copy stays both
+  fast and safe.  Thin volumes never had the hole (unprovisioned thin
+  blocks read back as zeros) and are unchanged; `UnsafeFast` remains
+  the documented opt-out of every wipe guarantee.  A retried reconcile
+  re-runs wipe+copy as one unit while `safe-offset` is still 0.
 - **A clone deleted before it finished can no longer leak its
   temporary snapshot and pin the source pool.**  The cleanup trusted a
   label that was only written after both activations; a target deleted

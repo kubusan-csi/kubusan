@@ -726,10 +726,70 @@ func devName(volume *v1alpha1.Volume) string {
 type ddWork struct {
 	targetPathOnHost string
 	sourcePathOnHost string
+
+	// preWipeBytes is the size of the target device to zero out before
+	// copying, or 0 to copy without wiping (round-2 review K8).  Linear
+	// targets pass their full size; see wipeTarget.
+	preWipeBytes int64
+}
+
+// wipeTarget zeroes the whole target device before the sparse copy.
+//
+// The copy below uses conv=sparse and skips zero blocks in the SOURCE.
+// Without a pre-wipe, the target LV keeps whatever bytes it held from a
+// previous tenant exactly where the source had zeros - inside the copied
+// range, which the [sourceSize, targetSize) tail wipe of
+// reconcileLinearPopulating never covers (round-2 review K8).
+//
+// blkdiscard --zeroout is the fast path, matching the flags of the tail
+// wipe: it guarantees zeros on readback (a bare discard could leave stale
+// bytes on a device without deterministic-read-zeroes discard), and
+// because post-discard reads return zeros, conv=sparse stays both fast
+// and safe.  Devices without discard/write-zeroes support fail blkdiscard;
+// fall back to writing zeros with dd.
+//
+// The wipe lives inside the dd work item so that a retry - workers.Run
+// re-invokes the whole work after an error or a manager restart - always
+// re-zeros before re-copying.  safe-offset stays 0 until a full copy
+// lands, so a re-run can never touch bytes that were already exposed.
+func (w *ddWork) wipeTarget(ctx context.Context, log logr.Logger) error {
+	log.Info("Zeroing target LV before sparse copy", "targetPathOnHost", w.targetPathOnHost, "bytes", w.preWipeBytes)
+	_, err := commands.RunOnHostContext(ctx, "blkdiscard", "--zeroout", w.targetPathOnHost)
+	if err == nil {
+		return nil
+	}
+	log.Info("blkdiscard failed, falling back to dd of=/dev/zero",
+		"targetPathOnHost", w.targetPathOnHost, "error", err.Error())
+
+	// Fill the whole device.  LV sizes are multiples of the VG extent size
+	// (4 MiB by default), so bs=1M divides exactly; fall back to 512-byte
+	// blocks for VGs with a smaller extent size.  count must be exact:
+	// writing past the end of a block device fails the wipe.
+	blockSize := int64(1024 * 1024)
+	if w.preWipeBytes%blockSize != 0 {
+		blockSize = 512
+	}
+	_, err = commands.RunOnHostContext(
+		ctx,
+		"dd",
+		"if=/dev/zero",
+		"of="+w.targetPathOnHost,
+		"bs="+strconv.FormatInt(blockSize, 10),
+		"count="+strconv.FormatInt(w.preWipeBytes/blockSize, 10),
+		"conv=fsync",
+	)
+	return err
 }
 
 func (w *ddWork) Run(ctx context.Context) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	if w.preWipeBytes > 0 {
+		if err := w.wipeTarget(ctx, log); err != nil {
+			log.Error(err, "target wipe failed")
+			return err
+		}
+	}
 
 	log.Info("Starting to populate new volume", "sourcePathOnHost", w.sourcePathOnHost, "targetPathOnHost", w.targetPathOnHost)
 	_, err := commands.RunOnHostContext(
@@ -750,8 +810,11 @@ func (w *ddWork) Run(ctx context.Context) error {
 	return nil
 }
 
-// Populate an activated destination volume from a snapshot source, and return its size.
-func (r *VolumeNodeReconciler) reconcileSourcePopulating(ctx context.Context, volume *v1alpha1.Volume, targetPathOnHost string) (int64, error) {
+// Populate an activated destination volume from a snapshot source, and
+// return its size.  preWipeBytes > 0 zeroes that many bytes of the target
+// before the copy (Linear targets, see ddWork.wipeTarget); pass 0 where the
+// target provably reads back zeros in untouched areas.
+func (r *VolumeNodeReconciler) reconcileSourcePopulating(ctx context.Context, volume *v1alpha1.Volume, targetPathOnHost string, preWipeBytes int64) (int64, error) {
 	if volume.Spec.Contents.ContentsType == v1alpha1.VolumeContentsTypeEmpty {
 		return 0, errors.NewBadRequest("unexpected empty source")
 	}
@@ -784,6 +847,7 @@ func (r *VolumeNodeReconciler) reconcileSourcePopulating(ctx context.Context, vo
 	work := &ddWork{
 		sourcePathOnHost: sourcePathOnHost,
 		targetPathOnHost: targetPathOnHost,
+		preWipeBytes:     preWipeBytes,
 	}
 
 	err := r.workers.Run(workName, volume, work)
@@ -796,7 +860,10 @@ func (r *VolumeNodeReconciler) reconcileSourcePopulating(ctx context.Context, vo
 // Populate a Thin volume from a snapshot source.
 func (r *VolumeNodeReconciler) reconcileThinPopulating(ctx context.Context, volume *v1alpha1.Volume) error {
 	// Empty volumes were done as no-op in cluster reconcile.
-	_, err := r.reconcileSourcePopulating(ctx, volume, devName(volume))
+	// No pre-wipe (K8): a thin target is a fresh thin LV and unprovisioned
+	// blocks read back as zeros (the dm-thin guarantee that pool
+	// provisioning rests on), so a skipped sparse block exposes nothing.
+	_, err := r.reconcileSourcePopulating(ctx, volume, devName(volume), 0)
 	return err
 }
 
@@ -845,7 +912,22 @@ func (r *VolumeNodeReconciler) reconcileLinearPopulating(ctx context.Context, vo
 	// Populate the data, but only if it has not yet been populated.
 	if volume.Spec.Contents.ContentsType != v1alpha1.VolumeContentsTypeEmpty && offset == 0 {
 		log.Info("populating linear volume from source")
-		offset, err = r.reconcileSourcePopulating(ctx, volume, targetPathOnHost)
+		// K8: the copy uses conv=sparse and skips zero blocks in the
+		// source, which would otherwise leave the LV's previous tenant's
+		// bytes visible inside the copied range.  Hand the copy work a
+		// full zero-fill of the target first (ddWork.wipeTarget); the
+		// wipe rides along with the copy so a retried reconcile re-runs
+		// wipe+copy as one unit while safe-offset is still 0.
+		// UnsafeFast is the documented opt-out of every wipe guarantee,
+		// so it skips the pre-wipe too.
+		var preWipeBytes int64
+		if volume.Spec.WipePolicy != v1alpha1.VolumeWipePolicyUnsafeFast {
+			preWipeBytes, err = commands.LvmSize(volume.Spec.VgName, volume.Name)
+			if err != nil {
+				return err
+			}
+		}
+		offset, err = r.reconcileSourcePopulating(ctx, volume, targetPathOnHost, preWipeBytes)
 		if err != nil {
 			return err
 		}
@@ -860,6 +942,9 @@ func (r *VolumeNodeReconciler) reconcileLinearPopulating(ctx context.Context, vo
 	// be an information leak if multiple users have access to the same
 	// Volume Group. Zero the LV to avoid security issues.  Filesystems,
 	// or an explicit UnsafeFast wipe policy, can skip this wipe.
+	// (Clones and restores from a source get an additional full-LV
+	// pre-wipe before dd - the K8 fix - so their copied range is covered
+	// whatever this tail pass skips.)
 	//
 	// We track how much of the image has been zeroed and then
 	// exposed to the user with a counter tag, in order to support
