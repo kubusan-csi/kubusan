@@ -1131,17 +1131,18 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		err = errors.NewBadRequest("invalid volume mode")
 	}
 
-	// Quiesce (issue #97): once this volume's device flow has settled,
-	// make this node's mount match the freeze request on its status
-	// (freeze while a live request lists us; revert otherwise).  The
-	// wake it returns keeps the auto-thaw watchdog armed even without
-	// watch events; a pending attach/detach transition skips this pass
-	// and the request's own deadline bounds the worst case.
-	if err == nil {
-		if wake := r.ensureQuiesceState(ctx, volume, productionFreezeOps); wake > 0 {
-			if nextSweep == 0 || wake < nextSweep {
-				nextSweep = wake
-			}
+	// Quiesce (issue #97): make this node's mount match the freeze
+	// request on its status - freeze while a live request lists us,
+	// revert otherwise.  This runs on EVERY pass, whatever the device
+	// flow above decided (round-2 review Q3): the expired-request thaw,
+	// the released-request thaw and the deadline wake-up are what make
+	// the freeze window bounded, and a broken or pending device path
+	// must not postpone them.  Only starting a NEW freeze is gated on
+	// the device flow having settled.  The wake this returns keeps the
+	// auto-thaw watchdog armed even without watch events.
+	if wake := r.ensureQuiesceState(ctx, volume, productionFreezeOps, err == nil); wake > 0 {
+		if nextSweep == 0 || wake < nextSweep {
+			nextSweep = wake
 		}
 	}
 

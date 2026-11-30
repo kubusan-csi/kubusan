@@ -378,10 +378,20 @@ func decideQuiesce(in quiesceInput) (quiesceAction, string) {
 // plus a bounded requeue, and the request's own deadline bounds the
 // worst case (a freeze nobody clears is auto-thawed by the same
 // ensure-thaw path).
+//
+// allowFreeze says whether the volume's device flow has settled and new
+// freezes may be ordered.  The caller keeps it false while the flow is
+// broken or pending, but still runs this reconcile unconditionally:
+// the revert half of the promise (expired-request thaws, released-
+// request thaws, the startup sweep, the deadline wake-up) must never
+// wait for the device path - that is what makes the bound real even
+// when reconcileThin keeps failing or parks on WatchPending (round-2
+// review Q3).
 func (r *VolumeNodeReconciler) ensureQuiesceState(
 	ctx context.Context,
 	volume *v1alpha1.Volume,
 	ops freezeOps,
+	allowFreeze bool,
 ) time.Duration {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
@@ -433,6 +443,14 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 
 	switch action {
 	case actionFreeze:
+		if !allowFreeze {
+			// Round-2 review Q3: the device flow is broken or pending,
+			// so do not START a new freeze - but fall through, because
+			// the deadline wake below must stay armed whatever the
+			// device path does.
+			log.Info("quiesce: volume's device flow is unsettled; deferring the freeze to the next pass")
+			break
+		}
 		// The snapshot create waits on us: stop writes here.
 		mount, err := ops.lookup(volume)
 		if err != nil {
