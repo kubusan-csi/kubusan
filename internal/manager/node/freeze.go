@@ -97,7 +97,9 @@ type freezeOps struct {
 	// or (nil, nil) when no such mount exists (anymore).
 	mounts func(volume *v1alpha1.Volume) (*volumeMount, error)
 	freeze func(mount volumeMount) error
-	thaw   func(mount volumeMount) error
+	// thaw unfreezes and reports whether the ioctl actually unfroze a
+	// frozen superblock (false = there was nothing frozen here).
+	thaw func(mount volumeMount) (bool, error)
 }
 
 var productionFreezeOps = freezeOps{
@@ -233,31 +235,41 @@ func ioctlFreezeMount(mount volumeMount) error {
 	return err
 }
 
-// ioctlThawMount unfreezes if needed.  On an UNfrozen superblock the
-// kernel answers FITHAW with EINVAL (thaw_super demands SB_FROZEN) -
-// exactly the "there was nothing to thaw" case - and this translates
-// that answer into success, which is what makes the blind ensure-thaw
-// safe: the watchdog needs no memory of having frozen and no
-// ownership check.
-func ioctlThawMount(mount volumeMount) error {
+// ioctlThawMount unfreezes if needed and reports whether it actually
+// did.  On an UNfrozen superblock the kernel answers FITHAW with EINVAL
+// (thaw_super demands SB_FROZEN) - exactly the "there was nothing to
+// thaw" case - and this translates that answer into (false, nil), which
+// is what makes the blind ensure-thaw safe: the watchdog needs no
+// memory of having frozen and no ownership check.  The bool is purely
+// informational: it keeps the KubusanThawed event honest (we only claim
+// to have unfrozen something the ioctl actually unfroze).
+func ioctlThawMount(mount volumeMount) (bool, error) {
 	err := ioctlMount(mount, ioctlFITHAW)
 	if errors.Is(err, syscall.EINVAL) {
 		// Nothing was frozen here (never, or our own retry already
 		// thawed it).  A file system without freeze support answers
 		// the same way - and has nothing to thaw either.
-		return nil
+		return false, nil
 	}
-	return err
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // freezeMemory is this process's view of the volume's quiesce request:
 // which request we have seen and whether our watchdog already reverted
 // it, so repeated passes over an expired request neither re-signal nor
-// re-think.  It is deliberately NOT the basis of the crash-safety
-// guarantee: that is the startup ensure and the request deadline.
+// re-think.  The memo is keyed by {owner, requestedAt}: the SAME
+// snapshot may open a second window (the controller aborted the first,
+// cleared, and re-issued), and that fresh window must get its own
+// expiry thaw - a memo keyed only by the snapshot name would skip it.
+// It is deliberately NOT the basis of the crash-safety guarantee: that
+// is the startup ensure and the request deadline.
 type freezeMemory struct {
-	owner      string
-	autoThawed bool
+	owner       string
+	requestedAt time.Time
+	autoThawed  bool
 }
 
 // freezeRequests tracks freezeMemory per volume.
@@ -308,7 +320,8 @@ const (
 	actionNone quiesceAction = iota
 	// actionFreeze: a live request waits on this node's confirmation.
 	actionFreeze
-	// actionExpiredThaw: our confirmation outlived its request.
+	// actionExpiredThaw: a request naming this node reached its
+	// deadline (or was failed) - thaw it whether or not we confirmed.
 	actionExpiredThaw
 	// actionDeletionThaw: teardown started; never hold it hostage.
 	actionDeletionThaw
@@ -330,23 +343,26 @@ type quiesceInput struct {
 	HadOwner    bool // we saw a (different or same) request earlier
 }
 
-// decideQuiesce is the watchdog's whole policy as a table: live
-// unconfirmed request => freeze; a confirmation whose request died =>
-// thaw with notice; deletion => thaw now; no request at all while a
-// freeze might still belong to us (we released one, or this is the
-// startup sweep for an attached volume) => blind ensure-thaw.  While a
-// request names other nodes but not us, their window is running: we
-// keep our hands off the host entirely.  Everything else does nothing.
+// decideQuiesce is the watchdog's whole policy as a table: an expired
+// request naming this node => thaw, whether or not this node ever
+// confirmed it (an unconfirmed freeze is still a freeze we took, and
+// "never freeze anything indefinitely" does not bargain about
+// confirmation state); live unconfirmed request => freeze; deletion =>
+// thaw now; no request at all while a freeze might still belong to us
+// (we released one, or this is the startup sweep for an attached
+// volume) => blind ensure-thaw.  While a request names other nodes but
+// not us, their window is running: we keep our hands off the host
+// entirely.  Everything else does nothing.
 func decideQuiesce(in quiesceInput) (quiesceAction, string) {
 	switch {
 	case in.Deleting:
 		return actionDeletionThaw, "volume deletion"
 	case in.AnyRequest && !in.HasRequest:
 		return actionNone, ""
-	case in.HasRequest && in.Active && !in.FrozenAtSet && !in.HasError:
-		return actionFreeze, ""
-	case in.HasRequest && in.FrozenAtSet && !in.Active:
+	case in.HasRequest && !in.Active:
 		return actionExpiredThaw, "freeze request expired or failed"
+	case in.HasRequest && !in.FrozenAtSet && !in.HasError:
+		return actionFreeze, ""
 	case !in.AnyRequest && in.HadOwner:
 		return actionEnsureThaw, "released freeze request"
 	case !in.AnyRequest && !in.SeenBefore && in.Attached:
@@ -390,8 +406,11 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 	mem, _ := rawMem.(freezeMemory)
 	oldOwner := mem.owner
 	if freeze != nil {
-		if !hadMem || mem.owner != freeze.RequestedBy {
-			mem = freezeMemory{owner: freeze.RequestedBy}
+		if !hadMem || mem.owner != freeze.RequestedBy || !mem.requestedAt.Equal(freeze.RequestedAt.Time) {
+			// A request we have not seen in this process - including a
+			// SECOND window of the same snapshot: a memo keyed by the
+			// snapshot name alone would skip this window's expiry thaw.
+			mem = freezeMemory{owner: freeze.RequestedBy, requestedAt: freeze.RequestedAt.Time}
 		}
 		freezeRequests.Store(volume.Name, mem)
 	} else {
@@ -435,19 +454,26 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 		return r.confirmQuiesce(ctx, volume, entry, "", watchdog)
 
 	case actionExpiredThaw:
-		// Our confirmation outlived the request (expired deadline, or
-		// another node failed).  The controller has given up on this
-		// window; thaw immediately instead of waiting for the auto-thaw
-		// time, and say so exactly once per request.
+		// The request has run out of time (expired deadline, or another
+		// node failed it).  Whatever this node stamped, if this request
+		// ever led us to a FIFREEZE the superblock is frozen NOW - the
+		// controller may have died before clearing anything, and a
+		// freeze nobody clears must still not outlive the deadline.
+		// Thaw immediately and say so exactly once per request window.
 		if mem.autoThawed {
 			return 0
 		}
-		if err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
+		thawed, err := r.ensureThawed(ctx, volume, ops, reason)
+		if err != nil {
 			return freezeRetry
 		}
 		mem.autoThawed = true
 		freezeRequests.Store(volume.Name, mem)
-		if r.recorder != nil {
+		// Honest event: the ioctl only reports success when it really
+		// unfroze a frozen superblock (an EINVAL "nothing frozen" reads
+		// as thawed=false), so we never claim a thaw this node did not
+		// perform.
+		if thawed && r.recorder != nil {
 			r.recorder.Eventf(volume, corev1.EventTypeWarning, "KubusanThawed",
 				"node %s unfroze the file system: the freeze request of snapshot %s expired or was aborted"+
 					" (hard auto-thaw deadline %s)",
@@ -459,7 +485,7 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 		// Teardown must never be held hostage by a freeze, so a failed
 		// thaw is reported and we proceed: the request deadline stays
 		// as the backstop for anything still frozen.
-		if err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
+		if _, err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
 			log.Error(err, "quiesce: continuing volume teardown after failed thaw")
 		}
 
@@ -469,7 +495,7 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 		// it), or this is the volume's first pass since the manager
 		// started (the sweep that catches a freeze surviving a crash).
 		// The ioctl is a no-op unless the superblock really is frozen.
-		if err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
+		if _, err := r.ensureThawed(ctx, volume, ops, reason); err != nil {
 			return freezeRetry
 		}
 	}
@@ -505,31 +531,35 @@ func (r *VolumeNodeReconciler) confirmQuiesce(
 	return watchdog
 }
 
-// ensureThawed thaws the volume's superblock if mounted here.  FITHAW
-// is a no-op on an unfrozen file system, so this is the universal
-// "make sure nothing stays frozen" action.
+// ensureThawed thaws the volume's superblock if mounted here and
+// reports whether the ioctl actually unfroze anything.  FITHAW is a
+// no-op on an unfrozen file system, so this is the universal "make sure
+// nothing stays frozen" action.
 func (r *VolumeNodeReconciler) ensureThawed(
 	ctx context.Context,
 	volume *v1alpha1.Volume,
 	ops freezeOps,
 	reason string,
-) error {
+) (bool, error) {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 	mount, err := ops.lookup(volume)
 	if err != nil {
 		log.Error(err, "quiesce: could not inspect host mounts for the thaw-ensure")
-		return err
+		return false, err
 	}
 	if mount == nil {
-		return nil
+		return false, nil
 	}
-	if err := ops.thaw(*mount); err != nil {
+	thawed, err := ops.thaw(*mount)
+	if err != nil {
 		log.Error(err, "quiesce: THAW FAILED; retrying before the request deadline",
 			"path", mount.Path, "reason", reason)
-		return err
+		return false, err
 	}
-	log.Info("quiesce: file system thawed", "path", mount.Path, "reason", reason)
-	return nil
+	if thawed {
+		log.Info("quiesce: file system thawed", "path", mount.Path, "reason", reason)
+	}
+	return thawed, nil
 }
 
 // deadlineWake is the guaranteed watchdog requeue: just past the hard

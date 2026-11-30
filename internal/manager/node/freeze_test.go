@@ -40,6 +40,11 @@ type freezeSpy struct {
 	mountErr  error
 	freezeErr error
 	thawErr   error
+	// thawNoop models the EINVAL-on-unfrozen superblock (translated by
+	// the production thaw into "success, but nothing was frozen"):
+	// thaw reports done-without-having-thawed, and the KubusanThawed
+	// event must stay silent.
+	thawNoop bool
 }
 
 func (s *freezeSpy) ops() freezeOps {
@@ -57,14 +62,48 @@ func (s *freezeSpy) ops() freezeOps {
 			}
 			return err
 		},
-		thaw: func(m volumeMount) error {
+		thaw: func(m volumeMount) (bool, error) {
 			s.thaws = append(s.thaws, m)
 			err := s.thawErr
 			s.thawErr = nil
-			if err == nil {
-				s.mount = nil
+			if err != nil {
+				return false, err
 			}
-			return err
+			s.mount = nil
+			if s.thawNoop {
+				return false, nil
+			}
+			return true, nil
+		},
+	}
+}
+
+// liveHostSpy models a REAL host: the volume's file system stays
+// mounted across the freeze (frozen file systems are perfectly
+// mountable), so mount discovery keeps finding it - exactly what
+// findHostVolumeMount does - while the frozen flag tracks the ioctls.
+type liveHostSpy struct {
+	freezes   int
+	thaws     int
+	frozen    bool
+	thawFails bool
+}
+
+func (s *liveHostSpy) ops() freezeOps {
+	return freezeOps{
+		mounts: func(*v1alpha1.Volume) (*volumeMount, error) { return &freezeTestMount, nil },
+		freeze: func(volumeMount) error {
+			s.freezes++
+			s.frozen = true
+			return nil
+		},
+		thaw: func(volumeMount) (bool, error) {
+			s.thaws++
+			if s.thawFails {
+				return false, errors.New("frozen: Device or resource busy")
+			}
+			s.frozen = false
+			return true, nil
 		},
 	}
 }
@@ -271,6 +310,173 @@ func TestQuiesceWatchdogAutoThawsExpiredRequest(t *testing.T) {
 	}
 }
 
+// deadStatusAPI serves reads but fails every Status().Update: the exact
+// shape of the node freezing successfully and then losing the API
+// before it can confirm (round-2 review Q1).
+type deadStatusAPI struct{ client.Client }
+
+func (d deadStatusAPI) Status() client.SubResourceWriter { return deadStatusSub{} }
+
+type deadStatusSub struct{}
+
+func (deadStatusSub) Create(context.Context, client.Object, client.Object, ...client.SubResourceCreateOption) error {
+	return errors.New("apiserver unreachable")
+}
+func (deadStatusSub) Update(context.Context, client.Object, ...client.SubResourceUpdateOption) error {
+	return errors.New("apiserver unreachable")
+}
+func (deadStatusSub) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	return errors.New("apiserver unreachable")
+}
+
+// Round-2 review Q1: FIFREEZE succeeds, the confirmation write never
+// lands, the request expires.  A freeze nobody ever confirmed is still
+// a freeze THIS node took: the watchdog must thaw it at the deadline
+// regardless of FrozenAtSet, and thawing needs no status write, so the
+// dead API cannot hold the file system hostage.  A process restart with
+// the same orphaned expired request must thaw too (the old
+// AnyRequest-gated startup ensure did not).
+func TestQuiesceExpiredUnconfirmedRequestThawsAnyway(t *testing.T) {
+	base, advance := freezeClock(t)
+	volume := quiesceVolume("vol-qeuc", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qeuc1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	inner := freezeFake(t, volume)
+	spy := &liveHostSpy{}
+	rec := record.NewFakeRecorder(32)
+	r := &VolumeNodeReconciler{Client: deadStatusAPI{inner}, Scheme: config.Scheme, recorder: rec}
+
+	// t=0..25: freeze, confirm fails, 5 s retry, re-freeze (EBUSY=ok)...
+	for ts := 0; ts <= 25; ts += 5 {
+		wake := r.ensureQuiesceState(context.Background(), getVol(t, inner, "vol-qeuc"), spy.ops())
+		if wake != freezeRetry {
+			t.Fatalf("t=%ds: wake=%v, want the 5 s confirm retry", ts, wake)
+		}
+		if spy.thaws != 0 || !spy.frozen {
+			t.Fatalf("t=%ds: live window must stay frozen: thaws=%d frozen=%v", ts, spy.thaws, spy.frozen)
+		}
+		advance(5 * time.Second)
+	}
+	if spy.freezes != 6 {
+		t.Fatalf("retry shape wrong: freezes=%d, want 6", spy.freezes)
+	}
+
+	// t=30: the deadline itself already expires the request
+	// (Active means strictly before it). The thaw needs no status
+	// write, so it happens even though the API is dead.
+	wake := r.ensureQuiesceState(context.Background(), getVol(t, inner, "vol-qeuc"), spy.ops())
+	if spy.thaws != 1 || spy.frozen {
+		t.Fatalf("expired unconfirmed request must thaw at its deadline: thaws=%d frozen=%v", spy.thaws, spy.frozen)
+	}
+	if wake != 0 {
+		t.Errorf("nothing is pending after the thaw, wake=%v", wake)
+	}
+	select {
+	case ev := <-rec.Events:
+		if !strings.Contains(ev, "KubusanThawed") || !strings.Contains(ev, "snap-qeuc1") {
+			t.Errorf("unexpected watchdog event: %s", ev)
+		}
+	default:
+		t.Error("the watchdog must event KubusanThawed for the thaw it performed")
+	}
+
+	// The request still sits there (controller dead): no thaw storm.
+	for i := 0; i < 5; i++ {
+		advance(30 * time.Second)
+		if wake = r.ensureQuiesceState(context.Background(), getVol(t, inner, "vol-qeuc"), spy.ops()); wake != 0 || spy.thaws != 1 {
+			t.Fatalf("expired request must be reverted once, wake=%v thaws=%d", wake, spy.thaws)
+		}
+	}
+
+	// Restart (fresh process memory, same orphaned expired request):
+	// the startup path must NOT be blocked by the request still naming
+	// this node - the deadline bound holds across restarts.
+	resetFreezeWatchdogState()
+	spy.frozen = true // the host never forgot; this process did
+	advance(30 * time.Second)
+	r.ensureQuiesceState(context.Background(), getVol(t, inner, "vol-qeuc"), spy.ops())
+	if spy.thaws != 2 || spy.frozen {
+		t.Fatalf("a restarted process must thaw the orphaned expired request: thaws=%d frozen=%v", spy.thaws, spy.frozen)
+	}
+}
+
+// Round-2 review Q1 addition: the auto-thaw memo is keyed by
+// {requestedBy, requestedAt}, so a SECOND window of the SAME snapshot
+// (the node never observed the clear in between - event coalescing or
+// a partition) gets its own expiry thaw instead of being skipped as
+// "already reverted".
+func TestQuiesceMemoRekeysForSecondWindowSameSnapshot(t *testing.T) {
+	base, advance := freezeClock(t)
+	volume := quiesceVolume("vol-q2wd", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-m1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &liveHostSpy{}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	// Window 1: freeze + confirm succeed, then expire -> thaw once.
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q2wd"), spy.ops())
+	if !spy.frozen {
+		t.Fatal("window 1 must freeze")
+	}
+	advance(31 * time.Second)
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q2wd"), spy.ops())
+	if spy.thaws != 1 || spy.frozen {
+		t.Fatalf("first expiry must thaw, thaws=%d frozen=%v", spy.thaws, spy.frozen)
+	}
+
+	// The controller clears and re-issues under the SAME snapshot name;
+	// this node never sees the intermediate freeze == nil state.
+	fresh := getVol(t, c, "vol-q2wd")
+	fresh.Status.Freeze = quiesceRequest("snap-m1", metav1.NewTime(base.Add(61*time.Second)))
+	if err := c.Status().Update(context.Background(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q2wd"), spy.ops())
+	if spy.freezes != 2 || !spy.frozen {
+		t.Fatalf("window 2 must re-freeze, freezes=%d frozen=%v", spy.freezes, spy.frozen)
+	}
+
+	// Window 2 expires: the memo from window 1 must NOT skip this thaw.
+	advance(31 * time.Second)
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-q2wd"), spy.ops())
+	if spy.thaws != 2 || spy.frozen {
+		t.Fatalf("second window of the same snapshot must thaw at its own expiry, thaws=%d frozen=%v", spy.thaws, spy.frozen)
+	}
+}
+
+// The thaw event is honest: a FITHAW that the kernel answered with
+// EINVAL (nothing was frozen here) must NOT produce a KubusanThawed
+// claiming this node unfroze the file system.
+func TestQuiesceExpiredThawEventsOnlyOnRealThaw(t *testing.T) {
+	base, advance := freezeClock(t)
+	volume := quiesceVolume("vol-qnoev", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-qnoev1", metav1.NewTime(base.Add(30*time.Second)),
+			v1alpha1.VolumeFreezeNode{Node: config.LocalNodeName, FrozenAt: &metav1.Time{Time: base}})
+	})
+	c := freezeFake(t, volume)
+	spy := &freezeSpy{mount: &freezeTestMount, thawNoop: true}
+	rec := record.NewFakeRecorder(16)
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+
+	advance(31 * time.Second)
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qnoev"), spy.ops())
+	if len(spy.thaws) != 1 {
+		t.Fatalf("the thaw attempt must still run, thaws=%+v", spy.thaws)
+	}
+	select {
+	case ev := <-rec.Events:
+		t.Errorf("a thaw that unfroze nothing must not event: %s", ev)
+	default:
+	}
+	// The memo still marks the window reverted: no re-thaw storm.
+	spy.mount = &freezeTestMount
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qnoev"), spy.ops())
+	if len(spy.thaws) != 1 {
+		t.Errorf("auto-thaw must stay once per request, thaws=%+v", spy.thaws)
+	}
+}
+
 // Startup sweep: after a manager crash (fresh in-memory state), the
 // first pass over an attached FS volume without any request still
 // ensures the superblock is thawed - a freeze that survived the crash
@@ -449,8 +655,8 @@ func TestIoctlMountRefusesWrongSuperblock(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "refusing ioctl") {
 		t.Fatalf("guard did not reject the mismatched superblock: %v", err)
 	}
-	err = ioctlThawMount(volumeMount{Path: "/definitely-not-here-42", MajorMinor: "253:7"})
-	if err == nil || !strings.Contains(err.Error(), "opening") {
+	if _, err := ioctlThawMount(volumeMount{Path: "/definitely-not-here-42", MajorMinor: "253:7"}); err == nil ||
+		!strings.Contains(err.Error(), "opening") {
 		t.Fatalf("missing path must report an open failure: %v", err)
 	}
 }
@@ -466,7 +672,8 @@ func TestDecideQuiesce(t *testing.T) {
 		{"confirmed request does nothing", quiesceInput{HasRequest: true, Active: true, FrozenAtSet: true}, actionNone},
 		{"failed request does not retry until replaced", quiesceInput{HasRequest: true, Active: true, HasError: true}, actionNone},
 		{"expired confirmation thaws with notice", quiesceInput{HasRequest: true, FrozenAtSet: true}, actionExpiredThaw},
-		{"expired unconfirmed request does nothing (controller aborts)", quiesceInput{HasRequest: true}, actionNone},
+		{"expired unconfirmed request thaws too (bounded window)", quiesceInput{HasRequest: true}, actionExpiredThaw},
+		{"expired failed request thaws too", quiesceInput{HasRequest: true, HasError: true}, actionExpiredThaw},
 		{"foreign live request keeps hands off", quiesceInput{AnyRequest: true, Attached: true}, actionNone},
 		{"deletion beats everything", quiesceInput{Deleting: true, HasRequest: true, Active: true}, actionDeletionThaw},
 		{"released request we owned gets ensure-thaw", quiesceInput{HadOwner: true, SeenBefore: true}, actionEnsureThaw},
