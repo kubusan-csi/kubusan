@@ -82,7 +82,7 @@ GitHub package visibility is **not** inherited from the repository
 ```console
 $ TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubusan:pull" \
     | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-$ for ref in v0.16.0 sha256:e5a5f90c...; do
+$ for ref in v0.17.0-beta sha256:a9781a95abea145d9ec643af7d6968b36da09678b1aa1598ee164485e2d17b1b; do
     curl -s -o /dev/null -w "%{http_code}  ${ref}\n" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
@@ -90,10 +90,11 @@ $ for ref in v0.16.0 sha256:e5a5f90c...; do
   done
 ```
 
-   (Fill in the full digest `sha256:e5a5f90c…` of the v0.16.0 image
-   from `podman manifest inspect ghcr.io/kubusan-csi/kubusan:v0.16.0`
-   or the ghcr UI before the flip; the digest GET is what proves old
-   pinned references — e.g. the bundle's — keep working.)
+   (The digest is that of the `v0.17.0-beta` release image built by
+   `release.yml` (confirm against `podman manifest inspect
+   ghcr.io/kubusan-csi/kubusan:v0.17.0-beta` right before the flip);
+   the digest GET is what proves old pinned references — e.g. the
+   bundle's — keep working.)
 5. **Social preview** — Settings → General → *Social preview*: upload
    `hack/icon.png` (Kubu).  The section only appears once the
    repository is public; it cannot be set via the API.
