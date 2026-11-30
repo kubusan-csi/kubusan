@@ -95,7 +95,8 @@ dm_inspect_on() { # <node> -> "name open" lines for every dm device there
     nsenter --target 1 --all dmsetup info -c --noheadings -o name,open 2>/dev/null
 }
 
-snapshot_of() { # <pvc> <volumesnapshot-name>  kubectl apply -f - <<EOF
+snapshot_of() { # <pvc> <volumesnapshot-name>
+  kubectl apply -f - <<EOF
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshot
 metadata:
