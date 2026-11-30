@@ -19,7 +19,7 @@ kind: DaemonSet
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: latest
+    app.kubernetes.io/version: v0.16.0
   name: csi-node-plugin
 spec:
   selector:
@@ -33,7 +33,7 @@ spec:
       labels:
         app.kubernetes.io/component: csi-node-plugin
         app.kubernetes.io/name: kubusan
-        app.kubernetes.io/version: latest
+        app.kubernetes.io/version: v0.16.0
     spec:
       containers:
       - args:
@@ -137,7 +137,7 @@ kind: DaemonSet
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: latest
+    app.kubernetes.io/version: v0.16.0
   name: node-controller-manager
 spec:
   selector:
@@ -151,7 +151,7 @@ spec:
       labels:
         app.kubernetes.io/component: node-controller-manager
         app.kubernetes.io/name: kubusan
-        app.kubernetes.io/version: latest
+        app.kubernetes.io/version: v0.16.0
     spec:
       containers:
       - args:

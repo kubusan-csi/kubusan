@@ -9,7 +9,7 @@ metadata:
     controller-gen.kubebuilder.io/version: v0.16.5
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: latest
+    app.kubernetes.io/version: v0.16.0
   name: volumes.kubusan.io
 spec:
   group: kubusan.io
