@@ -3,6 +3,33 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A hung host command can no longer wedge a reconciler forever.**
+  Every command run through `internal/common/commands` (`RunOnHost`,
+  `RunInContainer`, the LVM/dmsetup/nbd-client helper chain) now carries
+  a default 300 s bound, enforced by injecting coreutils
+  `timeout -s KILL` INSIDE the `nsenter` invocation: `nsenter` forks, so
+  killing only the local wrapper (what a canceled context used to
+  achieve) left the real process running on the host - a single stuck
+  `lvs` blocked that volume's reconciles permanently, quiesce thaw
+  included.  The host-side `timeout` kills the real process in the host
+  namespaces, `exec.Cmd.WaitDelay` keeps inherited pipes from blocking
+  `Wait`, and expiry surfaces as a structured error (`ErrTimedOut` /
+  `IsTimedOut`) so callers can requeue with a clear message.  Tunable
+  with `KUBUSAN_HOST_CMD_TIMEOUT` (seconds; `0` disables), overridable
+  per call via `RunOnHostWithTimeout`/`RunInContainerWithTimeout`.  The
+  `*Context` variants keep their previous unbounded contract for
+  long-running-by-design operations (dd clone population, blkdiscard
+  zeroing, `umount` under the reconcile context); a caller-provided
+  deadline is now additionally enforced host-side so it kills the real
+  process, and the bounded NBD probe keeps its own 5 s bound without
+  double-wrapping.  D-state I/O (a process stuck in uninterruptible
+  storage I/O) remains unkillable by design - the bound only releases
+  reconcilers once the kernel lets the command go.
+
 ## v0.16.1 — 2026-11-30
 
 ### Changed

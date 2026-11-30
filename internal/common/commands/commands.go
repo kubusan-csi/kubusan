@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
@@ -40,11 +41,126 @@ type Output struct {
 	Combined []byte
 }
 
-// If the command exits with a non-zero status, an error is returned alongside the output.
-func RunInContainerContext(ctx context.Context, command ...string) (Output, error) {
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...) //nolint:gosec
+// ErrTimedOut marks the error of a command that hit a bounded execution
+// timeout: killed by the host-side `timeout` wrapper (SIGKILL death or
+// exit code 137/124, see timeoutKillExitCode) or cut off by an exceeded
+// caller deadline.  Reconcilers can branch on it with IsTimedOut to
+// requeue with a clear message instead of treating the kill like any
+// other command failure.
+var ErrTimedOut = errors.New("command timed out")
+
+// IsTimedOut reports whether err is (or wraps) a timeout of a command
+// run through this package.
+func IsTimedOut(err error) bool {
+	return errors.Is(err, ErrTimedOut)
+}
+
+const (
+	// timeoutCommand is the coreutils timeout binary injected directly in
+	// front of the real command, INSIDE any nsenter invocation.
+	timeoutCommand = "timeout"
+
+	// A host-side `timeout -s KILL` signals bound expiry in one of
+	// several shapes, all of which we treat as a timeout:
+	//   - SIGKILL death: modern coreutils `timeout` reflects the kill
+	//     signal onto itself, and nsenter's continue_as_child()
+	//     reflects a signal death the same way (kill(getpid(),
+	//     WTERMSIG)), so the Go process sees the raw SIGKILL;
+	//   - 137 (128 + SIGKILL) or 124 (coreutils' plain "command timed
+	//     out") from wrappers that EXIT with the reflected status.
+	// Either one from a bounded command means "we hit the bound", not
+	// "the command failed".
+	timeoutKillExitCode   = 137
+	timeoutStatusExitCode = 124
+
+	// waitDelay bounds how long cmd.Wait() blocks on the command's pipes
+	// after the process died (or after the context killed it): a surviving
+	// grandchild inheriting stdout/stderr could otherwise block Wait
+	// forever (part of issue K12: "Run waits on pipes").
+	waitDelay = 5 * time.Second
+
+	// deadlineMargin is subtracted from a caller context deadline when
+	// sizing the host-side wrapper, so the host-side SIGKILL fires BEFORE
+	// the Go context kill (which can only kill the nsenter wrapper and
+	// would orphan the real process on the host).
+	deadlineMargin = time.Second
+)
+
+// applyHostTimeout puts `timeout -s KILL <secs>` directly in front of
+// command, INSIDE whatever namespace wrapper (nsenter) the caller adds:
+// nsenter forks into the host namespaces, so killing nsenter from the
+// container leaves the real command running there (issue K12).  timeout
+// runs with the target namespaces already joined and SIGKILLs the real
+// process at the right place.
+//
+// A non-positive timeout leaves the command unchanged (unbounded).  A
+// command that already starts with `timeout` is caller-managed (the
+// bounded NBD probe) and is never double-wrapped; it still counts as
+// bounded so its exit codes classify.  Sub-second bounds round up to
+// whole seconds (minimum 1).
+func applyHostTimeout(command []string, timeout time.Duration) (argv []string, bounded bool) {
+	if len(command) > 0 && command[0] == timeoutCommand {
+		return command, true
+	}
+	if timeout <= 0 {
+		return command, false
+	}
+	secs := int64((timeout + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	return append(
+		[]string{timeoutCommand, "-s", "KILL", strconv.FormatInt(secs, 10)},
+		command...,
+	), true
+}
+
+// deadlineTimeout sizes a host-side wrapper from the caller's context
+// deadline.  The Context variants deliberately do NOT apply the default
+// timeout: long-running-by-design commands (dd clone population,
+// blkdiscard zeroing, umount under the reconcile context) run through
+// them and must not be killed early.  A deadline is a bound the caller
+// already accepted, so enforcing it host-side is pure gain: unlike the
+// context kill it reaches the REAL process.  No deadline means no
+// wrapper (the caller owns the risk).
+func deadlineTimeout(ctx context.Context) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 0
+	}
+	return time.Until(deadline) - deadlineMargin
+}
+
+// resolveTimeout maps the per-call timeout convention onto the config
+// knob: 0 selects the default (KUBUSAN_HOST_CMD_TIMEOUT), negative
+// disables the wrapper, positive overrides.
+func resolveTimeout(timeout time.Duration) time.Duration {
+	if timeout == 0 {
+		return config.HostCmdTimeout()
+	}
+	return timeout
+}
+
+// newCmd builds the exec.Cmd shared by every Run* path: WaitDelay keeps
+// hung inherited pipes from blocking Wait after the kill, and LC_ALL=C
+// pins command output to English (error-text matching).
+func newCmd(ctx context.Context, argv []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv is assembled by this package
+	cmd.WaitDelay = waitDelay
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
 	cmd.Stdin = nil
+	return cmd
+}
+
+// run executes argv and maps the result onto Output.  bounded says a
+// `timeout` wrapper guards the real command (we injected one, or the
+// caller brought their own), so its kill exit codes classify as
+// ErrTimedOut.  An exceeded caller deadline classifies even without a
+// wrapper (the context kill then at least reaped the local process).
+//
+// If the command exits with a non-zero status, an error is returned alongside the output.
+func run(ctx context.Context, argv []string, bounded bool) (Output, error) {
+	cmd := newCmd(ctx, argv)
 
 	// Capture the streams separately (NOT CombinedOutput): stderr
 	// diagnostics must never be spliced into report bytes.  Combined is
@@ -72,26 +188,95 @@ func RunInContainerContext(ctx context.Context, command ...string) (Output, erro
 		output.ExitCode = e.ExitCode()
 		err = fmt.Errorf(
 			"command \"%s\" failed with exit code %d: %s",
-			strings.Join(command, " "), output.ExitCode, combined,
+			strings.Join(argv, " "), output.ExitCode, combined,
 		)
+		if bounded && timedOutStatus(e) {
+			err = fmt.Errorf("%w (killed by the host-side timeout wrapper): %s", ErrTimedOut, err)
+		}
 	default:
 		output.ExitCode = -1
-		err = fmt.Errorf("command \"%s\" failed: %s: %s", strings.Join(command, " "), err, combined)
+		err = fmt.Errorf("command \"%s\" failed: %s: %s", strings.Join(argv, " "), err, combined)
+	}
+
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("%w (caller context deadline exceeded): %s", ErrTimedOut, err)
 	}
 
 	return output, err
 }
 
+// timedOutStatus reports whether an ExitError looks like the bound of a
+// `timeout` wrapper expiring (see timeoutKillExitCode for the shapes).
+func timedOutStatus(e *exec.ExitError) bool {
+	if code := e.ExitCode(); code == timeoutKillExitCode || code == timeoutStatusExitCode {
+		return true
+	}
+	if status, ok := e.Sys().(syscall.WaitStatus); ok {
+		return status.Signaled() && status.Signal() == syscall.SIGKILL
+	}
+	return false
+}
+
+// RunInContainerContext runs command in the container's own namespaces
+// (not on the host).  Like the other Context variants it does NOT apply
+// the default command timeout (see deadlineTimeout); a ctx deadline is
+// enforced with a host-side `timeout` wrapper so the real process dies,
+// not just the local fork.
+func RunInContainerContext(ctx context.Context, command ...string) (Output, error) {
+	argv, bounded := applyHostTimeout(command, deadlineTimeout(ctx))
+	return run(ctx, argv, bounded)
+}
+
+// RunInContainer runs command in the container's own namespaces with the
+// default bounded timeout (config.HostCmdTimeout, env
+// KUBUSAN_HOST_CMD_TIMEOUT).
 func RunInContainer(command ...string) (Output, error) {
-	return RunInContainerContext(context.Background(), command...)
+	return RunInContainerWithTimeout(0, command...)
 }
 
+// RunInContainerWithTimeout runs command in the container's own
+// namespaces with a per-call bound: timeout > 0 overrides the default,
+// timeout == 0 uses the default (env knob), timeout < 0 disables the
+// wrapper.  A command already starting with `timeout` keeps its
+// caller-provided bound.
+func RunInContainerWithTimeout(timeout time.Duration, command ...string) (Output, error) {
+	argv, bounded := applyHostTimeout(command, resolveTimeout(timeout))
+	return run(context.Background(), argv, bounded)
+}
+
+// hostArgv wraps command for execution in the host init process's
+// namespaces.  The timeout wrapper (if any) must already be inside
+// command: nsenter passes its argv to the real process after joining the
+// namespaces, so `timeout` then runs there and kills the real process,
+// not nsenter.
+func hostArgv(nsFlags []string, command []string) []string {
+	argv := append([]string{"nsenter", "--target", "1"}, nsFlags...)
+	return append(argv, command...)
+}
+
+// RunOnHostContext runs command on the host.  It does NOT apply the
+// default command timeout (see deadlineTimeout): callers own the bound
+// (dd, blkdiscard, umount run long by design here).  A ctx deadline is
+// enforced with a host-side `timeout` wrapper sized to the remaining
+// time so the deadline kills the REAL process in the host namespaces.
 func RunOnHostContext(ctx context.Context, command ...string) (Output, error) {
-	return RunInContainerContext(ctx, append([]string{"nsenter", "--target", "1", "--all"}, command...)...)
+	inner, bounded := applyHostTimeout(command, deadlineTimeout(ctx))
+	return run(ctx, hostArgv([]string{"--all"}, inner), bounded)
 }
 
+// RunOnHost runs command on the host with the default bounded timeout
+// (config.HostCmdTimeout, env KUBUSAN_HOST_CMD_TIMEOUT).
 func RunOnHost(command ...string) (Output, error) {
-	return RunOnHostContext(context.Background(), command...)
+	return RunOnHostWithTimeout(0, command...)
+}
+
+// RunOnHostWithTimeout runs command on the host with a per-call bound:
+// timeout > 0 overrides the default, timeout == 0 uses the default (env
+// knob), timeout < 0 disables the wrapper.  A command already starting
+// with `timeout` keeps its caller-provided bound.
+func RunOnHostWithTimeout(timeout time.Duration, command ...string) (Output, error) {
+	inner, bounded := applyHostTimeout(command, resolveTimeout(timeout))
+	return run(context.Background(), hostArgv([]string{"--all"}, inner), bounded)
 }
 
 func PathExistsOnHost(hostPath string) (bool, error) {
@@ -502,7 +687,11 @@ func nbdClient(args ...string) (Output, error) {
 	// of --all) would cause ENOENT (if the host has not installed
 	// nbd) or other problems (if the host version lacks -i). But
 	// netlink sockets may cause EACCES if we don't share --net.
-	return RunInContainer(append([]string{"nsenter", "--target", "1", "--net", "nbd-client"}, args...)...)
+	// The timeout wrapper sits INSIDE the --net nsenter invocation
+	// (like every host command) so a hung connect/disconnect is
+	// killed for real, not just orphaned alongside nsenter.
+	inner, bounded := applyHostTimeout(append([]string{"nbd-client"}, args...), resolveTimeout(0))
+	return run(context.Background(), hostArgv([]string{"--net"}, inner), bounded)
 }
 
 var (
@@ -582,7 +771,9 @@ func NBDClientReachable(device string) (bool, error) {
 	// The outer context deadline is generous: the host-side `timeout`
 	// wrapper fires first, so even a dd stuck in uninterruptible D state
 	// against a hung transport is SIGILL-killed inside the host without
-	// this process having to wait for it.
+	// this process having to wait for it.  Because the command already
+	// starts with `timeout`, RunOnHostContext treats it as caller-
+	// managed and adds no second wrapper (no premature kill).
 	ctx, cancel := context.WithTimeout(context.Background(), (2*probeSeconds+5)*time.Second)
 	defer cancel()
 	output, err := RunOnHostContext(ctx, "timeout", "-s", "KILL", strconv.Itoa(probeSeconds),

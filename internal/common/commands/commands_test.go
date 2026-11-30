@@ -2,7 +2,13 @@
 
 package commands
 
-import "testing"
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestMunge(t *testing.T) {
 	t.Parallel()
@@ -62,5 +68,116 @@ func TestMungeRoundTripsPVCUIDNames(t *testing.T) {
 	binding := "storage/pvc-f47ac10b-58cc-4372-a567-0e02b2c3d479"
 	if got := munge(binding); got != binding {
 		t.Errorf("munge(%q) = %q, want unchanged", binding, got)
+	}
+}
+
+func TestApplyHostTimeout(t *testing.T) {
+	t.Parallel()
+
+	lvm := []string{"lvm", "lvs", "vg0"}
+	tests := []struct {
+		name        string
+		command     []string
+		timeout     time.Duration
+		want        []string
+		wantBounded bool
+	}{
+		{
+			name:        "default bounds the real command",
+			command:     lvm,
+			timeout:     300 * time.Second,
+			want:        []string{"timeout", "-s", "KILL", "300", "lvm", "lvs", "vg0"},
+			wantBounded: true,
+		},
+		{
+			name:        "zero disables the wrapper",
+			command:     lvm,
+			timeout:     0,
+			want:        lvm,
+			wantBounded: false,
+		},
+		{
+			name:        "negative disables the wrapper",
+			command:     lvm,
+			timeout:     -1,
+			want:        lvm,
+			wantBounded: false,
+		},
+		{
+			name:        "sub-second bounds round up to one second",
+			command:     lvm,
+			timeout:     200 * time.Millisecond,
+			want:        []string{"timeout", "-s", "KILL", "1", "lvm", "lvs", "vg0"},
+			wantBounded: true,
+		},
+		{
+			name:        "fractional seconds round up",
+			command:     lvm,
+			timeout:     2501 * time.Millisecond,
+			want:        []string{"timeout", "-s", "KILL", "3", "lvm", "lvs", "vg0"},
+			wantBounded: true,
+		},
+		{
+			name: "caller-managed timeout is never double-wrapped but stays bounded",
+			// The bounded NBD probe shape.
+			command:     []string{"timeout", "-s", "KILL", "5", "dd", "if=/dev/nbd3", "of=/dev/null"},
+			timeout:     300 * time.Second,
+			want:        []string{"timeout", "-s", "KILL", "5", "dd", "if=/dev/nbd3", "of=/dev/null"},
+			wantBounded: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			argv, bounded := applyHostTimeout(tc.command, tc.timeout)
+			if !reflect.DeepEqual(argv, tc.want) {
+				t.Errorf("applyHostTimeout(%v, %v) argv = %v, want %v", tc.command, tc.timeout, argv, tc.want)
+			}
+			if bounded != tc.wantBounded {
+				t.Errorf("applyHostTimeout(%v, %v) bounded = %v, want %v", tc.command, tc.timeout, bounded, tc.wantBounded)
+			}
+		})
+	}
+}
+
+func TestDeadlineTimeout(t *testing.T) {
+	t.Parallel()
+
+	if got := deadlineTimeout(context.Background()); got != 0 {
+		t.Errorf("deadlineTimeout(no deadline) = %v, want 0 (unbounded)", got)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	got := deadlineTimeout(ctx)
+	if got <= 8*time.Second || got > 10*time.Second {
+		t.Errorf("deadlineTimeout(10s deadline) = %v, want just under 10s (margin for the host-side kill)", got)
+	}
+
+	// A deadline shorter than the margin yields no wrapper: the context
+	// kill is imminent anyway, and classification still reports it.
+	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelShort()
+	if got := deadlineTimeout(short); got > 0 {
+		t.Errorf("deadlineTimeout(100ms deadline) = %v, want <= 0", got)
+	}
+}
+
+func TestNewCmdSetsWaitDelay(t *testing.T) {
+	t.Parallel()
+
+	cmd := newCmd(context.Background(), []string{"true"})
+	if cmd.WaitDelay != waitDelay {
+		t.Errorf("cmd.WaitDelay = %v, want %v (hung pipes must not block Wait after the kill)", cmd.WaitDelay, waitDelay)
+	}
+	var lcAll string
+	for _, kv := range cmd.Env {
+		if after, ok := strings.CutPrefix(kv, "LC_ALL="); ok {
+			lcAll = after
+		}
+	}
+	if lcAll != "C" {
+		t.Errorf("cmd.Env lacks LC_ALL=C: %v", cmd.Env)
 	}
 }
