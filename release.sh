@@ -14,11 +14,12 @@
 #   3. Tag the merge commit on main and push the tag; release.yml
 #      publishes the image and the GitHub release:
 #        git tag vX.Y.Z && git push <github-remote> vX.Y.Z
-#   4. Regenerate and push the operator bundle for the new version
-#      (make bundle && make bundle-validate), then push
-#      quay.io/kubusan-csi/kubusan-operator-bundle:vX.Y.Z and verify
-#      with operator-sdk bundle validate --select-optional
-#      name=operatorhub.
+#   4. Build and push the operator bundle image for the new version
+#      (this script already regenerated bundle/ and
+#      deploy/operator/extras/; the push itself stays manual):
+#      build bundle/ as quay.io/kubusan-csi/kubusan-operator-bundle:vX.Y.Z,
+#      push it and verify with operator-sdk bundle validate
+#      --select-optional name=operatorhub.
 #
 # The release tag must point at a commit whose manifests already pin
 # the release image (newTag: vX.Y.Z), so kubectl apply -k ...?ref=vX.Y.Z
@@ -41,7 +42,7 @@ VERSION=$1
 PREV_VERSION=$2
 
 if ! [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "${RED}${VERSION} is not a vX.Y.Z version${RESET}" >&2
+    printf '%b\n' "${RED}${VERSION} is not a vX.Y.Z version${RESET}" >&2
     exit 1
 fi
 
@@ -51,12 +52,12 @@ fi
 require() {
     local pattern=$1 file=$2
     if ! grep -qE -- "$pattern" "$file"; then
-        echo "${RED}release edit failed: '${pattern}' not found in ${file}${RESET}" >&2
+        printf '%b\n' "${RED}release edit failed: '${pattern}' not found in ${file}${RESET}" >&2
         exit 1
     fi
 }
 
-printf "${GREEN}Pinning the version in source, manifests and docs${RESET}\n"
+printf '%b\n' "${GREEN}Pinning the version in source, manifests and docs${RESET}"
 
 # Version the driver reports itself with (CSI GetPluginInfo.VendorVersion).
 sed -i "s/Version         = \"[^\"]*\"/Version         = \"${VERSION}\"/" \
@@ -78,12 +79,32 @@ sed -i -E "s|(kubusan-csi/kubusan//deploy/(openshift\|kubernetes)\?ref=)v[0-9][^
 require "deploy/openshift\?ref=${VERSION}" docs/1-getting-started.md
 require "deploy/kubernetes\?ref=${VERSION}" docs/1-getting-started.md
 
+# The operator bundle must carry the same version: pin BUNDLE_VERSION
+# in the Makefile (it wants the bare X.Y.Z) and regenerate bundle/ and
+# deploy/operator/extras/ from the just-pinned manifests.  Pushing the
+# built bundle image to quay.io stays a manual step (see the flow
+# header).
+NUMERIC_VERSION=${VERSION#v}
+sed -i "s/^BUNDLE_VERSION ?= .*/BUNDLE_VERSION ?= ${NUMERIC_VERSION}/" Makefile
+require "^BUNDLE_VERSION ?[?]= ${NUMERIC_VERSION}$" Makefile
+
+printf '%b\n' "${GREEN}Regenerating the operator bundle for ${VERSION}${RESET}"
+make bundle
+
+# The CSV is named for the version; a bundle that did not pick up the
+# new version must fail the release right here.
+require "name: kubusan-operator.${VERSION}" \
+    bundle/manifests/kubusan-operator.clusterserviceversion.yaml
+
 git add internal/common/config/config.go \
     deploy/kubernetes/kustomization.yaml \
-    docs/1-getting-started.md
+    docs/1-getting-started.md \
+    Makefile \
+    bundle/ \
+    deploy/operator/extras/
 git commit -s -m "release: ${VERSION}"
 
-printf "${GREEN}Release commit prepared.${RESET}\n"
+printf '%b\n' "${GREEN}Release commit prepared.${RESET}"
 echo "Next: PR this branch, merge it, then on main:"
 echo "  git tag ${VERSION} && git push <github-remote> ${VERSION}"
-echo "and rebuild/push the operator bundle for ${VERSION} (see the flow header)."
+echo "and push the operator bundle image for ${VERSION} (see the flow header)."
