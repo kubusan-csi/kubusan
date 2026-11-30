@@ -619,6 +619,41 @@ func TestQuiesceFailedReleaseThawIsRetried(t *testing.T) {
 	}
 }
 
+// Round-2 review Q6, node-side effect: the controller (snapshot
+// deleted or reclaimed) clears the request this node froze for, and
+// this process restarts before the thaw ran.  The first pass of the
+// new process sees no request at all and the startup sweep reverts the
+// freeze - a freeze whose snapshot is gone never survives to the next
+// reconcile.
+func TestQuiesceSnapshotGoneAndRestartedSweepThaws(t *testing.T) {
+	base, _ := freezeClock(t)
+	volume := quiesceVolume("vol-qorphan", func(v *v1alpha1.Volume) {
+		v.Status.Freeze = quiesceRequest("snap-dead1", metav1.NewTime(base.Add(30*time.Second)))
+	})
+	c := freezeFake(t, volume)
+	spy := &liveHostSpy{}
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme}
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qorphan"), spy.ops(), true)
+	if !spy.frozen {
+		t.Fatal("window must have frozen the mount")
+	}
+
+	// The Q6 controller path clears the request; the node never gets a
+	// pass before the manager restarts.
+	fresh := getVol(t, c, "vol-qorphan")
+	fresh.Status.Freeze = nil
+	if err := c.Status().Update(context.Background(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	resetFreezeWatchdogState()
+
+	r.ensureQuiesceState(context.Background(), getVol(t, c, "vol-qorphan"), spy.ops(), true)
+	if spy.thaws != 1 || spy.frozen {
+		t.Fatalf("the first sweep after the snapshot is gone must thaw: thaws=%d frozen=%v", spy.thaws, spy.frozen)
+	}
+}
+
 // A request that does not list this node (the volume attached here
 // concurrently with the snapshot create - a documented limitation):
 // we neither freeze nor report, and nothing on the host is touched.

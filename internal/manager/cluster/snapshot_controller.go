@@ -106,6 +106,16 @@ func (r *SnapshotReconciler) mapVolumeToSnapshots(ctx context.Context, obj clien
 func (r *SnapshotReconciler) reconcileDeleting(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
+	// Round-2 review Q6: this snapshot is gone as far as the cluster is
+	// concerned, so it must not leave a freeze request naming itself on
+	// the source volume.  The node watchdogs thaw their mounts at the
+	// deadline whatever happens, but the request record itself would
+	// outlive its owner and every later create on that volume would
+	// start by cleaning up this ghost.  Best effort: a failure here
+	// must not block teardown - the deadline stays the node-side
+	// backstop, and the next create clears the expired record.
+	r.releaseFreezeOfDeletingSnapshot(ctx, snapshot)
+
 	// The create is over; if no live snapshot keeps this source volume's
 	// freeze backoff in play, evict it (see evictQuiesceBackoffIfLast).
 	// Runs before RemoveBlob so a blob removal that parks on "waiting
@@ -511,6 +521,31 @@ func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alp
 		"freeze request of snapshot %s released; mounting nodes are unfreezing the file system", snapshot.Name)
 }
 
+// releaseFreezeOfDeletingSnapshot clears the freeze request of a
+// snapshot that is on its way out, so the request never outlives the
+// CR that installed it (round-2 review Q6).  Only OUR request is
+// touched; everything else is somebody else's window.  All failures
+// are log-only: teardown must not wait on this - the nodes auto-thaw
+// at the deadline anyway.
+func (r *SnapshotReconciler) releaseFreezeOfDeletingSnapshot(ctx context.Context, snapshot *v1alpha1.Snapshot) {
+	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name)
+	volume := &v1alpha1.Volume{}
+	if err := r.Get(ctx, types.NamespacedName{Name: snapshot.Spec.SourceVolume, Namespace: config.Namespace}, volume); err != nil {
+		if !errors.IsNotFound(err) {
+			log.Error(err, "quiesce: could not read the source volume to release the freeze request of a deleting snapshot")
+		}
+		return
+	}
+	if volume.Status.Freeze == nil || volume.Status.Freeze.RequestedBy != snapshot.Name {
+		return
+	}
+	if err := r.clearFreeze(ctx, volume); err != nil {
+		log.Error(err, "quiesce: could not clear our freeze request during snapshot teardown; the nodes auto-thaw at its deadline")
+		return
+	}
+	log.Info("quiesce: cleared our freeze request because the snapshot is being deleted")
+}
+
 // clearFreeze removes the freeze request from the Volume status.
 func (r *SnapshotReconciler) clearFreeze(ctx context.Context, volume *v1alpha1.Volume) error {
 	volume.Status.Freeze = nil
@@ -611,6 +646,27 @@ func (r *SnapshotReconciler) reclaimStrandedSnapshot(ctx context.Context, snapsh
 		snapshot.Name, snapshot.Spec.SourceVolume, reason),
 		"snapshot create reconciler: AUTO-REPAIR removing orphaned Snapshot CR",
 		"sourceVolume", snapshot.Spec.SourceVolume)
+
+	// Round-2 review Q6: this CR is removed without ever releasing its
+	// hold, so it must not leave a freeze request naming itself on a
+	// source volume that still exists (the vanishing-source reclaim
+	// runs while the volume is only being deleted - its mounts are
+	// still live until the node teardown reaches them).  Best effort
+	// like every other freeze release: the node deadline is the
+	// backstop.
+	for i := range volumeList.Items {
+		if volumeList.Items[i].Name != snapshot.Spec.SourceVolume {
+			continue
+		}
+		if volumeList.Items[i].Status.Freeze != nil &&
+			volumeList.Items[i].Status.Freeze.RequestedBy == snapshot.Name {
+			if err := r.clearFreeze(ctx, &volumeList.Items[i]); err != nil {
+				log.Error(err, "quiesce: could not clear our freeze request while reclaiming the stranded snapshot")
+			}
+		}
+		break
+	}
+
 	if r.Recorder != nil {
 		r.Recorder.Eventf(snapshot, corev1.EventTypeWarning, "ReclaimedStrandedSnapshotCr",
 			"reclaimed orphaned Snapshot CR %s: %s and the snapshot never became available, "+

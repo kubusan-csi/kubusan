@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
@@ -462,4 +463,84 @@ func metaAvailable(t *testing.T, snapshotName string) bool {
 		t.Fatalf("get Snapshot %s: %v", snapshotName, err)
 	}
 	return meta.IsStatusConditionTrue(snapshot.Status.Conditions, v1alpha1.SnapshotConditionAvailable)
+}
+
+// Round-2 review Q6: deleting the snapshot releases the freeze request
+// it installed.  The node watchdogs would thaw at the deadline anyway,
+// but the request record itself must not outlive its owner: after this
+// reconcile the volume looks exactly like no freeze was ever pending,
+// so the nodes' released-request ensure-thaw (and every later create)
+// sees a clean slate instead of a ghost.
+func TestQuiesceDeletingSnapshotReleasesItsRequest(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qgone"))
+	attachVolume(t, "vol-qgone", quiesceNodeA)
+	mustCreate(t, newQuiesceSnapshot("snap-qgone1", "vol-qgone"))
+
+	r := quiesceReconciler(record.NewFakeRecorder(32))
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qgone1")); err != nil {
+		t.Fatalf("install reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qgone"); volume.Status.Freeze == nil ||
+		volume.Status.Freeze.RequestedBy != "snap-qgone1" {
+		t.Fatalf("freeze request not installed: %+v", volume.Status.Freeze)
+	}
+
+	// The user deletes the VolumeSnapshot; external-snapshotter calls
+	// DeleteSnapshot; the CR's deletion flow runs.
+	if err := apiClient.Delete(context.Background(), getSnapshot(t, "snap-qgone1")); err != nil {
+		t.Fatalf("delete the snapshot: %v", err)
+	}
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qgone1")); err != nil {
+		t.Fatalf("deletion reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qgone"); volume.Status.Freeze != nil {
+		t.Errorf("a deleting snapshot must clear its freeze request: %+v", volume.Status.Freeze)
+	}
+	// And the CR itself finishes: the finalizer was released.
+	snap := &v1alpha1.Snapshot{}
+	if err := apiClient.Get(context.Background(),
+		client.ObjectKey{Name: "snap-qgone1", Namespace: config.Namespace}, snap); !apierrors.IsNotFound(err) {
+		t.Errorf("snapshot CR should be gone after the deletion reconcile, got err=%v", err)
+	}
+}
+
+// The sibling entry point of Q6: a never-bound CR reclaimed by the
+// source-is-vanishing path clears its request from the (still existing,
+// just Terminating) source volume too.
+func TestQuiesceReclaimedStrandedSnapshotReleasesItsRequest(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qrec"))
+	mustCreate(t, newQuiesceSnapshot("snap-qrec1", "vol-qrec"))
+
+	// Plant the request the abandoned create had installed (played
+	// directly; the create never got a confirmation and external-
+	// snapshotter is long gone).
+	volume := getVolume(t, "vol-qrec")
+	volume.Status.Freeze = &v1alpha1.VolumeFreeze{
+		RequestedBy: "snap-qrec1",
+		RequestedAt: metav1.Time{Time: time.Now()},
+		Deadline:    metav1.Time{Time: time.Now().Add(30 * time.Second)},
+		Nodes:       []v1alpha1.VolumeFreezeNode{{Node: quiesceNodeA}},
+	}
+	if err := apiClient.Status().Update(context.Background(), volume); err != nil {
+		t.Fatalf("plant request: %v", err)
+	}
+
+	// The source volume starts being deleted; its mounts are still
+	// live until the node teardown reaches them.
+	if err := apiClient.Delete(context.Background(), getVolume(t, "vol-qrec")); err != nil {
+		t.Fatalf("delete the source volume: %v", err)
+	}
+
+	r := quiesceReconciler(record.NewFakeRecorder(32))
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qrec1")); err != nil {
+		t.Fatalf("reclaim reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qrec"); volume.Status.Freeze != nil {
+		t.Errorf("a reclaimed stranded snapshot must clear its freeze request: %+v", volume.Status.Freeze)
+	}
+	// The CR is on its way out (Terminating; the finalizer release
+	// finishes on the next deletion pass, which is not this test).
+	if snap := getSnapshot(t, "snap-qrec1"); snap.DeletionTimestamp == nil {
+		t.Error("reclaim must delete the stranded snapshot CR")
+	}
 }
