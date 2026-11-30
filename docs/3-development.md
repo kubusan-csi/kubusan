@@ -70,9 +70,11 @@ populated (linear mode, some restore paths) the node controller runs
   check, lint + vet, unit tests with coverage and the coverage floor,
   and a container-image build validation.
 - `.github/workflows/release.yml` runs on `v*` tags: publishes the
-  container image to `ghcr.io/kubusan-csi/kubusan` (`<tag>` + `latest`)
-  and creates the GitHub release.  Maintainers can additionally run
-  `release.sh` locally for the multi-arch path and bundle work.
+  container image to `ghcr.io/kubusan-csi/kubusan` (`<tag>` + `latest`,
+  linux/amd64 only — `make container-multiarch` exists locally but
+  nothing publishes multi-arch yet) and creates the GitHub release.
+  Maintainers run `release.sh` locally to prepare the release commit
+  (version pins plus operator bundle regeneration).
 
 ## Running e2e tests
 

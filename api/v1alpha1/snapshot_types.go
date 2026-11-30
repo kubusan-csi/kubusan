@@ -68,12 +68,15 @@ type SnapshotSpec struct {
 	// written by an older driver (field absent) the create simply ran
 	// crash-consistent, like today's default.
 	//
-	// Should be set from creation and never updated.  Deliberately not
-	// omitempty: a stored false must remain visible to the CEL
-	// transition rule, or clearing it would skip validation entirely.
+	// Should be set from creation and never updated.
 	// +kubebuilder:validation:XValidation:rule="oldSelf == self",message="spec.quiesce records the create request and is create-once"
 	// +optional
 	Quiesce bool `json:"quiesce"`
+	// Quiesce is deliberately not omitempty: a stored false must remain
+	// visible to the CEL transition rule above, or clearing it would
+	// skip validation entirely.  (Implementation note, kept out of the
+	// docstring because controller-gen surfaces that in 'kubectl
+	// explain'.)
 }
 
 const (

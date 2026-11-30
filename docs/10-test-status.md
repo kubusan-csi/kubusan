@@ -18,9 +18,11 @@ is not itemized here.
 | **lab cluster B (local qemu)** | Local qemu/KVM 3-node k3s cluster (cluster *nodes* are VMs) | qemu `nbd-client`/NBD LUN, VG `kubusan` |
 | T1 mini-lab (historical) | single-node k3s + loopback LUN | loop file |
 
-Reference driver build for the current state below: **v0.15.0**
-(lab A and lab B each ran dedicated test builds; the `main` branch
-carries #92/#93/#99 and the pending PRs #98).
+Reference driver build for the current state below: **v0.16.0**
+(lab A and lab B each ran dedicated builds carrying #92/#93/#98/#99;
+#98 is merged).  The tagged `v0.16.0` image itself has not yet run a
+full suite on a cluster — that run is scheduled for the v0.16.1 round
+on lab cluster B.
 
 ## Current state — container (Pod) tests on lab A
 

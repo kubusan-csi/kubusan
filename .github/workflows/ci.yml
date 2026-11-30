@@ -74,8 +74,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Validation only; pushing multi-arch images to quay.io is part of
-      # the Phase 6 release pipeline.
+      # Validation only; publishing happens in release.yml on v* tags
+      # (ghcr.io, linux/amd64 only for now).
       - name: Build image
         run: docker build -f Containerfile -t kubusan:ci .
 
@@ -109,19 +109,42 @@ jobs:
           done
 
           missing=()
+          # Use git's trailer semantics, not a whole-message regex:
+          # only a real trailer (its own paragraph at the end of the
+          # message) counts - 'Signed-off-by: ...' quoted or discussed
+          # inside the body is not a sign-off - and the trailer must
+          # carry a 'Name <email>' whose e-mail is the commit author's
+          # (case-insensitive), per developercertificate.org.
           while IFS=$'\t' read -r sha subject; do
-            if ! git log -1 --format=%B "$sha" |
-                 grep -qiE '^signed-off-by:[^<]*<[^<>@[:space:]]+@[^<>@[:space:]]+\.[^<>@[:space:]]+>$'; then
-              missing+=("$sha $subject")
+            trailer=$(git log -1 --format='%(trailers:key=Signed-off-by,only=)' \
+                        "$sha" | head -n 1)
+            if [ -z "$trailer" ]; then
+              missing+=("$sha $subject -- no Signed-off-by trailer")
+              continue
+            fi
+            value=${trailer#*:}
+            if ! [[ $value =~ [[:space:]]*\<([^<>@[:space:]]+@[^<>@[:space:]]+\.[^<>@[:space:]]+)\>[[:space:]]*$ ]]; then
+              missing+=("$sha $subject -- trailer has no 'Name <email@domain>': ${trailer}")
+              continue
+            fi
+            email=${BASH_REMATCH[1]}
+            name=${value//\<"$email"\>/}
+            if [ -z "${name//[[:space:]]/}" ]; then
+              missing+=("$sha $subject -- trailer carries no name: ${trailer}")
+              continue
+            fi
+            author_email=$(git log -1 --format='%ae' "$sha")
+            if [ "${email,,}" != "${author_email,,}" ]; then
+              missing+=("$sha $subject -- trailer e-mail ${email} is not the author e-mail ${author_email}")
             fi
           done < <(git log --no-merges --format='%H%x09%s' "$BASE_SHA..$HEAD_SHA")
 
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::the following commits are missing a 'Signed-off-by: Name <email>' trailer (https://developercertificate.org/):"
+            echo "::error::the following commits lack a valid 'Signed-off-by: Name <email>' trailer matching the author (https://developercertificate.org/):"
             for c in "${missing[@]}"; do
               echo "::error::  ${c}"
             done
             echo "Fix with 'git commit --amend -s' or 'git rebase --signoff $BASE_SHA' and push again."
             exit 1
           fi
-          echo "All non-merge commits in the PR carry a Signed-off-by trailer."
+          echo "All non-merge commits in the PR carry a Signed-off-by trailer matching the author."

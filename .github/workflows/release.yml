@@ -24,8 +24,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Single-arch (linux/amd64) for now; multi-arch publishing is a
-      # follow-up (the local release.sh retains the multi-arch path for
-      # maintainers with a logged-in podman).
+      # future pipeline item (make container-multiarch builds locally,
+      # but nothing publishes those images yet).
       - uses: docker/build-push-action@v6
         with:
           file: Containerfile
@@ -37,6 +37,7 @@ jobs:
 
   release:
     name: Create GitHub release
+    needs: image
     runs-on: ubuntu-latest
     permissions:
       contents: write

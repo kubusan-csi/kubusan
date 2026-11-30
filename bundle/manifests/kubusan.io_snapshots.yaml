@@ -9,7 +9,7 @@ metadata:
     controller-gen.kubebuilder.io/version: v0.16.5
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: latest
+    app.kubernetes.io/version: v0.16.0
   name: snapshots.kubusan.io
 spec:
   group: kubusan.io
@@ -159,12 +159,7 @@ spec:
                   crash-consistent, like today''s default.
 
 
-                  Should be set from creation and never updated.  Deliberately
-                  not
-
-                  omitempty: a stored false must remain visible to the CEL
-
-                  transition rule, or clearing it would skip validation entirely.'
+                  Should be set from creation and never updated.'
                 type: boolean
                 x-kubernetes-validations:
                 - message: spec.quiesce records the create request and is create-once

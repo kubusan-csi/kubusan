@@ -7,7 +7,7 @@ kind: CSIDriver
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: latest
+    app.kubernetes.io/version: v0.16.0
   name: kubusan.io
 spec:
   attachRequired: false

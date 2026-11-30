@@ -10,8 +10,13 @@ set -o errexit -o pipefail -o nounset
 script_dir="$(dirname "$(realpath -e "$0")")"
 repo_root="$(realpath -e "${script_dir}/..")"
 
-version="${BUNDLE_VERSION:-0.11.0}"
-image="${BUNDLE_IMAGE:-ghcr.io/kubusan-csi/kubusan:latest}"
+# No silent defaults for version and image: a bundle built as 0.11.0 or
+# :latest because someone forgot to pass them would be published under
+# a wrong name.  The Makefile's bundle target always supplies both as
+# flags; direct invocations must pass --version/--image or set the
+# environment variables below.
+version="${BUNDLE_VERSION:-}"
+image="${BUNDLE_IMAGE:-}"
 min_kube_version="${MIN_KUBE_VERSION:-1.31.0}"
 created_at="${BUNDLE_CREATED_AT:-}"
 kubectl="${KUBECTL:-kubectl}"
@@ -20,8 +25,9 @@ usage() {
 	cat <<EOF
 Usage: $(basename "$0") [--version X.Y.Z] [--image REF] [--min-kube-version V]
 
-Environment overrides: BUNDLE_VERSION, BUNDLE_IMAGE, MIN_KUBE_VERSION,
-BUNDLE_CREATED_AT (else the current UTC time is used), KUBECTL.
+--version/--image (or BUNDLE_VERSION/BUNDLE_IMAGE) are required.
+Other environment variables: MIN_KUBE_VERSION, BUNDLE_CREATED_AT
+(else the current UTC time is used), KUBECTL.
 EOF
 }
 
@@ -38,8 +44,18 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
+if [[ -z "${version}" ]]; then
+	echo "ERROR: no version: pass --version or set BUNDLE_VERSION" >&2
+	usage >&2
+	exit 2
+fi
 if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 	echo "ERROR: --version must look like X.Y.Z, got '${version}'" >&2
+	exit 2
+fi
+if [[ -z "${image}" ]]; then
+	echo "ERROR: no image: pass --image or set BUNDLE_IMAGE" >&2
+	usage >&2
 	exit 2
 fi
 

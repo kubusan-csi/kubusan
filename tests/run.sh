@@ -15,7 +15,66 @@ script_dir="$( dirname "$(realpath -e "$0")")"
 repo_root="$( realpath -e "${script_dir}/.." )"
 initial_working_dir="${PWD}"
 
-# parse usage
+usage() {
+    echo -n "\
+Usage: $0 [<options...>] <tests...>
+       $0 [<options...>] all
+       $0 [<options...>] create-cache
+       $0 [<options...>] delete-cache
+       $0 [<options...>] deploy
+       $0 [<options...>] sandbox
+       $0 [<options...>] sandbox-no-install
+       $0 [<options...>] suite [<tests...>]
+       $0 [<options...>] undeploy
+
+Run each given test against a temporary cluster.
+
+If invoked with a single \`all\` argument, all .sh files under t/ are run as
+tests.
+
+If invoked with a single \`deploy\` or \`undeploy\` argument, the KubuSAN
+driver (plus external-snapshotter and StorageClasses) is respectively only
+installed or only removed on the existing cluster; no tests are run.
+This requires --use external.
+
+If invoked with a \`suite\` argument, the driver is installed once on the
+existing cluster and all .sh files under t/ are run sequentially in one
+unattended (non-interactive) run that continues after failures: each test's
+declarative attributes (ksan-supported-modes, ksan-requires-*) decide
+whether it runs or is skipped (with reason); KubeVirt VM tests
+(tests/t/vm-*.sh) therefore skip cleanly on clusters without CNV.
+A JUnit XML report, per-test logs and a diagnostics log archive are written
+under the --artifacts directory, a PASS/FAIL/SKIP summary is printed, and
+the exit code is non-zero if and only if a test failed. Test files may also
+be listed explicitly after \`suite\`. Requires --use external.
+
+If invoked with a single \`sandbox\` argument, no tests are actually run but a
+cluster is set up and an interactive shell is launched so you can play around
+with it.
+
+Options:
+   --artifacts <dir>       Directory for suite reports and log archives (default: ./artifacts).
+   --fail-fast             Cancel remaining tests after a test fails.
+   --image <ref>           Image reference to deploy (default: ghcr.io/kubusan-csi/kubusan:latest) (only supported for external).
+   --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
+   --mode Thin|Linear      Select LVM LV type via StorageClass \"mode\" parameter (default: Thin).
+   --nodes <n>             Number of nodes in the cluster (default: 2).
+   --repeat <n>            Run each test n times (default: 1).
+   --pause-on-failure      Launch an interactive shell after a test fails.
+   --pause-on-stage        Launch an interactive shell before each stage in a test.
+   --registry <registry>   Registry to pull the kubusan image from, i.e. <registry>/kubusan/kubusan:latest (only supported for external; may also be set via the ksanregistry environment variable).
+   --teardown              Suite only: uninstall KubuSAN again after the run (default: leave it deployed).
+   --use <x>               Backend provider for k8s/openshift deployment (kcli|external|..., default: kcli).
+   --use-cache             Use local cache when available (only supported for kcli).
+   --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
+   --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
+   --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes).
+   --test-image <ref>      Reference of the KubuSAN test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
+   --vm-image <ref>        Containerdisk image the KubeVirt VM tests (tests/t/vm-*.sh) boot from (default: quay.io/kubevirt/cirros-container-disk-demo:latest; see tests/kubevirt/README.md).
+   --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
+
+"
+}
 
 deploy_tool=kcli
 external_kubeconfig=""
@@ -41,6 +100,10 @@ tests_arg=()
 
 while (( $# > 0 )); do
     case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
         --artifacts)
             shift
             artifacts_dir=$1
@@ -146,64 +209,7 @@ else
 fi
 
 if (( "${#tests_arg[@]}" == 0 )); then
-    >&2 echo -n "\
-Usage: $0 [<options...>] <tests...>
-       $0 [<options...>] all
-       $0 [<options...>] create-cache
-       $0 [<options...>] delete-cache
-       $0 [<options...>] deploy
-       $0 [<options...>] sandbox
-       $0 [<options...>] sandbox-no-install
-       $0 [<options...>] suite [<tests...>]
-       $0 [<options...>] undeploy
-
-Run each given test against a temporary cluster.
-
-If invoked with a single \`all\` argument, all .sh files under t/ are run as
-tests.
-
-If invoked with a single \`deploy\` or \`undeploy\` argument, the KubuSAN
-driver (plus external-snapshotter and StorageClasses) is respectively only
-installed or only removed on the existing cluster; no tests are run.
-This requires --use external.
-
-If invoked with a \`suite\` argument, the driver is installed once on the
-existing cluster and all .sh files under t/ are run sequentially in one
-unattended (non-interactive) run that continues after failures: each test's
-declarative attributes (ksan-supported-modes, ksan-requires-*) decide
-whether it runs or is skipped (with reason); KubeVirt VM tests
-(tests/t/vm-*.sh) therefore skip cleanly on clusters without CNV.
-A JUnit XML report, per-test logs and a diagnostics log archive are written
-under the --artifacts directory, a PASS/FAIL/SKIP summary is printed, and
-the exit code is non-zero if and only if a test failed. Test files may also
-be listed explicitly after \`suite\`. Requires --use external.
-
-If invoked with a single \`sandbox\` argument, no tests are actually run but a
-cluster is set up and an interactive shell is launched so you can play around
-with it.
-
-Options:
-   --artifacts <dir>       Directory for suite reports and log archives (default: ./artifacts).
-   --fail-fast             Cancel remaining tests after a test fails.
-   --image <ref>           Image reference to deploy (default: ghcr.io/kubusan-csi/kubusan:latest) (only supported for external).
-   --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
-   --mode Thin|Linear      Select LVM LV type via StorageClass \"mode\" parameter (default: Thin).
-   --nodes <n>             Number of nodes in the cluster (default: 2).
-   --repeat <n>            Run each test n times (default: 1).
-   --pause-on-failure      Launch an interactive shell after a test fails.
-   --pause-on-stage        Launch an interactive shell before each stage in a test.
-   --registry <registry>   Registry to pull the kubusan image from, i.e. <registry>/kubusan/kubusan:latest (only supported for external; may also be set via the ksanregistry environment variable).
-   --teardown              Suite only: uninstall KubuSAN again after the run (default: leave it deployed).
-   --use <x>               Backend provider for k8s/openshift deployment (kcli|external|..., default: kcli).
-   --use-cache             Use local cache when available (only supported for kcli).
-   --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
-   --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
-   --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes).
-   --test-image <ref>      Reference of the KubuSAN test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
-   --vm-image <ref>        Containerdisk image the KubeVirt VM tests (tests/t/vm-*.sh) boot from (default: quay.io/kubevirt/cirros-container-disk-demo:latest; see tests/kubevirt/README.md).
-   --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
-
-"
+    usage >&2
     exit 2
 fi
 

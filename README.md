@@ -63,7 +63,7 @@ Roadmap:
 - [x] Recovery after power failure ([scenario matrix, validated on real
       3-node SAN hardware](docs/4-power-failure-spike.md))
 - [x] Volume expansion
-- [ ] Graceful RWX activation hand-off (interrupting in-flight client
+- [x] Graceful RWX activation hand-off (interrupting in-flight client
       I/O during activation migration; [issue #60])
 - [ ] Instant volume cloning via background copy
 
@@ -86,8 +86,7 @@ Roadmap:
 ### Reporting issues
 
 Please [create an issue] in this repository. For the upstream project,
-issues were tracked at [gitlab.com/kubesan/kubesan/-/issues] or via
-afaria@redhat.com.
+issues were tracked at [gitlab.com/kubesan/kubesan/-/issues].
 
 ### The mascot
 
