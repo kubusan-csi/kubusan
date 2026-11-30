@@ -60,7 +60,7 @@ if [[ ! -f "${lab3_dir}/${base_image}" ]]; then
 	else
 		echo "downloading ${base_image} (~584 MB)"
 		curl -fL --retry 3 -o "${lab3_dir}/${base_image}.tmp" "${base_url}"
-		printf '%s  %s\n' "${base_sha256}" "${base_image}" |
+		printf '%s  %s\n' "${base_sha256}" "${base_image}.tmp" |
 			(cd "${lab3_dir}" && sha256sum -c -)
 		mv "${lab3_dir}/${base_image}.tmp" "${lab3_dir}/${base_image}"
 	fi
