@@ -110,8 +110,8 @@ func TestNodeExpandVolumeValidation(t *testing.T) {
 // A fsType the driver can produce but not grow (btrfs) fails with
 // Unimplemented and never touches any tool.  A block volume verifies
 // the local device (issue #58): success once it reached the requested
-// size, retriable FailedPrecondition while node-side growth has not
-// converged.
+// size, retriable Unavailable while node-side growth has not
+// converged (kubelet stops retrying FailedPrecondition upstream).
 func TestNodeExpandVolumeDecisionBranches(t *testing.T) {
 	fsVol := fsVolume(t, "pvc-fs", nil)
 	blockVol := newVolume(t, "pvc-blk", nil)
@@ -149,8 +149,8 @@ func TestNodeExpandVolumeDecisionBranches(t *testing.T) {
 		s.exec = exec.New()
 
 		_, err := s.NodeExpandVolume(context.Background(), expandVolReq("pvc-blk", 2*gib, "ext4"))
-		if status.Code(err) != codes.FailedPrecondition {
-			t.Fatalf("expected FailedPrecondition while the device lags, got %v", err)
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("expected Unavailable (kubelet only retries that) while the device lags, got %v", err)
 		}
 		if !strings.Contains(err.Error(), "has not converged") {
 			t.Errorf("error should explain the pending convergence, got %v", err)
@@ -360,8 +360,8 @@ func TestNodeExpandVolumeWithoutCapability(t *testing.T) {
 		req := expandVolReq("pvc-fs", 2*gib, "")
 		req.VolumeCapability = nil
 		_, err := s.NodeExpandVolume(context.Background(), req)
-		if status.Code(err) != codes.FailedPrecondition {
-			t.Fatalf("expected FailedPrecondition for an undetectable file system, got %v", err)
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("expected Unavailable for an undetectable file system (kubelet must retry), got %v", err)
 		}
 	})
 }
@@ -409,7 +409,10 @@ func TestNodeExpandVolumeUnknownFsSizeFallsThrough(t *testing.T) {
 }
 
 // The node-side dm growth is asynchronous: while the device still
-// lags the requested size the call must fail (kubelet retries).
+// lags the requested size the call must fail retriable - UNAVAILABLE,
+// the code kubelet keeps retrying for online expansion
+// (FAILED_PRECONDITION is terminal upstream, which is what made a
+// merely-lagging device a permanently "resized but ungrown" volume).
 func TestNodeExpandVolumeDeviceTooSmall(t *testing.T) {
 	vol := fsVolume(t, "pvc-fs", nil)
 	fake := fakeexec.New(t)
@@ -420,8 +423,8 @@ func TestNodeExpandVolumeDeviceTooSmall(t *testing.T) {
 	s.exec = exec.New()
 
 	_, err := s.NodeExpandVolume(context.Background(), expandVolReq("pvc-fs", 2*gib, "ext4"))
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("expected FailedPrecondition, got %v", err)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("expected Unavailable, got %v", err)
 	}
 	if len(fake.Calls("resize2fs")) != 0 {
 		t.Error("resize2fs must not run when the device is too small")

@@ -30,6 +30,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
 
+- **`NodeExpandVolume` reports not-yet-converged growth as a RETRIABLE
+  error (`Unavailable`).**  The transient "device growth has not
+  converged on this node yet" answers (block and filesystem paths) used
+  `FailedPrecondition`, which kubelet treats as terminal for online
+  expansion - a merely-lagging device became a permanently "resized but
+  ungrown" volume.  `FailedPrecondition` is kept only where expansion is
+  genuinely impossible (no device path).
+
 - **`NodeUnstageVolume` no longer fails forever once the staging path
   is gone.**  The mount-point probe reported the missing path as
   `Internal`, which kubelet retried endlessly, so the volume never
