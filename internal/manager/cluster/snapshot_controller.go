@@ -290,14 +290,15 @@ type freezeBackoff struct {
 }
 
 // quiesceBackoffs tracks freezeBackoff per volume name.  Entries are
-// tiny and self-expiring by timestamp; a successful freeze window
-// clears them, and so does the volume's disappearance: Volume CR names
-// are never reused, so a reconcile that finds a source Volume gone
-// evicts its gate (reconcileNotDeleting), and so does the last snapshot
-// referencing a volume when it enters deletion (reconcileDeleting),
-// since nobody will ever consult the entry again.  For a volume that
-// still exists an armed gate must keep surviving CSI retries and
-// reconciles - that is its whole purpose.
+// tiny and self-expiring by timestamp; a capture that provably landed
+// clears them (releaseQuiesce - reaching AllFrozen alone does NOT, see
+// round-2 review Q4), and so does the volume's disappearance: Volume
+// CR names are never reused, so a reconcile that finds a source Volume
+// gone evicts its gate (reconcileNotDeleting), and so does the last
+// snapshot referencing a volume when it enters deletion
+// (reconcileDeleting), since nobody will ever consult the entry again.
+// For a volume that still exists an armed gate must keep surviving CSI
+// retries and reconciles - that is its whole purpose.
 var quiesceBackoffs sync.Map // volume name -> freezeBackoff
 
 // freezeBackoffDelay is the 10 s exponential, 60 s capped ladder for
@@ -413,9 +414,15 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 			return false, freezeErr
 		case freeze.AllFrozen():
 			// Every mounting node has stopped writers on this volume's
-			// file system and the deadline has not passed: capture now,
-			// and a successful window resets any earlier failure ladder.
-			quiesceBackoffs.Delete(volume.Name)
+			// file system and the deadline has not passed: capture now.
+			// The failure ladder is NOT reset here (round-2 review Q4):
+			// reaching this branch only proves the nodes freeze again -
+			// a capture that can never land (pool at its threshold)
+			// hits it in every window and would permanently re-arm the
+			// bottom rung, freezing the application ~30 s out of every
+			// 40 s until the VolumeSnapshot goes away.  The reset
+			// happens in releaseQuiesce, once the capture provably
+			// exists.
 			return true, nil
 		default:
 			var pending []string
@@ -487,6 +494,13 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 // not perform (PR #98 live validation finding).
 func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alpha1.Snapshot, volume *v1alpha1.Volume) {
 	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
+
+	// Completing a capture is the ONLY event that resets the volume's
+	// freeze-failure ladder (round-2 review Q4, see reconcileQuiesce).
+	// This also covers the fast path for a volume attached to no node
+	// (no request was ever installed): a stale gate must never park a
+	// healthy follow-up create.
+	quiesceBackoffs.Delete(volume.Name)
 
 	// Conflict-tolerant like the node agents' confirmations: re-read and
 	// clear, because the nodes' KubusanThawed should be a few seconds
