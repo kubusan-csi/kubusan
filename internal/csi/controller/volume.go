@@ -72,6 +72,13 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, err
 	}
 
+	// Filesystem + multi-node passes CreateVolume today and then wedges
+	// NodeStageVolume forever (the stage path rejects the capability),
+	// so refuse it here instead.
+	if msg := validateFilesystemMultiNode(volumeType, accessModes); msg != "" {
+		return nil, status.Error(codes.InvalidArgument, msg)
+	}
+
 	capacity, limit, err := validateCapacity(req.CapacityRange, defaultExtentSize)
 	if err != nil {
 		return nil, err
@@ -402,6 +409,37 @@ func getVolumeAccessModes(capabilities []*csi.VolumeCapability) ([]v1alpha1.Volu
 	return kubusanslices.Deduplicate(modes), nil
 }
 
+// validateFilesystemMultiNode returns "" when a volume of the given
+// type can serve the given access modes, or a message explaining the
+// rejection.
+//
+// Filesystem volumes with any MULTI_NODE_* mode used to pass
+// CreateVolume and then wedge NodeStageVolume forever: the stage path
+// rejects multi-node mount capabilities, kubelet retried the
+// InvalidArgument, and the pod sat in ContainerCreating with the
+// attach list growing (v0.16.0 review, Medium, reproduced).  Shared
+// Filesystem volumes are a planned future feature (see the support
+// matrix in docs/1-getting-started.md); until that lands, refuse the
+// combination at creation with InvalidArgument and say so.
+//
+// Block volumes are deliberately unaffected: multi-node Block is the
+// supported RWX data path (NBD), and the issue K1 cross-node guard in
+// NodeStageVolume protects single-node semantics.
+func validateFilesystemMultiNode(volumeType *v1alpha1.VolumeType, accessModes []v1alpha1.VolumeAccessMode) string {
+	if volumeType.Filesystem == nil {
+		return ""
+	}
+	for _, mode := range accessModes {
+		switch mode {
+		case v1alpha1.VolumeAccessModeMultiNodeReaderOnly,
+			v1alpha1.VolumeAccessModeMultiNodeSingleWriter,
+			v1alpha1.VolumeAccessModeMultiNodeMultiWriter:
+			return fmt.Sprintf("Filesystem volumes do not support the multi-node access mode %q; multi-node (shared) Filesystem volumes are unsupported until that feature lands, and multi-node Block volumes are the supported multi-node data path", mode)
+		}
+	}
+	return ""
+}
+
 func getVolumeAccessMode(capability *csi.VolumeCapability) (v1alpha1.VolumeAccessMode, error) {
 	switch capability.AccessMode.Mode {
 	case csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER:
@@ -542,6 +580,14 @@ func validateCapabilities(volume *v1alpha1.Volume, capabilities []*csi.VolumeCap
 		if !slices.Contains(volume.Spec.AccessModes, mode) {
 			return "incompatible access modes"
 		}
+	}
+
+	// Mirror the CreateVolume rejection: a (pre-existing) Filesystem
+	// volume whose CR still carries multi-node modes must not be
+	// confirmed either - its consumers would only run into the
+	// NodeStageVolume dead-end the creation guard exists to prevent.
+	if msg := validateFilesystemMultiNode(volumeType, accessModes); msg != "" {
+		return msg
 	}
 
 	return ""

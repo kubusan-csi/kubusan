@@ -30,6 +30,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
 
+- **`CreateVolume` rejects Filesystem volumes with multi-node access
+  modes with `InvalidArgument`.**  A Filesystem capability combined
+  with any `MULTI_NODE_*` mode used to pass creation and then wedge
+  `NodeStageVolume` forever (the stage path rejects multi-node mount
+  capabilities), leaving the pod in ContainerCreating permanently.
+  Shared Filesystem volumes are unsupported until that feature lands
+  (see the support matrix); `ValidateVolumeCapabilities` mirrors the
+  rejection, including for legacy CRs that still carry such modes.
+  Multi-node Block is unchanged - it remains the supported RWX data
+  path.
+
 - **`NodeExpandVolume` reports not-yet-converged growth as a RETRIABLE
   error (`Unavailable`).**  The transient "device growth has not
   converged on this node yet" answers (block and filesystem paths) used
