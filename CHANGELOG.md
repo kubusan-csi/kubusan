@@ -16,6 +16,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   `--zap-encoder=console` to get the old human-readable layout, and
   `KUBUSAN_DEV_LOGS=true` (or `--zap-devel`) restores development mode
   entirely.
+- **Container images: non-EOL runtime base and a pinned builder.**  The
+  driver image moved from `quay.io/fedora/fedora:40` (end of life since
+  May 2025 - `dnf update` delivered nothing new for a privileged
+  driver) to `quay.io/fedora/fedora:45`, the current stable release,
+  with all runtime packages (`nbd`, `qemu-img` including
+  `qemu-storage-daemon`, `util-linux-core`, `e2fsprogs`, `xfsprogs`)
+  verified present in the Fedora 45 archives.  The builder is pinned
+  to the digest behind `quay.io/projectquay/golang:1.24` (the registry
+  publishes no patch-level tags), so builds no longer drift when the
+  floating tag moves; the Go toolchain itself stays 1.24.
 
 ### Fixed
 
