@@ -30,6 +30,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
 
+- **The force-takeover annotation is one-shot.**  The completed
+  `kubusan.io/force-activate` command used to keep re-asserting
+  activation level-triggered forever, so a leftover annotation could
+  flip ownership back from a later, live owner.  Establishing the
+  takeover now consumes the annotation (level-triggered and crash-safe,
+  retries during the takeover unaffected); the `ForceActivated`
+  condition holds as the audit trail and stand-down evidence until the
+  pool deactivates.  Annotating the same node again re-arms a fresh
+  takeover (runbook updated).  A consumed command no longer exempts
+  `NodeStageVolume` either.
+
 - **`CreateVolume` rejects Filesystem volumes with multi-node access
   modes with `InvalidArgument`.**  A Filesystem capability combined
   with any `MULTI_NODE_*` mode used to pass creation and then wedge

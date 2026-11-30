@@ -574,10 +574,17 @@ Runbook (annotation prefix follows your deployment's API group, e.g.
    `kubectl -n kubusan-system get thinpoollv <volume> -o jsonpath='{.status.activeOnNode}'`
    should report the new node. Consumers of a crashed NBD export
    reconnect automatically; the rescheduled pod mounts shortly after.
-4. Cleanup: once the takeover is confirmed, remove the annotation —
-   `kubectl -n kubusan-system annotate volume <volume> kubusan.io/force-activate-` —
-   so a future migration runs the normal drain handshake again. The
-   condition `ForceActivated` releases on the `ThinPoolLv`.
+4. No cleanup needed: the takeover is a **one-shot command**. Once it is
+   established, the driver consumes the annotation (removes it itself),
+   so a leftover command can never flip activation back from a future,
+   live owner. The `ForceActivated` condition stays `True` on the
+   `ThinPoolLv` as the audit trail until that node deactivates the
+   volume again.
+5. If you ever need to force a takeover again (for example the new
+   owner later crashed too), annotate the volume with the SAME
+   annotation and value again —
+   `kubectl -n kubusan-system annotate volume <volume> kubusan.io/force-activate=<surviving-node>`
+   — which arms a fresh takeover exactly like the first one.
 
 A dead owner that rejoins the cluster later does not fight the new
 activation owner: it recognizes that `ActiveOnNode` names another node

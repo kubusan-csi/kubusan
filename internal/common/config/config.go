@@ -101,8 +101,17 @@ var (
 	// now, bypassing the issue #60 drain handshake (a dead owner's NBD
 	// clients are already hung and reconnect through the normal watch-driven
 	// attach flow once the export is recreated).  An empty value or a
-	// different node name is inert; the annotation stays in place (and
-	// keeps working idempotently) until the operator removes it.
+	// different node name is inert.
+	//
+	// The command is ONE-SHOT: it stays armed (and keeps the takeover
+	// working through idempotent retries) until the takeover is
+	// established on the named node, at which point the node controller
+	// consumes it by removing the annotation.  A consumed command can
+	// therefore never re-flip activation away from a later, live owner;
+	// annotating the SAME node again re-arms a fresh takeover (docs/1
+	// runbook).  The ForceActivated condition on the ThinPoolLv keeps the
+	// takeover auditable (and the stale-owner stand-down guard armed)
+	// from latching until that node deactivates the pool.
 	//
 	// DANGER: the assertion is operator judgment, not driver knowledge.
 	// Activating a thin LV whose previous owner still holds it writable

@@ -195,8 +195,13 @@ func volumeAdmitsMultiNode(volume *v1alpha1.Volume) bool {
 // asserting the previous owner is powered off / fenced.  The operator
 // has then already resolved the multi-writer question deliberately,
 // so NodeStageVolume must not block the takeover it was asked for.
-// (Must mirror forceTakeoverRequested in internal/manager/node, which
-// the CSI plugin does not import.)
+// The command is one-shot: completing a takeover CONSUMES the
+// annotation (the node controller removes it), so a consumed takeover
+// no longer exempts - while the fenced former owner still lingers in
+// Spec.AttachToNodes, kubelet's staging retries ride out the stale
+// entry until the reclaim or a re-annotation.  (Must mirror
+// forceTakeoverRequested in internal/manager/node, which the CSI
+// plugin does not import.)
 func forcedTakeoverRequestedLocally(volume *v1alpha1.Volume) bool {
 	return config.LocalNodeName != "" &&
 		volume.GetAnnotations()[config.ForceActivateAnnotation] == config.LocalNodeName
