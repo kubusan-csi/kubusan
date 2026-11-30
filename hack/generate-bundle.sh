@@ -49,8 +49,10 @@ if [[ -z "${version}" ]]; then
 	usage >&2
 	exit 2
 fi
-if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-	echo "ERROR: --version must look like X.Y.Z, got '${version}'" >&2
+# Prerelease suffixes are valid semver and valid OCI tags (v0.17.0-beta);
+# the flip release is a beta, so the tooling must accept them.
+if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+	echo "ERROR: --version must look like X.Y.Z[-prerelease], got '${version}'" >&2
 	exit 2
 fi
 if [[ -z "${image}" ]]; then
