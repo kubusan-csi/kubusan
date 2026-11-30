@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,6 +31,16 @@ const (
 )
 
 // --- helpers -----------------------------------------------------------
+
+// readyNode registers a cluster node with the given Ready condition, so the
+// K11 client prune has something realistic to judge.
+func readyNode(name string, ready corev1.ConditionStatus) *corev1.Node {
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	n.Status.Conditions = []corev1.NodeCondition{
+		{Type: corev1.NodeReady, Status: ready, Reason: "test"},
+	}
+	return n
+}
 
 func mustCreate(t *testing.T, obj client.Object) {
 	t.Helper()
@@ -477,6 +488,10 @@ func TestNBDExportNodeDeletionWaitsForClients(t *testing.T) {
 		},
 	}
 	mustCreate(t, export)
+	// node-b is a healthy member of the cluster: it can still acknowledge
+	// the drain, so the deletion must wait for it (round-2 review K11 only
+	// prunes clients whose node is provably unhealthy).
+	mustCreate(t, readyNode(nodeB, corev1.ConditionTrue))
 	r := &node.NBDExportNodeReconciler{Client: apiClient, Scheme: config.Scheme}
 	reconcileExport := func() {
 		if _, err := r.Reconcile(context.Background(), ctrl.Request{
@@ -503,6 +518,52 @@ func TestNBDExportNodeDeletionWaitsForClients(t *testing.T) {
 	}
 	if !controllerutil.ContainsFinalizer(got, config.Finalizer) {
 		t.Error("finalizer must be kept while clients remain")
+	}
+}
+
+// Round-2 review K11: the same wait must not become forever waits.  An
+// export deleted while its only client sits on a node that is NotReady can
+// never receive that client's DisconnectClient, so the reconcile drops the
+// dead client (loudly) instead of pinning the export - and with it the
+// backing LV on this host - for a machine that is not coming back.
+func TestNBDExportNodeDeletionPrunesDeadClients(t *testing.T) {
+	fakeexec.New(t)
+
+	export := &v1alpha1.NBDExport{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "exp-del-dead", Namespace: config.Namespace, Finalizers: []string{config.Finalizer},
+		},
+		Spec: v1alpha1.NBDExportSpec{
+			Host: nodeA, Export: "vol-d", Path: "/dev/vg0/thin-vol-d", SizeBytes: mib,
+			// Its own client node name: the shared envtest API keeps the
+			// node objects of other tests around, and this one needs the
+			// opposite Ready verdict.
+			Clients: []string{"node-dead"},
+		},
+	}
+	mustCreate(t, export)
+	mustCreate(t, readyNode("node-dead", corev1.ConditionFalse))
+	if err := apiClient.Delete(context.Background(), export); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &node.NBDExportNodeReconciler{Client: apiClient, Scheme: config.Scheme}
+	// Stopping the export needs a real qemu-storage-daemon, which this
+	// environment does not have: the error is expected and irrelevant, the
+	// client list has already been pruned by the time it happens.
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "exp-del-dead", Namespace: config.Namespace},
+	}); err == nil {
+		t.Log("reconcile unexpectedly succeeded (a QMP socket exists on this host?)")
+	}
+
+	got := &v1alpha1.NBDExport{}
+	if err := apiClient.Get(context.Background(),
+		types.NamespacedName{Name: "exp-del-dead", Namespace: config.Namespace}, got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Spec.Clients) != 0 {
+		t.Errorf("clients = %v, want the client on the NotReady node pruned so the deletion can finish", got.Spec.Clients)
 	}
 }
 

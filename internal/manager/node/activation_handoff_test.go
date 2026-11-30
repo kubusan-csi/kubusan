@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -213,6 +214,38 @@ func expectNoEvent(t *testing.T, rec *record.FakeRecorder, unwanted string) {
 	}
 }
 
+// expectEvents drains the recorder once and checks every wanted substring
+// against the same batch (the recorder is a queue: draining it twice would
+// lose the events the first call already consumed).
+func expectEvents(t *testing.T, rec *record.FakeRecorder, wants ...string) {
+	t.Helper()
+	events := drainEvents(rec)
+	for _, want := range wants {
+		found := false
+		for _, e := range events {
+			if strings.Contains(e, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("event %q missing, got %v", want, events)
+		}
+	}
+}
+
+// handoffNode builds a cluster Node object with the given Ready condition
+// ("" leaves the node with no conditions at all).
+func handoffNode(name string, ready corev1.ConditionStatus) *corev1.Node {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if ready != "" {
+		node.Status.Conditions = []corev1.NodeCondition{
+			{Type: corev1.NodeReady, Status: ready, Reason: "kubelet heartbeat", Message: "test"},
+		}
+	}
+	return node
+}
+
 func reconcileVolumeNode(t *testing.T, c client.Client, rec record.EventRecorder, name string) error {
 	t.Helper()
 	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
@@ -233,7 +266,8 @@ func reconcilePoolNode(t *testing.T, c client.Client, rec record.EventRecorder, 
 
 // fabricateDrainAge back-dates the Draining condition so deadline behavior is
 // testable without sleeping.
-func fabricateDrainAge(t *testing.T, c client.Client, exportName string, age time.Duration) {
+func fabricateDrainAge(t *testing.T, c client.Client, exportName string) {
+	age := ActivationHandoffTimeout + time.Minute
 	t.Helper()
 	export := getHandoffExport(t, c, exportName)
 	cond := apimeta.FindStatusCondition(export.Status.Conditions, v1alpha1.NBDExportConditionDraining)
@@ -485,6 +519,13 @@ func TestHandoffFinalTeardownNotGatedByDrain(t *testing.T) {
 // the export-hosting node: a client that never acks must not wedge the
 // teardown forever; it proceeds (spec.path cleared) with a Warning event,
 // matching the pre-#60 behavior.
+// TestHandoffOwnerTeardownProceedsAfterTimeout pins the deadline fallback of
+// issue #60 together with the round-2 review K11 bound: past the deadline the
+// teardown proceeds despite the deaf client, loudly, and because that
+// client's node is gone from the cluster it is pruned from spec.clients --
+// otherwise the export (and the activation migration, and any expansion
+// riding on it) would wait forever for a DisconnectClient that can never
+// arrive.
 func TestHandoffOwnerTeardownProceedsAfterTimeout(t *testing.T) {
 	pinLocalNode(t)
 	fake := fakeexec.New(t)
@@ -497,6 +538,8 @@ func TestHandoffOwnerTeardownProceedsAfterTimeout(t *testing.T) {
 		newHandoffVolume("vol60-deaf", exportName, []string{hNodeB}, []string{hNodeA, hNodeB}),
 		newHandoffPool("vol60-deaf", hNodeA),
 		newHandoffExport(exportName, "vol60-deaf", hNodeA, []string{hNodeD}),
+		// NOTE: no Node object for hNodeD: decommissioned, or it never
+		// rejoined.  That is the strictest "dead" case there is.
 	)
 
 	// Pass 1: drain requested, export still serving.
@@ -504,24 +547,33 @@ func TestHandoffOwnerTeardownProceedsAfterTimeout(t *testing.T) {
 		t.Fatalf("reconcile pass 1: %v", err)
 	}
 	expectEvent(t, rec, "ActivationDrainStarted")
+	expectNoEvent(t, rec, "ActivationDrainPrunedClients")
 	if got := getHandoffExport(t, c, exportName); got.Spec.Path == "" {
 		t.Error("export stopped before the drain deadline")
 	}
+	if got := getHandoffExport(t, c, exportName); !slices.Contains(got.Spec.Clients, hNodeD) {
+		t.Errorf("clients = %v before the deadline, want %s still registered (no early prune)", got.Spec.Clients, hNodeD)
+	}
 
 	// Pass 2 (deadline passed): the teardown proceeds despite the deaf
-	// client, loudly, and the export is kept for its final release.
-	fabricateDrainAge(t, c, exportName, ActivationHandoffTimeout+time.Minute)
+	// client, loudly, and the client whose node is gone is pruned so the
+	// export can actually be released.
+	fabricateDrainAge(t, c, exportName)
 	if err := reconcileVolumeNode(t, c, rec, "vol60-deaf"); err != nil {
 		t.Fatalf("reconcile pass 2: %v", err)
 	}
-	expectEvent(t, rec, "Warning ActivationHandoffTimeout")
-	if got := getHandoffExport(t, c, exportName); got.Spec.Path != "" {
-		t.Error("export.Spec.Path must be cleared once the drain deadline passed")
+	expectEvents(t, rec, "Warning ActivationHandoffTimeout", "Warning ActivationDrainPrunedClients")
+	if err := c.Get(context.Background(),
+		types.NamespacedName{Name: exportName, Namespace: config.Namespace}, &v1alpha1.NBDExport{}); !apierrors.IsNotFound(err) {
+		t.Errorf("export with a dead client should be released after the deadline, got err %v", err)
 	}
-	// The activation stays until the export is released (the volume's
-	// unstage waits on it, as before #60).
-	if pool := getHandoffPool(t, c, "vol60-deaf"); pool.Spec.ActiveOnNode != hNodeA {
-		t.Errorf("claim = %q, want %q while the export still exists", pool.Spec.ActiveOnNode, hNodeA)
+	if v := getHandoffVolume(t, c, "vol60-deaf"); v.Status.NBDExport != "" {
+		t.Errorf("status.NBDExport = %q, want cleared after the export was released", v.Status.NBDExport)
+	}
+	// With the export gone there is nothing left to protect, so the claim
+	// migrates to the surviving node (issue #60 step 3).
+	if pool := getHandoffPool(t, c, "vol60-deaf"); pool.Spec.ActiveOnNode != hNodeB {
+		t.Errorf("claim = %q after the export was released, want %q", pool.Spec.ActiveOnNode, hNodeB)
 	}
 }
 
@@ -834,5 +886,186 @@ func TestHandoffClaimFightStampKeepsForeignFields(t *testing.T) {
 	}
 	if got.Status.ThinLvs[0].State.Active == nil || got.Status.ThinLvs[0].State.Active.Path != "/dev/competing-writer" {
 		t.Errorf("thin LV active path = %+v, want the concurrent writer's path preserved (no whole stale status write)", got.Status.ThinLvs[0].State)
+	}
+}
+
+// TestHandoffHealthyClientNeverPrunedAfterDeadline pins the other half of
+// the K11 rule: the prune is about nodes that CANNOT answer, not about
+// clients we merely would like gone.  A client whose node is Ready stays on
+// the export past the drain deadline -- the deadline only authorizes the
+// abrupt teardown of the export, it does not evict a live consumer.
+func TestHandoffHealthyClientNeverPrunedAfterDeadline(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	exportName := hNodeA + "-thin-vol11-alive"
+	c := handoffClient(
+		newHandoffVolume("vol11-alive", exportName, []string{hNodeB}, []string{hNodeA, hNodeB}),
+		newHandoffPool("vol11-alive", hNodeA),
+		newHandoffExport(exportName, "vol11-alive", hNodeA, []string{hNodeD}),
+		handoffNode(hNodeD, corev1.ConditionTrue),
+	)
+
+	// Pass 1: drain requested, nothing pruned.
+	if err := reconcileVolumeNode(t, c, rec, "vol11-alive"); err != nil {
+		t.Fatalf("reconcile pass 1: %v", err)
+	}
+	expectEvent(t, rec, "ActivationDrainStarted")
+
+	// Pass 2: deadline passed.  The export starts its abrupt teardown, but
+	// the Ready client keeps its registration and the export lives.
+	fabricateDrainAge(t, c, exportName)
+	if err := reconcileVolumeNode(t, c, rec, "vol11-alive"); err != nil {
+		t.Fatalf("reconcile pass 2: %v", err)
+	}
+	expectEvents(t, rec, "Warning ActivationHandoffTimeout")
+	got := getHandoffExport(t, c, exportName)
+	if !slices.Contains(got.Spec.Clients, hNodeD) {
+		t.Errorf("clients = %v, want %s kept: a Ready node may still be serving I/O", got.Spec.Clients, hNodeD)
+	}
+	// The second half of the K11 contract: no prune event for a healthy node.
+	if events := drainEvents(rec); strings.Contains(strings.Join(events, "\n"), "ActivationDrainPrunedClients") {
+		t.Errorf("no prune expected for a Ready client node, got %v", events)
+	}
+
+	// Pass 3: the client finally acks, and only now is the export released.
+	got.Spec.Clients = nil
+	if err := c.Update(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileVolumeNode(t, c, rec, "vol11-alive"); err != nil {
+		t.Fatalf("reconcile pass 3: %v", err)
+	}
+	if err := c.Get(context.Background(),
+		types.NamespacedName{Name: exportName, Namespace: config.Namespace}, &v1alpha1.NBDExport{}); !apierrors.IsNotFound(err) {
+		t.Errorf("export should be deleted once the healthy client acked, got err %v", err)
+	}
+}
+
+// TestHandoffPrunesOnlyUnhealthyClients pins the granularity of the K11
+// prune: one dead node must not take a healthy co-client down with it.
+func TestHandoffPrunesOnlyUnhealthyClients(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	exportName := hNodeA + "-thin-vol11-mixed"
+	c := handoffClient(
+		newHandoffVolume("vol11-mixed", exportName, []string{hNodeB}, []string{hNodeA, hNodeB}),
+		newHandoffPool("vol11-mixed", hNodeA),
+		// node-b drains properly and is Ready; node-c crashed and its
+		// kubelet stopped heartbeating (Ready=False).
+		newHandoffExport(exportName, "vol11-mixed", hNodeA, []string{hNodeB, hNodeC}),
+		handoffNode(hNodeB, corev1.ConditionTrue),
+		handoffNode(hNodeC, corev1.ConditionFalse),
+	)
+
+	// Pass 1 installs the drain request; pass 2 runs past the deadline.
+	if err := reconcileVolumeNode(t, c, rec, "vol11-mixed"); err != nil {
+		t.Fatalf("reconcile pass 1: %v", err)
+	}
+	fabricateDrainAge(t, c, exportName)
+	if err := reconcileVolumeNode(t, c, rec, "vol11-mixed"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got := getHandoffExport(t, c, exportName)
+	if !slices.Contains(got.Spec.Clients, hNodeB) {
+		t.Errorf("clients = %v, want the Ready %s kept", got.Spec.Clients, hNodeB)
+	}
+	if slices.Contains(got.Spec.Clients, hNodeC) {
+		t.Errorf("clients = %v, want the NotReady %s pruned", got.Spec.Clients, hNodeC)
+	}
+	// The event names the pruned client (and only that one).
+	events := drainEvents(rec)
+	var pruned string
+	for _, e := range events {
+		if strings.Contains(e, "ActivationDrainPrunedClients") {
+			pruned = e
+		}
+	}
+	if pruned == "" {
+		t.Fatalf("ActivationDrainPrunedClients event missing, got %v", events)
+	}
+	if !strings.Contains(pruned, hNodeC) || strings.Contains(pruned, hNodeB) {
+		t.Errorf("prune event names the wrong clients: %q", pruned)
+	}
+}
+
+// TestPruneUnhealthyClientsKeepsUnreadableNodes pins the fail-closed rule:
+// an API we cannot read is not evidence of a dead node.
+func TestPruneUnhealthyClientsKeepsUnreadableNodes(t *testing.T) {
+	pinLocalNode(t)
+	exportName := hNodeA + "-thin-vol11-api"
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(newHandoffExport(exportName, "vol11-api", hNodeA, []string{hNodeB})).
+		WithStatusSubresource(&v1alpha1.Volume{}, &v1alpha1.ThinPoolLv{}, &v1alpha1.NBDExport{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Node); ok {
+					return errors.New("apiserver unavailable")
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	export := getHandoffExport(t, c, exportName)
+	pruned, err := pruneUnhealthyClients(context.Background(), c, nil, export, export, nil)
+	if err != nil {
+		t.Fatalf("pruneUnhealthyClients: %v", err)
+	}
+	if len(pruned) != 0 {
+		t.Errorf("pruned = %v, want nothing pruned when Node health is unreadable", pruned)
+	}
+	if !slices.Contains(export.Spec.Clients, hNodeB) {
+		t.Errorf("clients = %v, want %s kept on an unreadable API", export.Spec.Clients, hNodeB)
+	}
+}
+
+// TestHandoffClientWaitStaysBoundedAfterDeadline pins the guaranteed wake
+// behind the K11 bound: a client that still looked healthy when the drain
+// deadline fired keeps the export release waiting, and that wait must be
+// re-armed with the deadline itself.  Without it the release sleeps until
+// some unrelated watch event arrives - and a node that only becomes
+// NotReady later would never be re-examined, which is the same infinite
+// wait in a different costume.
+func TestHandoffClientWaitStaysBoundedAfterDeadline(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	exportName := hNodeA + "-thin-vol11-rearm"
+	c := handoffClient(
+		newHandoffVolume("vol11-rearm", exportName, []string{hNodeB}, []string{hNodeA, hNodeB}),
+		newHandoffPool("vol11-rearm", hNodeA),
+		newHandoffExport(exportName, "vol11-rearm", hNodeA, []string{hNodeD}),
+		handoffNode(hNodeD, corev1.ConditionTrue), // healthy: never pruned
+	)
+	if err := reconcileVolumeNode(t, c, rec, "vol11-rearm"); err != nil {
+		t.Fatalf("reconcile pass 1: %v", err)
+	}
+	fabricateDrainAge(t, c, exportName)
+
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+	res, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "vol11-rearm", Namespace: config.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("reconcile past the deadline: %v", err)
+	}
+	if res.RequeueAfter != ActivationHandoffTimeout {
+		t.Errorf("RequeueAfter = %v, want the %v deadline re-armed while clients remain on the drained export",
+			res.RequeueAfter, ActivationHandoffTimeout)
+	}
+	if got := getHandoffExport(t, c, exportName); got.Spec.Path != "" {
+		t.Error("the abrupt teardown must still start past the deadline, even for a healthy-but-silent client")
 	}
 }

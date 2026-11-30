@@ -165,8 +165,22 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// not tear down over either window: live block consumers pin the dm
 	// stack and kubelet never re-binds them, so a remove can never
 	// deliver a new size — only the in-place table reload below can.
+	//
+	// Round-2 review K5 adds the third window: this node has claimed the
+	// activation (nodes[0]) while the thin pool controller has not
+	// recorded the LV active here yet, i.e. the issue #60 hand-off onto
+	// this node is still running.  The stack was just suspended and its
+	// NBD lower dropped onto the zero placeholder, and the pod that keeps
+	// writing through it has the device open.  Reality-sync must wait
+	// out that bounded window: rebuilding here took the device away from
+	// the live writer (measured ~13 s of EIO in lab3), and the LV it
+	// would rebuild from is still activated on the outgoing owner.
+	// dm.Resume at the bottom of this function is the one atomic
+	// load + resume --noflush swap that moves the open device onto the
+	// local LV, and it runs as soon as the activation is recorded.
 	tornDown, syncErr := realitySyncLower(ctx, volume, thinLvName, sizeBytes, realitySyncOptions{
 		NbdClient:        nodes[0] != config.LocalNodeName,
+		HandoffPending:   nodes[0] == config.LocalNodeName && !isThinLvActiveOnLocalNode(thinPoolLv, thinLvName),
 		ExpansionPending: thinLvStatus.SizeBytes > volume.Status.SizeBytes,
 	})
 	if syncErr != nil {
@@ -514,7 +528,7 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 			// old abrupt way (spec.path cleared, or a degraded export whose
 			// clients are being kicked regardless) keeps its old behavior.
 			if nbdExport.Spec.Path != "" && !nbd.ExportDegraded(nbdExport) {
-				if err := awaitActivationDrain(ctx, r.Client, nbdExport, volume, r.recorder); err != nil {
+				if err := awaitActivationDrain(ctx, r.Client, r.APIReader, nbdExport, volume, r.recorder); err != nil {
 					return err
 				}
 			}
@@ -550,7 +564,7 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 				return err
 			}
 		} else {
-			return util.NewWatchPending("waiting for NBD clients to detach")
+			return awaitClientDetach(nbdExport)
 		}
 	} else if nbdExport.Spec.Host == config.LocalNodeName {
 		// Issue #60: the reason to stop this (locally hosted) export went
@@ -562,6 +576,24 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 		}
 	}
 	return nil
+}
+
+// awaitClientDetach is the wait for the last NBD clients to leave a drained
+// export before it is deleted.  Round-2 review K11: this is the wait that a
+// dead client used to make infinite.  awaitActivationDrain has already
+// pruned every client whose node is provably unhealthy; whatever is left is
+// a client on a node that still looked healthy when the deadline fired (or
+// a Node the API could not answer for).  Past the deadline the wait is
+// re-armed with the deadline itself as a guaranteed wake, so the next pass
+// re-checks those nodes instead of sleeping until some unrelated watch
+// event arrives -- a node that really died reports NotReady within the next
+// pass and is then pruned.
+func awaitClientDetach(nbdExport *v1alpha1.NBDExport) error {
+	if drainDeadlinePassed(nbdExport) {
+		return util.NewWatchPendingAfter(
+			"waiting for NBD clients to detach from the drained export", ActivationHandoffTimeout)
+	}
+	return util.NewWatchPending("waiting for NBD clients to detach")
 }
 
 // Handle the creation of any NBD export

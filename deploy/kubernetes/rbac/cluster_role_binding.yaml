@@ -14,6 +14,12 @@
 #   (the spec.nodeName field selector restricts what is ever requested, not
 #   what is granted).  The sweep reads through an uncached client, so it
 #   needs no watch, and never writes outside kubusan-system.
+# - node-controller-manager uses the nodes get to judge the health of an
+#   NBD export's client nodes once the activation-handoff drain deadline
+#   expired (round-2 review K11): a client whose node is gone or NotReady
+#   can never acknowledge the drain, and the export (and the migration or
+#   expansion waiting for it) would stall forever.  Read-only, one Node per
+#   registered client, through the manager's uncached APIReader.
 #
 # Neither controller ever writes outside kubusan-system; the Role half of
 # manager-role (also in role.yaml) stays namespace-scoped.

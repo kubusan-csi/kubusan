@@ -29,6 +29,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   double-wrapping.  D-state I/O (a process stuck in uninterruptible
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
+- **An activation hand-off no longer wounds the consumer that takes it
+  over (zero EIO).**  During an RWX activation hand-off, the surviving
+  consumer node that claims the activation ran its reality-sync
+  AUTO-REPAIR against its own dm stack while the hand-off was still in
+  flight: the drain handshake had just dropped the NBD lower onto the
+  zero placeholder, and reality-sync read that transitional state as a
+  crash wedge and force-removed the upper device the local pod still
+  held open.  `dmsetup remove --force` does not politely fail on an open
+  device - it takes the mapped device away from its holder, whose I/O
+  then fails as `Buffer I/O error` until a resume reloads a real table
+  (measured 26 failed writes over ~13 s in the lab3 repro).  Reality-sync
+  now waits out the hand-off window (this node claimed the activation but
+  the backing LV is not active here yet) without touching the stack or
+  consulting local LVM, and AUTO-REPAIR never tears down a device with a
+  non-zero (or unreadable) open count: it lets the attach flow swap the
+  lower device with its single atomic `load` + `resume --noflush` pair
+  once the local LV is ready, which queues in-flight I/O instead of
+  failing it.  The bounded drain deadline stays the fallback.
+- **A dead client node no longer stalls the activation hand-off, an
+  online expansion, or the export teardown forever.**  After the drain
+  deadline `awaitActivationDrain` let the migration proceed, but the
+  export release waits for `spec.clients` to empty and the export's own
+  deletion waits for it too - a client whose node died can never send its
+  `DisconnectClient`, so the promise of a bounded wait was not kept.
+  Past the deadline (and, on the deletion path, whenever an export is
+  going away) clients whose node is provably unhealthy are now pruned
+  from `NbdExport.spec.clients`: the Node is gone from the cluster or its
+  Ready condition is not True.  Clients on Ready nodes are never pruned,
+  an unreadable Node is kept, and each prune emits a Warning event
+  `ActivationDrainPrunedClients` naming the clients on the Volume (or on
+  the export while it is being released).  `Volume.spec.attachToNodes` is
+  deliberately untouched: it is the cross-node single-writer guard of the
+  RWO enforcement fix, and only the forced-takeover runbook may change
+  it.  The node controllers gained a cluster-scoped `nodes get` for the
+  health check.
 
 - **The force-takeover annotation is one-shot.**  The completed
   `kubusan.io/force-activate` command used to keep re-asserting

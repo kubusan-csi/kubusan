@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -28,12 +29,24 @@ import (
 type NBDExportNodeReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	// APIReader answers Node lookups straight from the API server: Nodes
+	// are cluster-scoped and outside the driver's cached namespace, and the
+	// K11 dead-client prune must judge them from reality.  Nil falls back
+	// to the cached client (unit tests).
+	APIReader client.Reader
+
+	// recorder emits the Warning ActivationDrainPrunedClients event when
+	// the K11 prune drops clients from an export that is going away.
+	recorder record.EventRecorder
 }
 
 func SetUpNBDExportNodeReconciler(mgr ctrl.Manager) error {
 	r := &NBDExportNodeReconciler{
-		Client: client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
-		Scheme: mgr.GetScheme(),
+		Client:    client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
+		Scheme:    mgr.GetScheme(),
+		APIReader: mgr.GetAPIReader(),
+		recorder:  mgr.GetEventRecorderFor("kubusan-nbdexport-node"),
 	}
 
 	nbd.Startup()
@@ -231,6 +244,18 @@ func (r *NBDExportNodeReconciler) reconcileDeleting(ctx context.Context, export 
 		if err := r.statusUpdate(ctx, export); err != nil {
 			return err
 		}
+	}
+
+	// Round-2 review K11: this wait has no deadline of its own, and a
+	// client whose node is gone or NotReady can never send the
+	// DisconnectClient that would release it (the same reasoning that
+	// bounds the drain handshake in awaitActivationDrain).  Prune the
+	// provably unhealthy clients first -- loudly -- so an export deleted
+	// under a dead client (including a cascade delete from the Volume)
+	// still finishes instead of pinning its backing LV and thin pool on
+	// this node forever.  Clients on healthy nodes are never pruned here.
+	if _, err := pruneUnhealthyClients(ctx, r.Client, r.APIReader, export, export, r.recorder); err != nil {
+		return err
 	}
 
 	// Wait for all existing clients to detach
