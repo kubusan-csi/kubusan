@@ -12,6 +12,9 @@ background, see [docs/3-development.md](docs/3-development.md).
 - **podman** or **docker** — only needed to build container images
   (`make container`); the Makefile defaults to podman via
   `CONTAINER_TOOL`.
+- **kubectl** and **python3** with **PyYAML** — only needed for
+  `make bundle` (the bundle generator renders the kustomize manifests
+  with `kubectl kustomize` and splits them with a Python script).
 - Nothing else has to be installed by hand: the Makefile downloads its
   tools into `./bin` with pinned versions (controller-gen,
   setup-envtest, golangci-lint, operator-sdk).
@@ -36,14 +39,14 @@ The target fetches the envtest kubebuilder assets (via its
 `setup-envtest` target, Kubernetes 1.29 assets) and sets
 `KUBEBUILDER_ASSETS` for you.  It also exports `WATCH_NAMESPACE`
 (default `kubusan-system`) — that variable is required because the
-config package resolves the namespace during package init and panics
+config package resolves the namespace during package init; tests fail
 without it.  If you prefer to invoke `go test` directly, you must set
 both variables yourself, mirroring the recipe in the Makefile (after
 `make envtest` has downloaded the assets):
 
 ```console
 $ WATCH_NAMESPACE=kubusan-system \
-  KUBEBUILDER_ASSETS="$(bin/setup-envtest-release-0.20 use 1.29.0 --bin-dir bin -p path)" \
+  KUBEBUILDER_ASSETS="$(bin/setup-envtest-release-0.20 use 1.29.0 --bin-dir "$PWD/bin" -p path)" \
   go test ./...
 ```
 

@@ -108,13 +108,13 @@ vet: ## Run go vet.
 .PHONY: test-unit
 test-unit: vet lint envtest ## Run unit tests.
 	# WATCH_NAMESPACE is required because the config package resolves
-	# config.Namespace during package init (it panics otherwise).
+	# config.Namespace during package init (tests fail without it).
 	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubusan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./...
 
 .PHONY: test-cover
 test-cover: vet lint envtest ## Run unit tests writing a coverage profile (cover.out).
 	# WATCH_NAMESPACE is required because the config package resolves
-	# config.Namespace during package init (it panics otherwise).
+	# config.Namespace during package init (tests fail without it).
 	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubusan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -covermode=atomic -coverprofile=cover.out
 	go tool cover -func=cover.out | tail -1
 
