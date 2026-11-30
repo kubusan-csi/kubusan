@@ -686,11 +686,13 @@ func TestRealExecTimeoutKillsRealProcess(t *testing.T) {
 	if !commands.IsTimedOut(err) {
 		t.Errorf("IsTimedOut(%v) = false, want true", err)
 	}
-	// The kill surfaces either as a reflected SIGKILL death (modern
-	// coreutils timeout re-raises the signal; ExitCode() == -1) or as
-	// exit status 137, depending on the coreutils version.
-	if code := output.ExitCode; code != -1 && code != 137 {
-		t.Errorf("ExitCode = %d, want SIGKILL death (-1) or 137", code)
+	// The kill surfaces as a reflected SIGKILL death (coreutils timeout
+	// re-raises the signal; ExitCode() == -1), as exit status 137, or as
+	// plain 124 ("command timed out") depending on the coreutils version
+	// and whether exec replaced the shell.  All three mean the wrapper
+	// fired; the orphan check below proves the REAL process died.
+	if code := output.ExitCode; code != -1 && code != 137 && code != 124 {
+		t.Errorf("ExitCode = %d, want SIGKILL death (-1), 137 or 124", code)
 	}
 
 	pids, perr := exec.Command("pgrep", "-f", "sleep "+marker).CombinedOutput()
