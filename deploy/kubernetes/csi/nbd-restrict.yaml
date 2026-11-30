@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# OPTIONAL, opt-in hardening template for KubuSAN's NBD data port.
+# NOT part of the kustomize install: the ipBlock below is a placeholder
+# that must be edited for YOUR cluster before applying.
+#
+# WHAT THIS RESTRICTS
+#
+# The qemu-storage-daemon sidecar of every node-controller-manager pod
+# serves the NBD exports of thin volumes on TCP port 10809, bound to
+# all interfaces of the pod network, with no TLS and no authentication
+# (the known exposure documented in SECURITY.md; TLS/authz is the
+# v0.17 work item).  Without a policy like this one, ANY pod that can
+# route to a node-controller-manager pod IP can list every export and
+# read or write every volume while it is exported.
+#
+# WHY A NETWORKPOLICY WORKS AT ALL HERE (connect-path audit, v0.16.1)
+#
+#   * qemu-storage-daemon is a container of the node-controller-manager
+#     DaemonSet pods.  Those pods run on the CNI pod network - hostPID
+#     yes, hostNetwork NO - so an ingress NetworkPolicy on them DOES
+#     gate port 10809; policies apply per pod, which includes the
+#     sidecar's port.
+#   * The only legitimate clients are the KubuSAN node controllers
+#     themselves: nothing else in the product opens an NBD connection
+#     (consuming pods see local /dev/nbdX devices).  They invoke
+#     nbd-client through `nsenter --target 1 --net`, i.e. in the HOST
+#     network namespace, so legitimate traffic SOURCES FROM NODE
+#     ADDRESSES, never from pod addresses.  Restricting 10809 to node
+#     subnets therefore blocks the untrusted source class (pods) while
+#     leaving the data path intact.
+#
+# WHAT TO EDIT BEFORE APPLYING
+#
+#   1. metadata.namespace: kubusan-system for the kustomize install;
+#      the operand namespace for the OLM operator install.
+#   2. Both ipBlock placeholders: replace 198.51.100.0/24 with your
+#      cluster's NODE subnet(s) - add one ipBlock entry per node
+#      subnet.  The kubelet probes (manager :8081 and the sidecar's
+#      TCP readiness probe on 10809) also originate from the node.
+#
+# The placeholder is RFC 5737 documentation space and matches nothing:
+# applying this file unedited FAILS CLOSED - all NBD traffic and the
+# probes would be denied and the sidecars would go NotReady.  That is
+# deliberate; this is a template, not a default.
+#
+# CNI CAVEATS - VERIFY AFTER APPLYING
+#
+#   * Only CNIs that enforce NetworkPolicy (Calico, OVN-Kubernetes,
+#     Cilium, ...) change anything; plain flannel does not enforce, in
+#     which case nothing is restricted and nothing breaks.
+#   * Some CNIs source host-to-pod traffic on the SAME node from the
+#     CNI bridge/gateway address (inside the pod CIDR) instead of the
+#     node IP.  If consuming a volume on the node that serves its
+#     export fails after applying, that is why: add the gateway
+#     address as an extra ipBlock, or drop this policy.  Do NOT add
+#     the whole pod CIDR - that is exactly the source class this
+#     policy exists to exclude.
+#   * If your CNI does not enforce policies, use host-level rules
+#     instead: on each node, nftables in the forward chain dropping
+#     TCP 10809 toward the pod network unless the source is a node
+#     address - verified against your CNI's packet path first.
+#
+# VERIFY after applying: exercise a volume on the node serving its
+# export and on another node (RWX consumer pods), and confirm a pod
+# elsewhere cannot connect:
+#   kubectl run nbd-probe --image=busybox -- sleep 3600
+#   kubectl exec nbd-probe -- nc -z -w3 <manager-pod-ip> 10809 \
+#     && echo EXPOSED || echo BLOCKED
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kubusan-nbd-restrict
+  namespace: kubusan-system
+spec:
+  podSelector:
+    matchLabels:
+      # The DaemonSet pods whose qemu-storage-daemon sidecar serves 10809.
+      app.kubernetes.io/component: node-controller-manager
+  policyTypes:
+    - Ingress
+  ingress:
+    # NBD data port: nodes only.  Legitimate clients run nbd-client in
+    # the host network namespace (see header); pods never connect.
+    - from:
+        - ipBlock:
+            cidr: 198.51.100.0/24 # REPLACE with your node subnet(s)
+      ports:
+        - protocol: TCP
+          port: 10809
+    # Manager health/readiness endpoints (kubelet probes from every
+    # node).  Nothing else in these pods serves inbound traffic.
+    - from:
+        - ipBlock:
+            cidr: 198.51.100.0/24 # REPLACE with the same node subnet(s)
+      ports:
+        - protocol: TCP
+          port: 8081

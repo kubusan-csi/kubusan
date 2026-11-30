@@ -152,6 +152,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   41 s until the VolumeSnapshot was deleted; consecutive failed windows
   now back off 10 s, 20 s, 40 s, ...
 
+### Security
+
+- **The unauthenticated NBD data port is now documented and has an
+  opt-in mitigation** (K4, the "fix now" step of the round-2 review;
+  TLS/authz stays the v0.17 item).  `qemu-storage-daemon` serves
+  exports on TCP 10809 of the node-controller-manager pods with no TLS
+  and no auth.  SECURITY.md gained a known-exposure section (what pod
+  network access buys - raw read/write of every volume while it is
+  exported - and the trusted-cluster assumption), and
+  `deploy/kubernetes/csi/nbd-restrict.yaml` is a NetworkPolicy
+  template restricting the port to node addresses: the driver's own
+  clients run `nbd-client` in the host network namespace
+  (`nsenter --target 1 --net`), so pod sources are exactly the class
+  that can be excluded without breaking the data path; the manifest
+  documents the placeholder edit and the CNI caveats.
+
 ## v0.16.0 — 2026-11-28
 
 ### Added

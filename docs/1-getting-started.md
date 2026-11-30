@@ -47,6 +47,12 @@ cluster; this is so that KubuSAN can utilize NBD netlink configuration
 for as many NBD devices as needed, rather than having to worry about
 setting the nbds_max module parameter.
 
+Note that the cross-node NBD data port (TCP 10809 on the
+node-controller-manager pods) serves exports without TLS or
+authentication until the v0.17 work lands; read "Known exposure" in
+[SECURITY.md](../SECURITY.md) and consider applying the
+`deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy template.
+
 Your Kubernetes cluster must have the external-snapshotter sidecar and
 its CRDs defined. Some Kubernetes distributions ship with them already
 available (including OpenShift), while others (including plain

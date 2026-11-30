@@ -44,5 +44,43 @@ the docs:
   with the provided RBAC manifests.
 - [docs/5-operator.md](docs/5-operator.md) — the OLM operator path.
 
+## Known exposure: unauthenticated NBD inside the cluster network
+
+Until the TLS/authentication work planned for v0.17, the KubuSAN NBD
+data path is **unauthenticated**: the `qemu-storage-daemon` sidecar of
+each `node-controller-manager` pod serves NBD exports on TCP port
+**10809**, bound to all interfaces of the pod network, without TLS and
+without authentication.  Anything that can route to a
+`node-controller-manager` pod IP on that port can enumerate the
+exports and, for every volume currently exported (RWX consumers,
+KubeVirt live migration), **read and write its raw bytes** — other
+tenants' data — and additionally attack the NBD server itself (a QEMU
+parser bug means node-adjacent code execution in a privileged
+sidecar).  This is a cluster-internal data confidentiality and
+integrity exposure, not a privilege escalation: the driver already
+runs privileged on every node, so anyone who can place arbitrary pods
+in the cluster effectively owns its storage either way.
+
+Mitigations today:
+
+- **Trusted clusters are a prerequisite** for KubuSAN (see the posture
+  section above): segment untrusted workloads away from the storage
+  nodes and the `kubusan-system` namespace.
+- **NetworkPolicy**:
+  [`deploy/kubernetes/csi/nbd-restrict.yaml`](deploy/kubernetes/csi/nbd-restrict.yaml)
+  is an opt-in template that restricts ingress to port 10809 (plus
+  the probe port) on `node-controller-manager` pods to node
+  addresses.  KubuSAN's own clients run `nbd-client` in the *host*
+  network namespace (`nsenter --target 1 --net`), so legitimate
+  traffic always comes from node IPs and never from pod IPs — a
+  correctly filled-in policy blocks the pod source class without
+  breaking the data path.  The manifest documents the required
+  edits and the CNI caveats (enforcement depends on your CNI; some
+  CNIs source same-node host traffic from the CNI gateway address).
+- **CNIs without NetworkPolicy enforcement**: filter on the hosts
+  instead — per-node nftables rules dropping TCP 10809 toward the pod
+  network unless the source is a node address, verified against your
+  packet path first.
+
 [GitHub private vulnerability reporting]: https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing/privately-reporting-a-security-vulnerability
 [releases page]: https://github.com/kubusan-csi/kubusan/releases
