@@ -3,6 +3,18 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Activating a volume for a clone no longer detaches its source.**
+  The interested-nodes reorder for an active clone-source LV deleted
+  the pinned node from the caller's slice in place - the live
+  `Spec.AttachToNodes` of the source's Volume - so the owner silently
+  removed itself from its own attach list seconds after the clone was
+  created and the detach path tore the device out from under its
+  mounted file system.  The reorder now works on a copy.
+
 ## v0.16.0 — 2026-11-28
 
 ### Added
