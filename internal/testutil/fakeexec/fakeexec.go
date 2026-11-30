@@ -80,6 +80,33 @@ for a in "$@"; do
 done
 exec "${args[@]}"
 `
+
+	// Fake coreutils timeout (the K12 bounded-execution wrapper):
+	// records the invocation - so tests can assert the wrapper's PRESENCE
+	// and POSITION relative to nsenter - then strips "-s <signal>
+	// <duration>" and execs the wrapped command unchanged.  Not honoring
+	// the duration keeps faked inner commands running at full speed;
+	// Add("timeout", ...) replaces this passthrough when a test needs to
+	// simulate the wrapper itself expiring (exit 137).
+	timeoutTemplate = `#!/bin/bash
+{
+    printf 'CALL'
+    printf '\x1f%s' "$0"
+    for a in "$@"; do printf '\x1f%s' "$a"; done
+    printf '\n'
+} >> "$` + envLog + `"
+args=()
+mode=0
+for a in "$@"; do
+    case "$mode" in
+        1) mode=2; continue ;; # signal name after -s
+        2) mode=0; continue ;; # duration after the signal
+    esac
+    if [ "$a" = "-s" ]; then mode=1; continue; fi
+    args+=("$a")
+done
+exec "${args[@]}"
+`
 )
 
 type Fake struct {
@@ -92,7 +119,9 @@ type Fake struct {
 
 // New creates a fake execution environment and puts its bin directory at
 // the front of $PATH for the duration of the test.  A fake nsenter is
-// always installed, because commands.RunOnHost* wraps everything in it.
+// always installed, because commands.RunOnHost* wraps everything in it,
+// and so is a fake coreutils `timeout` (recording passthrough), because
+// commands bounds every host command with it.
 func New(t *testing.T) *Fake {
 	t.Helper()
 
@@ -113,6 +142,7 @@ func New(t *testing.T) *Fake {
 		t.Fatal(err)
 	}
 	f.write(filepath.Join(binDir, "nsenter"), []byte(nsenterTemplate), 0o755)
+	f.write(filepath.Join(binDir, "timeout"), []byte(timeoutTemplate), 0o755)
 
 	t.Setenv(envDir, dir)
 	t.Setenv(envLog, f.logPath)

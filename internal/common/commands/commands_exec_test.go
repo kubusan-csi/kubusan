@@ -3,6 +3,11 @@
 package commands_test
 
 import (
+	"bytes"
+	"context"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -450,5 +455,246 @@ func TestLvmErrorKeepsStderrText(t *testing.T) {
 	// idempotency must keep matching, i.e. stderr stays in the error.
 	if !strings.Contains(err.Error(), "ailed to find") {
 		t.Errorf("error %q lost stderr text", err)
+	}
+}
+
+// --- K12: bounded host commands ---------------------------------------
+
+// assertTimeoutWrapper checks that exactly one fake coreutils `timeout`
+// ran with the given seconds, guarding the real command: the fake nsenter
+// strips its flags and execs what remains, so a recorded timeout call
+// whose tail is the real command PROVES the wrapper sits INSIDE the
+// nsenter invocation (where it can kill the real process on the host).
+// An outside placement would show up as argv starting with nsenter's
+// flags.
+func assertTimeoutWrapper(t *testing.T, fake *fakeexec.Fake, wantSecs string, wantRealCmd string) {
+	t.Helper()
+	calls := fake.Calls("timeout")
+	if len(calls) != 1 {
+		t.Fatalf("recorded %d timeout calls, want 1: %v", len(calls), calls)
+	}
+	call := calls[0]
+	if !containsSeq(call, "-s", "KILL", wantSecs) {
+		t.Fatalf("timeout argv = %v, want -s KILL %s ...", call, wantSecs)
+	}
+	rest := call[3:]
+	if len(rest) == 0 || filepath.Base(rest[0]) != wantRealCmd {
+		t.Errorf("wrapped command = %v, want %s to be the real command right after the wrapper", rest, wantRealCmd)
+	}
+}
+
+func TestRunOnHostDefaultTimeoutWrapperPosition(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "  67108864 \n")
+
+	size, err := commands.LvmSize("vg0", "lv1")
+	if err != nil {
+		t.Fatalf("LvmSize() unexpected error: %v", err)
+	}
+	if size != 67108864 {
+		t.Errorf("LvmSize() = %d, want 67108864 (passthrough wrapper must not touch stdout)", size)
+	}
+	assertTimeoutWrapper(t, fake, "300", "lvm")
+	// The inner fake still sees its arguments untouched.
+	if calls := fake.Calls("lvm"); len(calls) != 1 || !containsSeq(calls[0], "lvs") {
+		t.Errorf("lvm calls = %v", calls)
+	}
+}
+
+func TestNBDClientDefaultTimeoutWrapperPosition(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("nbd-client", 0, "Connected /dev/nbd7\n")
+
+	if _, err := commands.NBDClientConnect("nbd://server.example/export1"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// nbdClient joins only the host's --net namespace; the wrapper must
+	// still sit inside the nsenter invocation, directly over nbd-client.
+	assertTimeoutWrapper(t, fake, "300", "nbd-client")
+}
+
+func TestHostTimeoutOverridePrecedence(t *testing.T) {
+	t.Run("explicit override beats the env knob", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "1\n")
+		t.Setenv(config.HostCmdTimeoutEnvVar, "42")
+		if _, err := commands.RunOnHostWithTimeout(7*time.Second, "lvm", "lvs", "vg0"); err != nil {
+			t.Fatal(err)
+		}
+		assertTimeoutWrapper(t, fake, "7", "lvm")
+	})
+
+	t.Run("env knob applies without an override", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "1\n")
+		t.Setenv(config.HostCmdTimeoutEnvVar, "42")
+		if _, err := commands.RunOnHost("lvm", "lvs", "vg0"); err != nil {
+			t.Fatal(err)
+		}
+		assertTimeoutWrapper(t, fake, "42", "lvm")
+	})
+
+	t.Run("negative override disables the wrapper", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "1\n")
+		if _, err := commands.RunOnHostWithTimeout(-1, "lvm", "lvs", "vg0"); err != nil {
+			t.Fatal(err)
+		}
+		if calls := fake.Calls("timeout"); len(calls) != 0 {
+			t.Errorf("negative timeout must not wrap, got %v", calls)
+		}
+	})
+
+	t.Run("env knob zero disables the wrapper", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "1\n")
+		t.Setenv(config.HostCmdTimeoutEnvVar, "0")
+		if _, err := commands.RunOnHost("lvm", "lvs", "vg0"); err != nil {
+			t.Fatal(err)
+		}
+		if calls := fake.Calls("timeout"); len(calls) != 0 {
+			t.Errorf("KUBUSAN_HOST_CMD_TIMEOUT=0 must disable the default wrapper, got %v", calls)
+		}
+	})
+}
+
+func TestContextVariantBoundedness(t *testing.T) {
+	t.Run("no deadline: Context variants keep no default wrapper (dd, blkdiscard, umount)", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "1\n")
+		if _, err := commands.RunOnHostContext(context.Background(), "lvm", "lvs", "vg0"); err != nil {
+			t.Fatal(err)
+		}
+		if calls := fake.Calls("timeout"); len(calls) != 0 {
+			t.Errorf("Context variants must not gain the default wrapper, got %v", calls)
+		}
+	})
+
+	t.Run("caller deadline becomes a host-side wrapper", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "1\n")
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := commands.RunOnHostContext(ctx, "lvm", "lvs", "vg0"); err != nil {
+			t.Fatal(err)
+		}
+		calls := fake.Calls("timeout")
+		if len(calls) != 1 {
+			t.Fatalf("recorded %d timeout calls, want 1: %v", len(calls), calls)
+		}
+		secs, err := strconv.Atoi(calls[0][2])
+		if err != nil {
+			t.Fatalf("unparsable timeout duration in %v", calls[0])
+		}
+		// sized from the remaining deadline, minus the kill-order margin
+		if secs < 8 || secs > 10 {
+			t.Errorf("wrapper timeout = %d s, want ~10 s", secs)
+		}
+	})
+
+	t.Run("NBD probe keeps exactly one caller-provided bound", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("dd", 0, "1+0 records in\n")
+		reachable, err := commands.NBDClientReachable("nbd3")
+		if err != nil || !reachable {
+			t.Fatalf("NBDClientReachable() = %v, %v; want true, nil", reachable, err)
+		}
+		// No double-wrap: the probe's own 5 s bound survives alone.
+		assertTimeoutWrapper(t, fake, "5", "dd")
+	})
+}
+
+func TestIsTimedOutClassification(t *testing.T) {
+	t.Run("wrapper expiry surfaces as ErrTimedOut", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		// Replace the recording passthrough with an "expired" wrapper.
+		fake.Add("timeout", 137, "")
+		output, err := commands.RunOnHost("lvm", "lvs", "vg0")
+		if err == nil {
+			t.Fatal("expected an error when the wrapper kills the command")
+		}
+		if !commands.IsTimedOut(err) {
+			t.Errorf("IsTimedOut(%v) = false, want true", err)
+		}
+		if output.ExitCode != 137 {
+			t.Errorf("ExitCode = %d, want 137", output.ExitCode)
+		}
+		// The raw failure stays readable for logs.
+		if !strings.Contains(err.Error(), "exit code 137") {
+			t.Errorf("error %q lost the exit-code detail", err)
+		}
+	})
+
+	t.Run("plain command failure is not a timeout", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 5, "insufficient free space")
+		_, err := commands.RunOnHost("lvm", "lvcreate", "-n", "x", "vg0")
+		if err == nil {
+			t.Fatal("expected the lvm failure to propagate")
+		}
+		if commands.IsTimedOut(err) {
+			t.Errorf("IsTimedOut(%v) = true, want false for exit 5", err)
+		}
+	})
+
+	t.Run("context cancel is not a timeout", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			cancel()
+		}()
+		if _, err := commands.RunInContainerContext(ctx, "sleep", "5"); err == nil {
+			t.Fatal("expected the canceled command to fail")
+		} else if commands.IsTimedOut(err) {
+			t.Errorf("IsTimedOut(%v) = true, want false for a plain cancel", err)
+		}
+	})
+
+	t.Run("caller deadline expiry classifies even without a wrapper", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_, err := commands.RunInContainerContext(ctx, "sleep", "5")
+		if err == nil {
+			t.Fatal("expected the expired command to fail")
+		}
+		if !commands.IsTimedOut(err) {
+			t.Errorf("IsTimedOut(%v) = false, want true for an exceeded deadline", err)
+		}
+	})
+}
+
+// TestRealExecTimeoutKillsRealProcess exercises the K12 mechanism with
+// the REAL coreutils timeout: a genuinely hanging command must die at
+// its bound (not merely have its wrapper killed), return promptly with a
+// structured timeout error, and leave no orphaned process behind.
+func TestRealExecTimeoutKillsRealProcess(t *testing.T) {
+	if _, err := exec.LookPath("timeout"); err != nil {
+		t.Skipf("coreutils timeout not installed: %v", err)
+	}
+	// A distinctive sleep duration so the orphan check cannot match
+	// unrelated sleeps.
+	const marker = "91.31415"
+
+	start := time.Now()
+	output, err := commands.RunInContainerWithTimeout(time.Second, "bash", "-c", "exec sleep "+marker)
+	if err == nil {
+		t.Fatalf("expected a timeout kill, got output %+v", output)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("hung command returned only after %v, want ~1 s", elapsed)
+	}
+	if !commands.IsTimedOut(err) {
+		t.Errorf("IsTimedOut(%v) = false, want true", err)
+	}
+	// The kill surfaces either as a reflected SIGKILL death (modern
+	// coreutils timeout re-raises the signal; ExitCode() == -1) or as
+	// exit status 137, depending on the coreutils version.
+	if code := output.ExitCode; code != -1 && code != 137 {
+		t.Errorf("ExitCode = %d, want SIGKILL death (-1) or 137", code)
+	}
+
+	pids, perr := exec.Command("pgrep", "-f", "sleep "+marker).CombinedOutput()
+	if perr == nil || len(bytes.TrimSpace(pids)) > 0 {
+		t.Errorf("the real process survived the wrapper kill (orphaned sleeps):\n%s", pids)
 	}
 }
