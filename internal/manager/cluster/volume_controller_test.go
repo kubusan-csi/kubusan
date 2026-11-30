@@ -608,3 +608,254 @@ func TestLinearVolumeOfflineResizeMarksUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// --- temporary clone snapshot cleanup (K10) -----------------------------
+
+// countingPoolListClient counts the ThinPoolLv lists a reconcile performs, so
+// the labeled fast path can be pinned not to go looking for pools at all.
+type countingPoolListClient struct {
+	client.Client
+	poolLists *int
+}
+
+func (c countingPoolListClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*v1alpha1.ThinPoolLvList); ok {
+		*c.poolLists++
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+// reportNodePoolState is the node manager's job: every ThinLv the pool spec
+// asks for appears in status in the state the spec asks for.  The cluster
+// controller waits for exactly that at each step of the clone teardown.
+func reportNodePoolState(t *testing.T, poolName string) {
+	t.Helper()
+	pool := getThinPoolLv(t, poolName)
+	statuses := make([]v1alpha1.ThinLvStatus, 0, len(pool.Spec.ThinLvs))
+	for _, lv := range pool.Spec.ThinLvs {
+		state := v1alpha1.ThinLvStatusStateNameInactive
+		switch lv.State.Name {
+		case v1alpha1.ThinLvSpecStateNameActive:
+			state = v1alpha1.ThinLvStatusStateNameActive
+		case v1alpha1.ThinLvSpecStateNameRemoved:
+			state = v1alpha1.ThinLvStatusStateNameRemoved
+		}
+		size := lv.SizeBytes
+		if reported := pool.Status.FindThinLv(lv.Name); reported != nil && reported.SizeBytes > size {
+			size = reported.SizeBytes
+		}
+		statuses = append(statuses, thinLvStatus(lv.Name, size, state))
+	}
+	writeThinPoolLvStatus(t, poolName, statuses...)
+}
+
+// volumeOwnerRef mirrors what controllerutil.SetOwnerReference writes.
+func volumeOwnerRef(volume *v1alpha1.Volume) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: config.Domain + "/v1alpha1",
+		Kind:       "Volume",
+		Name:       volume.Name,
+		UID:        volume.UID,
+	}
+}
+
+// cloneFixture creates a thin source Volume whose pool also holds the
+// temporary clone snapshot of `target`, activated and owned by that target -
+// the state a clone target leaves behind once SnapshotBlob and both
+// activations succeeded.  `labels` are the target's labels; empty means the
+// target was deleted inside the window before activateDataSource wrote them.
+func cloneFixture(t *testing.T, source, target string, labels map[string]string) {
+	t.Helper()
+
+	mustCreate(t, newThinVolume(source))
+
+	cloneVolume := newThinVolume(target)
+	cloneVolume.Labels = labels
+	cloneVolume.Spec.Contents = v1alpha1.VolumeContents{
+		ContentsType: v1alpha1.VolumeContentsTypeCloneVolume,
+		CloneVolume:  &v1alpha1.VolumeContentsCloneVolume{SourceVolume: source},
+	}
+	cloneVolume.Finalizers = []string{config.Finalizer}
+	mustCreate(t, cloneVolume)
+
+	pool := &v1alpha1.ThinPoolLv{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      source,
+			Namespace: config.Namespace,
+			OwnerReferences: []metav1.OwnerReference{
+				volumeOwnerRef(getVolume(t, source)),
+				volumeOwnerRef(getVolume(t, target)),
+			},
+		},
+		Spec: v1alpha1.ThinPoolLvSpec{
+			VgName:       testVg,
+			SizeBytes:    1024 * mib,
+			ActiveOnNode: config.LocalNodeName,
+			ThinLvs: []v1alpha1.ThinLvSpec{
+				{
+					Name:      "thin-" + source,
+					SizeBytes: 100 * mib,
+					Contents:  v1alpha1.ThinLvContents{ContentsType: v1alpha1.ThinLvContentsTypeEmpty},
+					State:     v1alpha1.ThinLvSpecState{Name: v1alpha1.ThinLvSpecStateNameInactive},
+				},
+				{
+					Name:     "thin-clone-" + target,
+					ReadOnly: true,
+					Contents: v1alpha1.ThinLvContents{
+						ContentsType: v1alpha1.ThinLvContentsTypeSnapshot,
+						Snapshot:     &v1alpha1.ThinLvContentsSnapshot{SourceThinLvName: "thin-" + source},
+					},
+					State: v1alpha1.ThinLvSpecState{Name: v1alpha1.ThinLvSpecStateNameActive},
+				},
+			},
+		},
+	}
+	mustCreate(t, pool)
+	writeThinPoolLvStatus(t, source,
+		thinLvStatus("thin-"+source, 100*mib, v1alpha1.ThinLvStatusStateNameInactive),
+		thinLvStatus("thin-clone-"+target, 100*mib, v1alpha1.ThinLvStatusStateNameActive))
+}
+
+// deleteCloneTarget drives the deletion of the target to completion, reporting
+// the LVM state the node would report at every waiting point.
+func deleteCloneTarget(t *testing.T, poolLists *int, target, source string) {
+	t.Helper()
+
+	volume := getVolume(t, target)
+	if err := apiClient.Delete(context.Background(), volume); err != nil {
+		t.Fatalf("delete %s: %v", target, err)
+	}
+
+	r := &cluster.VolumeReconciler{
+		Client: countingPoolListClient{Client: apiClient, poolLists: poolLists},
+		Scheme: config.Scheme,
+	}
+	for round := 0; round < 12; round++ {
+		_, err := r.Reconcile(context.Background(), ctrl.Request{
+			NamespacedName: types.NamespacedName{Name: target, Namespace: config.Namespace},
+		})
+		if err != nil {
+			if _, pending := err.(*util.WatchPending); !pending {
+				t.Fatalf("round %d of deleting %s: %v", round, target, err)
+			}
+		}
+		gone := &v1alpha1.Volume{}
+		if err := apiClient.Get(context.Background(),
+			types.NamespacedName{Name: target, Namespace: config.Namespace}, gone); errors.IsNotFound(err) {
+			return
+		}
+		reportNodePoolState(t, source)
+	}
+	t.Fatalf("Volume %s was never deleted", target)
+}
+
+// assertCloneSourceReleased pins the outcome: the temporary snapshot is gone
+// from the source pool, the target no longer owns that pool, and the pool is
+// no longer pinned to a node.
+func assertCloneSourceReleased(t *testing.T, source, target string) {
+	t.Helper()
+
+	pool := getThinPoolLv(t, source)
+	if lv := pool.Spec.FindThinLv("thin-clone-" + target); lv != nil {
+		t.Errorf("temporary clone snapshot still in the source pool spec: %+v", lv)
+	}
+	if lv := pool.Status.FindThinLv("thin-clone-" + target); lv != nil {
+		t.Errorf("temporary clone snapshot still in the source pool status: %+v", lv)
+	}
+	if slices.ContainsFunc(pool.OwnerReferences,
+		func(ref metav1.OwnerReference) bool { return ref.Kind == "Volume" && ref.Name == target }) {
+		t.Errorf("the deleted target still owns the source pool: %+v", pool.OwnerReferences)
+	}
+	if pool.Spec.ActiveOnNode != "" {
+		t.Errorf("the source pool is still pinned to %q: an Active clone snapshot "+
+			"is what InterestedNodes pins it with", pool.Spec.ActiveOnNode)
+	}
+	// The source itself must survive its clone target.
+	if lv := pool.Spec.FindThinLv("thin-" + source); lv == nil {
+		t.Errorf("the source volume's own LV was removed with its clone: %+v", pool.Spec.ThinLvs)
+	}
+}
+
+// The label path: cleanup finds the source pool through the label.
+func TestCloneTargetWithLabelReleasesTempSnapshot(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "104857600") // the temporary LV really exists until removed
+
+	cloneFixture(t, "vol-labeled-src", "vol-labeled-tgt", map[string]string{
+		config.CloneSourceLabel:    "vol-labeled-src",
+		config.PopulationNodeLabel: config.LocalNodeName,
+	})
+
+	var poolLists int
+	deleteCloneTarget(t, &poolLists, "vol-labeled-tgt", "vol-labeled-src")
+	assertCloneSourceReleased(t, "vol-labeled-src", "vol-labeled-tgt")
+	if poolLists != 0 {
+		t.Errorf("the labeled path listed ThinPoolLvs %d times, want 0 (the label is the fast path)", poolLists)
+	}
+}
+
+// The window: the target was deleted after the temporary snapshot was created
+// and activated, but before activateDataSource wrote the label.  Nothing tells
+// the cleanup where to look, and looking nowhere is exactly what leaked the LV
+// and pinned the source pool's activation forever.
+func TestCloneTargetWithoutLabelReleasesTempSnapshot(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "104857600")
+
+	cloneFixture(t, "vol-window-src", "vol-window-tgt", nil)
+
+	var poolLists int
+	deleteCloneTarget(t, &poolLists, "vol-window-tgt", "vol-window-src")
+	assertCloneSourceReleased(t, "vol-window-src", "vol-window-tgt")
+	if poolLists == 0 {
+		t.Error("the unlabeled path did not look for the source pool")
+	}
+}
+
+// A target whose temporary snapshot is already gone but whose owner reference
+// outlived the last Update of the teardown: deleting the target must not take
+// the source pool down with it, so the leftover reference goes first.
+func TestCloneTargetWithoutLabelDropsLeftoverOwnerRef(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "104857600")
+
+	cloneFixture(t, "vol-orphan-src", "vol-orphan-tgt", nil)
+
+	// What is left is only the reference: the LV is forgotten from spec and
+	// status.
+	pool := getThinPoolLv(t, "vol-orphan-src")
+	pool.Spec.ThinLvs = []v1alpha1.ThinLvSpec{
+		{
+			Name:      "thin-vol-orphan-src",
+			SizeBytes: 100 * mib,
+			Contents:  v1alpha1.ThinLvContents{ContentsType: v1alpha1.ThinLvContentsTypeEmpty},
+			State:     v1alpha1.ThinLvSpecState{Name: v1alpha1.ThinLvSpecStateNameInactive},
+		},
+	}
+	if err := apiClient.Update(context.Background(), pool); err != nil {
+		t.Fatal(err)
+	}
+	writeThinPoolLvStatus(t, "vol-orphan-src",
+		thinLvStatus("thin-vol-orphan-src", 100*mib, v1alpha1.ThinLvStatusStateNameInactive))
+
+	deleteCloneTarget(t, new(int), "vol-orphan-tgt", "vol-orphan-src")
+	assertCloneSourceReleased(t, "vol-orphan-src", "vol-orphan-tgt")
+}
+
+// An ordinary (non-clone) Volume must not be dragged into the pool search.
+func TestPlainVolumeDeletionDoesNotSearchPools(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "104857600")
+
+	mustCreate(t, func() *v1alpha1.Volume {
+		volume := newThinVolume("vol-plain")
+		volume.Finalizers = []string{config.Finalizer}
+		return volume
+	}())
+
+	var poolLists int
+	deleteCloneTarget(t, &poolLists, "vol-plain", "vol-plain")
+	if poolLists != 0 {
+		t.Errorf("deleting a non-clone Volume listed ThinPoolLvs %d times, want 0", poolLists)
+	}
+}
