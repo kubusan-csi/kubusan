@@ -516,3 +516,95 @@ func TestThinVolumeReconcilesWithAbandonedCrSweep(t *testing.T) {
 	default:
 	}
 }
+
+// --- offline (linear) resize -------------------------------------------
+
+func newLinearVolume(name string) *v1alpha1.Volume {
+	volume := newThinVolume(name)
+	volume.Spec.Mode = v1alpha1.VolumeModeLinear
+	return volume
+}
+
+// markProvisioned writes the status the node manager leaves behind once a
+// linear volume is created, wiped and released: size and path reported, the
+// data source completed, the volume Available and not Abnormal.
+func markProvisioned(t *testing.T, name, path string, sizeBytes int64) {
+	t.Helper()
+	volume := getVolume(t, name)
+	volume.Status.Path = path
+	volume.Status.SizeBytes = sizeBytes
+	for _, condition := range []metav1.Condition{
+		{
+			Type:    v1alpha1.VolumeConditionLvCreated,
+			Status:  metav1.ConditionTrue,
+			Reason:  "Created",
+			Message: "lvm logical volume created",
+		},
+		{
+			Type:    v1alpha1.VolumeConditionDataSourceCompleted,
+			Status:  metav1.ConditionTrue,
+			Reason:  "Completed",
+			Message: "wipe completed",
+		},
+		{
+			Type:    v1alpha1.VolumeConditionAvailable,
+			Status:  metav1.ConditionTrue,
+			Reason:  "Available",
+			Message: "volume ready for use",
+		},
+		{
+			Type:    v1alpha1.VolumeConditionAbnormal,
+			Status:  metav1.ConditionFalse,
+			Reason:  "Available",
+			Message: "volume ready for use",
+		},
+	} {
+		meta.SetStatusCondition(&volume.Status.Conditions, condition)
+	}
+	if err := apiClient.Status().Update(context.Background(), volume); err != nil {
+		t.Fatalf("mark %s provisioned: %v", name, err)
+	}
+}
+
+// A linear volume can only be resized offline, so the pass that starts the
+// resize must retire all three conditions at once.  They used to be chained
+// with '||', which short-circuited after the first change: the first pass of
+// an offline resize flipped DataSourceCompleted and left Available=True and
+// Abnormal untouched - the volume advertised itself as ready, and nothing as
+// abnormal, for the whole resize and re-wipe window.
+func TestLinearVolumeOfflineResizeMarksUnavailable(t *testing.T) {
+	fake := fakeexec.New(t)
+	// lvcreate/lvextend are idempotent no-ops here; lvs still reports the old
+	// size, which is exactly the offline state the node has not caught up with.
+	fake.Add("lvm", 0, "104857600")
+
+	mustCreate(t, newLinearVolume("vol-lin-resize"))
+	markProvisioned(t, "vol-lin-resize", "/dev/vg0/vol-lin-resize", 100*mib)
+	resizeSpec(t, "vol-lin-resize", 200*mib)
+
+	if err := reconcile(t, "vol-lin-resize"); err != nil {
+		t.Fatalf("resize reconcile = %v, want nil", err)
+	}
+
+	volume := getVolume(t, "vol-lin-resize")
+	for _, want := range []struct {
+		condType string
+		status   metav1.ConditionStatus
+	}{
+		{v1alpha1.VolumeConditionDataSourceCompleted, metav1.ConditionFalse},
+		{v1alpha1.VolumeConditionAvailable, metav1.ConditionFalse},
+		{v1alpha1.VolumeConditionAbnormal, metav1.ConditionTrue},
+	} {
+		got := meta.FindStatusCondition(volume.Status.Conditions, want.condType)
+		if got == nil {
+			t.Errorf("condition %s is missing: %+v", want.condType, volume.Status.Conditions)
+			continue
+		}
+		if got.Status != want.status {
+			t.Errorf("condition %s = %s, want %s: %+v", want.condType, got.Status, want.status, got)
+		}
+		if got.Reason != "Resizing" {
+			t.Errorf("condition %s reason = %q, want Resizing", want.condType, got.Reason)
+		}
+	}
+}

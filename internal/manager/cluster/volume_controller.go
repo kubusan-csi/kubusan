@@ -290,9 +290,19 @@ func (r *VolumeReconciler) reconcilePrepareForResize(ctx context.Context, blobMg
 			Reason:  "Resizing",
 			Message: "volume unavailable during expansion",
 		}
-		if meta.SetStatusCondition(&volume.Status.Conditions, condition1) ||
-			meta.SetStatusCondition(&volume.Status.Conditions, condition2) ||
-			meta.SetStatusCondition(&volume.Status.Conditions, condition3) {
+		// All three must be set, in every case, even when the first one
+		// already changed something: '|' short-circuited, so the first pass
+		// of an offline resize flipped DataSourceCompleted and never touched
+		// Available or Abnormal - the volume advertised itself as Available
+		// (and not Abnormal) while its LV was being resized and wiped.
+		changed := meta.SetStatusCondition(&volume.Status.Conditions, condition1)
+		if meta.SetStatusCondition(&volume.Status.Conditions, condition2) {
+			changed = true
+		}
+		if meta.SetStatusCondition(&volume.Status.Conditions, condition3) {
+			changed = true
+		}
+		if changed {
 			needsUpdate = true
 		}
 	}
