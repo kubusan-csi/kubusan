@@ -214,7 +214,16 @@ func InterestedNodes(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv, attac
 		for i := range thinPoolLv.Spec.ThinLvs {
 			thinLvSpec := &thinPoolLv.Spec.ThinLvs[i]
 			if strings.Contains(thinLvSpec.Name, "clone-") && thinLvSpec.State.Name == v1alpha1.ThinLvSpecStateNameActive {
-				return append([]string{thinPoolLv.Spec.ActiveOnNode}, slices.DeleteFunc(attachList, func(node string) bool {
+				// slices.DeleteFunc mutates the backing array in place,
+				// and callers pass the live volume.Spec.AttachToNodes
+				// slice: deleting without cloning silently removed nodes
+				// from the Volume CR (live lab: the clone source's owner
+				// dropped itself from its own attach list seconds after
+				// the clone LV was created, which detached the pool and
+				// ran dmsetup remove --force under a mounted device).
+				// Clone first, as forcedClaimNodes in the node manager
+				// already does.
+				return append([]string{thinPoolLv.Spec.ActiveOnNode}, slices.DeleteFunc(slices.Clone(attachList), func(node string) bool {
 					return node == thinPoolLv.Spec.ActiveOnNode
 				})...)
 			}

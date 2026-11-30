@@ -276,6 +276,29 @@ func TestInterestedNodes(t *testing.T) {
 		}
 	})
 
+	// Regression (K3): callers pass the live volume.Spec.AttachToNodes
+	// slice.  The clone-source pin used to run slices.DeleteFunc on it
+	// directly, which shrank the caller's backing array in place: the
+	// source owner silently removed itself from its own Volume and got
+	// detached under its own mount.  The result must be reordered AND
+	// the input must come back untouched.
+	t.Run("clone-source pin does not mutate the caller's slice", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(
+			[]v1alpha1.ThinLvSpec{thinLvSpec("thin-clone-src", v1alpha1.ThinLvSpecStateNameActive, 4096, true)},
+			nil,
+		)
+		pool.Spec.ActiveOnNode = nodeB
+		attachList := []string{nodeA, nodeB}
+		got := InterestedNodes(ctx, pool, attachList)
+		if len(got) != 2 || got[0] != nodeB || got[1] != nodeA {
+			t.Errorf("InterestedNodes() = %v, want [node-b node-a]", got)
+		}
+		if len(attachList) != 2 || attachList[0] != nodeA || attachList[1] != nodeB {
+			t.Errorf("input slice mutated: got %v, want [node-a node-b] intact", attachList)
+		}
+	})
+
 	t.Run("active node without clone LV does not pin", func(t *testing.T) {
 		t.Parallel()
 		pool := poolWith(

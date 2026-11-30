@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -314,6 +315,116 @@ func TestNodeUnstageVolumeValidation(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("expected success for unknown volume with leftover staging dir, got %v", err)
+		}
+	})
+}
+
+// Issue K1: NodeStageVolume must not let a second node stage a volume
+// whose access modes are single-node. attachRequired=false keeps the
+// attach-detach controller out of the loop and the scheduler does not
+// enforce RWO, so the live lab saw two ext4 rw globalmounts of one
+// RWO PVC (the second node's mount-fsck "corrected errors" under the
+// first node's open files).
+
+func TestNodeStageVolumeRejectsForeignSingleNodeOwner(t *testing.T) {
+	const remote = "other-node-2"
+
+	// stagedElsewhere puts the volume in the state a second node
+	// would find it in: the remote node is already in the attach
+	// spec; Status already reports the local node so that the
+	// "proceed" cases pass the attach watch without a reconciler.
+	stagedElsewhere := func(mut func(*v1alpha1.Volume)) *v1alpha1.Volume {
+		return newVolume(t, "pvc-rwo", func(v *v1alpha1.Volume) {
+			v.Spec.AccessModes = []v1alpha1.VolumeAccessMode{v1alpha1.VolumeAccessModeSingleNodeSingleWriter}
+			v.Spec.AttachToNodes = []string{remote}
+			v.Status.AttachedToNodes = []string{remote, stageNode}
+			if mut != nil {
+				mut(v)
+			}
+		})
+	}
+
+	stageReq := func(t *testing.T) *csi.NodeStageVolumeRequest {
+		return &csi.NodeStageVolumeRequest{
+			VolumeId:          "pvc-rwo",
+			StagingTargetPath: filepath.Join(t.TempDir(), "stage"),
+			VolumeCapability:  blockCapability(), // SINGLE_NODE_WRITER
+		}
+	}
+
+	t.Run("foreign node + single-node modes -> FailedPrecondition", func(t *testing.T) {
+		s := newTestNodeServer(t, stagedElsewhere(nil))
+		_, err := s.NodeStageVolume(context.Background(), stageReq(t))
+		if err == nil || status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("expected FailedPrecondition, got %v", err)
+		}
+		// The error must name the volume, the foreign node, and the
+		// force-takeover annotation, so the operator gets the runbook
+		// pointer right from the pod events.
+		for _, want := range []string{"pvc-rwo", remote, config.ForceActivateAnnotation} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err, want)
+			}
+		}
+		// The spec must NOT have been touched.
+		stored := &v1alpha1.Volume{}
+		if err := s.client.Get(context.Background(), client.ObjectKey{Name: "pvc-rwo", Namespace: config.Namespace}, stored); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(stored.Spec.AttachToNodes, stageNode) {
+			t.Errorf("Spec.AttachToNodes = %v, want the local node not appended", stored.Spec.AttachToNodes)
+		}
+	})
+
+	t.Run("foreign node + RWX -> proceeds", func(t *testing.T) {
+		s := newTestNodeServer(t, stagedElsewhere(func(v *v1alpha1.Volume) {
+			v.Spec.AccessModes = []v1alpha1.VolumeAccessMode{v1alpha1.VolumeAccessModeMultiNodeMultiWriter}
+		}))
+		if _, err := s.NodeStageVolume(context.Background(), stageReq(t)); err != nil {
+			t.Fatalf("RWX staging must not be blocked: %v", err)
+		}
+	})
+
+	t.Run("mixed modes containing a multi-node mode -> proceeds", func(t *testing.T) {
+		s := newTestNodeServer(t, stagedElsewhere(func(v *v1alpha1.Volume) {
+			v.Spec.AccessModes = []v1alpha1.VolumeAccessMode{
+				v1alpha1.VolumeAccessModeSingleNodeSingleWriter,
+				v1alpha1.VolumeAccessModeMultiNodeSingleWriter,
+			}
+		}))
+		if _, err := s.NodeStageVolume(context.Background(), stageReq(t)); err != nil {
+			t.Fatalf("volume admitting multi-node modes must not be blocked: %v", err)
+		}
+	})
+
+	t.Run("active force takeover exempts the takeover node", func(t *testing.T) {
+		s := newTestNodeServer(t, stagedElsewhere(func(v *v1alpha1.Volume) {
+			v.Annotations = map[string]string{config.ForceActivateAnnotation: stageNode}
+		}))
+		if _, err := s.NodeStageVolume(context.Background(), stageReq(t)); err != nil {
+			t.Fatalf("force-takeover target must not be blocked: %v", err)
+		}
+	})
+
+	t.Run("takeover annotation aimed at a third node is inert", func(t *testing.T) {
+		s := newTestNodeServer(t, stagedElsewhere(func(v *v1alpha1.Volume) {
+			v.Annotations = map[string]string{config.ForceActivateAnnotation: "third-node"}
+		}))
+		_, err := s.NodeStageVolume(context.Background(), stageReq(t))
+		if err == nil || status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("expected FailedPrecondition, got %v", err)
+		}
+	})
+
+	t.Run("re-stage on the node already holding it -> idempotent", func(t *testing.T) {
+		volume := newVolume(t, "pvc-rwo", func(v *v1alpha1.Volume) {
+			v.Spec.AccessModes = []v1alpha1.VolumeAccessMode{v1alpha1.VolumeAccessModeSingleNodeSingleWriter}
+			v.Spec.AttachToNodes = []string{stageNode}
+			v.Status.AttachedToNodes = []string{stageNode}
+		})
+		s := newTestNodeServer(t, volume)
+		if _, err := s.NodeStageVolume(context.Background(), stageReq(t)); err != nil {
+			t.Fatalf("same-node re-stage must stay idempotent: %v", err)
 		}
 	})
 }
