@@ -214,17 +214,19 @@ func Resume(ctx context.Context, name string, sizeBytes int64, devPath string) e
 }
 
 // Tear down the wrappers.  Should only be called when the device is not in use.
+// (The detach path goes through RemoveForDetach, which recovers from the
+// frozen-superblock leak; dmsetupRemove is the seam both share.)
 func Remove(ctx context.Context, name string) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
 	// --force is necessary to make udev see EIO instead of hanging
-	_, err := commands.DmsetupRemoveIdempotent("--force", upperName(name))
+	_, err := dmsetupRemove("--force", upperName(name))
 	if err != nil {
 		log.Error(err, "dm upper remove failed")
 		return err
 	}
 
-	_, err = commands.DmsetupRemoveIdempotent(lowerName(name))
+	_, err = dmsetupRemove(lowerName(name))
 	if err != nil {
 		log.Error(err, "dm lower remove failed")
 		return err

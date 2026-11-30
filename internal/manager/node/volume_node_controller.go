@@ -362,7 +362,11 @@ func (r *VolumeNodeReconciler) attachClientDevice(
 func (r *VolumeNodeReconciler) reconcileThinDetaching(ctx context.Context, volume *v1alpha1.Volume, thinPoolLv *v1alpha1.ThinPoolLv) error {
 	oldThinPoolLv := thinPoolLv.DeepCopy()
 
-	if err := dm.Remove(ctx, volume.Name); err != nil {
+	// RemoveForDetach, not Remove: this is the one flow that must not
+	// park forever on the kernel-6.19 frozen-superblock leak (umount
+	// succeeded outside the driver, the device stays open=1, remove is
+	// EBUSY) - it attempts one bounded thaw-recovery cycle first.
+	if err := dm.RemoveForDetach(ctx, volume.Name); err != nil {
 		return err
 	}
 
