@@ -80,7 +80,7 @@ container-multiarch: ## Build a multi-arch KubuSAN container, for release.
 ##@ Development
 
 .PHONY: generate
-generate: controller-gen .generate.timestamp
+generate: controller-gen .generate.timestamp ## Regenerate the YAML and Go files derived from the API types and RBAC markers.
 
 GROUPVERSION_INFO=api/v1alpha1/groupversion_info.go
 CRD_TYPES:=$(wildcard api/v1alpha1/*_types.go)
