@@ -70,3 +70,22 @@ func TestInitContract(t *testing.T) {
 		t.Fatalf("Namespace=%q and NamespaceErr=%v must be mutually exclusive", Namespace, NamespaceErr)
 	}
 }
+
+func TestDevLogsEnabled(t *testing.T) {
+	// Shipped default: unset means production logging.
+	t.Setenv("KUBUSAN_DEV_LOGS", "")
+	if DevLogsEnabled() {
+		t.Fatal("unset KUBUSAN_DEV_LOGS must mean production logging")
+	}
+	// Only the literal "true" flips it; near-misses stay production.
+	for _, v := range []string{"1", "yes", "True"} {
+		t.Setenv("KUBUSAN_DEV_LOGS", v)
+		if DevLogsEnabled() {
+			t.Fatalf("KUBUSAN_DEV_LOGS=%q must not enable development logs", v)
+		}
+	}
+	t.Setenv("KUBUSAN_DEV_LOGS", "true")
+	if !DevLogsEnabled() {
+		t.Fatal("KUBUSAN_DEV_LOGS=true must enable development logging")
+	}
+}

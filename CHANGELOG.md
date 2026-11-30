@@ -5,6 +5,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The shipped driver no longer logs in zap development mode.**  All
+  three loggers (cluster controllers, node controllers, CSI plugin)
+  ran with `Development: true`: stack traces attached to every
+  warning, `DPanic` promoted to panic, and debug-level logging.  They
+  now use the zap production defaults.  Consequence: the default
+  encoder is JSON, like the external CSI sidecars next to them - pass
+  `--zap-encoder=console` to get the old human-readable layout, and
+  `KUBUSAN_DEV_LOGS=true` (or `--zap-devel`) restores development mode
+  entirely.
+- **Container images: non-EOL runtime base and a pinned builder.**  The
+  driver image moved from `quay.io/fedora/fedora:40` (end of life since
+  May 2025 - `dnf update` delivered nothing new for a privileged
+  driver) to `quay.io/fedora/fedora:45`, the current stable release,
+  with all runtime packages (`nbd`, `qemu-img` including
+  `qemu-storage-daemon`, `util-linux-core`, `e2fsprogs`, `xfsprogs`)
+  verified present in the Fedora 45 archives.  The builder is pinned
+  to the digest behind `quay.io/projectquay/golang:1.24` (the registry
+  publishes no patch-level tags), so builds no longer drift when the
+  floating tag moves; the Go toolchain itself stays 1.24.
+
 ### Fixed
 
 - **Single-node (RWO) volumes are now enforced across nodes in
@@ -61,6 +83,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   `Available=False` and `Abnormal=True` updates never ran - the volume
   claimed full availability while its file system was still being
   grown.  All three are now evaluated independently.
+- **A Linear clone or restore no longer exposes the previous tenant's
+  bytes inside the copied range** (round-2 review K8).  The population
+  copy runs `dd conv=sparse`, which skips zero blocks in the *source* -
+  so wherever the snapshot had zeros, the target LV kept whatever it
+  held before, and the tail wipe only covered
+  `[sourceSize, targetSize)`.  The copy work now zeroes the *whole*
+  target LV first (`blkdiscard --zeroout`, with a full-size `dd`
+  zero-fill fallback for devices without discard support) before
+  copying; post-wipe reads return zeros, so the sparse copy stays both
+  fast and safe.  Thin volumes never had the hole (unprovisioned thin
+  blocks read back as zeros) and are unchanged; `UnsafeFast` remains
+  the documented opt-out of every wipe guarantee.  A retried reconcile
+  re-runs wipe+copy as one unit while `safe-offset` is still 0.
 - **A clone deleted before it finished can no longer leak its
   temporary snapshot and pin the source pool.**  The cleanup trusted a
   label that was only written after both activations; a target deleted
@@ -116,6 +151,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   reset the ladder there, freezing the application 30 s out of every
   41 s until the VolumeSnapshot was deleted; consecutive failed windows
   now back off 10 s, 20 s, 40 s, ...
+
+### Security
+
+- **The unauthenticated NBD data port is now documented and has an
+  opt-in mitigation** (K4, the "fix now" step of the round-2 review;
+  TLS/authz stays the v0.17 item).  `qemu-storage-daemon` serves
+  exports on TCP 10809 of the node-controller-manager pods with no TLS
+  and no auth.  SECURITY.md gained a known-exposure section (what pod
+  network access buys - raw read/write of every volume while it is
+  exported - and the trusted-cluster assumption), and
+  `deploy/kubernetes/csi/nbd-restrict.yaml` is a NetworkPolicy
+  template restricting the port to node addresses: the driver's own
+  clients run `nbd-client` in the host network namespace
+  (`nsenter --target 1 --net`), so pod sources are exactly the class
+  that can be excluded without breaking the data path; the manifest
+  documents the placeholder edit and the CNI caveats.
 
 ## v0.16.0 — 2026-11-28
 

@@ -185,6 +185,14 @@ activated). All other nodes access them via NBD:
   it still belongs to the same export (TOCTTOU-guarded in
   `commands.NBDClientDisconnect`, see upstream issue #88).
 
+This data path is currently **unauthenticated**: the daemon listens on
+TCP 10809 of the node-controller-manager pod with no TLS and no auth,
+so any workload that can reach that port can read and write every
+export while it is served. Until the v0.17 TLS work lands, run
+KubuSAN in trusted clusters or apply the
+`deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy template; see
+"Known exposure" in [SECURITY.md](../SECURITY.md).
+
 ### Activation handoff (drain handshake)
 
 When the last consumer of a thin volume unstages from the node that

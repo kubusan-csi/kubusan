@@ -135,3 +135,13 @@ func getNamespace() (string, error) {
 
 	return string(data), nil
 }
+
+// DevLogsEnabled reports whether development-mode logging was explicitly
+// requested via KUBUSAN_DEV_LOGS=true.  The shipped driver logs with zap
+// production defaults - no stack traces on warnings, no DPanic panics
+// (round-2 review D5a); developers can get the old development behavior
+// back through this env var or the --zap-devel flag, which takes
+// precedence over the env default once passed.
+func DevLogsEnabled() bool {
+	return os.Getenv("KUBUSAN_DEV_LOGS") == "true"
+}
