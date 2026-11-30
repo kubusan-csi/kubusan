@@ -1,7 +1,7 @@
 # 7. Why *KubuSAN* — rename plan and name story
 
-Status: **in flight — repo sweep merged (PR #74); infra rename pending**
-(`docs/6-public-migration.md`, Step 0).  `kubusan.io` is
+Status: **done — repo sweep (PR #74) and infra rename both executed
+2026-11-25** (`docs/6-public-migration.md`, Step -1).  `kubusan.io` is
 registered (2026-11-25) with `kubusan-csi@kubusan.io` live as the
 maintainer mailbox.  The bare GitHub handle `kubusan` turned out to be
 **permanently unregisterable** — GitHub 404s it (never existed) yet
