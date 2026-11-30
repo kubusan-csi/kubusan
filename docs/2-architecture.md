@@ -98,8 +98,10 @@ creation, triggered by the `kubusan.io/quiesce` parameter on the
 orchestration follows the driver's division of labour: the cluster
 manager never touches a file system — it requests the freeze on
 `Volume.status.freeze` (requested-by, deadline, one slot per node) and
-holds the request until the snapshot's LV is realised, which only the
-node that takes it can confirm via `Snapshot.status.blob`.  The node
+holds the request until the thin snapshot capture proves the LV
+exists — the cluster manager records that success on `Snapshot.status`
+(the `Available` condition, `sizeBytes`, `observedGeneration`) and
+only then releases the request.  The node
 daemon owns its own mounts: it freezes with the `FIFREEZE`/`FITHAW`
 ioctls (found by device number in its mount table, never by a stale
 path), reports per-node results back onto the request, and runs a
@@ -116,9 +118,9 @@ freeze, and a retried attempt freezes fresh - but a retry that keeps
 failing backs off (10 s, doubling to a 60 s cap, reset by a successful
 window) so a dead data path cannot storm the volume with requests and
 events.  A file system nobody
-mounts on this node skips its slot: the kernel refuses to freeze a
-mount no process holds, and a partitioned node must not be able to
-hold the snapshot hostage.  (Scope today: staging rejects multi-node
+mounts on this node skips its slot: the node agent finds no mount of
+it in the node's mount table — there is nothing to freeze — and a
+partitioned node must not be able to hold the snapshot hostage.  (Scope today: staging rejects multi-node
 mounts of a Filesystem volume, so "one slot per node" is exercised by
 exactly one node; the protocol is written for the multi-node case of
 the day Filesystem RWX lands.)
