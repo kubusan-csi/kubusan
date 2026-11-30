@@ -268,7 +268,6 @@ type VolumeFreeze struct {
 type VolumeFreezeNode struct {
 	// Node is the Kubernetes node name.
 	// + This rule must permit RFC 1123 DNS subdomain names.
-	// + This rule must permit RFC 1123 DNS subdomain names.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern="^[a-z0-9][-.a-z0-9]*$"
