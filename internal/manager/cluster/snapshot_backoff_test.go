@@ -74,7 +74,7 @@ func backoffVolume(t *testing.T, c client.Client) *v1alpha1.Volume {
 func backoffInstall(t *testing.T, r *SnapshotReconciler, c client.Client, snapshot *v1alpha1.Snapshot) {
 	t.Helper()
 	volume := backoffVolume(t, c)
-	if ready, err := r.reconcileQuiesce(context.Background(), snapshot, volume); ready || err == nil {
+	if ready, err := r.reconcileQuiesce(context.Background(), nil, snapshot, volume); ready || err == nil {
 		t.Fatalf("install pass: ready=%v err=%v, want parked with request", ready, err)
 	}
 	if volume = backoffVolume(t, c); volume.Status.Freeze == nil {
@@ -95,7 +95,7 @@ func backoffFail(t *testing.T, r *SnapshotReconciler, c client.Client, snapshot 
 	if err := c.Status().Update(context.Background(), volume); err != nil {
 		t.Fatalf("stamp node failure: %v", err)
 	}
-	if ready, err := r.reconcileQuiesce(context.Background(), snapshot, volume); ready || err == nil ||
+	if ready, err := r.reconcileQuiesce(context.Background(), nil, snapshot, volume); ready || err == nil ||
 		!strings.Contains(err.Error(), "failed to freeze") {
 		t.Fatalf("failure pass: ready=%v err=%v, want abort with freeze error", ready, err)
 	}
@@ -116,7 +116,7 @@ func backoffBlocked(t *testing.T, r *SnapshotReconciler, c client.Client, snapsh
 	}
 parked:
 	volume := backoffVolume(t, c)
-	ready, err := r.reconcileQuiesce(context.Background(), snapshot, volume)
+	ready, err := r.reconcileQuiesce(context.Background(), nil, snapshot, volume)
 	if ready || err == nil || !strings.Contains(err.Error(), "backing off") {
 		t.Fatalf("blocked pass: ready=%v err=%v, want parking with backoff", ready, err)
 	}
@@ -179,7 +179,7 @@ func TestQuiesceBackoffBlocksAndLadders(t *testing.T) {
 	if err := c.Status().Update(context.Background(), volume); err != nil {
 		t.Fatalf("confirm freeze: %v", err)
 	}
-	if ready, err := r.reconcileQuiesce(context.Background(), snapshot, volume); !ready || err != nil {
+	if ready, err := r.reconcileQuiesce(context.Background(), nil, snapshot, volume); !ready || err != nil {
 		t.Fatalf("success pass: ready=%v err=%v, want capture", ready, err)
 	}
 	if _, armed := quiesceBackoffs.Load("vol-bk"); !armed {
@@ -256,7 +256,7 @@ func TestQuiesceBackoffGrowsAcrossAbortedWindows(t *testing.T) {
 		quiesceCheck(t, err == nil, "confirm: %v", err)
 	}
 	pass := func() (bool, error) {
-		return r.reconcileQuiesce(context.Background(), snapshot, fresh())
+		return r.reconcileQuiesce(context.Background(), nil, snapshot, fresh())
 	}
 	install := func() time.Time {
 		ready, err := pass()

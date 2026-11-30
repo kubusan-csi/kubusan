@@ -544,3 +544,80 @@ func TestQuiesceReclaimedStrandedSnapshotReleasesItsRequest(t *testing.T) {
 		t.Error("reclaim must delete the stranded snapshot CR")
 	}
 }
+
+// Round-2 review Q2: the capture is asynchronous - AllFrozen merely
+// ORDERS the snapshot LV into the ThinPoolLv, and a slow data path
+// (pool at its threshold, node re-probing every 10 s) can land the
+// actual lvcreate long after the nodes auto-thawed.  An aborted window
+// must therefore withdraw the order: no leaked LV behind a cleared
+// request, and a retried window performs a fresh capture inside its
+// own frozen seconds - and only that one may claim KubusanFrozen.
+func TestQuiesceTimeoutTearsDownPendingCapture(t *testing.T) {
+	provisionVolume(t, newFsThinVolume("vol-qleak"))
+	attachVolume(t, "vol-qleak", quiesceNodeA)
+	mustCreate(t, newQuiesceSnapshot("snap-qleak1", "vol-qleak"))
+
+	rec := record.NewFakeRecorder(32)
+	r := quiesceReconciler(rec)
+
+	// Window 1: install, confirm, AllFrozen -> the snapshot LV gets
+	// ordered; the (silent) node never realizes it and the deadline
+	// passes.
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qleak1")); err != nil {
+		t.Fatalf("install reconcile: %v", err)
+	}
+	confirmFreeze(t, "vol-qleak", quiesceNodeA, &metav1.Time{Time: time.Now()}, "")
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qleak1")); err != nil {
+		t.Fatalf("all-frozen reconcile: %v", err)
+	}
+	if pool := getThinPoolLv(t, "vol-qleak"); pool.Spec.FindThinLv("thin-snap-qleak1") == nil {
+		t.Fatal("snapshot LV not ordered although all nodes are frozen")
+	}
+	drainEvents(t, rec) // KubusanFreezeRequested and friends
+
+	volume := getVolume(t, "vol-qleak")
+	volume.Status.Freeze.Deadline = metav1.Time{Time: time.Now().Add(-time.Second)}
+	if err := apiClient.Status().Update(context.Background(), volume); err != nil {
+		t.Fatalf("expire the request: %v", err)
+	}
+
+	// The aborting pass: request cleared, timeout event - and the
+	// pending capture withdrawn from the pool spec.
+	err := reconcileWith(t, r, getSnapshot(t, "snap-qleak1"))
+	if err == nil || !strings.Contains(err.Error(), "aborted") {
+		t.Fatalf("expired window must abort, got: %v", err)
+	}
+	if volume = getVolume(t, "vol-qleak"); volume.Status.Freeze != nil {
+		t.Errorf("request must be cleared: %+v", volume.Status.Freeze)
+	}
+	if pool := getThinPoolLv(t, "vol-qleak"); pool.Spec.FindThinLv("thin-snap-qleak1") != nil {
+		t.Error("an aborted window must withdraw its pending snapshot LV")
+	}
+	expectEvent(t, drainEvents(t, rec), "KubusanFreezeTimeout")
+	expectNoEvent(t, drainEvents(t, rec), "KubusanFrozen")
+
+	// The retry captures fresh: a new window, a newly ordered LV, and
+	// the frozen-capture event only once THAT one lands inside the
+	// still-active window.
+	cluster.ResetQuiesceBackoff("vol-qleak")
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qleak1")); err != nil {
+		t.Fatalf("retry install reconcile: %v", err)
+	}
+	confirmFreeze(t, "vol-qleak", quiesceNodeA, &metav1.Time{Time: time.Now()}, "")
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qleak1")); err != nil {
+		t.Fatalf("retry capture reconcile: %v", err)
+	}
+	if pool := getThinPoolLv(t, "vol-qleak"); pool.Spec.FindThinLv("thin-snap-qleak1") == nil {
+		t.Fatal("the retry must re-order a fresh snapshot LV")
+	}
+	writeThinPoolLvStatus(t, "vol-qleak",
+		thinLvStatus("thin-vol-qleak", 100*mib, v1alpha1.ThinLvStatusStateNameInactive),
+		thinLvStatus("thin-snap-qleak1", 100*mib, v1alpha1.ThinLvStatusStateNameInactive))
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qleak1")); err != nil {
+		t.Fatalf("retry completion reconcile: %v", err)
+	}
+	if !metaAvailable(t, "snap-qleak1") {
+		t.Fatal("the retry did not complete the snapshot")
+	}
+	expectEvent(t, drainEvents(t, rec), "KubusanFrozen")
+}

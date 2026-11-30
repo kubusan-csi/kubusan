@@ -201,7 +201,7 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 		// auto-thaw at the deadline whatever happens to us.
 		quiescing := snapshot.Spec.Quiesce && volume.Spec.Type.Filesystem != nil
 		if quiescing {
-			ready, err := r.reconcileQuiesce(ctx, snapshot, volume)
+			ready, err := r.reconcileQuiesce(ctx, blobMgr, snapshot, volume)
 			if err != nil {
 				return err
 			}
@@ -360,6 +360,60 @@ func (r *SnapshotReconciler) evictQuiesceBackoffIfLast(ctx context.Context, snap
 	quiesceBackoffs.Delete(snapshot.Spec.SourceVolume)
 }
 
+// abandonedQuiesceCaptures marks snapshots whose async capture was
+// withdrawn when their freeze window was aborted, and whose ThinPoolLv
+// teardown has not finished yet.  Like quiesceBackoffs this is process
+// memory (lost on leader change; the residual is then the pre-fix
+// status quo - a leaked entry a later window could collect - and the
+// releaseQuiesce window check keeps even that from being announced as
+// a frozen capture).
+var abandonedQuiesceCaptures sync.Map // snapshot name -> struct{}
+
+// removeAbandonedCapture drives the blob-level teardown of a capture
+// whose window was aborted and returns nil once the order is fully
+// withdrawn from the ThinPoolLv.  Any non-finished outcome keeps the
+// marker set so every later pass retries before a new window opens.
+// A nil blobMgr (pure-decision unit tests) is a no-op success.
+func (r *SnapshotReconciler) removeAbandonedCapture(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) error {
+	if blobMgr == nil {
+		return nil
+	}
+	err := blobMgr.RemoveBlob(ctx, snapshot.Name, snapshot)
+	if err == nil {
+		abandonedQuiesceCaptures.Delete(snapshot.Name)
+		return nil
+	}
+	abandonedQuiesceCaptures.Store(snapshot.Name, struct{}{})
+	return err
+}
+
+// withdrawAbortedCapture is called by the aborting pass right after it
+// cleared the request.  An earlier AllFrozen pass may have ordered the
+// snapshot LV into the ThinPoolLv spec, and that creation is
+// asynchronous: a pool at its threshold re-probes every 10 s, so the
+// lvcreate - and with it the "capture" - can land at any point AFTER
+// the nodes auto-thawed at the deadline.  Nothing on the cluster side
+// timestamps the thin LV's creation (ThinLvStatus carries no time), so
+// there is no trustworthy comparison of capture time against the
+// window; what the controller CAN do is withdraw the order itself.
+// Both outcomes of the race are tolerated by design: a node that has
+// not started lvcreate never creates the LV, and one mid-lvcreate or
+// already done creates it, reports it, and this teardown deletes it
+// again - in neither case is a post-thaw capture handed out or
+// announced (round-2 review Q2).  A still-pending removal is fine:
+// the marker makes later pass(es) finish it before any new freeze.
+func (r *SnapshotReconciler) withdrawAbortedCapture(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) {
+	err := r.removeAbandonedCapture(ctx, blobMgr, snapshot)
+	if err == nil {
+		return
+	}
+	if _, pending := err.(*util.WatchPending); pending {
+		log.FromContext(ctx).Info("quiesce: the aborted window's snapshot LV is still being torn down; later passes finish it before re-freezing")
+		return
+	}
+	log.FromContext(ctx).Error(err, "quiesce: could not withdraw the aborted window's snapshot LV; retrying before any new freeze")
+}
+
 // reconcileQuiesce drives the freeze request for this snapshot and
 // reports whether the capture may proceed right now.  It returns
 // WatchPending (possibly via RequeueAfter, which Reconcile honors) while
@@ -369,7 +423,16 @@ func (r *SnapshotReconciler) evictQuiesceBackoffIfLast(ctx context.Context, snap
 // same Snapshot CR, which installs a fresh freeze request, so a slow but
 // live data path eventually succeeds while a dead one eventually times
 // out for the CSI call's context.
-func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1alpha1.Snapshot, volume *v1alpha1.Volume) (bool, error) {
+//
+// blobMgr is needed to withdraw the async capture an aborted window may
+// have ordered into the ThinPoolLv (see abandonQuiescedPendingCapture);
+// unit tests that drive the pure decision may pass nil.
+func (r *SnapshotReconciler) reconcileQuiesce(
+	ctx context.Context,
+	blobMgr blobs.BlobManager,
+	snapshot *v1alpha1.Snapshot,
+	volume *v1alpha1.Volume,
+) (bool, error) {
 	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
 	now := freezeNow()
 	freeze := volume.Status.Freeze
@@ -400,17 +463,32 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 			if err := r.clearFreeze(ctx, volume); err != nil {
 				return false, err
 			}
+			r.withdrawAbortedCapture(ctx, blobMgr, snapshot)
 			return false, freezeErr
 		case expired:
-			freezeErr := fmt.Errorf("snapshot %s aborted: not every mounting node confirmed the freeze before its deadline (%s);"+
+			// Honest reason (round-2 review Q2): with every node
+			// confirmed this window died on the capture, not on the
+			// freeze - say which.
+			var pending []string
+			for i := range freeze.Nodes {
+				if freeze.Nodes[i].FrozenAt == nil {
+					pending = append(pending, freeze.Nodes[i].Node)
+				}
+			}
+			why := fmt.Sprintf("not every mounting node confirmed the freeze before its deadline (unconfirmed: %v)", pending)
+			if len(pending) == 0 {
+				why = "every mounting node confirmed the freeze, but the snapshot logical volume had not landed on storage before the deadline"
+			}
+			freezeErr := fmt.Errorf("snapshot %s aborted: %s (%s);"+
 				" all nodes auto-thaw at that deadline, so the file systems are no longer guaranteed quiesced",
-				snapshot.Name, freeze.Deadline.Time.Format(time.RFC3339))
+				snapshot.Name, why, freeze.Deadline.Time.Format(time.RFC3339))
 			log.Error(freezeErr, "quiesce: FREEZE TIMEOUT",
 				"retryAfter", noteFreezeFailure(volume.Name, now).String())
 			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
 			if err := r.clearFreeze(ctx, volume); err != nil {
 				return false, err
 			}
+			r.withdrawAbortedCapture(ctx, blobMgr, snapshot)
 			return false, freezeErr
 		case freeze.AllFrozen():
 			// Every mounting node has stopped writers on this volume's
@@ -461,6 +539,21 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 		}
 	}
 
+	// A leaked capture of THIS snapshot (an aborted window had ordered
+	// the snapshot LV into the ThinPoolLv, round-2 review Q2) must be
+	// fully withdrawn before a new window opens: otherwise the new
+	// window's SnapshotBlob collects the dying entry - a file system
+	// frozen for nothing and an LV that vanishes under the "Available"
+	// stamp - instead of creating a fresh one inside its frozen
+	// seconds.  Park quietly while the node finishes the removal; no
+	// events, the KubusanFreezeTimeout of the aborted attempt already
+	// told the story.
+	if _, draining := abandonedQuiesceCaptures.Load(snapshot.Name); draining {
+		if err := r.removeAbandonedCapture(ctx, blobMgr, snapshot); err != nil {
+			return false, err
+		}
+	}
+
 	volume.Status.Freeze = &v1alpha1.VolumeFreeze{
 		RequestedBy: snapshot.Name,
 		RequestedAt: metav1.Time{Time: now},
@@ -491,7 +584,12 @@ func (r *SnapshotReconciler) reconcileQuiesce(ctx context.Context, snapshot *v1a
 // Both events are gated on the request this snapshot actually installed
 // AND that was confirmed (all nodes stamped): the fast path for a never-
 // mounted volume never installs one, and must not claim a freeze it did
-// not perform (PR #98 live validation finding).
+// not perform (PR #98 live validation finding).  The KubusanFrozen
+// claim additionally requires the window to still be ACTIVE at release
+// (round-2 review Q2): "captured while frozen" may only be stated while
+// the frozen seconds are provably still running, never for a completion
+// that trickled in after the nodes' auto-thaw.  Under-claiming at the
+// deadline boundary is acceptable; over-claiming is not.
 func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alpha1.Snapshot, volume *v1alpha1.Volume) {
 	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
 
@@ -505,7 +603,7 @@ func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alp
 	// Conflict-tolerant like the node agents' confirmations: re-read and
 	// clear, because the nodes' KubusanThawed should be a few seconds
 	// away, not the full auto-thaw deadline.
-	cleared, confirmed := false, false
+	cleared, confirmed, inWindow := false, false, false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &v1alpha1.Volume{}
 		if err := r.Get(ctx, types.NamespacedName{Name: volume.Name, Namespace: config.Namespace}, fresh); err != nil {
@@ -515,6 +613,7 @@ func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alp
 			return nil // already gone, or a newer request took over (we are Available; not ours anymore)
 		}
 		confirmed = fresh.Status.Freeze.AllFrozen()
+		inWindow = fresh.Status.Freeze.Active(freezeNow())
 		fresh.Status.Freeze = nil
 		if err := r.Status().Update(ctx, fresh); err != nil {
 			return err
@@ -529,8 +628,10 @@ func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alp
 	if !cleared || !confirmed || r.Recorder == nil {
 		return
 	}
-	r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanFrozen",
-		"snapshot %s captured while the file system was frozen on every mounting node", snapshot.Name)
+	if inWindow {
+		r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanFrozen",
+			"snapshot %s captured while the file system was frozen on every mounting node", snapshot.Name)
+	}
 	r.Recorder.Eventf(volume, corev1.EventTypeNormal, "KubusanThawed",
 		"freeze request of snapshot %s released; mounting nodes are unfreezing the file system", snapshot.Name)
 }
