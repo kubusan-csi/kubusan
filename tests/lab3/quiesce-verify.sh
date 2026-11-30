@@ -27,6 +27,13 @@
 #      confirms "no mount, nothing to freeze" - so the failing-node
 #      loop is reproduced the faithful way: with the production code
 #      that really failed.)
+#   f) Q8 race: snapshot on the quiescing class while the consumer pod
+#      is deleted DURING the freeze window (kubelet's unmount hits a
+#      frozen superblock).  With thaw-before-unmount the unmount, the
+#      pod teardown and the detach all complete, no dm device of the
+#      volume is left at open>0 on the node, and the snapshot still
+#      lands.  Without it the detach wedges EBUSY forever (kernel 6.19
+#      frozen-umount leak).
 
 set -o errexit -o pipefail -o nounset
 
@@ -75,8 +82,20 @@ dump_snapshot_chain() { # <volumesnapshot> - forensics for a FAIL
   kubectl -n kubusan-system logs deploy/csi-controller-plugin -c csi-snapshotter --since=4m --prefix 2>/dev/null | grep -iE "error|failed|lost" | tail -4
   kubectl -n kubusan-system logs deploy/csi-controller-plugin -c csi-plugin --since=4m --prefix 2>/dev/null | grep -iE "error|panic|fatal" | tail -4
 }
-snapshot_of() { # <pvc> <volumesnapshot-name>
-  kubectl apply -f - <<EOF
+dm_inspect_on() { # <node> -> "name open" lines for every dm device there
+  # Runs dmsetup in the host's namespaces through the node manager pod
+  # on <node> (privileged, hostPID - the same entry the driver itself
+  # uses).  A device the kernel pins at open=1 with no mount shows up
+  # here even though nothing in userspace holds it (Q8).
+  local pod
+  pod=$(kubectl -n kubusan-system get pods -o wide 2>/dev/null |
+    awk -v n="$1" '$1 ~ /^node-controller-manager-/ && $7 == n {print $1; exit}')
+  [[ -n "${pod}" ]] || { echo "dm_inspect_on: no node-controller-manager pod on $1" >&2; return 1; }
+  kubectl -n kubusan-system exec "${pod}" -c manager -- \
+    nsenter --target 1 --all dmsetup info -c --noheadings -o name,open 2>/dev/null
+}
+
+snapshot_of() { # <pvc> <volumesnapshot-name>  kubectl apply -f - <<EOF
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshot
 metadata:
@@ -130,10 +149,10 @@ EOF
 }
 
 cleanup() { # idempotent teardown of everything this script may have made
-  kubectl delete pod qa qc qd --ignore-not-found --wait=true --timeout=120s 2>/dev/null ||
-    kubectl delete pod qa qc qd --force --grace-period=0 --wait=false --ignore-not-found 2>/dev/null || true
-  kubectl delete volumesnapshot qa-snap qc-snap qd-snap --ignore-not-found --wait=true --timeout=120s 2>/dev/null || true
-  kubectl delete pvc qa qc qd --ignore-not-found --wait=true --timeout=180s 2>/dev/null || true
+  kubectl delete pod qa qc qd qf --ignore-not-found --wait=true --timeout=120s 2>/dev/null ||
+    kubectl delete pod qa qc qd qf --force --grace-period=0 --wait=false --ignore-not-found 2>/dev/null || true
+  kubectl delete volumesnapshot qa-snap qc-snap qd-snap qf-snap --ignore-not-found --wait=true --timeout=120s 2>/dev/null || true
+  kubectl delete pvc qa qc qd qf --ignore-not-found --wait=true --timeout=180s 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -327,6 +346,59 @@ fi
 kubectl delete volumesnapshot qd-snap --wait=true --timeout=120s 2>/dev/null || true
 kubectl delete pod qd --wait=true --timeout=120s
 kubectl delete pvc qd --wait=true --timeout=180s
+
+# -------------------------------------------------------------------- f
+echo "=== (f) consumer pod deleted mid freeze window (Q8 frozen-umount leak)"
+fs_pod qf
+QF_VOL=$(vol_of qf)
+[[ -n "${QF_VOL}" ]] || { fail "(f) no Volume CR behind pvc/qf"; exit 1; }
+QF_NODE=$(kubectl get pod qf -o jsonpath={.spec.nodeName})
+snapshot_of qf qf-snap
+# yank the consumer while the window is open: the freeze is what makes
+# kubelet's unmount dangerous (6.19: umount of a frozen superblock
+# succeeds but pins the dm device at open=1 forever).
+for _ in $(seq 30); do [[ -n "$(ev_ts "${QF_VOL}" KubusanFreezeRequested)" ]] && break; sleep 1; done
+kubectl delete pod qf --wait=false
+echo "  pod qf deleted at $(date -Is) (freeze window open since the KubusanFreezeRequested event)"
+# kubelet now runs NodeUnpublish+NodeUnstage against a frozen mount.
+# With thaw-before-unmount everything completes; without it the detach
+# wedges forever on "Device or resource busy".
+if kubectl wait --for=delete pod/qf --timeout=150s 2>/dev/null; then
+  ok "(f) pod qf terminated cleanly through the frozen window (thaw-before-unmount)"
+else
+  fail "(f) pod qf stuck terminating - the unmount hit the freeze leak"
+fi
+detached=0
+for _ in $(seq 60); do
+  [[ -z "$(kubectl -n kubusan-system get volume "${QF_VOL}" -o jsonpath={.status.attachedToNodes} 2>/dev/null)" ]] &&
+    { detached=1; break; }
+  sleep 2
+done
+if (( detached )); then
+  ok "(f) volume ${QF_VOL} finished detaching (no EBUSY detach wedge)"
+else
+  fail "(f) volume ${QF_VOL} never detached - detach wedge (Q8 leak)"
+  kubectl -n kubusan-system logs ds/node-controller-manager -c manager --since=6m --prefix 2>/dev/null |
+    grep -iE "busy|detach" | tail -6
+fi
+# the capture itself must still land (a retry sees the now unmounted
+# volume and takes the fast path).
+if elapsed=$(wait_ready qf-snap 180); then
+  ok "(f) snapshot readyToUse ${elapsed}s after the mid-window deletion"
+else
+  fail "(f) qf-snap never became readyToUse"
+  dump_snapshot_chain qf-snap
+fi
+# final leak check on the volume's node: the dm devices must be gone
+# entirely (detach completed) - anything left at open>0 is the Q8 pin.
+leaks=$( { dm_inspect_on "${QF_NODE}" || true; } | awk -v v="${QF_VOL}" '$1 ~ v && $2+0 > 0')
+if [[ -z "${leaks}" ]]; then
+  ok "(f) no dm device of ${QF_VOL} left open on ${QF_NODE}"
+else
+  fail "(f) leaked pinned dm device on ${QF_NODE}: ${leaks}"
+fi
+kubectl delete volumesnapshot qf-snap --wait=true --timeout=120s 2>/dev/null || true
+kubectl delete pvc qf --wait=true --timeout=180s
 
 echo
 if (( fails )); then
