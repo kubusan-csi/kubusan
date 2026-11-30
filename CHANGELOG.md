@@ -37,13 +37,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   the export is refused instead of silently serving the wrong device.
   Latent-only on today's pod-coupled architecture; this removes the
   fragility should the daemon ever be decoupled.
+- **The freeze window is now bounded unconditionally** (round-2 review
+  Q1, Q3, Q5).  A node that had frozen the file system but could not
+  record its confirmation (the API dying at exactly that write) used
+  to stay frozen past the deadline forever - within the process and
+  across restarts; separately, a broken or pending device flow
+  postponed the watchdog entirely, and a failed thaw after a released
+  request was only retried by an interleaving lottery.  An expired
+  request naming a node now thaws there regardless of confirmation
+  state, the watchdog runs on every reconcile whatever the device path
+  does, and a failed release-thaw keeps its owner memory so the 5 s
+  retry re-issues it.  The auto-thaw memo re-arms per window (a second
+  window of the same snapshot is no longer skipped at its expiry), and
+  the node's `KubusanThawed` event only appears when the ioctl really
+  unfroze something.
+- **A capture that outlives its freeze window is withdrawn, not
+  delivered** (Q2).  The snapshot LV an aborted window had ordered used
+  to stay pending in the pool and could land long after the nodes
+  auto-thawed - then the next window found it, stamped the snapshot
+  Available and announced `KubusanFrozen` for a post-thaw capture.  The
+  aborting pass now tears the pending LV down, no new window opens
+  while a teardown runs, and the frozen-capture claim requires the
+  window to still be active.
+- **Deleting or reclaiming a snapshot releases its freeze request**
+  (Q6): a stuck quiesced VolumeSnapshot could be deleted while its
+  request, naming the dead snapshot, sat on the source volume forever.
+- **The freeze-failure backoff resets when the capture lands, not when
+  the nodes confirm** (Q4).  A capture that could never land (pool at
+  its threshold) reached the confirmation gate in every window and
+  reset the ladder there, freezing the application 30 s out of every
+  41 s until the VolumeSnapshot was deleted; consecutive failed windows
+  now back off 10 s, 20 s, 40 s, ...
 
 ## v0.16.0 — 2026-11-28
 
 ### Added
 
-- **Application-consistent snapshots for Filesystem volumes**
-  (issue #97).  A `VolumeSnapshotClass` with the parameter
+- **Quiesced snapshots (file-system consistency) for Filesystem
+  volumes** (issue #97).  A `VolumeSnapshotClass` with the parameter
   `kubusan.io/quiesce: "true"` makes snapshot creation freeze the
   volume's file system on the node that mounts it (the protocol
   already addresses every mounting node, ready for the day Filesystem
