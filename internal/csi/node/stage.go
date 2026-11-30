@@ -4,6 +4,8 @@ package node
 
 import (
 	"context"
+	stderrors "errors"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -193,8 +195,13 @@ func volumeAdmitsMultiNode(volume *v1alpha1.Volume) bool {
 // asserting the previous owner is powered off / fenced.  The operator
 // has then already resolved the multi-writer question deliberately,
 // so NodeStageVolume must not block the takeover it was asked for.
-// (Must mirror forceTakeoverRequested in internal/manager/node, which
-// the CSI plugin does not import.)
+// The command is one-shot: completing a takeover CONSUMES the
+// annotation (the node controller removes it), so a consumed takeover
+// no longer exempts - while the fenced former owner still lingers in
+// Spec.AttachToNodes, kubelet's staging retries ride out the stale
+// entry until the reclaim or a re-annotation.  (Must mirror
+// forceTakeoverRequested in internal/manager/node, which the CSI
+// plugin does not import.)
 func forcedTakeoverRequestedLocally(volume *v1alpha1.Volume) bool {
 	return config.LocalNodeName != "" &&
 		volume.GetAnnotations()[config.ForceActivateAnnotation] == config.LocalNodeName
@@ -244,8 +251,19 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 
 	// unmount file system, if necessary
 	sure, err := s.mounter.IsMountPoint(req.StagingTargetPath)
-	if err != nil {
+	if err != nil && !stderrors.Is(err, fs.ErrNotExist) {
 		return nil, status.Errorf(codes.Internal, "failed to determine whether %s is a mount point for volume %s: %v", req.StagingTargetPath, req.VolumeId, err)
+	}
+	if err != nil {
+		// The staging path is gone.  It used to be reported as
+		// Internal, which kubelet retried forever: NodeUnstage never
+		// completed and the volume stayed attached even though there
+		// was nothing left to unmount (v0.16.0 review, Medium).  A
+		// missing path means nothing is mounted there - treat it as
+		// already unmounted and run the detach bookkeeping below,
+		// mirroring the volumeGone handling a few lines down.
+		log.FromContext(ctx).Info("NodeUnstageVolume: staging path does not exist; treating as already unmounted",
+			"stagingTargetPath", req.StagingTargetPath, "volumeId", req.VolumeId)
 	}
 	if sure {
 		// Never unmount a frozen superblock (kernel 6.19, Q8): the

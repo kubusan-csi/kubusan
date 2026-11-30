@@ -221,9 +221,11 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		kubusanslices.Any(thinPoolLv.Spec.ThinLvs, func(spec v1alpha1.ThinLvSpec) bool { return spec.State.Name == v1alpha1.ThinLvSpecStateNameActive })
 
 	if thinPoolLvShouldBeActive {
-		// Issue #65: does the Volume command a takeover onto this node?
-		// The annotation keeps its effect until removed, so consult it on
-		// every pass, not only while the foreign claim blocks us.
+		// Issue #65: does the Volume command a forced takeover onto this
+		// node?  The annotation is one-shot but stays armed until the
+		// takeover establishes, so consult it on every pass, not only
+		// while the foreign claim blocks us; the successful commit below
+		// consumes it.
 		forced := forcedTakeoverForPool(ctx, r.Client, thinPoolLv.Name)
 		// If another node needs to deactivate first, wait for it —
 		// unless the operator asserts that node is powered off/fenced,
@@ -259,8 +261,9 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		}
 		// Issue #65: the ForceActivated condition doubles as the once-only
 		// latch for the ActivationForcedTakeover events (Volume +
-		// ThinPoolLv); it releases when the annotation goes away or this
-		// node stops owning the pool.
+		// ThinPoolLv); it releases when this node stops owning the pool
+		// (deactivation), NOT when the annotation goes away - completing
+		// a takeover consumes the annotation itself.
 		//
 		// Issue #60 live-run: commit the claim against the latest object,
 		// not the copy this reconcile started from; see
@@ -895,7 +898,11 @@ func (r *ThinPoolLvNodeReconciler) updateActivationStatus(
 // so it must be evaluated -- and its ActivationForcedTakeover events
 // emitted -- against write-time reality, never a stale reconcile copy
 // (issue #65 composes with the issue #60 guard: the claim pins decide WHO
-// claims, the guard decides WHEN writes happen).
+// claims, the guard decides WHEN writes happen).  When the claim was
+// forced, committing it also CONSUMES the one-shot force-activate
+// annotation (consumeForceTakeover) - establishment and consumption share
+// one code path, so an established takeover can never leave the command
+// armed.
 func (r *ThinPoolLvNodeReconciler) commitActivationClaim(
 	ctx context.Context,
 	thinPoolLv *v1alpha1.ThinPoolLv,
@@ -919,6 +926,18 @@ func (r *ThinPoolLvNodeReconciler) commitActivationClaim(
 	}
 	if takeoverLatched {
 		r.forcedTakeoverEvents(ctx, thinPoolLv, formerOwner)
+	}
+	if forced {
+		// Issue #65 one-shot: this commit established the takeover the
+		// annotation commanded - this node now holds the activation
+		// claim.  Consume the annotation so it can never re-flip
+		// ownership from a later live owner; the ForceActivated latch -
+		// held until this node deactivates the pool - keeps the takeover
+		// auditable and the stale-owner stand-down guard armed.
+		// Annotating the same node again re-arms (docs/1 runbook).
+		if err := r.consumeForceTakeover(ctx, thinPoolLv.Name); err != nil {
+			return err
+		}
 	}
 	return nil
 }

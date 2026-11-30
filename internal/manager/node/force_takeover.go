@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"slices"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
@@ -55,9 +58,24 @@ import (
 // The protocol composes with issue #60 instead of replacing it: without
 // the annotation (or with it naming a different node) every drain gate
 // behaves exactly as before.  It is watch-driven, idempotent and
-// crash-safe: the annotation keeps its effect until removed, every step
-// is level-triggered, and the ForceActivated condition latches the events
-// to once per takeover.
+// crash-safe, and the ForceActivated condition latches the events to
+// once per takeover.
+//
+// The annotation is a ONE-SHOT command (v0.16 review): it arms the
+// takeover and keeps its effect - through idempotent, watch-driven
+// retries - until activation is established on the named node; the
+// node controller then CONSUMES it (consumeForceTakeover removes the
+// annotation).  This is what stops a leftover annotation from
+// re-asserting ownership forever, flipping activation back from a
+// later live owner.  Consumption is itself level-triggered: a crash
+// between the owner stamp and the annotation removal is completed by
+// the next reconcile.  Re-annotating the SAME node name re-arms a
+// fresh takeover (docs/1 runbook).  The ForceActivated latch releases
+// only when the pool deactivates on the takeover node - not when the
+// annotation disappears - because the consumption removes the
+// annotation itself and the stale-owner stand-down guard
+// (standsDownForForeignOwner) depends on the truthful latch while the
+// takeover result stands.
 //
 // A stale owner that rejoins later must stand down, not fight: with
 // Spec.ActiveOnNode and Status.ActiveOnNode naming the new owner, its
@@ -78,10 +96,12 @@ import (
 // this node.
 const ReasonActivationForcedTakeover = "ActivationForcedTakeover"
 
-// Reason values of the ThinPoolLv "ForceActivated" condition.
+// Reason values of the ThinPoolLv "ForceActivated" condition.  The
+// latch has exactly two exits: local deactivation (below) and a
+// superseded takeover; the consumed force-activate annotation is gone
+// by design, so "annotation removed" is deliberately NOT one of them.
 const (
 	forceActivatedReasonTakeover    = "ForcedTakeover"
-	forceActivatedReasonReleased    = "TakeoverReleased"
 	forceActivatedReasonDeactivated = "Deactivated"
 )
 
@@ -180,10 +200,17 @@ func standsDownForForeignOwner(thinPoolLv *v1alpha1.ThinPoolLv) bool {
 // returns whether it just latched the ActivationForcedTakeover events
 // (takeoverLatched) and whether the condition changed at all (so the
 // caller persists it together with the status stamp).
+//
+// The latch holds once set and releases ONLY when this node
+// deactivates the pool (see the Deactivated transition in
+// reconcileThinPoolLvActivation) - never merely because the
+// force-activate annotation went away: consumption of the completed
+// takeover removes that annotation, and the stand-down guard for the
+// fenced owner (standsDownForForeignOwner) needs the latch to stay
+// truthful while the takeover result stands.
 func (r *ThinPoolLvNodeReconciler) syncForceActivatedCondition(thinPoolLv *v1alpha1.ThinPoolLv, forced bool) (takeoverLatched, condChanged bool) {
 	cond := meta.FindStatusCondition(thinPoolLv.Status.Conditions, v1alpha1.ThinPoolLvConditionForceActivated)
-	switch {
-	case forced && (cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != forceActivatedReasonTakeover):
+	if forced && (cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != forceActivatedReasonTakeover) {
 		// True transition: latches the events to once per takeover, and
 		// the message (built before the status stamp) preserves the
 		// fenced former owner for the audit trail.
@@ -194,15 +221,50 @@ func (r *ThinPoolLvNodeReconciler) syncForceActivatedCondition(thinPoolLv *v1alp
 			Message: forcedTakeoverMessage(thinPoolLv.Status.ActiveOnNode),
 		})
 		condChanged = takeoverLatched
-	case !forced && cond != nil && cond.Status == metav1.ConditionTrue:
-		// The operator discharged the takeover contract by removing (or
-		// re-aiming) the annotation: release the latch quietly.
-		condChanged = meta.SetStatusCondition(&thinPoolLv.Status.Conditions, metav1.Condition{
-			Type:    v1alpha1.ThinPoolLvConditionForceActivated,
-			Status:  metav1.ConditionFalse,
-			Reason:  forceActivatedReasonReleased,
-			Message: "force-activate annotation removed or aimed at another node",
-		})
 	}
 	return takeoverLatched, condChanged
+}
+
+// consumeForceTakeover removes the force-activate annotation from the
+// Volume behind poolName after the takeover it commanded has been
+// established on this node, making the operator command ONE-SHOT
+// (v0.16.0 review, Medium: a leftover annotation re-asserted ownership
+// level-triggered forever and could flip activation back from a later
+// live owner).
+//
+// The takeover itself is fully functional while the annotation is
+// present, with idempotent watch-driven retries; consumption runs only
+// after commitActivationClaim stamped this node as the activation
+// owner.  A crash in between is level-triggered recovery material: the
+// next pass finds the annotation still aimed here with activation
+// established and consumes it again (no-op once gone).
+//
+// Re-arming: annotating the SAME node name again after consumption is
+// a fresh, armed command (docs/1 runbook).  The optimistic-lock
+// conflict retry only removes the annotation while it still names this
+// node as read, and a no-op when it no longer does.
+func (r *ThinPoolLvNodeReconciler) consumeForceTakeover(ctx context.Context, poolName string) error {
+	key := types.NamespacedName{Name: poolName, Namespace: config.Namespace}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		volume := &v1alpha1.Volume{}
+		if err := r.Get(ctx, key, volume); err != nil {
+			if apierrors.IsNotFound(err) {
+				// The Volume is gone (deletion in progress): there is
+				// no command left to consume.
+				return nil
+			}
+			return err
+		}
+		if volume.GetAnnotations()[config.ForceActivateAnnotation] != config.LocalNodeName {
+			return nil // already consumed, gone, or aimed elsewhere
+		}
+		delete(volume.Annotations, config.ForceActivateAnnotation)
+		if err := r.Update(ctx, volume); err != nil {
+			return err
+		}
+		log.FromContext(ctx).Info("force-activate takeover established; consumed the one-shot annotation "+
+			"(annotate the same node again to command another takeover)",
+			"volume", key.Name, "node", config.LocalNodeName)
+		return nil
+	})
 }

@@ -30,6 +30,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
 
+- **The force-takeover annotation is one-shot.**  The completed
+  `kubusan.io/force-activate` command used to keep re-asserting
+  activation level-triggered forever, so a leftover annotation could
+  flip ownership back from a later, live owner.  Establishing the
+  takeover now consumes the annotation (level-triggered and crash-safe,
+  retries during the takeover unaffected); the `ForceActivated`
+  condition holds as the audit trail and stand-down evidence until the
+  pool deactivates.  Annotating the same node again re-arms a fresh
+  takeover (runbook updated).  A consumed command no longer exempts
+  `NodeStageVolume` either.
+
+- **`CreateVolume` rejects Filesystem volumes with multi-node access
+  modes with `InvalidArgument`.**  A Filesystem capability combined
+  with any `MULTI_NODE_*` mode used to pass creation and then wedge
+  `NodeStageVolume` forever (the stage path rejects multi-node mount
+  capabilities), leaving the pod in ContainerCreating permanently.
+  Shared Filesystem volumes are unsupported until that feature lands
+  (see the support matrix); `ValidateVolumeCapabilities` mirrors the
+  rejection, including for legacy CRs that still carry such modes.
+  Multi-node Block is unchanged - it remains the supported RWX data
+  path.
+
+- **`NodeExpandVolume` reports not-yet-converged growth as a RETRIABLE
+  error (`Unavailable`).**  The transient "device growth has not
+  converged on this node yet" answers (block and filesystem paths) used
+  `FailedPrecondition`, which kubelet treats as terminal for online
+  expansion - a merely-lagging device became a permanently "resized but
+  ungrown" volume.  `FailedPrecondition` is kept only where expansion is
+  genuinely impossible (no device path).
+
+- **`NodeUnstageVolume` no longer fails forever once the staging path
+  is gone.**  The mount-point probe reported the missing path as
+  `Internal`, which kubelet retried endlessly, so the volume never
+  detached although nothing was left to unmount.  `fs.ErrNotExist` is
+  now treated as already-unstaged and the detach bookkeeping proceeds,
+  mirroring the gone-volume handling.
+
+- **`NodePublishVolume` is idempotent.**  Kubelet replays the call
+  across its restarts; the unconditional bind used to stack one more
+  mount on the target per replay (unpublish only removes the top one),
+  and the block symlink was needlessly removed and recreated, briefly
+  unresolvable for consumers.  A target that is already a mount point,
+  or a symlink that already points at the staging path, now completes
+  as a no-op success.
+
+- **`NodePublishVolume` honours the CSI `readonly` flag (RO-1).**  A
+  read-only Filesystem publish no longer gets a writable bind mount
+  (mount-utils' bind+remount/ro pair is used), and a read-only Block
+  publish now sets the node's dm device read-only (`BLKROSET`, verified
+  via `--getro`) before the symlink is handed out.  If the read-only
+  mechanism fails, the publish fails - the driver never silently hands
+  out writable for a read-only request.  Block read-only persists until
+  detach; see the "Read-only mounts" note in the getting-started guide.
+
+
 ## v0.16.1 — 2026-11-30
 
 ### Changed

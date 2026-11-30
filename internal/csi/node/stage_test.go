@@ -406,6 +406,19 @@ func TestNodeStageVolumeRejectsForeignSingleNodeOwner(t *testing.T) {
 		}
 	})
 
+	// One-shot semantics (issue #65 refinement): completing a takeover
+	// CONSUMES the annotation (the node controller removes it), so a
+	// consumed command no longer exempts - the state of this volume is
+	// exactly "annotation absent" and staging is blocked until the
+	// stale foreign entry is reclaimed or the operator re-arms.
+	t.Run("consumed takeover (annotation gone) does not exempt", func(t *testing.T) {
+		s := newTestNodeServer(t, stagedElsewhere(nil))
+		_, err := s.NodeStageVolume(context.Background(), stageReq(t))
+		if err == nil || status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("expected FailedPrecondition without an armed annotation, got %v", err)
+		}
+	})
+
 	t.Run("takeover annotation aimed at a third node is inert", func(t *testing.T) {
 		s := newTestNodeServer(t, stagedElsewhere(func(v *v1alpha1.Volume) {
 			v.Annotations = map[string]string{config.ForceActivateAnnotation: "third-node"}

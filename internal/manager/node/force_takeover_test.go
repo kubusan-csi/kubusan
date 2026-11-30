@@ -214,32 +214,147 @@ func TestForceTakeoverPoolStampsOwnerAndEvents(t *testing.T) {
 	}
 	expectTakeoverEvents(t, rec)
 
-	// Idempotent steady state (crash-safety): re-reconciling with the
-	// annotation still in place must not re-emit and must keep the
-	// original audit message (naming the dead former owner).
+	// One-shot: establishing the takeover CONSUMES the annotation, so a
+	// leftover command can never re-flip ownership from a later live
+	// owner (v0.16.0 review, Medium).
+	if anno := getHandoffVolume(t, c, "vol65-take").GetAnnotations()[config.ForceActivateAnnotation]; anno != "" {
+		t.Errorf("force-activate annotation = %q after the takeover established, want it consumed (gone)", anno)
+	}
+
+	// Idempotent steady state (crash-safety): re-reconciling after
+	// consumption must not re-emit and must keep the original audit
+	// message (naming the dead former owner).  The latch releases only
+	// on local deactivation - "annotation gone" is the normal consumed
+	// state and must NOT clear the stand-down guard's evidence.
 	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take")); err != nil {
-		t.Fatalf("steady-state forced reconcile: %v", err)
+		t.Fatalf("steady-state post-consumption reconcile: %v", err)
 	}
 	expectTakeoverEvents(t, rec)
 	if got = getHandoffPool(t, c, "vol65-take"); !strings.Contains(mustFindCond(t, got, v1alpha1.ThinPoolLvConditionForceActivated).Message, hNodeB) {
 		t.Error("ForceActivated message must preserve the former owner on re-reconcile")
 	}
+	if c2 := mustFindCond(t, got, v1alpha1.ThinPoolLvConditionForceActivated); c2.Status != metav1.ConditionTrue {
+		t.Errorf("ForceActivated must hold True while this node owns the pool, got %+v", c2)
+	}
+}
 
-	// Removing the annotation releases the latch quietly; a later
-	// re-annotation is a new contract and would fire fresh events.
-	volume := getHandoffVolume(t, c, "vol65-take")
-	withForceAnnotation(volume, "")
+// TestForceTakeoverConsumedIsInertAgainstLiveOwner pins the actual bug
+// this change fixes (v0.16.0 review, Medium, reproduced): a leftover
+// annotation used to re-assert ownership forever, flipping activation
+// back from a later live owner.  After consumption the command is gone
+// and inert - a pool whose claim and status moved on to another node
+// is left completely alone by a reconcile on the former takeover node.
+func TestForceTakeoverConsumedIsInertAgainstLiveOwner(t *testing.T) {
+	pinLocalNode(t)
+	newEmptyFakes(t)
+
+	rec := &capturingRecorder{}
+	pool := newHandoffPool("vol65-inert", hNodeB)
+	pool.Spec.ActiveOnNode = hNodeA
+	c := handoffClient(
+		withForceAnnotation(newHandoffVolume("vol65-inert", "", []string{hNodeA}, []string{hNodeA}), hNodeA),
+		pool,
+	)
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+
+	// Takeover establishes and consumes.
+	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-inert")); err != nil {
+		t.Fatalf("forced activation: %v", err)
+	}
+	if anno := getHandoffVolume(t, c, "vol65-inert").GetAnnotations()[config.ForceActivateAnnotation]; anno != "" {
+		t.Fatal("precondition: the takeover must have consumed the annotation")
+	}
+
+	// The volume legitimately migrates on to a live owner node-b
+	// (normal handshake, no annotation involved any more).
+	live := getHandoffPool(t, c, "vol65-inert")
+	live.Spec.ActiveOnNode = hNodeB
+	if err := c.Update(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+	live.Status.ActiveOnNode = hNodeB
+	if err := c.Status().Update(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+	check := getHandoffPool(t, c, "vol65-inert")
+	t.Logf("state before inert reconcile: spec=%s status=%s", check.Spec.ActiveOnNode, check.Status.ActiveOnNode)
+
+	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), check)
+	if err != nil {
+		t.Fatalf("inert reconcile: %v", err)
+	}
+	if inCharge {
+		t.Error("a consumed takeover must not put this node back in charge")
+	}
+	if got := getHandoffPool(t, c, "vol65-inert"); got.Status.ActiveOnNode != hNodeB {
+		t.Errorf("Status.ActiveOnNode = %q, want the live owner %q untouched", got.Status.ActiveOnNode, hNodeB)
+	}
+}
+
+// TestForceTakeoverReArm: annotating the SAME node again after
+// consumption re-arms a fresh takeover (runbook).  Against a new
+// foreign holder it bypasses the issue #60 hold again, re-establishes
+// activation here, and consumes the new command again.
+func TestForceTakeoverReArm(t *testing.T) {
+	pinLocalNode(t)
+	newEmptyFakes(t)
+
+	rec := &capturingRecorder{}
+	pool := newHandoffPool("vol65-rearm", hNodeB)
+	volume := withForceAnnotation(newHandoffVolume("vol65-rearm", "", []string{hNodeA}, []string{hNodeA}), hNodeA)
+	c := handoffClient(volume, pool)
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+
+	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rearm")); err != nil {
+		t.Fatalf("first takeover: %v", err)
+	}
+
+	// Ownership moves to a live node-b (status AND spec), the consumed
+	// annotation stays gone.
+	mid := getHandoffPool(t, c, "vol65-rearm")
+	mid.Spec.ActiveOnNode = hNodeB
+	mid.Status.ActiveOnNode = hNodeB
+	if err := c.Update(context.Background(), mid); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Status().Update(context.Background(), mid); err != nil {
+		t.Fatal(err)
+	}
+
+	// Operator re-arms with the SAME value; the volume controller would
+	// then reorder the claim onto this node - simulate its write.
+	volume = getHandoffVolume(t, c, "vol65-rearm")
+	withForceAnnotation(volume, hNodeA)
 	if err := c.Update(context.Background(), volume); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take")); err != nil {
-		t.Fatalf("post-removal reconcile: %v", err)
+	rearmed := getHandoffPool(t, c, "vol65-rearm")
+	rearmed.Spec.ActiveOnNode = hNodeA
+	if err := c.Update(context.Background(), rearmed); err != nil {
+		t.Fatal(err)
 	}
-	cond = mustFindCond(t, getHandoffPool(t, c, "vol65-take"), v1alpha1.ThinPoolLvConditionForceActivated)
-	if cond.Status != metav1.ConditionFalse || cond.Reason != "TakeoverReleased" {
-		t.Errorf("ForceActivated after annotation removal = %+v, want False/TakeoverReleased", cond)
+
+	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rearm"))
+	if err != nil {
+		t.Fatalf("re-armed takeover: %v", err)
 	}
-	expectTakeoverEvents(t, rec)
+	if !inCharge {
+		t.Error("a freshly armed takeover must take charge")
+	}
+	if got := getHandoffPool(t, c, "vol65-rearm"); got.Status.ActiveOnNode != hNodeA {
+		t.Errorf("Status.ActiveOnNode = %q, want the re-armed takeover to win %q", got.Status.ActiveOnNode, hNodeA)
+	}
+	if anno := getHandoffVolume(t, c, "vol65-rearm").GetAnnotations()[config.ForceActivateAnnotation]; anno != "" {
+		t.Errorf("the re-armed command must be consumed once established, annotation still %q", anno)
+	}
+	// The condition latch stays a single True/ForcedTakeover (no churn);
+	// events fired once for the latch.  A re-arm re-asserts the takeover
+	// loudly (WARNING log while the foreign holder blocks) without
+	// re-firing the latched event pair.
+	cond := mustFindCond(t, getHandoffPool(t, c, "vol65-rearm"), v1alpha1.ThinPoolLvConditionForceActivated)
+	if cond.Status != metav1.ConditionTrue || cond.Reason != "ForcedTakeover" {
+		t.Errorf("ForceActivated after re-arm = %+v, want True/ForcedTakeover", cond)
+	}
 }
 
 func mustFindCond(t *testing.T, pool *v1alpha1.ThinPoolLv, condType string) *metav1.Condition {

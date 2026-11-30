@@ -45,9 +45,13 @@ const (
 // Raw block volumes have no file system: the controller path already
 // grew the device, and this call only verifies that the expansion has
 // converged on the local node (issue #58) — a device that is still
-// smaller than required fails with FailedPrecondition so kubelet's
-// retries track the node-side convergence instead of declaring a stale
-// device resized.
+// smaller than required fails with UNAVAILABLE so kubelet keeps
+// retrying and the retries track the node-side convergence (a
+// non-retriable code like FAILED_PRECONDITION makes kubelet give up on
+// online expansion permanently - documented upstream behaviour, see
+// ignoreNodeExpandExtraErrors in cmd/kubelet); FAILED_PRECONDITION is
+// kept only where expansion is genuinely impossible, e.g. no device
+// path at all.
 //
 // An unknown volume ID is reported as NOT_FOUND before any other
 // request validation, as the CSI spec requires.
@@ -125,8 +129,10 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	// growth is asynchronous here too (issue #58: NBD clients reconnect
 	// to a recreated export and reload their dm tables in place), so
 	// verify reality instead of claiming success: while the local device
-	// is smaller, report FailedPrecondition and let kubelet's retries
-	// drive (and truthfully report) convergence.
+	// is smaller, report UNAVAILABLE - kubelet retries it (unlike
+	// FAILED_PRECONDITION, which it treats as terminal for online
+	// expansion) - and its retries drive and truthfully report
+	// convergence.
 	if volume.Spec.Type.Block != nil || req.VolumeCapability.GetBlock() != nil {
 		device := volume.Status.Path
 		if device == "" {
@@ -137,7 +143,7 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 			return nil, status.Errorf(codes.Internal, "failed to determine the size of %s for volume %s: %v", device, req.VolumeId, err)
 		}
 		if deviceBytes < requiredBytes {
-			return nil, status.Errorf(codes.FailedPrecondition,
+			return nil, status.Errorf(codes.Unavailable,
 				"block device %s for volume %s is only %d bytes, %d were requested; device growth has not converged on this node yet",
 				device, req.VolumeId, deviceBytes, requiredBytes)
 		}
@@ -153,13 +159,14 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 
 	// The LV and the dm tables must already have been grown.  That
 	// convergence is asynchronous on the node, so a not-yet-grown
-	// device is a retriable failure, not data loss.
+	// device is a retriable failure (UNAVAILABLE - kubelet stops
+	// retrying online expansion on FAILED_PRECONDITION), not data loss.
 	deviceBytes, err := s.deviceSize(device)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to determine the size of %s for volume %s: %v", device, req.VolumeId, err)
 	}
 	if deviceBytes < requiredBytes {
-		return nil, status.Errorf(codes.FailedPrecondition,
+		return nil, status.Errorf(codes.Unavailable,
 			"device %s for volume %s is only %d bytes, %d were requested; device growth has not converged on this node yet",
 			device, req.VolumeId, deviceBytes, requiredBytes)
 	}
@@ -178,9 +185,10 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 		// The request carried no capability: pick the tool that fits
 		// the file system actually on the device.  If it cannot be
 		// determined the call is retriable — better than silently
-		// leaving a file system ungrown.
+		// leaving a file system ungrown - hence UNAVAILABLE, which
+		// kubelet retries, not FAILED_PRECONDITION, which it does not.
 		if err != nil {
-			return nil, status.Errorf(codes.FailedPrecondition,
+			return nil, status.Errorf(codes.Unavailable,
 				"cannot determine the file system on %s for volume %s: %v", device, req.VolumeId, err)
 		}
 		switch deviceFsType {

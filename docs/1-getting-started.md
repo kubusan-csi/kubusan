@@ -406,6 +406,21 @@ volume can serve as the source of another volume at creation time,
 while Creation by Contents represents whether a volume can be created
 by specifying contents from a snapshot or a clonable volume.
 
+### Read-only mounts
+
+A publish with the CSI `readonly` flag is honoured, never silently
+downgraded to writable: Filesystem volumes are bind-mounted read-only,
+and Block volumes are published on a device set read-only at the kernel
+level, so writes fail with `EROFS` on that node.  If the read-only
+mechanism fails, the publish fails.  Block semantics: once a Block
+volume has been published read-only on a node it stays read-only until
+detach (a takeover rebuilds the local device, and later publishes
+re-enforce); the flag is deliberately not cleared for a later writable
+publish, so mixed RW + ROX consumers of one Block volume on the same
+node are not supported.  Enforcement is per consuming node on that
+node's device - remote NBD consumers of an RWX volume are unaffected
+(out of scope).
+
 ### Snapshots of Filesystem volumes
 
 A `VolumeSnapshot` of a Filesystem-mode thin volume is captured at the
@@ -559,10 +574,17 @@ Runbook (annotation prefix follows your deployment's API group, e.g.
    `kubectl -n kubusan-system get thinpoollv <volume> -o jsonpath='{.status.activeOnNode}'`
    should report the new node. Consumers of a crashed NBD export
    reconnect automatically; the rescheduled pod mounts shortly after.
-4. Cleanup: once the takeover is confirmed, remove the annotation —
-   `kubectl -n kubusan-system annotate volume <volume> kubusan.io/force-activate-` —
-   so a future migration runs the normal drain handshake again. The
-   condition `ForceActivated` releases on the `ThinPoolLv`.
+4. No cleanup needed: the takeover is a **one-shot command**. Once it is
+   established, the driver consumes the annotation (removes it itself),
+   so a leftover command can never flip activation back from a future,
+   live owner. The `ForceActivated` condition stays `True` on the
+   `ThinPoolLv` as the audit trail until that node deactivates the
+   volume again.
+5. If you ever need to force a takeover again (for example the new
+   owner later crashed too), annotate the volume with the SAME
+   annotation and value again —
+   `kubectl -n kubusan-system annotate volume <volume> kubusan.io/force-activate=<surviving-node>`
+   — which arms a fresh takeover exactly like the first one.
 
 A dead owner that rejoins the cluster later does not fight the new
 activation owner: it recognizes that `ActiveOnNode` names another node
