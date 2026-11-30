@@ -165,8 +165,22 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// not tear down over either window: live block consumers pin the dm
 	// stack and kubelet never re-binds them, so a remove can never
 	// deliver a new size — only the in-place table reload below can.
+	//
+	// Round-2 review K5 adds the third window: this node has claimed the
+	// activation (nodes[0]) while the thin pool controller has not
+	// recorded the LV active here yet, i.e. the issue #60 hand-off onto
+	// this node is still running.  The stack was just suspended and its
+	// NBD lower dropped onto the zero placeholder, and the pod that keeps
+	// writing through it has the device open.  Reality-sync must wait
+	// out that bounded window: rebuilding here took the device away from
+	// the live writer (measured ~13 s of EIO in lab3), and the LV it
+	// would rebuild from is still activated on the outgoing owner.
+	// dm.Resume at the bottom of this function is the one atomic
+	// load + resume --noflush swap that moves the open device onto the
+	// local LV, and it runs as soon as the activation is recorded.
 	tornDown, syncErr := realitySyncLower(ctx, volume, thinLvName, sizeBytes, realitySyncOptions{
 		NbdClient:        nodes[0] != config.LocalNodeName,
+		HandoffPending:   nodes[0] == config.LocalNodeName && !isThinLvActiveOnLocalNode(thinPoolLv, thinLvName),
 		ExpansionPending: thinLvStatus.SizeBytes > volume.Status.SizeBytes,
 	})
 	if syncErr != nil {

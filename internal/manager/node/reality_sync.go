@@ -78,11 +78,18 @@ func (a lowerSyncAction) String() string {
 // realitySyncOptions carries the reconcile context that reality-sync must
 // respect: who owns the backing LV right now, and whether an expansion is
 // mid-flight.  Both are issue #58 guards against AUTO-REPAIR racing the
-// driver's own in-place reload mechanisms.
+// driver's own in-place reload mechanisms.  HandoffPending is the round-2
+// review K5 guard against AUTO-REPAIR wounding a live consumer in the
+// middle of an activation hand-off.
 type realitySyncOptions struct {
 	// NbdClient is true when another node owns the backing LV activation
 	// and this node consumes the volume through an NBD client.
 	NbdClient bool
+
+	// HandoffPending is true while this node has claimed the activation
+	// but the backing LV is not recorded active here yet: the volume is
+	// mid activation hand-off onto this node (K5).
+	HandoffPending bool
 
 	// ExpansionPending is true while the recorded blob size (thin LV
 	// status) has grown past what the Volume status publishes.
@@ -109,6 +116,11 @@ type lowerSyncInput struct {
 	// NbdClient is true when the backing LV is activated on another node
 	// and this node consumes it through an NBD client (issue #58).
 	NbdClient bool
+
+	// HandoffPending is true while this node has claimed the activation of
+	// the backing LV but the LV is not recorded active here yet: the volume
+	// is mid activation hand-off onto this node (round-2 review K5).
+	HandoffPending bool
 
 	// ExpansionPending is true while the recorded blob size has grown
 	// past what the Volume status publishes: an online expansion is
@@ -145,6 +157,21 @@ func decideLowerSync(in lowerSyncInput) lowerSyncAction {
 		// pins the dm stack (kubelet never re-binds a published block
 		// device), so the remove fails EBUSY and AUTO-REPAIR fights the
 		// pending watch-driven reload in a tight loop.
+		return actionProceed
+	case in.HandoffPending && (in.Suspended || in.ZeroTable):
+		// Round-2 review K5: this node has claimed the activation but the
+		// backing LV is not active here yet -- the dm stack is in the
+		// transitional state the issue #60 drain handshake put it in
+		// (suspend the upper, drop the lower onto the zero placeholder,
+		// disconnect the NBD client).  A live consumer on this node holds
+		// the upper device open and its I/O is QUEUED on the suspended
+		// queue, which is the designed bounded I/O pause of a hand-off.
+		// Rebuilding here is what turned that pause into EIO: the
+		// teardown of an open device leaves the holder facing an error
+		// table until the resume lands.  There is also nothing to rebuild
+		// FROM: the LV is still activated on the outgoing owner.  Waiting
+		// is correct, and the next reconcile (thin LV active here, issue
+		// #60 step 3) resumes onto the local device in place.
 		return actionProceed
 	case (in.Suspended || in.ZeroTable) && !in.LvPresent:
 		// Wedged device but no backing LV to rebuild from: refuse to
@@ -226,6 +253,20 @@ func realitySyncLower(
 		return false, nil
 	}
 
+	if opts.HandoffPending {
+		// Round-2 review K5: this node has claimed the activation but the
+		// LV is not active here yet (issue #60 hand-off in flight).  The
+		// transitional zero/suspended table is the drain handshake's own
+		// doing, a local consumer holds the upper device open with its
+		// I/O queued on the suspend queue, and there is no local LV
+		// reality to rebuild from (the LV is still activated on the
+		// outgoing owner).  Queue nothing, destroy nothing: the next
+		// reconcile resumes the stack onto the local LV in place.
+		log.Info("reality-sync: leaving suspended/zero dm device in place; this node claimed the activation but the backing LV is not active here yet (activation hand-off in flight)",
+			"suspended", status.Suspended, "zeroTable", status.ZeroTable)
+		return false, nil
+	}
+
 	// The device is wedged.  Read LV reality to decide between rebuilding
 	// on top of it and waiting for it to appear.
 	lvSize, err := commands.LvmSize(volume.Spec.VgName, thinLvName)
@@ -247,6 +288,7 @@ func realitySyncLower(
 		RecordedBytes:    recordedBytes,
 		SpecBytes:        volume.Spec.SizeBytes,
 		NbdClient:        opts.NbdClient,
+		HandoffPending:   opts.HandoffPending,
 		ExpansionPending: opts.ExpansionPending,
 	})
 
@@ -279,6 +321,24 @@ func realitySyncLower(
 		if _, err := ensureThinLvSize(ctx, volume.Spec.VgName, thinLvName, recordedBytes, volume.Spec.SizeBytes); err != nil {
 			log.Error(err, "reality-sync: AUTO-REPAIR failed to grow backing LV before rebuild")
 			return false, err
+		}
+
+		// Round-2 review K5: NEVER tear down a device somebody is using.
+		// "dmsetup remove --force" on an open device does not politely
+		// fail -- it takes the mapped device away from its holders, who
+		// then face an error target: the consumer's I/O turns into
+		// "Buffer I/O error" (EIO) until a resume reloads a real table.
+		// That is exactly the wound the activation hand-off must not
+		// inflict (measured ~13 s of EIO for 26 writes in lab3), and the
+		// teardown is only ever a convenience: the caller's create/resume
+		// flow loads the correct linear table onto the existing device in
+		// place, which heals a wedge without disturbing anyone holding it
+		// open.  An unreadable open count means uncertainty, and
+		// uncertainty means somebody may be holding the volume.
+		if open, err := dm.OpenCount(volume.Name); err != nil || open > 0 {
+			log.Info("reality-sync: AUTO-REPAIR leaving the wedged device in place, it is open on this node; reloading its tables in place instead",
+				"openCount", open, "openCountError", fmt.Sprint(err))
+			return false, nil
 		}
 		if err := dm.Remove(ctx, volume.Name); err != nil {
 			// Issue #58: a live consumer can pin the dm stack (kubelet

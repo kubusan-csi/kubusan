@@ -29,6 +29,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   double-wrapping.  D-state I/O (a process stuck in uninterruptible
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
+- **An activation hand-off no longer wounds the consumer that takes it
+  over (zero EIO).**  During an RWX activation hand-off, the surviving
+  consumer node that claims the activation ran its reality-sync
+  AUTO-REPAIR against its own dm stack while the hand-off was still in
+  flight: the drain handshake had just dropped the NBD lower onto the
+  zero placeholder, and reality-sync read that transitional state as a
+  crash wedge and force-removed the upper device the local pod still
+  held open.  `dmsetup remove --force` does not politely fail on an open
+  device - it takes the mapped device away from its holder, whose I/O
+  then fails as `Buffer I/O error` until a resume reloads a real table
+  (measured 26 failed writes over ~13 s in the lab3 repro).  Reality-sync
+  now waits out the hand-off window (this node claimed the activation but
+  the backing LV is not active here yet) without touching the stack or
+  consulting local LVM, and AUTO-REPAIR never tears down a device with a
+  non-zero (or unreadable) open count: it lets the attach flow swap the
+  lower device with its single atomic `load` + `resume --noflush` pair
+  once the local LV is ready, which queues in-flight I/O instead of
+  failing it.  The bounded drain deadline stays the fallback.
 
 - **The force-takeover annotation is one-shot.**  The completed
   `kubusan.io/force-activate` command used to keep re-asserting

@@ -213,7 +213,16 @@ reads with EIO, so the migration runs as a handshake instead of a race
    owner claims `ActiveOnNode` (the node controllers refuse to flip the
    claim while a `Draining` export still holds clients), activates and
    re-exports, and clients reconnect through the normal attach flow.
-   Clients experienced a bounded I/O pause, never EIO.
+   Clients experienced a bounded I/O pause, never EIO.  A node that has
+   claimed the activation but not yet activated the LV locally leaves the
+   transitional dm stack (suspended, zero placeholder lower) alone:
+   reality-sync AUTO-REPAIR treats that window as designed rather than as
+   a crash wedge, and it never tears down a device with openers —
+   `dmsetup remove --force` on an open device takes it away from its
+   holder, whose I/O would then fail with EIO.  The attach flow swaps the
+   lower device with a single atomic `dmsetup load` +
+   `dmsetup resume --noflush` pair once the local LV is active, which
+   completes queued I/O instead of failing it.
 4. A client that never acks must not wedge the migration: the condition's
    `lastTransitionTime` is a 30 s deadline, after which a Warning event
    `ActivationHandoffTimeout` is recorded and the abrupt teardown
