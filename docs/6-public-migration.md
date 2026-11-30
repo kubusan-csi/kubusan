@@ -19,14 +19,19 @@ This runbook now speaks the final names throughout; remaining
 ## Step 0 — freeze
 
 * Finish/merge all open PRs; pause feature branches.
-* Everyone with a clone: note pinned commits — history rewriting in
-  Step 1 invalidates all existing clones and CI caches.
+* Everyone with a clone: note pinned commits — the history rewrite in
+  Step 1 invalidated all clones and CI caches that predate it
+  (re-clone; old local tags still pointing at pre-purge objects are
+  dead).
 
-## Step 1 — purge historical blobs (force-push!)
+## Step 1 — purge historical blobs (force-push!) — **DONE 2026-11-29**
 
-`artifacts/` (127 MB of pod logs) was accidentally committed in the
-v0.12.0 release and removed in v0.14.0, but the blobs live on in
-history.  Purge before making anything public:
+`artifacts/` (127 MB of pod logs) had been accidentally committed in
+the v0.12.0 release and removed in v0.14.0, but the blobs lived on in
+history.  Purged with git-filter-repo and force-pushed; verified
+against GitHub: no branch and no tag tree contains `artifacts/`
+anymore (local clones predating the rewrite still *show* the old tags
+— stale objects, re-clone).  Commands, kept for the record:
 
 ```console
 $ pip install --user git-filter-repo
@@ -35,38 +40,79 @@ $ cd kubusan-mirror
 $ git count-objects -v        # note size-in-packfile
 $ git filter-repo --path artifacts/ --invert-paths
 $ git count-objects -v        # should drop by ~127 MB
-```
-
-Then force-push everything (branch protection off first, back on
-afterwards):
-
-```console
+$ git fsck
 $ git push --force --all origin
 $ git push --force --tags origin
 ```
 
-All clones (dev machine, lab VM tooling, the jump host of lab cluster A — OpenShift bare metal —) must be
-re-cloned; old tags pointing at pre-purge objects should be treated as
-dead.  `git fsck` in the mirror before pushing; GH support can run
-`git gc` on the backend if the repo size does not shrink promptly.
+GH support can run `git gc` on the backend if the repo size does not
+shrink promptly.
+
+### Bewusst akzeptiert (2026-11-29)
+
+* Issue/PR cross-references still point into the purged pod logs —
+  the blobs are gone and held hostnames of a decommissioned test
+  cluster only; a full scan confirmed zero credential patterns.
+  Accepted; a second history rewrite is not worth the churn.
+* Lab names in issue text revisions (edit history): accepted, same
+  reasoning.
+* Credential policy for anything that could ever have been logged or
+  shown up in history: **rotate, never rewrite**.
 
 ## Step 2 — flip the repo and packages to public *(user)*
 
-* GitHub: repository settings → *Change visibility* → Public.
-* ghcr.io: `ghcr.io/kubusan-csi/kubesan` (historical package name —
-  it followed the org rename; new pushes land as
-  `ghcr.io/kubusan-csi/kubusan` matching the renamed repo, see docs/7)
-  — packages settings → change visibility to public (applies to all
-  versions).
-  Verify anonymously: `skopeo inspect --raw docker://ghcr.io/kubusan-csi/kubesan:v0.14.0`
-  or `curl -s https://ghcr.io/v2/kubusan-csi/kubesan/manifests/<tag> -H 'Authorization: Bearer $(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubesan:pull" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')'`
-  must return the manifest, not 401/DENIED.
-* Re-tag/re-push the current release images if any package version
-  was private-only.
-* Set the repository **social preview** (the icon GitHub shows before
-  the repo name and in link unfurling): Settings → General → *Social
-  preview* → upload `hack/icon.png` (Kubu). The section only appears
-  once the repository is public; it cannot be set via the API.
+GitHub package visibility is **not** inherited from the repository
+(GitHub docs), so every asset flips on its own, in this order:
+
+1. **Private vulnerability reporting** — repository Settings →
+   Advanced Security → *Private vulnerability reporting*: enable
+   (SECURITY.md is already in place).
+2. **Repository public** — Settings → General → *Change visibility* →
+   Public.
+3. **ghcr package public** — ghcr.io → package `kubusan-csi/kubusan` →
+   *Package settings* → *Change visibility* → **PUBLIC**.  **This is
+   one-way** (a public package cannot be made private again), and it
+   applies to all versions.  If the old `kubusan-csi/kubesan` package
+   still exists, flip or delete it the same way.  Re-tag/re-push any
+   release version that was private-only.
+4. **Verify anonymous access** — mint an anonymous pull token and GET
+   the release manifest by tag *and* by digest; both must return 200,
+   not 401/DENIED:
+
+```console
+$ TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubusan:pull" \
+    | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+$ for ref in v0.16.0 sha256:e5a5f90c...; do
+    curl -s -o /dev/null -w "%{http_code}  ${ref}\n" \
+      -H "Authorization: Bearer ${TOKEN}" \
+      -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
+      "https://ghcr.io/v2/kubusan-csi/kubusan/manifests/${ref}"
+  done
+```
+
+   (Fill in the full digest `sha256:e5a5f90c…` of the v0.16.0 image
+   from `podman manifest inspect ghcr.io/kubusan-csi/kubusan:v0.16.0`
+   or the ghcr UI before the flip; the digest GET is what proves old
+   pinned references — e.g. the bundle's — keep working.)
+5. **Social preview** — Settings → General → *Social preview*: upload
+   `hack/icon.png` (Kubu).  The section only appears once the
+   repository is public; it cannot be set via the API.
+6. **Branch protection** — protect `main`: required status checks
+   *DCO sign-off*, *Build, lint and unit tests* and *Container image
+   builds*; allow merge commits only (disable squash and rebase
+   merges, per the merge-commit policy in CONTRIBUTING.md).
+7. **Delete stale branches** — every already-merged feature/release
+   branch, so the public branch list is clean.
+8. **OperatorHub** — continue with Steps 3 and 4 (Quay bundle image,
+   community-operators pull requests).
+
+Known non-issue once public: the bundle's CSV `createdAt` is derived
+from the HEAD committer date, so every new commit makes `make bundle`
+rewrite that single line.  The committed bundle is in sync whenever a
+re-run's diff is *only* the `createdAt` line — normalize the check
+with `git diff -- bundle/ deploy/operator/extras/ | grep -v createdAt`
+(nothing left but the matching +/- lines) instead of chasing the
+timestamp, or pin it via `BUNDLE_CREATED_AT` for a byte-exact rerun.
 
 ## Step 3 — Quay bundle image *(user)*
 
