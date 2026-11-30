@@ -258,13 +258,13 @@ meant to start clean.
 If you are using OpenShift:
 
 ```console
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.16.0
+$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.16.1
 ```
 
 Otherwise use the vanilla Kubernetes kustomization:
 
 ```console
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.16.0
+$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.16.1
 ```
 
 Next, create a `StorageClass` that uses the KubuSAN CSI plugin and
