@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestGetNamespaceFromEnv(t *testing.T) {
@@ -87,5 +88,36 @@ func TestDevLogsEnabled(t *testing.T) {
 	t.Setenv("KUBUSAN_DEV_LOGS", "true")
 	if !DevLogsEnabled() {
 		t.Fatal("KUBUSAN_DEV_LOGS=true must enable development logging")
+	}
+}
+
+func TestHostCmdTimeoutDefault(t *testing.T) {
+	t.Setenv(HostCmdTimeoutEnvVar, "sentinel") // cleanup restores the environment
+	os.Unsetenv(HostCmdTimeoutEnvVar)          //nolint:errcheck // LookupEnv must report "absent"
+	if got := HostCmdTimeout(); got != DefaultHostCmdTimeout {
+		t.Errorf("HostCmdTimeout() = %v, want default %v", got, DefaultHostCmdTimeout)
+	}
+}
+
+func TestHostCmdTimeoutFromEnv(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want time.Duration
+	}{
+		{"explicit value", "42", 42 * time.Second},
+		{"zero disables the default", "0", 0},
+		{"empty falls back to default", "", DefaultHostCmdTimeout},
+		{"non-numeric falls back to default", "five", DefaultHostCmdTimeout},
+		{"negative falls back to default", "-1", DefaultHostCmdTimeout},
+		{"fractional seconds are not accepted", "1.5", DefaultHostCmdTimeout},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(HostCmdTimeoutEnvVar, tc.env)
+			if got := HostCmdTimeout(); got != tc.want {
+				t.Errorf("HostCmdTimeout() with %q = %v, want %v", tc.env, got, tc.want)
+			}
+		})
 	}
 }

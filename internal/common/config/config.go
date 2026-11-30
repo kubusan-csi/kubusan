@@ -5,6 +5,8 @@ package config
 import (
 	"errors"
 	"os"
+	"strconv"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -21,6 +23,30 @@ const (
 	AppVersionLabel = "app.kubernetes.io/version"
 
 	CsiSocketPath = "/run/csi/socket"
+
+	// HostCmdTimeoutEnvVar overrides DefaultHostCmdTimeout, in whole
+	// seconds.  "0" disables the default host-command timeout entirely
+	// (everything becomes unbounded, the pre-K12 behavior); an unparsable
+	// or negative value falls back to the default.  Read per call through
+	// HostCmdTimeout so tests can tune it with t.Setenv.
+	HostCmdTimeoutEnvVar = "KUBUSAN_HOST_CMD_TIMEOUT"
+
+	// DefaultHostCmdTimeout bounds every host/container command run
+	// through internal/common/commands (issue K12: one hung `lvs` wedged
+	// a volume's reconciles forever).  Audited long-running-by-design
+	// commands and their realistic worst cases on spinning storage:
+	// lvcreate of a thick LV (zeroing + activation) stays in the minutes;
+	// lvextend (incl. thin-pool autoextend) and lvconvert --type
+	// thin-pool (metadata init) are seconds; dmsetup
+	// suspend/resume/remove against busy devices should complete in
+	// seconds once in-flight I/O drains; lvs/lvchange/lvremove are
+	// sub-second (lab3).  Commands that legitimately run for hours (dd
+	// clone population, blkdiscard --zeroout wipe) go through the
+	// *Context variants, which this default does NOT apply.  300 s is
+	// roughly two orders of magnitude above the healthy worst case, so
+	// it only ever fires on commands that would otherwise wedge a
+	// reconciler permanently.
+	DefaultHostCmdTimeout = 300 * time.Second
 
 	LvmProfileName = "kubusan"
 	LvmProfile     = "" +
@@ -121,6 +147,24 @@ func init() {
 // serviceAccountNamespaceFile is a variable so tests can point it at a
 // temporary file.
 var serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// HostCmdTimeout returns the default bounded-execution timeout for host
+// and container commands (see DefaultHostCmdTimeout).  The result is
+// read from the environment on every call; zero means "no default
+// timeout".
+func HostCmdTimeout() time.Duration {
+	raw, present := os.LookupEnv(HostCmdTimeoutEnvVar)
+	if !present || raw == "" {
+		return DefaultHostCmdTimeout
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 0 {
+		// A broken knob must not silently unbound everything: fall back
+		// to the safe default.
+		return DefaultHostCmdTimeout
+	}
+	return time.Duration(seconds) * time.Second
+}
 
 func getNamespace() (string, error) {
 	namespace, present := os.LookupEnv("WATCH_NAMESPACE")
