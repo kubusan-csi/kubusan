@@ -226,7 +226,16 @@ reads with EIO, so the migration runs as a handshake instead of a race
 4. A client that never acks must not wedge the migration: the condition's
    `lastTransitionTime` is a 30 s deadline, after which a Warning event
    `ActivationHandoffTimeout` is recorded and the abrupt teardown
-   proceeds (the pre-#60 behavior as deliberate fallback).
+   proceeds (the pre-#60 behavior as deliberate fallback).  The wait for
+   `spec.clients` to empty is bounded too: past the deadline, clients
+   whose node is provably unhealthy (Node object gone from the cluster, or
+   its `Ready` condition not `True`) are pruned from `spec.clients` with a
+   Warning event `ActivationDrainPrunedClients` naming them, because a
+   dead node can never send the `DisconnectClient` that the release waits
+   for.  Clients on `Ready` nodes are never pruned, an unreadable Node is
+   kept, and `Volume.spec.attachToNodes` is left alone - that list is the
+   cross-node single-writer guard, changed only by the forced takeover
+   below.
 
 The protocol is watch-driven and crash-safe (every step is idempotent and
 observable in the API), and a drain request that becomes unnecessary is

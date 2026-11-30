@@ -528,7 +528,7 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 			// old abrupt way (spec.path cleared, or a degraded export whose
 			// clients are being kicked regardless) keeps its old behavior.
 			if nbdExport.Spec.Path != "" && !nbd.ExportDegraded(nbdExport) {
-				if err := awaitActivationDrain(ctx, r.Client, nbdExport, volume, r.recorder); err != nil {
+				if err := awaitActivationDrain(ctx, r.Client, r.APIReader, nbdExport, volume, r.recorder); err != nil {
 					return err
 				}
 			}

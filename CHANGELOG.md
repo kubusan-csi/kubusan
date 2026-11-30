@@ -47,6 +47,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   lower device with its single atomic `load` + `resume --noflush` pair
   once the local LV is ready, which queues in-flight I/O instead of
   failing it.  The bounded drain deadline stays the fallback.
+- **A dead client node no longer stalls the activation hand-off, an
+  online expansion, or the export teardown forever.**  After the drain
+  deadline `awaitActivationDrain` let the migration proceed, but the
+  export release waits for `spec.clients` to empty and the export's own
+  deletion waits for it too - a client whose node died can never send its
+  `DisconnectClient`, so the promise of a bounded wait was not kept.
+  Past the deadline (and, on the deletion path, whenever an export is
+  going away) clients whose node is provably unhealthy are now pruned
+  from `NbdExport.spec.clients`: the Node is gone from the cluster or its
+  Ready condition is not True.  Clients on Ready nodes are never pruned,
+  an unreadable Node is kept, and each prune emits a Warning event
+  `ActivationDrainPrunedClients` naming the clients on the Volume (or on
+  the export while it is being released).  `Volume.spec.attachToNodes` is
+  deliberately untouched: it is the cross-node single-writer guard of the
+  RWO enforcement fix, and only the forced-takeover runbook may change
+  it.  The node controllers gained a cluster-scoped `nodes get` for the
+  health check.
 
 - **The force-takeover annotation is one-shot.**  The completed
   `kubusan.io/force-activate` command used to keep re-asserting

@@ -471,7 +471,7 @@ func (r *ThinPoolLvNodeReconciler) holdForExportDrain(ctx context.Context, thinP
 		// Events are best effort; a Volume that is already gone is fine.
 		volume = nil
 	}
-	return awaitActivationDrain(ctx, r.Client, export, volume, r.recorder)
+	return awaitActivationDrain(ctx, r.Client, r.APIReader, export, volume, r.recorder)
 }
 
 // holdDeactivationGates runs the last-line holds that must pass before this
