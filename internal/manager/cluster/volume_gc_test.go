@@ -174,6 +174,12 @@ func TestDecideAbandonedVolumeCr(t *testing.T) {
 			whyHint: "bound to the claiming PVC",
 		},
 		{
+			name:    "a past PersistentVolume observation retains the cr",
+			in:      base(func(in *abandonedInput) { in.PvObserved = true }),
+			want:    false,
+			whyHint: "PersistentVolume was observed",
+		},
+		{
 			name:    "still attached: keep",
 			in:      base(func(in *abandonedInput) { in.AttachedNodes = 1 }),
 			want:    false,
@@ -549,6 +555,15 @@ func TestScanAbandonedVolumeCrs(t *testing.T) {
 			wantedEvents: 1,
 		},
 		{
+			// K6: deleting the PV object is how an operator keeps a
+			// Retain-policy volume; the annotation is what survives it.
+			name: "cr retained by a past pv observation is kept",
+			objects: []client.Object{leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
+				v.Annotations[config.PvObservedAnnotation] = gcTestNow.Add(-time.Hour).Format(time.RFC3339)
+			})},
+			volumeName: gcTestVolume,
+		},
+		{
 			name: "cr younger than the grace period is kept",
 			objects: []client.Object{leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
 				v.CreationTimestamp = metav1.Time{Time: gcTestNow.Add(-10 * time.Minute)}
@@ -697,5 +712,147 @@ func TestScanAbandonedVolumeCrs(t *testing.T) {
 				t.Errorf("got %d reclaim events, want %d: %v", reclaimEvents, tc.wantedEvents, events)
 			}
 		})
+	}
+}
+
+// --- retention by PersistentVolume observation (issue #39 follow-up, K6) ---
+
+func getGcVolume(t *testing.T, c client.Client, name string) *v1alpha1.Volume {
+	t.Helper()
+	volume := &v1alpha1.Volume{}
+	if err := c.Get(context.Background(), client.ObjectKey{
+		Name: name, Namespace: config.Namespace}, volume); err != nil {
+		t.Fatalf("get Volume %s: %v", name, err)
+	}
+	return volume
+}
+
+func countEvents(events []string, reason string) int {
+	var got int
+	for _, event := range events {
+		if strings.Contains(event, reason) {
+			got++
+		}
+	}
+	return got
+}
+
+// TestScanAbandonedVolumeCrsStampsPvObservation pins the stamping itself: a CR
+// whose PV is visible gets the annotation (once) and a loud event, while a PV
+// that merely serves the same claim name proves nothing about this CR.
+func TestScanAbandonedVolumeCrsStampsPvObservation(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+
+	const other = "pvc-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+		leakedCr(gcTestVolume, nil),
+		// Serves gcTestClaim but is a different volume: indirect evidence
+		// only, and must not retain anything.
+		boundPv("pvc-11111111-2222-3333-4444-555555555555",
+			"pvc-11111111-2222-3333-4444-555555555555", "default", "smoke-thin"),
+		// Directly bound: this one must be retained.
+		leakedCr(other, func(v *v1alpha1.Volume) {
+			v.Annotations[config.ClaimRefAnnotation] = "app/other-claim"
+		}),
+		boundPv(other, other, "app", "other-claim"),
+	).Build()
+	rec := record.NewFakeRecorder(16)
+
+	if reclaimed := scanAbandonedVolumeCrs(context.Background(), c, rec); len(reclaimed) != 0 {
+		t.Fatalf("a pass that sees PersistentVolumes reclaimed %v", reclaimed)
+	}
+
+	if stamp := getGcVolume(t, c, other).Annotations[config.PvObservedAnnotation]; stamp != gcTestNow.Format(time.RFC3339) {
+		t.Errorf("bound Volume annotation = %q, want %q", stamp, gcTestNow.Format(time.RFC3339))
+	}
+	if stamp := getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservedAnnotation]; stamp != "" {
+		t.Errorf("Volume retained by a claim match alone: %q", stamp)
+	}
+	events := drainer(t, rec)
+	if got := countEvents(events, "RetainedByPvObservation"); got != 1 {
+		t.Errorf("got %d RetainedByPvObservation events, want 1: %v", got, events)
+	}
+
+	// The stamp is a one-time cost: a second pass over the same state must not
+	// write or event again.
+	if reclaimed := scanAbandonedVolumeCrs(context.Background(), c, rec); len(reclaimed) != 0 {
+		t.Errorf("second pass reclaimed %v", reclaimed)
+	}
+	if events := drainer(t, rec); len(events) != 0 {
+		t.Errorf("second pass emitted events: %v", events)
+	}
+}
+
+// TestScanAbandonedVolumeCrsRetainsBoundThenDeletedCr is the K6 scenario: a
+// Retain-policy volume is kept for reuse by deleting its PV object, which
+// leaves the CR looking exactly like the leaked provisioning of issue #39.  The
+// observation recorded while the PV existed must survive the PVC-absent pass.
+func TestScanAbandonedVolumeCrsRetainsBoundThenDeletedCr(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+	ctx := context.Background()
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+		leakedCr(gcTestVolume, nil),
+		claimPvc("default", "smoke-thin"),
+		boundPv(gcTestVolume, gcTestVolume, "default", "smoke-thin"),
+	).Build()
+	rec := record.NewFakeRecorder(16)
+
+	// Pass 1: bound, so nothing is reclaimed and the evidence is recorded.
+	scanAbandonedVolumeCrs(ctx, c, rec)
+	if getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservedAnnotation] == "" {
+		t.Fatal("the pass that saw the PersistentVolume did not record the observation")
+	}
+	drainer(t, rec)
+
+	// The operator keeps the volume: the claim goes, then the PV object.
+	if err := client.IgnoreNotFound(c.Delete(ctx, claimPvc("default", "smoke-thin"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, boundPv(gcTestVolume, gcTestVolume, "default", "smoke-thin")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass 2: no claim, no PV - the issue #39 shape. Only the observation
+	// keeps the CR (and with it the Retain-policy LVs) alive.
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Errorf("the Retain-policy Volume was reclaimed: %v", reclaimed)
+	}
+	if !exists(c, leakedCr(gcTestVolume, nil)) {
+		t.Error("Volume CR of a formerly bound Retain-policy volume is gone")
+	}
+	if events := drainer(t, rec); len(events) != 0 {
+		t.Errorf("a kept Volume produced events: %v", events)
+	}
+}
+
+// A Volume that was never bound keeps the reclaim behavior of issue #39: the
+// claim-evidence exemption must not turn into amnesia about real leaks.
+func TestScanAbandonedVolumeCrsStillReclaimsNeverBoundCr(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+	ctx := context.Background()
+
+	const other = "pvc-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+		leakedCr(other, nil),
+		// Another volume serves the same claim name: the CR under test was
+		// never bound itself.
+		boundPv("pvc-11111111-2222-3333-4444-555555555555",
+			"pvc-11111111-2222-3333-4444-555555555555", "default", "smoke-thin"),
+	).Build()
+	rec := record.NewFakeRecorder(16)
+
+	scanAbandonedVolumeCrs(ctx, c, rec)
+	if stamp := getGcVolume(t, c, other).Annotations[config.PvObservedAnnotation]; stamp != "" {
+		t.Fatalf("a never-bound Volume was retained by a claim match: %q", stamp)
+	}
+	if err := c.Delete(ctx, boundPv("pvc-11111111-2222-3333-4444-555555555555",
+		"pvc-11111111-2222-3333-4444-555555555555", "default", "smoke-thin")); err != nil {
+		t.Fatal(err)
+	}
+
+	reclaimed := scanAbandonedVolumeCrs(ctx, c, rec)
+	if !reclaimed[other] {
+		t.Error("the never-bound leaked Volume was not reclaimed")
 	}
 }

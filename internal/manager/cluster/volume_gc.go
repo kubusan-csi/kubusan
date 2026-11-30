@@ -51,6 +51,12 @@ import (
 //   - no PV uses the CR as its CSI volumeHandle, and no PV is bound to the
 //     annotated claim either (the latter covers a PVC recreated under the same
 //     name with a different volume);
+//   - the sweep never saw a PV for the CR, i.e. it carries no
+//     kubusan.io/pv-observed annotation (issue #39 follow-up, K6): a
+//     Retain-policy volume whose PV object was deleted - the documented way
+//     to keep the asset for later reuse - must not be mistaken for leaked
+//     provisioning storage.  See stampPvObserved; a CR that was never bound
+//     keeps the reclaim behavior above.
 //   - it is older than volumeCrGcGracePeriod: a provisioning that is still
 //     between CreateVolume and PV create must not be raced;
 //   - nothing is staged or attached to it, and it is not already being
@@ -103,6 +109,12 @@ type abandonedInput struct {
 	PvForHandle bool
 	// PvForClaim is set when any PV claims the annotated PVC.
 	PvForClaim bool
+	// PvObserved is set when the CR carries the config.PvObservedAnnotation,
+	// i.e. some earlier pass saw a PV using this CR as its volumeHandle.  The
+	// PV object may be long gone (deleting it is how a Retain-policy volume is
+	// kept for reuse), and that evidence outranks the reclaim: such a CR was
+	// bound once, so it is not the residue of a failed provisioning.
+	PvObserved bool
 }
 
 // decideAbandonedVolumeCr is the pure reclamation predicate.  It returns
@@ -119,6 +131,12 @@ func decideAbandonedVolumeCr(in abandonedInput) (bool, string) {
 		return false, "still staged on a node"
 	case in.AttachedNodes > 0:
 		return false, "still attached to a node"
+	case in.PvObserved:
+		// Checked before the claim and PV lookups: the annotation is the one
+		// piece of evidence that outlives both objects, so a CR carrying it
+		// is never a candidate, whatever the API says about them now.
+		return false, "a PersistentVolume was observed for this volume (" +
+			config.PvObservedAnnotation + ")"
 	case in.CreationTime.IsZero():
 		return false, "no creation timestamp"
 	case in.Now.Sub(in.CreationTime) <= in.GracePeriod:
@@ -147,6 +165,57 @@ func parseClaimRef(annotations map[string]string) string {
 		return ""
 	}
 	return namespace + "/" + name
+}
+
+// stampPvObserved records on a Volume CR that this pass saw a PersistentVolume
+// using it as their CSI volumeHandle, so the CR outlives that PV: with a
+// Retain policy the PV object is what an operator deletes to keep the volume
+// around for later reuse (or to bind it by hand), and afterwards nothing else
+// distinguishes the CR from the leaked provisioning of issue #39.  The event is
+// a Warning because the CR is now immortal by design: an operator who wants
+// the storage back has to delete the Volume CR (which tears the LVs down like
+// any other delete).
+//
+// Only a missing annotation is written, conflicts are tolerated (the next pass
+// retries; while a PV exists nothing can delete the CR), and a failure here
+// costs the durability of the evidence, never the CR of this pass.
+func stampPvObserved(
+	ctx context.Context,
+	c client.Client,
+	recorder record.EventRecorder,
+	name string,
+	now time.Time,
+	log logr.Logger,
+) {
+	fresh := &v1alpha1.Volume{}
+	key := client.ObjectKey{Namespace: config.Namespace, Name: name}
+	if err := c.Get(ctx, key, fresh); err != nil {
+		log.Error(client.IgnoreNotFound(err), "abandoned CR sweep: could not read the Volume CR to record the PersistentVolume observation",
+			"volume", name)
+		return
+	}
+	if fresh.Annotations[config.PvObservedAnnotation] != "" {
+		return // already retained
+	}
+	if fresh.Annotations == nil {
+		fresh.Annotations = map[string]string{}
+	}
+	fresh.Annotations[config.PvObservedAnnotation] = now.Format(time.RFC3339)
+	if err := c.Update(ctx, fresh); err != nil {
+		log.Error(err, "abandoned CR sweep: recording the PersistentVolume observation failed; retrying next pass",
+			"volume", name)
+		return
+	}
+
+	log.Error(fmt.Errorf("Volume CR %s is bound to a PersistentVolume now; it will be kept even after that PersistentVolume and its claim are deleted", name),
+		"abandoned CR sweep: Volume CR is retained by PersistentVolume observation", "claim", parseClaimRef(fresh.Annotations))
+	if recorder != nil {
+		recorder.Eventf(fresh, corev1.EventTypeWarning, "RetainedByPvObservation",
+			"Volume CR %s was observed bound to a PersistentVolume and is now exempt from abandoned-CR reclamation: "+
+				"if its PersistentVolume object is deleted (the documented way to keep a Retain-policy volume for reuse), "+
+				"its logical volumes are kept as well. Delete the Volume CR to release the storage",
+			name)
+	}
 }
 
 // pvIndex is the cluster-side evidence a sweep needs from the PV objects:
@@ -226,6 +295,20 @@ func scanAbandonedVolumeCrs(ctx context.Context, c client.Client, recorder recor
 			AttachedNodes: len(volume.Status.AttachedToNodes),
 			PvForHandle:   pvs.handles[volume.Name],
 			PvForClaim:    pvs.claims[claim],
+			PvObserved:    volume.Annotations[config.PvObservedAnnotation] != "",
+		}
+
+		// The CR's own past is worth recording while we are here: a PV whose
+		// volumeHandle IS this CR proves the volume was bound at some point,
+		// which is exactly the fact that cannot be reconstructed after the PV
+		// object is deleted (see stampPvObserved).  Only that direct evidence
+		// is stamped - pvs.claims is about the claim, and a PVC recreated
+		// under an old name proves nothing about this CR.  CRs the sweep could
+		// never reclaim (foreign names, no claimRef) are skipped, so a live
+		// PV costs at most one annotation write per CR.
+		if !in.PvObserved && pvs.handles[volume.Name] &&
+			claim != "" && provisionedVolumeCrName.MatchString(volume.Name) {
+			stampPvObserved(ctx, c, recorder, volume.Name, now, log)
 		}
 
 		// Everything the two lists already answer is decided without another
@@ -283,6 +366,9 @@ func reclaimAbandonedVolumeCr(
 			"volume", volume.Name)
 		return false
 	} else if pvs.handles[volume.Name] || pvs.claims[claim] {
+		// Leaving the CR in place is the whole response: an aborted reclaim
+		// stays silent (see the re-check tests), and the next pass sees the PV
+		// in its own list and records the observation.
 		log.Info("abandoned CR sweep: a PersistentVolume appeared before deletion; leaving the CR in place",
 			"volume", volume.Name, "claim", claim)
 		return false
