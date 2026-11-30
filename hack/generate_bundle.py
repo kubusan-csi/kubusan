@@ -495,10 +495,10 @@ def main():
     split = split_objects(docs)
     permissions, cluster_permissions = sa_bindings(split)
 
-    # Pin the driver image everywhere: the kustomize overlay carries a
-    # floating :latest tag (fine for the manifest deployment), but the
-    # bundle must reference the immutable release tag - OperatorHub
-    # rejects `latest` in a CSV, and an OLM install must pull exactly the
+    # Pin the driver image everywhere: the rendered manifests carry
+    # whatever tag deploy/kubernetes points at, but the bundle must
+    # reference the immutable release tag - OperatorHub rejects
+    # `latest` in a CSV, and an OLM install must pull exactly the
     # release the containerImage annotation points at.
     driver_repo = args.image.rsplit(":", 1)[0]
     for workload in list(split["deployments"]) + [
