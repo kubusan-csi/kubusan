@@ -564,7 +564,7 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 				return err
 			}
 		} else {
-			return util.NewWatchPending("waiting for NBD clients to detach")
+			return awaitClientDetach(nbdExport)
 		}
 	} else if nbdExport.Spec.Host == config.LocalNodeName {
 		// Issue #60: the reason to stop this (locally hosted) export went
@@ -576,6 +576,24 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 		}
 	}
 	return nil
+}
+
+// awaitClientDetach is the wait for the last NBD clients to leave a drained
+// export before it is deleted.  Round-2 review K11: this is the wait that a
+// dead client used to make infinite.  awaitActivationDrain has already
+// pruned every client whose node is provably unhealthy; whatever is left is
+// a client on a node that still looked healthy when the deadline fired (or
+// a Node the API could not answer for).  Past the deadline the wait is
+// re-armed with the deadline itself as a guaranteed wake, so the next pass
+// re-checks those nodes instead of sleeping until some unrelated watch
+// event arrives -- a node that really died reports NotReady within the next
+// pass and is then pruned.
+func awaitClientDetach(nbdExport *v1alpha1.NBDExport) error {
+	if drainDeadlinePassed(nbdExport) {
+		return util.NewWatchPendingAfter(
+			"waiting for NBD clients to detach from the drained export", ActivationHandoffTimeout)
+	}
+	return util.NewWatchPending("waiting for NBD clients to detach")
 }
 
 // Handle the creation of any NBD export

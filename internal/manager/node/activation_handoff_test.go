@@ -266,7 +266,8 @@ func reconcilePoolNode(t *testing.T, c client.Client, rec record.EventRecorder, 
 
 // fabricateDrainAge back-dates the Draining condition so deadline behavior is
 // testable without sleeping.
-func fabricateDrainAge(t *testing.T, c client.Client, exportName string, age time.Duration) {
+func fabricateDrainAge(t *testing.T, c client.Client, exportName string) {
+	age := ActivationHandoffTimeout + time.Minute
 	t.Helper()
 	export := getHandoffExport(t, c, exportName)
 	cond := apimeta.FindStatusCondition(export.Status.Conditions, v1alpha1.NBDExportConditionDraining)
@@ -557,7 +558,7 @@ func TestHandoffOwnerTeardownProceedsAfterTimeout(t *testing.T) {
 	// Pass 2 (deadline passed): the teardown proceeds despite the deaf
 	// client, loudly, and the client whose node is gone is pruned so the
 	// export can actually be released.
-	fabricateDrainAge(t, c, exportName, ActivationHandoffTimeout+time.Minute)
+	fabricateDrainAge(t, c, exportName)
 	if err := reconcileVolumeNode(t, c, rec, "vol60-deaf"); err != nil {
 		t.Fatalf("reconcile pass 2: %v", err)
 	}
@@ -916,7 +917,7 @@ func TestHandoffHealthyClientNeverPrunedAfterDeadline(t *testing.T) {
 
 	// Pass 2: deadline passed.  The export starts its abrupt teardown, but
 	// the Ready client keeps its registration and the export lives.
-	fabricateDrainAge(t, c, exportName, ActivationHandoffTimeout+time.Minute)
+	fabricateDrainAge(t, c, exportName)
 	if err := reconcileVolumeNode(t, c, rec, "vol11-alive"); err != nil {
 		t.Fatalf("reconcile pass 2: %v", err)
 	}
@@ -968,7 +969,7 @@ func TestHandoffPrunesOnlyUnhealthyClients(t *testing.T) {
 	if err := reconcileVolumeNode(t, c, rec, "vol11-mixed"); err != nil {
 		t.Fatalf("reconcile pass 1: %v", err)
 	}
-	fabricateDrainAge(t, c, exportName, ActivationHandoffTimeout+time.Minute)
+	fabricateDrainAge(t, c, exportName)
 	if err := reconcileVolumeNode(t, c, rec, "vol11-mixed"); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
@@ -1024,5 +1025,47 @@ func TestPruneUnhealthyClientsKeepsUnreadableNodes(t *testing.T) {
 	}
 	if !slices.Contains(export.Spec.Clients, hNodeB) {
 		t.Errorf("clients = %v, want %s kept on an unreadable API", export.Spec.Clients, hNodeB)
+	}
+}
+
+// TestHandoffClientWaitStaysBoundedAfterDeadline pins the guaranteed wake
+// behind the K11 bound: a client that still looked healthy when the drain
+// deadline fired keeps the export release waiting, and that wait must be
+// re-armed with the deadline itself.  Without it the release sleeps until
+// some unrelated watch event arrives - and a node that only becomes
+// NotReady later would never be re-examined, which is the same infinite
+// wait in a different costume.
+func TestHandoffClientWaitStaysBoundedAfterDeadline(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	exportName := hNodeA + "-thin-vol11-rearm"
+	c := handoffClient(
+		newHandoffVolume("vol11-rearm", exportName, []string{hNodeB}, []string{hNodeA, hNodeB}),
+		newHandoffPool("vol11-rearm", hNodeA),
+		newHandoffExport(exportName, "vol11-rearm", hNodeA, []string{hNodeD}),
+		handoffNode(hNodeD, corev1.ConditionTrue), // healthy: never pruned
+	)
+	if err := reconcileVolumeNode(t, c, rec, "vol11-rearm"); err != nil {
+		t.Fatalf("reconcile pass 1: %v", err)
+	}
+	fabricateDrainAge(t, c, exportName)
+
+	r := &VolumeNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+	res, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "vol11-rearm", Namespace: config.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("reconcile past the deadline: %v", err)
+	}
+	if res.RequeueAfter != ActivationHandoffTimeout {
+		t.Errorf("RequeueAfter = %v, want the %v deadline re-armed while clients remain on the drained export",
+			res.RequeueAfter, ActivationHandoffTimeout)
+	}
+	if got := getHandoffExport(t, c, exportName); got.Spec.Path != "" {
+		t.Error("the abrupt teardown must still start past the deadline, even for a healthy-but-silent client")
 	}
 }
