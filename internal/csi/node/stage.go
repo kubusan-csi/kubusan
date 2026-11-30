@@ -57,6 +57,24 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return status.Error(codes.FailedPrecondition, "volume deletion is already in progress")
 		}
 
+		// Cross-node enforcement of single-node volumes (issue K1).
+		// attachRequired=false keeps these volumes invisible to the
+		// attach-detach controller and the scheduler does not enforce
+		// RWO, so an unrelated pod binding the same PVC reaches
+		// NodeStageVolume while another node still holds it.  Before
+		// this check the local node was simply appended and both nodes
+		// mounted read-write (live lab: the second node's mount-fsck
+		// "corrected errors" on a file system node1 was actively
+		// writing).  Re-staging on the node that already holds the
+		// volume stays idempotent.
+		if stagesConflictingWithRemoteOwner(volume, req.VolumeCapability) {
+			remote := foreignAttachNode(volume)
+			return status.Errorf(codes.FailedPrecondition,
+				"volume %s is attached to node %q and its access modes are single-node; refusing to stage it on node %s as well. "+
+					"If %q is powered off or fenced, take over per the force-takeover runbook by annotating the volume with %s=%s",
+				volume.Name, remote, config.LocalNodeName, remote, config.ForceActivateAnnotation, config.LocalNodeName)
+		}
+
 		if !slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName) {
 			volume.Spec.AttachToNodes = kubusanslices.AppendUnique(volume.Spec.AttachToNodes, config.LocalNodeName)
 
@@ -135,6 +153,81 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	// success
 
 	return &csi.NodeStageVolumeResponse{}, nil
+}
+
+// capabilityIsSingleNode reports whether a CSI access mode pins the
+// volume to one node.  Everything that is not an explicit MULTI_NODE_*
+// (including MODE_UNSPECIFIED and unknown future values) is treated as
+// single-node-capable only, mirroring the strictness of the volume's
+// own mode list.
+func capabilityIsSingleNode(mode csi.VolumeCapability_AccessMode_Mode) bool {
+	switch mode {
+	case csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY,
+		csi.VolumeCapability_AccessMode_MULTI_NODE_SINGLE_WRITER,
+		csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER:
+		return false
+	default:
+		return true
+	}
+}
+
+// volumeAdmitsMultiNode reports whether any of the access modes the
+// Volume CR was provisioned with legally admits multi-node use (an
+// RWX volume, or an ROX combination).  Such volumes may be staged on
+// several nodes, so the single-node cross-node guard does not apply.
+func volumeAdmitsMultiNode(volume *v1alpha1.Volume) bool {
+	for _, mode := range volume.Spec.AccessModes {
+		switch mode {
+		case v1alpha1.VolumeAccessModeMultiNodeReaderOnly,
+			v1alpha1.VolumeAccessModeMultiNodeSingleWriter,
+			v1alpha1.VolumeAccessModeMultiNodeMultiWriter:
+			return true
+		}
+	}
+	return false
+}
+
+// forcedTakeoverRequestedLocally reports whether the operator has
+// invoked the issue #65 force-takeover protocol for this node: the
+// Volume's kubusan.io/force-activate annotation names the local node,
+// asserting the previous owner is powered off / fenced.  The operator
+// has then already resolved the multi-writer question deliberately,
+// so NodeStageVolume must not block the takeover it was asked for.
+// (Must mirror forceTakeoverRequested in internal/manager/node, which
+// the CSI plugin does not import.)
+func forcedTakeoverRequestedLocally(volume *v1alpha1.Volume) bool {
+	return config.LocalNodeName != "" &&
+		volume.GetAnnotations()[config.ForceActivateAnnotation] == config.LocalNodeName
+}
+
+// stagesConflictingWithRemoteOwner reports whether this stage request
+// would put a second node on a volume the access modes reserve for
+// one: the request itself is single-node, the volume admits no
+// multi-node mode, no force-takeover exempts it, and
+// Spec.AttachToNodes already names a different node.
+func stagesConflictingWithRemoteOwner(volume *v1alpha1.Volume, capability *csi.VolumeCapability) bool {
+	if !capabilityIsSingleNode(capability.GetAccessMode().GetMode()) {
+		return false
+	}
+	if volumeAdmitsMultiNode(volume) {
+		return false
+	}
+	if forcedTakeoverRequestedLocally(volume) {
+		return false
+	}
+	return foreignAttachNode(volume) != ""
+}
+
+// foreignAttachNode returns the first node in Spec.AttachToNodes that
+// is not the local node, or "" if the volume is attached nowhere or
+// only here (the idempotent re-stage case).
+func foreignAttachNode(volume *v1alpha1.Volume) string {
+	for _, node := range volume.Spec.AttachToNodes {
+		if node != config.LocalNodeName {
+			return node
+		}
+	}
+	return ""
 }
 
 func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {

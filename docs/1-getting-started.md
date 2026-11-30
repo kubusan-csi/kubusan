@@ -430,10 +430,12 @@ parameters:
 
 The driver then freezes the volume's file system on the node that
 mounts it, takes the LVM snapshot inside that window, and thaws again.
-Today a Filesystem volume is mounted by exactly one node — a
-multi-node mount of one is rejected already at NodeStage — so the
-single mounting node of an RWO (or ROX) volume is all quiescing needs
-to cover; the freeze protocol itself already addresses *every* node
+Today a Filesystem volume is mounted by exactly one node — the
+multi-node MOUNT capability is rejected already at NodeStage, and
+since v0.16.1 a single-node (RWO) volume is additionally enforced
+across nodes there — so the single mounting node of an RWO volume is
+all quiescing needs to
+cover; the freeze protocol itself already addresses *every* node
 mounting the volume, so it extends to shared Filesystem RWX without a
 change the day that mode lands.  Writes during the freeze
 block briefly instead of failing — the same mechanism as `fsfreeze`,
