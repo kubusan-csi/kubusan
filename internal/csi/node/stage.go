@@ -248,6 +248,14 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return nil, status.Errorf(codes.Internal, "failed to determine whether %s is a mount point for volume %s: %v", req.StagingTargetPath, req.VolumeId, err)
 	}
 	if sure {
+		// Never unmount a frozen superblock (kernel 6.19, Q8): the
+		// unmount itself succeeds but the kernel keeps the device
+		// pinned at open=1 forever, and any later mount comes back
+		// frozen.  Blind FITHAW first: EINVAL-tolerant, so it costs
+		// one ioctl when nothing is frozen and kills the leak when
+		// something is, whoever froze it.  (A variable so unprivileged
+		// unit tests can watch it run before the unmount.)
+		preUnmountThaw(log.FromContext(ctx), req.StagingTargetPath)
 		if err := mount.CleanupMountPoint(req.StagingTargetPath, s.mounter, true); err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to clean up mount point %s for volume %s: %v", req.StagingTargetPath, req.VolumeId, err)
 		}

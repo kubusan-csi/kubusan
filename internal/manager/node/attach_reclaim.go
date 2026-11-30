@@ -27,6 +27,7 @@ import (
 	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/common/dm"
+	"kubusan.io/kubusan/internal/common/quiesce"
 	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 )
 
@@ -538,6 +539,21 @@ func staleAttachNodeTeardown(ctx context.Context, log logr.Logger, volume *v1alp
 // (twice) proven no pod on this node uses the volume, so anything mounted
 // from its device below the kubelet root is by definition stale; anything
 // mounted elsewhere by an operator is left alone.
+//
+// runOnHost and readHostMountinfo are the host-touching seams of this
+// teardown (unprivileged unit tests cannot nsenter or read the host
+// mount table); production uses the real ones.
+var (
+	runOnHost = func(ctx context.Context, command ...string) (commands.Output, error) {
+		return commands.RunOnHostContext(ctx, command...)
+	}
+	readHostMountinfo = func() ([]byte, error) { return os.ReadFile("/proc/1/mountinfo") }
+	// preUnmountThaw is the freeze-leak guard in front of every host
+	// umount below (a seam so unprivileged unit tests can watch it run
+	// before the umount without a real frozen file system).
+	preUnmountThaw = quiesce.ThawBeforeUnmount
+)
+
 func unmountStaleKubeletMounts(ctx context.Context, log logr.Logger, devicePath string) {
 	majorMinor, ok := hostDeviceMajorMinor(devicePath)
 	if !ok {
@@ -545,7 +561,7 @@ func unmountStaleKubeletMounts(ctx context.Context, log logr.Logger, devicePath 
 		// nothing on this host can have it mounted.
 		return
 	}
-	mountinfo, err := os.ReadFile("/proc/1/mountinfo")
+	mountinfo, err := readHostMountinfo()
 	if err != nil {
 		// hostPID gives us the host mount table; without it we cannot be
 		// sure there are no stale mounts, but the normal detach will fail
@@ -554,13 +570,19 @@ func unmountStaleKubeletMounts(ctx context.Context, log logr.Logger, devicePath 
 		return
 	}
 	for _, mountPoint := range staleKubeletMounts(string(mountinfo), majorMinor, defaultKubeletRoot) {
+		// Never leave a frozen superblock behind an umount (kernel 6.19,
+		// Q8): the umount would succeed yet keep the dm device pinned at
+		// open=1 forever, and the next mount would come back frozen.
+		// Blind FITHAW first through the host-root view of the mount,
+		// EINVAL-tolerant, same rule as NodeUnstageVolume.
+		preUnmountThaw(log, filepath.Join(hostRootPrefix, mountPoint))
 		// umount runs on the host, like every other host mutation this
 		// manager makes (nsenter into PID 1's namespaces).  No lazy
 		// fallback: a mount that refuses to go away is being actively
 		// used (e.g. a pod scheduled since the predicate ran), and
 		// detaching it lazily would be exactly the race the grace period
 		// exists to avoid.  The detach flow will surface the busy device.
-		if _, err := commands.RunOnHostContext(ctx, "umount", mountPoint); err != nil {
+		if _, err := runOnHost(ctx, "umount", mountPoint); err != nil {
 			log.Error(err, "stale attach teardown: umount failed; leaving the mount for the detach flow to report",
 				"path", mountPoint)
 			continue
@@ -574,8 +596,9 @@ func unmountStaleKubeletMounts(ctx context.Context, log logr.Logger, devicePath 
 // hostDeviceMajorMinor resolves the volume's device through the host root
 // (the manager container reaches host files via /proc/1/root, as in
 // commands.PathExistsOnHost) and returns its "major:minor" as printed in
-// /proc/1/mountinfo.
-func hostDeviceMajorMinor(devicePath string) (string, bool) {
+// /proc/1/mountinfo.  A variable so unprivileged unit tests can stand in
+// for a device node they cannot stat; production never reassigns it.
+var hostDeviceMajorMinor = func(devicePath string) (string, bool) {
 	info, err := os.Stat(filepath.Join("/proc/1/root", devicePath))
 	if err != nil {
 		return "", false

@@ -106,18 +106,19 @@ daemon owns its own mounts: it freezes with the `FIFREEZE`/`FITHAW`
 ioctls (found by device number in its mount table, never by a stale
 path), reports per-node results back onto the request, and runs a
 watchdog that guarantees release — a request whose deadline passed or
-whose snapshot vanished is thawed, and a freeze that survives a crash
-of the node agent itself is caught by the startup sweep, because a
-FITHAW against an unfrozen superblock - which the kernel answers with
-EINVAL ("nothing frozen"), translated by the driver into success -
-needs no memory and no ownership check.  The request window is 30 seconds: a snapshot that
+whose snapshot vanished is thawed, confirmed or not, and a freeze that
+survives a crash of the node agent itself is caught by the startup
+sweep, because a FITHAW against an unfrozen superblock - which the
+kernel answers with EINVAL ("nothing frozen"), translated by the driver
+into a clean no-op - needs no memory and no ownership check.  The
+request window is 30 seconds: a snapshot that
 does not make it inside a window thaws on its own (the nodes release
-at the deadline) and the manager aborts the attempt with a
-`KubusanFreezeTimeout` event, so a hung participant cannot stretch the
-freeze, and a retried attempt freezes fresh - but a retry that keeps
-failing backs off (10 s, doubling to a 60 s cap, reset by a successful
-window) so a dead data path cannot storm the volume with requests and
-events.  A file system nobody
+at the deadline) and the manager aborts the attempt - withdrawing any
+capture that had not landed - with a `KubusanFreezeTimeout` event, so
+a hung participant cannot stretch the freeze, and a retried attempt
+freezes fresh - but a retry that keeps failing backs off (10 s,
+doubling to a 60 s cap, reset only by a capture that lands) so a dead
+data path cannot storm the volume with requests and events.  A file system nobody
 mounts on this node skips its slot: the node agent finds no mount of
 it in the node's mount table — there is nothing to freeze — and a
 partitioned node must not be able to hold the snapshot hostage.  (Scope today: staging rejects multi-node

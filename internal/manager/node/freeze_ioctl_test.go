@@ -31,6 +31,7 @@ import (
 //	sudo env PATH="$PATH" HOME="$HOME" \
 //	    go test ./internal/manager/node/ -run TestFreezeIoctlOnRealFileSystem -v
 
+//nolint:gocyclo // one linear lifecycle script (loop, mount, freeze, writer, thaw); every branch is a reality gate, splitting it would scatter the sequence
 func TestFreezeIoctlOnRealFileSystem(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: FIFREEZE/FITHAW and loop mounts are privileged")
@@ -78,7 +79,7 @@ func TestFreezeIoctlOnRealFileSystem(t *testing.T) {
 		// Order matters: a frozen superblock can never be unmounted, and
 		// thawing an unfrozen file system maps to success by design.
 		if mounted {
-			if err := ioctlThawMount(mountTarget); err != nil {
+			if _, err := ioctlThawMount(mountTarget); err != nil {
 				t.Errorf("cleanup thaw on %s: %v", mountTarget.Path, err)
 			}
 			// #nosec G204 -- fixed arguments over the mountpoint we set up
@@ -148,8 +149,10 @@ func TestFreezeIoctlOnRealFileSystem(t *testing.T) {
 		t.Log("writer hangs while frozen: confirmed")
 	}
 
-	// And the production thaw must release it.
-	if err := ioctlThawMount(mountTarget); err != nil {
+	// And the production thaw must release it.  (The reported "really
+	// thawed" bool is pinned by the unit-level spy tests; here we only
+	// need the release itself.)
+	if _, err := ioctlThawMount(mountTarget); err != nil {
 		t.Fatalf("FITHAW through production path (writer still blocked!): %v", err)
 	}
 	select {
@@ -165,9 +168,13 @@ func TestFreezeIoctlOnRealFileSystem(t *testing.T) {
 	// FITHAW on an unfrozen superblock: the kernel demands a frozen one
 	// and answers EINVAL ("nothing frozen") - the blind ensure-thaw
 	// design rests on ioctlThawMount translating exactly that into
-	// success, so a repeated or pointless thaw is still a clean pass.
-	if err := ioctlThawMount(mountTarget); err != nil {
+	// success, so a repeated or pointless thaw is still a clean pass -
+	// and reports thawed=false, which is what keeps the KubusanThawed
+	// event honest.
+	if thawed, err := ioctlThawMount(mountTarget); err != nil {
 		t.Errorf("blind FITHAW on an unfrozen superblock must map to success, got: %v", err)
+	} else if thawed {
+		t.Errorf("nothing was frozen, thawed must be false")
 	}
 	// And name the kernel contract the translation implements: the raw
 	// ioctl is NOT a silent no-op (older kernels before the unified

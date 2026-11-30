@@ -341,10 +341,10 @@ spec:
                     description: 'Deadline is the hard auto-thaw deadline: each
                       listed node unfreezes
 
-                      its mount on its own once this time passes, even if the
-                      controller
+                      its mount on its own once this time passes - whether or
+                      not it ever
 
-                      is gone.'
+                      confirmed the freeze, and even if the controller is gone.'
                     format: date-time
                     type: string
                   nodes:
