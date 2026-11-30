@@ -10,6 +10,7 @@ import (
 	"k8s.io/utils/exec"
 
 	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/quiesce"
 	csiclient "kubusan.io/kubusan/internal/csi/common/client"
 )
 
@@ -31,6 +32,13 @@ func NewNodeServer(client *csiclient.CsiK8sClient) *NodeServer {
 		exec:    exec.New(),
 	}
 }
+
+// preUnmountThaw is the freeze-leak guard every unmount site runs first
+// (kernel 6.19 umounts a frozen superblock happily and pins the device
+// forever afterwards - see internal/common/quiesce).  A variable so
+// unprivileged unit tests can watch its call order; production never
+// reassigns it.
+var preUnmountThaw = quiesce.ThawBeforeUnmount
 
 func (s *NodeServer) NodeGetInfo(ctx context.Context, req *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	resp := &csi.NodeGetInfoResponse{
