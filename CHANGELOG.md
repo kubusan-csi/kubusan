@@ -5,6 +5,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The shipped driver no longer logs in zap development mode.**  All
+  three loggers (cluster controllers, node controllers, CSI plugin)
+  ran with `Development: true`: stack traces attached to every
+  warning, `DPanic` promoted to panic, and debug-level logging.  They
+  now use the zap production defaults.  Consequence: the default
+  encoder is JSON, like the external CSI sidecars next to them - pass
+  `--zap-encoder=console` to get the old human-readable layout, and
+  `KUBUSAN_DEV_LOGS=true` (or `--zap-devel`) restores development mode
+  entirely.
+
 ### Fixed
 
 - **Single-node (RWO) volumes are now enforced across nodes in

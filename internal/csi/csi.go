@@ -42,8 +42,10 @@ func RunNodePlugin() error {
 func serve(cluster bool, register func(*grpc.Server, *csiclient.CsiK8sClient)) error {
 	// Set up structured logging
 
+	// Production logging for the shipped driver (round-2 review D5a):
+	// KUBUSAN_DEV_LOGS=true or --zap-devel restores development mode.
 	opts := zap.Options{
-		Development: true,
+		Development: config.DevLogsEnabled(),
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()

@@ -20,6 +20,17 @@ var (
 	setupLog = ctrl.Log.WithName("setup")
 )
 
+// newZapOptions builds the logger options for the shipped driver
+// (round-2 review D5a): zap production defaults - stack traces only at
+// error level, DPanic disabled, info level.  The controller-runtime
+// flags keep working (--zap-devel restores the old behavior), and
+// KUBUSAN_DEV_LOGS=true does the same without editing deployment args.
+func newZapOptions() zap.Options {
+	return zap.Options{
+		Development: config.DevLogsEnabled(),
+	}
+}
+
 func RunClusterControllers() error {
 	var enableLeaderElection bool
 	var probeAddr string
@@ -28,9 +39,7 @@ func RunClusterControllers() error {
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
 	flag.IntVar(&config.MaxConcurrentReconciles, "max-concurrent-reconciles", 10, "The number of objects that a given controller can reconcile at once.")
-	opts := zap.Options{
-		Development: true,
-	}
+	opts := newZapOptions()
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -71,9 +80,7 @@ func RunNodeControllers() error {
 	var probeAddr string
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.IntVar(&config.MaxConcurrentReconciles, "max-concurrent-reconciles", 10, "The number of objects that a given controller can reconcile at once.")
-	opts := zap.Options{
-		Development: true,
-	}
+	opts := newZapOptions()
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
