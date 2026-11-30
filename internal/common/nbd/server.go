@@ -4,6 +4,8 @@ package nbd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -24,6 +26,19 @@ import (
 
 const (
 	QmpSockPath = "/run/qsd/qmp.sock"
+
+	// duplicateNodeGuard is the substring QEMU reports when a
+	// blockdev-add collides with an already-existing node name.  K2:
+	// this is no longer silently treated as success; BlockdevAdd
+	// verifies through query-block that the existing node points at
+	// the intended backing file.
+	duplicateNodeGuard = "Duplicate nodes with node-name"
+
+	// qmpNodeNamePrefix and qmpNodeHashLen fix the QMP node name
+	// layout: "nbd-" + 16 hex characters = 20 bytes, well under
+	// QEMU's 32-byte node-name limit (see qmpNodeName).
+	qmpNodeNamePrefix = "nbd-"
+	qmpNodeHashLen    = 16
 )
 
 // A QEMU Monitor Protocol (QMP) connection to a qemu-storage-daemon instance
@@ -32,7 +47,9 @@ type qemuStorageDaemonMonitor struct {
 	monitor qmp.Monitor
 }
 
-// Connect to the monitor of the companion q-s-d container.
+// Connect to the monitor of the companion q-s-d container.  A variable
+// so tests can inject a fake monitor; production code always dials the
+// socket (connectQmp below).
 func newQemuStorageDaemonMonitor() (*qemuStorageDaemonMonitor, error) {
 	monitor, err := qmp.NewSocketMonitor("unix", QmpSockPath, 100*time.Millisecond)
 	if err != nil {
@@ -60,18 +77,28 @@ func jsonify(v any) string {
 }
 
 // Run a QMP command ignoring error strings containing idempotencyGuard.
-func (q *qemuStorageDaemonMonitor) run(ctx context.Context, cmd string, idempotencyGuard string) error {
+// Report whether the guard actually fired, so callers that must verify
+// idempotent replays (BlockdevAdd) can tell "already there" apart from
+// "definitely fresh".
+func (q *qemuStorageDaemonMonitor) runGuarded(ctx context.Context, cmd string, idempotencyGuard string) (guardHit bool, err error) {
 	log := log.FromContext(ctx)
 
 	log.Info("sending QMP to q-s-d", "command", cmd)
-	_, err := q.monitor.Run([]byte(cmd))
+	_, err = q.monitor.Run([]byte(cmd))
 	if err != nil {
 		if !strings.Contains(err.Error(), idempotencyGuard) {
 			log.Info("q-s-d returned failure", "error", err.Error())
-			return err
+			return false, err
 		}
+		return true, nil
 	}
-	return nil
+	return false, nil
+}
+
+// Run a QMP command ignoring error strings containing idempotencyGuard.
+func (q *qemuStorageDaemonMonitor) run(ctx context.Context, cmd string, idempotencyGuard string) error {
+	_, err := q.runGuarded(ctx, cmd, idempotencyGuard)
+	return err
 }
 
 func (q *qemuStorageDaemonMonitor) BlockdevAdd(ctx context.Context, nodeName string, devicePathOnHost string) error {
@@ -90,7 +117,34 @@ func (q *qemuStorageDaemonMonitor) BlockdevAdd(ctx context.Context, nodeName str
 }
 `, jsonify(nodeName), jsonify(devicePathOnHost))
 
-	return q.run(ctx, cmd, "Duplicate nodes with node-name")
+	guardHit, err := q.runGuarded(ctx, cmd, duplicateNodeGuard)
+	if err != nil || !guardHit {
+		return err
+	}
+
+	// K2: the duplicate guard fired, so a node with this name is
+	// live in q-s-d.  It used to be swallowed as success, which is
+	// only safe while this process is the only one naming nodes AND
+	// that node really is the one we created.  If a daemon ever
+	// outlives the manager (or vice versa), a fresh counter-based
+	// name can collide with a stale node backing a different LV, and
+	// BlockExportAdd below would then serve that wrong device.
+	// Verify through query-block that the existing node points at
+	// exactly the file we intended to add: match means this is our
+	// own idempotent re-add; anything else is a hard error and the
+	// export is NOT started.
+	nodes, queryErr := q.QueryBlock(ctx)
+	if queryErr != nil {
+		return fmt.Errorf("blockdev-add for node %q hit the duplicate guard and its backing file could not be verified via query-block: %w", nodeName, queryErr)
+	}
+	filename, present := nodes[nodeName]
+	if !present {
+		return fmt.Errorf("blockdev-add for node %q hit the duplicate guard but query-block does not list the node; refusing to export an unverifiable device %q", nodeName, devicePathOnHost)
+	}
+	if filename != devicePathOnHost {
+		return fmt.Errorf("blockdev-add for node %q hit the duplicate guard: the live node points at %q, not the intended %q; refusing to export a stale device over it", nodeName, filename, devicePathOnHost)
+	}
+	return nil
 }
 
 func (q *qemuStorageDaemonMonitor) BlockdevDel(ctx context.Context, nodeName string) error {
@@ -162,34 +216,73 @@ func (q *qemuStorageDaemonMonitor) QueryBlockExports(ctx context.Context) ([]blo
 	return response.Return, nil
 }
 
+// The part of a query-block response entry that identifies a backend
+// node: its name and the filename of the inserted device.
+type blockNodeInfo struct {
+	NodeName string `json:"node-name"`
+	Inserted struct {
+		Filename string `json:"filename"`
+	} `json:"inserted"`
+}
+
+// QueryBlock returns the backing filename of every block backend node
+// currently defined in q-s-d, keyed by node name.  Nodes without an
+// inserted image report an empty filename.
+func (q *qemuStorageDaemonMonitor) QueryBlock(ctx context.Context) (map[string]string, error) {
+	log := log.FromContext(ctx)
+	cmd := `{"execute": "query-block"}`
+	log.Info("sending QMP to q-s-d", "command", cmd)
+	raw, err := q.monitor.Run([]byte(cmd))
+	if err != nil {
+		return nil, err
+	}
+
+	response := struct {
+		Return []blockNodeInfo `json:"return"`
+	}{}
+	err = json.Unmarshal(raw, &response)
+	if err != nil {
+		return nil, err
+	}
+
+	nodes := make(map[string]string, len(response.Return))
+	for _, n := range response.Return {
+		if n.NodeName != "" {
+			nodes[n.NodeName] = n.Inserted.Filename
+		}
+	}
+	return nodes, nil
+}
+
 // Qemu has a tiny 32-byte limit on node names, even though it is okay
 // with longer NBD export names.  We need to map incoming export names
-// (k8s likes 40-byte pvc-UUID naming) to a shorter string; and our
-// mapping can live in local memory.  That is because q-s-d is in the
-// same pod as our reconciler code; there is no safe way for a
-// DaemonSet to restart our pod while the NBD server is active, so as
-// long as we block upgrades until the node is drained of PVC clients,
-// a replacement process is always okay to start with fresh numbers
-// and a fresh q-s-d instance.  However, we do need to worry about
-// concurrent gothreads access.
+// (k8s likes 40-byte pvc-UUID naming) to a shorter string.  The map
+// lives in local memory because q-s-d is in the same pod as our
+// reconciler code; there is no safe way for a DaemonSet to restart our
+// pod while the NBD server is active, so as long as we block upgrades
+// until the node is drained of PVC clients, a replacement process is
+// always okay to start with fresh numbers and a fresh q-s-d instance
+// (verified on lab3: killing the manager restarts q-s-d in lockstep and
+// the invariant holds).  The mapping is nevertheless DETERMINISTIC --
+// see qmpNodeName -- and the map is REBUILT from the daemon's actual
+// state at startup (syncBlockdevState), so the code can never silently
+// bind a fresh export to a stale LV even if the pod coupling that
+// protects us today is ever lifted.  Concurrent gothreads access,
+// hence the mutex.
 var blockdevs = struct {
 	sync.Mutex
-	m     map[string]string
-	count uint64
+	m map[string]string
 }{m: make(map[string]string)}
 
-// Returns the QMP node name given an NBD export name.
-func nodeName(export string) string {
-	blockdevs.Lock()
-	defer blockdevs.Unlock()
-
-	blockdev, ok := blockdevs.m[export]
-	if !ok {
-		blockdev = fmt.Sprintf("blockdev-%d", blockdevs.count)
-		blockdevs.count++
-		blockdevs.m[export] = blockdev
-	}
-	return blockdev
+// qmpNodeName returns the QMP node name for an NBD export name:
+// "nbd-" + the first 16 hex characters of the export name's SHA-256.
+// It is deterministic across processes (20 bytes, under QEMU's 32-byte
+// node-name limit), so a restarted manager computes exactly the names
+// a surviving daemon would still carry, and the duplicate-guard check
+// in BlockdevAdd can then prove a reused node backs the intended LV.
+func qmpNodeName(export string) string {
+	sum := sha256.Sum256([]byte(export))
+	return qmpNodeNamePrefix + hex.EncodeToString(sum[:])[:qmpNodeHashLen]
 }
 
 // Returns the QMP block export id given an NBD export name.
@@ -197,17 +290,86 @@ func blockExportId(export string) string {
 	return "export-" + export
 }
 
+// stateQuerier is the read side of the QMP monitor, so the startup
+// rebuild can be tested against a fake daemon.
+type stateQuerier interface {
+	QueryBlock(ctx context.Context) (map[string]string, error)
+	QueryBlockExports(ctx context.Context) ([]blockExportInfo, error)
+}
+
+// syncBlockdevState rebuilds the in-memory export -> node mapping from
+// the daemon's actual state: every serving block export whose id has
+// our "export-" prefix and whose node exists in query-block is adopted
+// (the filename was verified, or will be on the next BlockdevAdd).
+// Existing entries are only added to, never dropped, so exports this
+// process started while the daemon lost nothing are still tracked for
+// the shutdown handshake.
+func syncBlockdevState(ctx context.Context, q stateQuerier) error {
+	exports, err := q.QueryBlockExports(ctx)
+	if err != nil {
+		return err
+	}
+	nodes, err := q.QueryBlock(ctx)
+	if err != nil {
+		return err
+	}
+
+	blockdevs.Lock()
+	defer blockdevs.Unlock()
+	for _, e := range exports {
+		export, ok := strings.CutPrefix(e.Id, "export-")
+		if !ok || export == "" || e.ShuttingDown {
+			continue
+		}
+		if _, live := nodes[e.NodeName]; live {
+			blockdevs.m[export] = e.NodeName
+		}
+	}
+	return nil
+}
+
+// connectQmp dials the companion daemon; a variable so tests can
+// inject a fake q-s-d for the export lifecycle.
+var connectQmp = func() (*qemuStorageDaemonMonitor, error) {
+	return newQemuStorageDaemonMonitor()
+}
+
+// Rebuild the export map from the companion daemon's current state.
+// Called at manager startup (Startup in client.go), where "startup"
+// and "reconnect" are the same event while q-s-d shares the pod.
+func syncServerState(ctx context.Context) error {
+	qsd, err := connectQmp()
+	if err != nil {
+		return err
+	}
+	defer qsd.Close()
+	return syncBlockdevState(ctx, qsd)
+}
+
 // Returns success only once the server is serving the export.
 func StartExport(ctx context.Context, export string, devicePathOnHost string) (string, error) {
-	qsd, err := newQemuStorageDaemonMonitor()
+	qsd, err := connectQmp()
 	if err != nil {
 		return "", err
 	}
 	defer qsd.Close()
 
-	nodeName := nodeName(export)
+	// Re-adopt whatever the daemon already serves before naming or
+	// adding anything (cheap, and it makes the shutdown handshake's
+	// "no clients left" accounting true even for exports a previous
+	// incarnation left behind; see syncBlockdevState).
+	if err := syncBlockdevState(ctx, qsd); err != nil {
+		// Not fatal: worst case the map is incomplete and shutdown
+		// waits one client too long; BlockdevAdd's duplicate
+		// verification below is the correctness guard.
+		log.FromContext(ctx).Info("could not rebuild export state from q-s-d before starting an export", "error", err)
+	}
+
+	nodeName := qmpNodeName(export)
 	err = qsd.BlockdevAdd(ctx, nodeName, devicePathOnHost)
 	if err != nil {
+		// Including the K2 hard errors: a same-named node backing a
+		// different file means we must NOT BlockExportAdd over it.
 		return "", err
 	}
 
@@ -216,6 +378,10 @@ func StartExport(ctx context.Context, export string, devicePathOnHost string) (s
 	if err != nil {
 		return "", err
 	}
+
+	blockdevs.Lock()
+	blockdevs.m[export] = nodeName
+	blockdevs.Unlock()
 
 	// Build NBD URI
 	url := url.URL{
@@ -228,7 +394,7 @@ func StartExport(ctx context.Context, export string, devicePathOnHost string) (s
 
 // Check that export is still being served.
 func CheckExportHealth(ctx context.Context, export string) error {
-	qsd, err := newQemuStorageDaemonMonitor()
+	qsd, err := connectQmp()
 	if err != nil {
 		return err
 	}
@@ -251,7 +417,7 @@ func CheckExportHealth(ctx context.Context, export string) error {
 
 // Stop serving the given export.
 func StopExport(ctx context.Context, export string) error {
-	qsd, err := newQemuStorageDaemonMonitor()
+	qsd, err := connectQmp()
 	if err != nil {
 		return err
 	}
@@ -262,7 +428,7 @@ func StopExport(ctx context.Context, export string) error {
 		return err
 	}
 
-	err = qsd.BlockdevDel(ctx, nodeName(export))
+	err = qsd.BlockdevDel(ctx, qmpNodeName(export))
 	if err != nil {
 		return err
 	}
@@ -333,7 +499,7 @@ func StopServer(ctx context.Context) <-chan struct{} {
 
 	go func() {
 		<-shutdownChannel
-		qsd, err := newQemuStorageDaemonMonitor()
+		qsd, err := connectQmp()
 		if err != nil {
 			log.Error(err, "qemu-storage-daemon shutdown connection failed")
 			return

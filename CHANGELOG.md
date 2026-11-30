@@ -25,6 +25,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   removed itself from its own attach list seconds after the clone was
   created and the detach path tore the device out from under its
   mounted file system.  The reorder now works on a copy.
+- **The NBD server can no longer bind an export to a stale block
+  node.**  The QMP node map was in-memory only and a duplicate
+  `blockdev-add` was swallowed as success, which was safe solely
+  because qemu-storage-daemon restarts in lockstep with the manager
+  pod (verified: process kills take the daemon with it).  Node names
+  are now deterministic (`nbd-` + a hash of the export name, always
+  under QEMU's 32-byte limit), the export map is rebuilt from the
+  daemon's own `query-block` state at startup, and a duplicate node
+  whose backing file differs from the intended LV is a hard error -
+  the export is refused instead of silently serving the wrong device.
+  Latent-only on today's pod-coupled architecture; this removes the
+  fragility should the daemon ever be decoupled.
 
 ## v0.16.0 — 2026-11-28
 

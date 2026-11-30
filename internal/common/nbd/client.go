@@ -52,6 +52,16 @@ func Startup() {
 		}
 	}
 	log.Info("Found pre-existing NBD clients", "count", len(clients.m))
+
+	// Server side: rebuild the export -> QMP-node map from the
+	// companion daemon's actual state instead of assuming this
+	// process starts with no exports (K2).  While q-s-d shares the
+	// pod this is normally empty (lockstep restart); a daemon that
+	// outlives us, or survives us in a future decoupled design, is
+	// adopted here so the shutdown handshake counts its clients.
+	if err := syncServerState(context.Background()); err != nil {
+		log.Info("Could not rebuild NBD server state from qemu-storage-daemon; continuing with an empty export map", "error", err)
+	}
 }
 
 // Connect to the given NBDExport and return the device path.
