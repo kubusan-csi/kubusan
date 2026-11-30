@@ -30,6 +30,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   storage I/O) remains unkillable by design - the bound only releases
   reconcilers once the kernel lets the command go.
 
+- **`NodePublishVolume` is idempotent.**  Kubelet replays the call
+  across its restarts; the unconditional bind used to stack one more
+  mount on the target per replay (unpublish only removes the top one),
+  and the block symlink was needlessly removed and recreated, briefly
+  unresolvable for consumers.  A target that is already a mount point,
+  or a symlink that already points at the staging path, now completes
+  as a no-op success.
+
 - **`NodePublishVolume` honours the CSI `readonly` flag (RO-1).**  A
   read-only Filesystem publish no longer gets a writable bind mount
   (mount-utils' bind+remount/ro pair is used), and a read-only Block

@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -70,7 +71,24 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	if req.VolumeCapability.GetMount() != nil {
 		// create bind mount for Filesystem volumes
 
-		err := os.MkdirAll(req.TargetPath, 0750)
+		// Idempotent re-publish: kubelet replays NodePublishVolume
+		// across its restarts, and a second bind mount stacked on the
+		// same target would leave one more mount per restart while
+		// NodeUnpublishVolume removes only the top one.  If the target
+		// is already a mount point the publish contract is fulfilled -
+		// succeed without stacking.  (A target that vanished from
+		// under us reads as fs.ErrNotExist and falls through to the
+		// fresh-mount path below.)
+		isMountPoint, err := s.mounter.IsMountPoint(req.TargetPath)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, status.Errorf(codes.Internal, "failed to determine whether %s is a mount point for volume %s: %v", req.TargetPath, req.VolumeId, err)
+		}
+		if isMountPoint {
+			log.FromContext(ctx).Info("NodePublishVolume: target is already mounted; treating as published", "target", req.TargetPath, "volumeId", req.VolumeId)
+			return &csi.NodePublishVolumeResponse{}, nil
+		}
+
+		err = os.MkdirAll(req.TargetPath, 0750)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to create target path %s for volume %s: %v", req.TargetPath, req.VolumeId, err)
 		}
@@ -104,6 +122,15 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 		// create symlink to device for Kubernetes (replace if there is a file, empty dir, or symlink in its place;
 		// Kubernetes places an empty directory at the path where block volumes should be staged/published)
+
+		// Idempotent re-publish: if the symlink already points at the
+		// staging path, succeed without removing it - delete-and-create
+		// would open a window in which a consumer resolving the target
+		// sees nothing.
+		if existing, lerr := os.Readlink(req.TargetPath); lerr == nil && existing == req.StagingTargetPath {
+			log.FromContext(ctx).Info("NodePublishVolume: target symlink already in place; treating as published", "target", req.TargetPath, "volumeId", req.VolumeId)
+			return &csi.NodePublishVolumeResponse{}, nil
+		}
 
 		err := os.Remove(req.TargetPath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
