@@ -69,6 +69,22 @@ lab3_ssh server "cd ~/kubusan-min && k3s kubectl kustomize deploy/kubernetes > /
 	done &&
 	sed 's/test-vg1/kubusan/' tests/t-data/storage-class.yaml | kubectl apply -f -"
 
+# Guard against the documented kine flake: a snapshot-controller that
+# started (at VM boot) before the default VolumeSnapshotClass was
+# applied may never receive the ADD event through its watch, and every
+# snapshot then stalls with "cannot find default snapshot class" (the
+# 15-minute resync only re-reads the cache, it does not re-LIST).  A
+# rollout restart after the class exists is cheap, idempotent and makes
+# the controller re-LIST deterministically.
+echo "==> server: guarding snapshot-controller against stale informer cache"
+lab3_ssh server "if kubectl get volumesnapshotclass -o json | grep -qE '\"is-default-class\": *\"true\"'; then
+	kubectl -n kube-system rollout restart deployment/snapshot-controller >/dev/null &&
+		kubectl -n kube-system rollout status deployment/snapshot-controller --timeout=120s >/dev/null &&
+		echo 'snapshot-controller restarted (default class present)'
+else
+	echo 'no default snapshot class; skipping snapshot-controller restart'
+fi"
+
 echo "==> waiting for driver rollouts"
 lab3_ssh server 'kubectl -n kubusan-system rollout status deployment/cluster-controller-manager --timeout=240s &&
 	kubectl -n kubusan-system rollout status deployment/csi-controller-plugin --timeout=240s'
