@@ -251,8 +251,8 @@ type VolumeFreeze struct {
 	RequestedAt metav1.Time `json:"requestedAt"`
 
 	// Deadline is the hard auto-thaw deadline: each listed node unfreezes
-	// its mount on its own once this time passes, even if the controller
-	// is gone.
+	// its mount on its own once this time passes - whether or not it ever
+	// confirmed the freeze, and even if the controller is gone.
 	// +required
 	Deadline metav1.Time `json:"deadline"`
 
