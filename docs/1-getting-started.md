@@ -459,20 +459,19 @@ What quiescing guarantees — and what it does not:
   VMs with qemu-guest-agent installed should keep using the guest's
   own quiescing (`virt-freeze`, or KubeVirt's snapshot mechanisms);
   combining both gives the deepest consistency.
-- The freeze is bounded: if the freeze is not confirmed by every
-  mounting node before the 30-second deadline — or a node reports it
-  cannot freeze — everything thaws again, a `KubusanFreezeTimeout`
-  event appears on the volume, and the snapshot is retried
-  automatically with a fresh, less insistent window (repeated failures
-  back off from 10 s to a minute between attempts).  A partitioned node
-  can delay a snapshot, but never freeze anything indefinitely.  The
-  one caveat: the capture itself can race the auto-thaw deadline by a
-  few milliseconds, so a snapshot that starts just after the nodes'
-  watchdogs thawed degrades to crash-consistent — the freeze still
-  flushed the caches, and nothing torn slips in; it merely loses the
-  extra writer-quiescence guarantee.  In the happy path the freeze
-  lasts only seconds — creating an LVM snapshot is instantaneous even
-  on a busy volume.
+- The freeze is bounded: when the 30-second deadline passes, every
+  mounting node unfreezes its mount on its own — whether or not it ever
+  confirmed the freeze, and even if the controller or the API server
+  never comes back.  A capture that did not land inside the window is
+  withdrawn rather than delivered, so no snapshot is ever announced as
+  taken under freeze after the thaw.  A node that reports it cannot
+  freeze aborts the attempt at once; either way a
+  `KubusanFreezeTimeout` event appears on the volume, and the snapshot
+  is retried automatically with a fresh window (repeated failures back
+  off from 10 s to a minute between attempts).  A partitioned node can
+  delay a snapshot, but never freeze anything indefinitely.  In the
+  happy path the freeze lasts only seconds — creating an LVM snapshot
+  is instantaneous even on a busy volume.
 - A frozen file system cannot serve writes *or* an unmount, so
   deleting a pod on the mounting node while the volume is frozen makes
   that pod's teardown wait for the thaw — bounded by the 30-second
@@ -481,6 +480,16 @@ What quiescing guarantees — and what it does not:
   Block-mode PVC through a quiescing class is rejected with a clear
   error, because there is no file system for the driver to freeze —
   the consumer of a raw block volume must quiesce itself.
+
+**Freeze ownership.**  KubuSAN assumes it is the only freeze agent on
+the file systems it mounts.  Its watchdog reverts *any* freeze of its
+mounts when a window ends - a thaw that finds nothing frozen is a
+harmless no-op, and that blindness is exactly what makes "never frozen
+indefinitely" hold across crashes and partitions.  The flip side: an
+external freeze of a KubuSAN mount - e.g. a backup hook running
+`fsfreeze` - is undone by these thaw paths and is not supported.
+Coexisting with other freezers needs a persisted "we froze it" marker;
+tracked for v0.17.
 
 Restores must match what the snapshot captured: filesystem snapshots
 restore into Filesystem-mode claims (the captured file system is mounted
