@@ -41,8 +41,9 @@ fi
 VERSION=$1
 PREV_VERSION=$2
 
-if ! [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    printf '%b\n' "${RED}${VERSION} is not a vX.Y.Z version${RESET}" >&2
+# Prerelease suffixes (v0.17.0-beta) are valid semver and valid OCI tags.
+if ! [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    printf '%b\n' "${RED}${VERSION} is not a vX.Y.Z[-prerelease] version${RESET}" >&2
     exit 1
 fi
 
