@@ -96,6 +96,26 @@ replacement, so it removes first); `smoke.sh`/`power-fail.sh` clean
 their own resources first. `vm3-create.sh --reset` discards guest disks
 but keeps base image, seeds and LUN.
 
+## Live regression repros (`repro-*.sh`)
+
+Canonical regression scripts for the findings of the v0.16.0 assessment
+(lab3 evidence runs).  Each one is self-contained, idempotent (own
+namespace + teardown trap), prints `REPRO-<X> PASSED` /
+`REPRO-<X> FAILED` with a mirroring exit code like `smoke.sh`, and
+writes evidence (writer logs, QMP dumps, dm timelines) to
+`${KUBUSAN_LAB3_EVIDENCE_DIR:-/tmp/lab3-repro-evidence}` BEFORE any
+namespace deletion.  They pin the FIXED behaviour, so on the assessed
+pre-fix build (`m0-2930586`) the scripted verdicts fail by design -
+that is the gate, not a test bug.
+
+| script | what it pins | fixed by | pre-v0.16.1 (m0) | v0.16.1+ |
+|--------|--------------|----------|------------------|----------|
+| `repro-k1.sh` | a second node's `NodeStageVolume` of an in-use RWO volume fails `FailedPrecondition` naming the holding node and `kubusan.io/force-activate`; attach lists stay one-entry; the owner's mount stays usable | 0d74b69 (PR #109, v0.16.1) | FAILED (dual rw globalmounts) | PASSED |
+| `repro-k3.sh` | snapshot-restore from an IN-USE RWX source (the blind spot): the owner stays in `spec.attachToNodes` through the copy, zero `dmsetup remove` events for the source upper device, zero failed writes of the live O_DIRECT writer | cd37410 (PR #109, v0.16.1) | FAILED (~51 EIO writes mid-copy) | PASSED |
+| `repro-k5.sh` | RWX activation hand-off is an EIO-free handshake: delete the owner pod under a continuous writer on the surviving consumer node, zero `EIO` writes from trigger until activation lands | activation hand-off drain protocol, #60 (PR #109, v0.16.1) | FAILED (~17 s EIO window) | PASSED |
+| `repro-k2.sh` | killing the manager restarts qemu-storage-daemon in lockstep (both restartCounts increment), the Startup state-rebuild log runs, the re-established export uses the deterministic `nbd-<16 hex>` QMP node name bound to the right LV (never `blockdev-N`), and still serves the pre-crash marker to the other node's client | 8793ec9 (PR #109, v0.16.1) | FAILED (node name is `blockdev-N`; the other three assertions pass) | PASSED |
+| `repro-q8.sh` | today's kernel truth (Linux 6.19.10-300.fc44, ext4): umount of a frozen fs exits 0 yet pins the dm open count at 1; the frozen superblock survives remount (write probe hangs in `mnt_want_write` until `fsfreeze -u`); `FITHAW` on the raw device is `EINVAL`; the freeze never travels with the LV to another node; a clean thaw→umount cycle releases everything.  Optional driver corollary (skip with `RUN_Q8_DRIVER=0`): a driver-managed unmount inside a quiesce window leaves no pinned open count - auto-SKIPs (after the mount→thaw→umount rescue) when the installed build lacks the thaw-before-unmount fix | kernel matrix documents current behaviour (must stay green across versions); corollary = the Q8 driver fix | PASSED matrix, corollary SKIP | PASSED both |
+
 ## Environment requirements
 
 * `/dev/kvm`, qemu-system ≥ 10 (tested 10.2.2), qemu-storage-daemon /
