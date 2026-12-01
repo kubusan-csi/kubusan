@@ -325,8 +325,10 @@ if [[ ${vs_ready} != yes ]]; then
 	# hits the threshold refusal, and autoextend never measures or
 	# extends an inactive pool - the bounded retry livelocks.
 	dump_evidence livelock
+	# Both phrasings: the raw LVM refusal ("reached threshold") and the
+	# driver's own retry-log line ("at its space threshold").
 	lab3_ssh server "kubectl -n kubusan-system logs daemonset/node-controller-manager --since=5m" 2> /dev/null |
-		grep -c "reached threshold" > "${evidence_dir}/f5-threshold-hits.txt" 2> /dev/null || true
+		grep -cE 'reached threshold|at its space threshold' > "${evidence_dir}/f5-threshold-hits.txt" 2> /dev/null || true
 	echo "   threshold-refusal log lines in the last 5 m: $(cat "${evidence_dir}/f5-threshold-hits.txt" 2>/dev/null || echo '?')" >&2
 	fail "VolumeSnapshot ${vs} never became readyToUse - livelock on the deactivated full pool (F5)"
 fi
