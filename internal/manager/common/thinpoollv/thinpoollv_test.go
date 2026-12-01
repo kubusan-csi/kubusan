@@ -312,3 +312,122 @@ func TestInterestedNodes(t *testing.T) {
 		}
 	})
 }
+
+// F5 (v0.17.0-beta ocp4bm UAT): CreationOrExtensionPending is the
+// node-facing half of thinPoolLvNeedsActivation. It must be true exactly
+// for the work reconcileThinLvCreation can only do against an active
+// pool (creation, extension) and false for everything the guarded
+// deactivation path owns (state transitions to inactive, removals), so
+// on-demand activation never fights the owner hand-off logic.
+func TestCreationOrExtensionPending(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		pool *v1alpha1.ThinPoolLv
+		want bool
+	}{
+		{
+			name: "empty pool",
+			pool: poolWith(nil, nil),
+			want: false,
+		},
+		{
+			name: "steady state inactive",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			want: false,
+		},
+		{
+			name: "new LV without status is pending creation",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+				nil,
+			),
+			want: true,
+		},
+		{
+			name: "pending snapshot create alongside a quiet source",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{
+					thinLvSpec("thin-src", v1alpha1.ThinLvSpecStateNameInactive, 4096, false),
+					{
+						Name:     "thin-snap",
+						ReadOnly: true,
+						Contents: v1alpha1.ThinLvContents{
+							ContentsType: v1alpha1.ThinLvContentsTypeSnapshot,
+							Snapshot:     &v1alpha1.ThinLvContentsSnapshot{SourceThinLvName: "thin-src"},
+						},
+						State: v1alpha1.ThinLvSpecState{Name: v1alpha1.ThinLvSpecStateNameInactive},
+					},
+				},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-src", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			want: true,
+		},
+		{
+			name: "extension is pending work",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 8192, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			want: true,
+		},
+		{
+			name: "read-only oversize is not an extension",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 8192, true)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			want: false,
+		},
+		{
+			// Deactivation belongs to the drain-guarded branch of the node
+			// reconciler; on-demand activation must not keep (or make) the
+			// pool busy for it.
+			name: "active-to-inactive transition is not creation work",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameInactive, 4096, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameActive, 4096)},
+			),
+			want: false,
+		},
+		{
+			name: "steady state active is not creation work",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameActive, 4096, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameActive, 4096)},
+			),
+			want: false,
+		},
+		{
+			// lvremove works against an inactive pool.
+			name: "pending removal is not creation work",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameRemoved, 0, false)},
+				[]v1alpha1.ThinLvStatus{thinLvStatus("thin-a", v1alpha1.ThinLvStatusStateNameInactive, 4096)},
+			),
+			want: false,
+		},
+		{
+			// Removal requests have no status either, but they must not
+			// read as creation.
+			name: "removal request without status is not creation work",
+			pool: poolWith(
+				[]v1alpha1.ThinLvSpec{thinLvSpec("thin-a", v1alpha1.ThinLvSpecStateNameRemoved, 0, false)},
+				nil,
+			),
+			want: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := CreationOrExtensionPending(tc.pool); got != tc.want {
+				t.Errorf("CreationOrExtensionPending() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

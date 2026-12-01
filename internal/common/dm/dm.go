@@ -379,8 +379,21 @@ func IsLvmActive(ctx context.Context, vgName string, lvName string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	// stdout only: a stderr warning is not a report row.
-	return len(bytes.TrimSpace(output.Stdout)) > 0, nil
+	// stdout only: a stderr warning is not a report row. And when the node
+	// hosts no dm device at all, dmsetup answers ANY selection with the
+	// fallback sentence "No devices found" on stdout, exit 0 (measured on
+	// the lab3 guests; with at least one dm device present an unmatched
+	// selection prints nothing). That state is the fully quiesced node,
+	// not an active LV: mistaking the sentinel for a report row made every
+	// lookup report "active" exactly when nothing was (F5, v0.17.0-beta
+	// ocp4bm UAT: the on-demand thin-pool activation for a snapshot create
+	// skipped its lvchange on the quiesced owner node, the pool stayed
+	// inactive under the stamped claim, and the create livelocked).
+	report := bytes.TrimSpace(output.Stdout)
+	if len(report) == 0 || bytes.Equal(report, []byte("No devices found")) {
+		return false, nil
+	}
+	return true, nil
 }
 
 // OpenCount reports how many times the volume's upper device-mapper wrapper

@@ -3,6 +3,76 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`dm.IsLvmActive` no longer reports every volume active on a fully
+  quiesced node (second root cause of F5, found while verifying the
+  snapshot-activation fix in the 3-node lab).**  When a host has no
+  device-mapper devices at all, `dmsetup info --select ...` answers the
+  selection with the fallback sentence "No devices found" on stdout and
+  exit 0 (with at least one dm device present an unmatched selection
+  prints nothing).  The probe reads stdout, so on exactly the quiet node
+  every lookup looked active: the on-demand thin-pool activation for a
+  pinned snapshot create skipped its `lvchange --activate ey` (it
+  believed the pool was already active), stamped the claim anyway, and
+  the create kept livelocking against the pool that stayed deactivated -
+  masking the fix above in the lab while the unit tests (feeding an
+  empty report) passed.  The sentinel now reads as inactive; a
+  table-driven `IsLvmActive` test pins report-row, sentinel, empty,
+  stderr-noise and failure cases.
+
+- **The serial-console guest harness parses long commands correctly
+  (test infra, F7-F9 of the v0.17.0-beta ocp4bm UAT).**
+  `tests/kubevirt/guest_console.py` searched the begin-marker boundary
+  as `__B_<tag>__` while it printf-emits `__B_<tag>_`, so the boundary
+  was never found and the "drop the first line" echo fallback failed on
+  the 80-column hard wrap of long commands - echo fragments leaked into
+  the captured output and `vm-migration-zero-eio.sh` could never pass
+  its writer-log asserts.  Sender and parser now share one marker
+  constant (both trailing-underscore forms accepted), the boundary is
+  the LAST marker occurrence, and the fallback drops the echoed command
+  by matching it against the leading text ignoring wrap line breaks.
+  The parsing is a pure importable function with table-driven unit
+  tests including wrap cases (`tests/kubevirt/test_guest_console.py`).
+  In `vm-migration-zero-eio.sh`: `status.attachedToNodes` /
+  `spec.clients` are rendered by kubectl's jsonpath as JSON arrays
+  (`["node"]`) without spaces, so the substring assertions
+  `*" ${node} "*` never matched (F8) - membership is now element-wise
+  on the normalized list; and the activation-handover history verdict
+  now waits for the target node to actually appear in the 2 s sampler
+  log before stopping it, closing the race where the CR had migrated
+  but the sampler had not yet recorded it (F9).  Functional
+  re-validation of the whole zero-EIO scenario is the ocp4bm
+  assessment round's job; the separately patched verification there
+  (2/2 migrations, ERR=0/IOERR=0, attachedToNodes=[acm3]) showed the
+  product behaviour is sound once these harness bugs are out.
+
+- **A snapshot of a quiet volume no longer livelocks on a full,
+  deactivated thin pool (issue #92 family, F5 of the v0.17.0-beta
+  ocp4bm UAT).**  Filling a volume past the autoextend threshold while
+  its writer pod runs, deleting that pod (the node controller
+  deactivates thin LV and pool), and then taking a snapshot used to
+  hang forever: the snapshot `lvcreate --snapshot` fired against the
+  *inactive* pool, LVM refused with "free space in thin pool ...
+  reached threshold" (exit 5), and the autoextend pass could neither
+  measure nor extend an inactive pool, so the bounded 10 s retry spun
+  without progress and the VolumeSnapshot never reached readyToUse.
+  The node-side activation decision now mirrors the cluster-side
+  assignment: work pinned through `ThinPoolLv.Spec.ActiveOnNode` that
+  requires a live pool - pending thin LV creation (snapshots included)
+  and extension - activates the pool on the assigned node first, so
+  the same reconcile measures usage, extends the pool and completes
+  the create (pool-only activation: no Volume attach, staging or NBD
+  export; the pool winds down again when the requesting controller
+  clears `Spec.ActiveOnNode`).  Deactivation and removal transitions
+  deliberately keep flowing through the drain-guarded deactivation
+  branch (issue #60).  A status write through the activation-claim
+  helper now also advances the reconcile copy's resourceVersion so a
+  follow-up status update in the same pass no longer conflicts with
+  the claim itself.
+
 ## v0.17.0-beta — 2026-11-30
 
 ### Fixed

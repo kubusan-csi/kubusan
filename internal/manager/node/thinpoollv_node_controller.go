@@ -41,6 +41,13 @@ type ThinPoolLvNodeReconciler struct {
 	// never taken from a snapshot that still shows the pre-handoff claim.
 	APIReader client.Reader
 
+	// pathExistsOnHost probes the host device tree (/dev/<vg>/<lv>) in
+	// reconcileThinLvActivations. Production uses
+	// commands.PathExistsOnHost; unprivileged unit tests inject a stub
+	// because /proc/1/root is unreadable for them (repo convention, see
+	// VolumeNodeReconciler.reconcileLinearProbed).
+	pathExistsOnHost func(hostPath string) (bool, error)
+
 	// recorder emits events on ThinPoolLv objects for the autoextend
 	// manager (Warning ThinPoolFull / Normal ThinPoolExtended).
 	recorder record.EventRecorder
@@ -209,6 +216,30 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{}, nil
 }
 
+// poolShouldBeActiveHere reports whether the thin pool must be active on
+// this node: either one of its thin LVs is in spec state Active, or
+// Spec.ActiveOnNode pins work here that can only run against an active
+// pool - pending thin LV creation (including snapshots) and extension
+// (F5, v0.17.0-beta ocp4bm UAT). Those specs stay Inactive until the LV
+// exists, so the old "some LV is Active" check left the pool deactivated
+// while Spec.ActiveOnNode was pinned for exactly that work: lvcreate
+// --snapshot hit the issue #92 threshold refusal against an inactive
+// pool whose usage autoextend could not even measure, and the create
+// livelocked on its bounded retry. Activation here is the pool only (no
+// Volume attach, no staging, no export); once the work lands, the
+// requesting controller clears Spec.ActiveOnNode and the deactivation
+// branch winds the pool back down. Deactivation/removal transitions are
+// deliberately NOT folded in - see thinpoollv.CreationOrExtensionPending.
+func poolShouldBeActiveHere(thinPoolLv *v1alpha1.ThinPoolLv) bool {
+	if thinPoolLv.Spec.ActiveOnNode != config.LocalNodeName {
+		return false
+	}
+	if kubusanslices.Any(thinPoolLv.Spec.ThinLvs, func(spec v1alpha1.ThinLvSpec) bool { return spec.State.Name == v1alpha1.ThinLvSpecStateNameActive }) {
+		return true
+	}
+	return thinpoollv.CreationOrExtensionPending(thinPoolLv)
+}
+
 // Activate or deactive the pool on the current node, if necessary.
 // Returns true if the reconciler should handle ThinLvs as well.
 func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) (bool, error) {
@@ -217,8 +248,8 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 	if err != nil {
 		return false, err
 	}
-	thinPoolLvShouldBeActive := thinPoolLv.Spec.ActiveOnNode == config.LocalNodeName &&
-		kubusanslices.Any(thinPoolLv.Spec.ThinLvs, func(spec v1alpha1.ThinLvSpec) bool { return spec.State.Name == v1alpha1.ThinLvSpecStateNameActive })
+	// F5 (v0.17.0-beta ocp4bm UAT): see poolShouldBeActiveHere.
+	thinPoolLvShouldBeActive := poolShouldBeActiveHere(thinPoolLv)
 
 	if thinPoolLvShouldBeActive {
 		// Issue #65: does the Volume command a forced takeover onto this
@@ -600,6 +631,10 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinLvCreation(ctx context.Context, 
 }
 
 func (r *ThinPoolLvNodeReconciler) reconcileThinLvActivations(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
+	pathExists := r.pathExistsOnHost
+	if pathExists == nil {
+		pathExists = commands.PathExistsOnHost
+	}
 	// Update thin LV activations to match spec
 
 	for i := range thinPoolLv.Status.ThinLvs {
@@ -610,7 +645,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinLvActivations(ctx context.Contex
 		isActiveInStatus := thinLvStatus.State.Name == v1alpha1.ThinLvStatusStateNameActive
 
 		path := "/dev/" + thinPoolLv.Spec.VgName + "/" + thinLvStatus.Name
-		isActuallyActive, err := commands.PathExistsOnHost(path)
+		isActuallyActive, err := pathExists(path)
 		if err != nil {
 			return err
 		}
@@ -880,6 +915,12 @@ func (r *ThinPoolLvNodeReconciler) updateActivationStatus(
 		}
 		if !changed {
 			thinPoolLv.Status = fresh.Status
+			// Carry the storage generation of the read too: the caller's
+			// copy may status-update again later in the same reconcile
+			// (autoextend's Expandable condition, a created thin LV), and
+			// re-writing through the pre-claim resourceVersion would
+			// conflict against our own claim write.
+			thinPoolLv.ResourceVersion = fresh.ResourceVersion
 			return nil
 		}
 		fresh.Status.ObservedGeneration = fresh.Generation
@@ -887,6 +928,7 @@ func (r *ThinPoolLvNodeReconciler) updateActivationStatus(
 			return err
 		}
 		thinPoolLv.Status = fresh.Status
+		thinPoolLv.ResourceVersion = fresh.ResourceVersion
 		return nil
 	})
 }

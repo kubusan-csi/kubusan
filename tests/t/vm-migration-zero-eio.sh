@@ -89,6 +89,28 @@ node_dm_lines() {
     printf '%s\n' "${out}" | grep -F "${dm_sub}" || true
 }
 
+# Usage: volume_attached_nodes
+# The Volume CR's status.attachedToNodes as space-separated names.
+# kubectl's jsonpath renders a JSON string ARRAY as '["node"]' resp.
+# '["a","b"]' - quotes and commas, NO spaces around the names - so a
+# raw substring match like ' ${node} ' can never hit (F8: the
+# single-element case matched nothing, even when the assertion node
+# was the attached one). Strip brackets/quotes and separate at commas.
+volume_attached_nodes() {
+    kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.attachedToNodes}' 2> /dev/null |
+        tr -d '[]"' | tr ',' ' '
+}
+
+# Usage: list_has <needle> <space-separated-haystack>
+# Element-wise membership (never substring semantics).
+list_has() {
+    local needle=$1 word
+    for word in ${2}; do
+        [[ "${word}" == "${needle}" ]] && return 0
+    done
+    return 1
+}
+
 # Usage: start_samplers <node-before>
 # Continuous activation-owner sampling on all nodes plus a dm sampler on
 # the (current) source node, both timestamped, into ${temp_dir} files.
@@ -335,6 +357,16 @@ if ! ksan-poll 2 31 \
     "[[ \"\$( kubectl get --namespace kubusan-system thinpoollv \"${pv}\" -o jsonpath='{.status.activeOnNode}' 2> /dev/null )\" == \"${node_after}\" ]]"; then
     fail "activation of ${pv} never landed on ${node_after}: '$( kubectl get --namespace kubusan-system thinpoollv "${pv}" -o jsonpath='{.status.activeOnNode}' 2> /dev/null )'"
 fi
+# F9: the verdict below compresses the SAMPLER's history, but the poll
+# above read the CR directly - the 2 s sampler may not have recorded
+# the target node by the time stop_samplers kills it, and the history
+# then compresses to the source node alone (second verify run:
+# migration and [acm3] were correct, only "got: acm1" was sampled).
+# Wait for the sample to exist instead of racing a single stop.
+if ! ksan-poll 2 31 "awk -v n='${node_after}' '\$2 == n { found = 1 } END { exit !found }' '${apm_log}'"; then
+    stop_samplers
+    fail "the activation-owner sampler never recorded ${node_after} although the CR reports it (sampling race, F9): last samples: $( tail -n 3 "${apm_log}" 2> /dev/null | tr '\n' ';' )"
+fi
 stop_samplers
 sleep 1   # let a sampler tick that was mid-printf finish its line
 handoff="$( awk '$2 != "" && $2 != prev { print $2; prev=$2 }' "${apm_log}" )"
@@ -346,10 +378,10 @@ echo "activation handed over exactly once: ${node_before} -> ${node_after}"
 
 ksan-stage 'Verifying the volume consumer bookkeeping after the migration...'
 if ! ksan-poll 2 31 "
-    nodes=\$( kubectl get --namespace kubusan-system volume \"${pv}\" -o jsonpath='{.status.attachedToNodes}' 2> /dev/null )
-    [[ \" \$nodes \" == *\" ${node_after} \"* && \" \$nodes \" != *\" ${node_before} \"* ]]
+    nodes=\$( volume_attached_nodes )
+    list_has \"${node_after}\" \"\${nodes}\" && ! list_has \"${node_before}\" \"\${nodes}\"
 "; then
-    fail "volume ${pv} is not attached only on ${node_after}: attachedToNodes='$( kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.attachedToNodes}' 2> /dev/null )'"
+    fail "volume ${pv} is not attached only on ${node_after}: attachedToNodes='$( volume_attached_nodes | tr ' ' ',' )'"
 fi
 
 # The NbdExport must leave nothing on the source node: either the export
@@ -360,8 +392,10 @@ export_clean() {
     name="$( kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
     [[ -z "${name}" ]] && return 0
     host="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.host}' 2> /dev/null )" || return 0
-    clients="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.clients}' 2> /dev/null || true )"
-    [[ "${host}" == "${node_after}" && " ${clients} " != *" ${node_before} "* ]]
+    # F8: .spec.clients renders as a JSON array ('["node"]') too - the
+    # old substring test against it was vacuous. Element-wise check.
+    clients="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.clients}' 2> /dev/null | tr -d '[]"' | tr ',' ' ' )"
+    [[ "${host}" == "${node_after}" ]] && ! list_has "${node_before}" "${clients}"
 }
 if ! ksan-poll 2 31 export_clean; then
     export_name="$( kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"

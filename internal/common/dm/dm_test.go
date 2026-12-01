@@ -181,3 +181,39 @@ func TestGetSizeIgnoresStderrNoise(t *testing.T) {
 		t.Errorf("GetSize() = %d, want %d", size, 2048*512)
 	}
 }
+
+// F5 (v0.17.0-beta ocp4bm UAT): on a node hosting NO dm device at all -
+// the fully quiesced node - dmsetup answers every --select query with the
+// fallback sentence "No devices found" on stdout and exit 0.  The
+// selection probe must read that as inactive; taking it for a report row
+// makes every lookup report "active" exactly when nothing is.
+func TestIsLvmActive(t *testing.T) {
+	tests := []struct {
+		name    string
+		exit    int
+		stdout  string
+		stderr  string
+		want    bool
+		wantErr bool
+	}{
+		{name: "report row", stdout: "vg-pool  253:0 LVM-xyz 1 0 0 rw\n", want: true},
+		{name: "quiesced node sentinel", stdout: "No devices found\n", want: false},
+		{name: "devices present, no match", stdout: "", want: false},
+		{name: "libdevmapper warning is not a row", stdout: "",
+			stderr: "  Udev is running and DM_DISABLE_UDEV environment variable is set.\n", want: false},
+		{name: "command fails", exit: 1, stderr: "Command failed while scanning procfs", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := fakeexec.New(t)
+			fake.AddWithStderr("dmsetup", tc.exit, tc.stdout, tc.stderr)
+			got, err := IsLvmActive(context.Background(), "vg", "lv")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("IsLvmActive() = %v, %v; want error = %v", got, err, tc.wantErr)
+			}
+			if err == nil && got != tc.want {
+				t.Errorf("IsLvmActive() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
