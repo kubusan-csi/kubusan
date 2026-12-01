@@ -7,6 +7,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The serial-console guest harness parses long commands correctly
+  (test infra, F7-F9 of the v0.17.0-beta ocp4bm UAT).**
+  `tests/kubevirt/guest_console.py` searched the begin-marker boundary
+  as `__B_<tag>__` while it printf-emits `__B_<tag>_`, so the boundary
+  was never found and the "drop the first line" echo fallback failed on
+  the 80-column hard wrap of long commands - echo fragments leaked into
+  the captured output and `vm-migration-zero-eio.sh` could never pass
+  its writer-log asserts.  Sender and parser now share one marker
+  constant (both trailing-underscore forms accepted), the boundary is
+  the LAST marker occurrence, and the fallback drops the echoed command
+  by matching it against the leading text ignoring wrap line breaks.
+  The parsing is a pure importable function with table-driven unit
+  tests including wrap cases (`tests/kubevirt/test_guest_console.py`).
+  In `vm-migration-zero-eio.sh`: `status.attachedToNodes` /
+  `spec.clients` are rendered by kubectl's jsonpath as JSON arrays
+  (`["node"]`) without spaces, so the substring assertions
+  `*" ${node} "*` never matched (F8) - membership is now element-wise
+  on the normalized list; and the activation-handover history verdict
+  now waits for the target node to actually appear in the 2 s sampler
+  log before stopping it, closing the race where the CR had migrated
+  but the sampler had not yet recorded it (F9).  Functional
+  re-validation of the whole zero-EIO scenario is the ocp4bm
+  assessment round's job; the separately patched verification there
+  (2/2 migrations, ERR=0/IOERR=0, attachedToNodes=[acm3]) showed the
+  product behaviour is sound once these harness bugs are out.
+
 - **A snapshot of a quiet volume no longer livelocks on a full,
   deactivated thin pool (issue #92 family, F5 of the v0.17.0-beta
   ocp4bm UAT).**  Filling a volume past the autoextend threshold while
