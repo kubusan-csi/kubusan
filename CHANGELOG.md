@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The driver image pins a PATH that includes the sbin dirs.**  Host
+  tools are resolved through `nsenter` in the HOST filesystem with the
+  container's environment; CRI-O on OpenShift 4.22 gives containers a
+  PATH without `/usr/sbin`, where RHEL/RHCOS keeps `lvm`, `dmsetup` and
+  the `mkfs.*` binaries — every host command failed with exit 127 and
+  `CreateVolume` timed out.  The k3s lab runtimes happened to include
+  sbin, which is why this only surfaced on OCP.
+
 - **A hung host command can no longer wedge a reconciler forever.**
   Every command run through `internal/common/commands` (`RunOnHost`,
   `RunInContainer`, the LVM/dmsetup/nbd-client helper chain) now carries
