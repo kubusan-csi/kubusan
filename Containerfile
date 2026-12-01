@@ -67,6 +67,18 @@ WORKDIR /kubusan
 COPY --from=builder /kubusan/bin/kubusan bin/
 COPY --from=nbd /bin/nbd-client /usr/sbin/
 
+# An explicit PATH is not cosmetic: host tools are looked up through
+# nsenter in the HOST filesystem, but with THIS container's environment,
+# and runtimes are free to give the container a PATH without the sbin
+# dirs - CRI-O on OpenShift 4.22 defaults to /usr/local/bin:/usr/bin.
+# RHEL/RHCOS keep lvm, dmsetup and the mkfs.* binaries in /usr/sbin, so
+# the first host command died with exit 127 there (found on ocp4bm after
+# the v0.17.0-beta tag; the k3s lab runtimes happened to include sbin,
+# which is why lab3 stayed green).  This covers every exec path,
+# including the direct ones in internal/csi/node that bypass
+# internal/common/commands.
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
 # Root is required, not legacy: the driver's whole function is host
 # storage work (LVM, device-mapper, NBD) via nsenter into the host, and
 # its pods run privileged with the host's /dev anyway - a nonroot USER
