@@ -77,7 +77,7 @@ lab3_ssh server "cd ~/kubusan-min && k3s kubectl kustomize deploy/kubernetes > /
 # rollout restart after the class exists is cheap, idempotent and makes
 # the controller re-LIST deterministically.
 echo "==> server: guarding snapshot-controller against stale informer cache"
-lab3_ssh server "if kubectl get volumesnapshotclass -o json | grep -qE '\"is-default-class\": *\"true\"'; then
+lab3_ssh server "if kubectl get volumesnapshotclass -o json | grep -qE 'is-default-class\\\": *\\\"true\\\"'; then
 	kubectl -n kube-system rollout restart deployment/snapshot-controller >/dev/null &&
 		kubectl -n kube-system rollout status deployment/snapshot-controller --timeout=120s >/dev/null &&
 		echo 'snapshot-controller restarted (default class present)'
