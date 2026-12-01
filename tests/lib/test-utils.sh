@@ -192,12 +192,17 @@ EOF
 }
 export -f ksan-create-fs-volume
 
-# Usage: ksan-fill-volume <name> <size_mb>
+# Usage: ksan-fill-volume <name> <size_mb> [success_timeout_s]
+# The success window defaults to 60 s.  Tests whose fill legitimately
+# outruns that on slower clusters (COW demand behind snapshots grows
+# the pool only on the autoextend pace: every 30 s by 20 %) pass a
+# wider window instead of failing the write that is merely slow.
 ksan-fill-volume() {
-    [[ $# == 2 ]] || { echo "usage: $FUNCNAME name size_mb"; return 1; }
+    [[ $# == 2 || $# == 3 ]] || { echo "usage: $FUNCNAME name size_mb [success_timeout_s]"; return 1; }
 
     name=$1
     size_mb=$2
+    success_timeout=${3:-60}
 
     ksan-stage "Writing random data to volume \"$name\"..."
 
@@ -223,7 +228,7 @@ spec:
     - { name: $name, persistentVolumeClaim: { claimName: $name } }
 EOF
 
-    ksan-wait-for-pod-to-succeed 60 test-pod
+    ksan-wait-for-pod-to-succeed "${success_timeout}" test-pod
     kubectl delete pod test-pod --timeout=60s
 }
 export -f ksan-fill-volume
