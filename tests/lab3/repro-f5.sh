@@ -293,7 +293,12 @@ done
 # All nodes must now report the pool LV inactive; if dm shows it active
 # anywhere, the preconditions of the finding are not met.
 for node in "${nodes[@]}"; do
-	if lab3_ssh "${node}" "sudo nsenter --target 1 --all dmsetup info --select vg_name=kubusan && lv_name=${pool} --noheadings" 2> /dev/null | grep -q .; then
+	# Quoted select; dmsetup's "No devices found" fallback sentence (the
+	# quiesced node, stdout rc0) is not a report row either - same trap
+	# the dm.IsLvmActive fix (F5) addresses on the driver side.
+	out="$(lab3_ssh "${node}" "sudo nsenter --target 1 --all dmsetup info --select \"vg_name=kubusan && lv_name=${pool}\" --columns --noheadings" 2> /dev/null |
+		grep -v '^No devices found$' || true)"
+	if [[ -n ${out} ]]; then
 		fail "pool ${pool} still active on ${node} after the writer left"
 	fi
 done

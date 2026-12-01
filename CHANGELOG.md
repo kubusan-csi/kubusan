@@ -7,6 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`dm.IsLvmActive` no longer reports every volume active on a fully
+  quiesced node (second root cause of F5, found while verifying the
+  snapshot-activation fix in the 3-node lab).**  When a host has no
+  device-mapper devices at all, `dmsetup info --select ...` answers the
+  selection with the fallback sentence "No devices found" on stdout and
+  exit 0 (with at least one dm device present an unmatched selection
+  prints nothing).  The probe reads stdout, so on exactly the quiet node
+  every lookup looked active: the on-demand thin-pool activation for a
+  pinned snapshot create skipped its `lvchange --activate ey` (it
+  believed the pool was already active), stamped the claim anyway, and
+  the create kept livelocking against the pool that stayed deactivated -
+  masking the fix above in the lab while the unit tests (feeding an
+  empty report) passed.  The sentinel now reads as inactive; a
+  table-driven `IsLvmActive` test pins report-row, sentinel, empty,
+  stderr-noise and failure cases.
+
 - **The serial-console guest harness parses long commands correctly
   (test infra, F7-F9 of the v0.17.0-beta ocp4bm UAT).**
   `tests/kubevirt/guest_console.py` searched the begin-marker boundary
