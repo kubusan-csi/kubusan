@@ -3,6 +3,34 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A snapshot of a quiet volume no longer livelocks on a full,
+  deactivated thin pool (issue #92 family, F5 of the v0.17.0-beta
+  ocp4bm UAT).**  Filling a volume past the autoextend threshold while
+  its writer pod runs, deleting that pod (the node controller
+  deactivates thin LV and pool), and then taking a snapshot used to
+  hang forever: the snapshot `lvcreate --snapshot` fired against the
+  *inactive* pool, LVM refused with "free space in thin pool ...
+  reached threshold" (exit 5), and the autoextend pass could neither
+  measure nor extend an inactive pool, so the bounded 10 s retry spun
+  without progress and the VolumeSnapshot never reached readyToUse.
+  The node-side activation decision now mirrors the cluster-side
+  assignment: work pinned through `ThinPoolLv.Spec.ActiveOnNode` that
+  requires a live pool - pending thin LV creation (snapshots included)
+  and extension - activates the pool on the assigned node first, so
+  the same reconcile measures usage, extends the pool and completes
+  the create (pool-only activation: no Volume attach, staging or NBD
+  export; the pool winds down again when the requesting controller
+  clears `Spec.ActiveOnNode`).  Deactivation and removal transitions
+  deliberately keep flowing through the drain-guarded deactivation
+  branch (issue #60).  A status write through the activation-claim
+  helper now also advances the reconcile copy's resourceVersion so a
+  follow-up status update in the same pass no longer conflicts with
+  the claim itself.
+
 ## v0.17.0-beta — 2026-11-30
 
 ### Fixed

@@ -433,7 +433,18 @@ explicit math, capped by the volume group's free space
 
 Polling continues via `ctrl.Result{RequeueAfter: <interval>}` only
 while the pool is active on this node; inactive pools generate no
-periodic work.  The `kubusan` metadataprofile is *not* changed: on
+periodic work.  Because usage can only be measured (and extended) on
+an active pool, work that is pinned to a node through
+`Spec.ActiveOnNode` and needs a live pool — thin LV creation
+(snapshots included) and extension — *activates the pool on demand*
+on the assigned node: a snapshot taken against a quiet, deactivated
+volume briefly activates its pool, lets this pass measure and extend
+it if needed, creates the snapshot LV, and the pool deactivates again
+when the requesting controller clears `Spec.ActiveOnNode`.  This is
+pool activation only — no Volume attach, staging or NBD export — so
+taking a snapshot never starts data services on the snapshotting
+node.
+The `kubusan` metadataprofile is *not* changed: on
 hosts that do run dmeventd with the thin plugin, both mechanisms apply
 the same policy and running them concurrently is harmless (`lvextend`
 errors about an already-matching size are suppressed, so the operation

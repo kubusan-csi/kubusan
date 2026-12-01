@@ -95,6 +95,51 @@ func thinPoolLvNeedsActivation(thinPoolLv *v1alpha1.ThinPoolLv) (bool, error) {
 	return false, nil
 }
 
+// CreationOrExtensionPending reports whether Spec.ThinLvs[] contains work
+// that can only be performed against an ACTIVATED pool on the node named
+// by Spec.ActiveOnNode: a thin LV whose Status entry is still missing
+// (creation - empty, snapshot or clone) or one whose requested size
+// exceeds the recorded Status size (extension). The conditions mirror
+// reconcileThinLvCreation on the node controller exactly.
+//
+// This is the node-facing half of thinPoolLvNeedsActivation (see F5,
+// v0.17.0-beta ocp4bm UAT): that predicate makes recalcActiveOnNode pin
+// Spec.ActiveOnNode for creation/extension work, but the node reconciler
+// historically activated the pool only for thin LVs in spec state Active.
+// A snapshot requested against a deactivated per-PVC pool was therefore
+// created against an inactive pool: lvcreate refused with "free space in
+// thin pool ... reached threshold" (issue #92) and the autoextend pass
+// could not measure - let alone grow - an inactive pool, so the create
+// livelocked on its bounded retry. Activating the pool for pending
+// creation makes lvcreate run against an active pool and lets autoextend
+// heal the threshold before the retry.
+//
+// Deliberately NOT included, unlike thinPoolLvNeedsActivation:
+// activation/deactivation state transitions and pending removals.
+// Deactivation is performed by the node reconciler's drain-guarded
+// deactivation branch (issue #60), and (re-)activating a pool that only
+// has to wind down would fight the owner hand-off logic there; lvremove
+// and thin-LV deactivation work against an inactive pool. A snapshot
+// onto a quiet volume activates the pool on demand - briefly and without
+// any Volume attach, staging or export - and the pool deactivates again
+// once the work (or the requesting owner) is gone.
+func CreationOrExtensionPending(thinPoolLv *v1alpha1.ThinPoolLv) bool {
+	for i := range thinPoolLv.Spec.ThinLvs {
+		thinLvSpec := &thinPoolLv.Spec.ThinLvs[i]
+		if thinLvSpec.State.Name == v1alpha1.ThinLvSpecStateNameRemoved {
+			continue
+		}
+		thinLvStatus := thinPoolLv.Status.FindThinLv(thinLvSpec.Name)
+		if thinLvStatus == nil {
+			return true // creation (empty, snapshot or clone source LV)
+		}
+		if thinLvSpec.SizeBytes > thinLvStatus.SizeBytes && !thinLvSpec.ReadOnly {
+			return true // extension
+		}
+	}
+	return false
+}
+
 // Check whether work is pending that needs thin-pool activation. If yes,
 // assign a suitable node to thinPoolLv.Spec.ActiveOnNode (if it is not already
 // assigned). If no, clear thinPoolLv.Spec.ActiveOnNode.
