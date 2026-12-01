@@ -355,6 +355,7 @@ spec:
   accessModes: [ReadWriteOnce]
   storageClassName: kubusan-thin
   dataSource:
+    apiGroup: snapshot.storage.k8s.io
     kind: VolumeSnapshot
     name: ${vs}
   resources:
