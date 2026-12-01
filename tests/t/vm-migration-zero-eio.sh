@@ -84,8 +84,12 @@ node_dm_lines() {
     local pod out
     pod="$( node_controller_manager_pod "$1" )"
     [[ -n "${pod}" ]] || return 1
+    # -c is NOT cosmetic: dmsetup rejects -o FIELD without a report
+    # separator (rc=1 "Option not recognised" on device-mapper 1.02.207,
+    # measured on RHCOS).  With -c the fields come colon-separated
+    # ("name:open"), which dm_source_closed parses below.
     out="$( kubectl exec --namespace kubusan-system "${pod}" -- \
-        nsenter --target 1 --all dmsetup info --noheadings -o name,open 2> /dev/null )" || return 1
+        nsenter --target 1 --all dmsetup info -c --noheadings -o name,open 2> /dev/null )" || return 1
     printf '%s\n' "${out}" | grep -F "${dm_sub}" || true
 }
 
@@ -410,7 +414,7 @@ dm_source_closed() {
     local lines
     lines="$( node_dm_lines "${node_before}" )" || return 1
     [[ -z "${lines}" ]] && return 0
-    ! awk '$2+0 > 0 { found=1 } END { exit !found }' <<< "${lines}"
+    ! awk -F: '$2+0 > 0 { found=1 } END { exit !found }' <<< "${lines}"
 }
 if ! ksan-poll 2 31 dm_source_closed; then
     fail "source node ${node_before} still holds an open device-mapper device for ${pv}: $( node_dm_lines "${node_before}" || true )"
