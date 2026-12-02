@@ -82,7 +82,7 @@ GitHub package visibility is **not** inherited from the repository
 ```console
 $ TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubusan:pull" \
     | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-$ for ref in v0.17.0-beta sha256:f4312375b08b6d97995342f1da9a47d5b338e1d938d212488b6e647d0a2dc8a2; do
+$ for ref in v0.17.0-beta sha256:e297f0154a64252437712ca60cb5056556620bb0862e11e434709b790b079f09; do
     curl -s -o /dev/null -w "%{http_code}  ${ref}\n" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
@@ -99,9 +99,10 @@ $ for ref in v0.17.0-beta sha256:f4312375b08b6d97995342f1da9a47d5b338e1d938d2124
    `hack/icon.png` (Kubu).  The section only appears once the
    repository is public; it cannot be set via the API.
 6. **Branch protection** — protect `main`: required status checks
-   *DCO sign-off*, *Build, lint and unit tests* and *Container image
-   builds*; allow merge commits only (disable squash and rebase
-   merges, per the merge-commit policy in CONTRIBUTING.md).
+   *DCO sign-off*, *Build, lint and unit tests*, *Bundle, extras and
+   embedded operands in sync* and *Container image builds*; allow
+   merge commits only (disable squash and rebase merges, per the
+   merge-commit policy in CONTRIBUTING.md).
 7. **Delete stale branches** — every already-merged feature/release
    branch, so the public branch list is clean.
 8. **OperatorHub** — continue with Steps 3 and 4 (Quay bundle image,
@@ -128,13 +129,17 @@ public application repository under a Quay org:
 ```console
 $ make bundle                                   # from the release tag
 $ podman build -f bundle.Dockerfile \
-    -t quay.io/kubusan-csi/kubusan-operator-bundle:v0.14.0
-$ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.14.0
+    -t quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.0-beta
+$ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.0-beta
 ```
 
 * `operator-sdk bundle validate quay.io/... --select-all --list-validations`
   locally before pushing; `optional` failures are OK, `required` are
   not (mirrors what the OperatorHub CI runs).
+* The bundle must be built from the re-rolled `v0.17.0-beta` tag: the
+  first bundle pushed on 2026-12-02 predates the automation wave and
+  lacks the operand-bootstrap RBAC and the sidecar-linked
+  permissions; re-pushing the same tag replaces it on Quay.
 
 ## Step 4 — community-operators pull requests
 
