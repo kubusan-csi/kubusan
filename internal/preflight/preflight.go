@@ -32,7 +32,8 @@ const (
 	// driver's own report parsers call LVM (see internal/common/commands).
 	vgReportFields = "vg_name,vg_attr,vg_shared,vg_lock_type," +
 		"vg_size,vg_free,vg_mda_size,vg_missing_pv_count"
-	pvReportFields = "pv_name,pv_device_id_type,pv_device_id,pv_size,pv_free"
+	pvReportFields = "pv_name,vg_name,pv_device_id_type,pv_device_id," +
+		"pv_size,pv_free"
 	lvReportFields = "lv_name,lv_role"
 
 	// devicesFileDir is the host directory LVM looks in for the
@@ -396,7 +397,12 @@ func (e Env) devicesFile(name string, problems []string) (string, []string) {
 
 func (e Env) listPVs(name string, vg *VGCheck) []PV {
 	pvs := []PV{}
-	out, err := e.Run("lvm", "pvs", "--devicesfile", name, name,
+	// No VG positional here (and none anywhere the driver takes): on
+	// LVM 2.03.38 "pvs <vgname>" fails "Cannot use <vg>: device not
+	// found" even when the same node resolves "vgs <vgname>" fine
+	// (measured on lab3).  Filter by the vg_name report column
+	// instead, which the scan supports everywhere.
+	out, err := e.Run("lvm", "pvs", "--devicesfile", name,
 		"-o", pvReportFields, "--separator", "|", "--noheadings",
 		"--units", "b", "--nosuffix")
 	if err != nil {
@@ -406,16 +412,19 @@ func (e Env) listPVs(name string, vg *VGCheck) []PV {
 	}
 	for _, line := range strings.Split(string(out.Stdout), "\n") {
 		fields := trimmedFields(line)
-		if len(fields) < 5 || fields[0] == "" {
+		if len(fields) < 6 || fields[0] == "" {
 			continue
 		}
-		size, _ := strconv.ParseInt(fields[3], 10, 64)
-		free, _ := strconv.ParseInt(fields[4], 10, 64)
+		if fields[1] != name {
+			continue
+		}
+		size, _ := strconv.ParseInt(fields[4], 10, 64)
+		free, _ := strconv.ParseInt(fields[5], 10, 64)
 		pvs = append(pvs, PV{
 			Device:    fields[0],
-			IDType:    dashToEmpty(fields[1]),
-			ID:        dashToEmpty(fields[2]),
-			Canonical: canonicalID(dashToEmpty(fields[2])),
+			IDType:    dashToEmpty(fields[2]),
+			ID:        dashToEmpty(fields[3]),
+			Canonical: canonicalID(dashToEmpty(fields[3])),
 			SizeBytes: size,
 			FreeBytes: free,
 		})

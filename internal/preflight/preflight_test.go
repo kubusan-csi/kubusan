@@ -36,7 +36,7 @@ func vgsDfKey(vg string) string {
 }
 
 func pvsDfKey(vg string) string {
-	return "lvm pvs --devicesfile " + vg + " " + vg + " -o " +
+	return "lvm pvs --devicesfile " + vg + " -o " +
 		pvReportFields + " --separator | --noheadings --units b --nosuffix"
 }
 
@@ -94,8 +94,9 @@ func healthyHost() *fakeHost {
 				vgRow + "\n"),
 			vgsDfKey("kubusan"): okOut(vgRow + "\n"),
 			pvsDfKey("kubusan"): okOut(
-				"/dev/sda|sys_wwid|naa.6001405f30000001" +
-					"|21464358912|21464358912\n"),
+				"/dev/sda|kubusan|sys_wwid|naa.6001405f30000001" +
+					"|21464358912|21464358912\n" +
+					"/dev/sdz|other-vg|sys_wwid|naa.9|9|9\n"),
 			lvsDfKey("kubusan"): okOut(""),
 		},
 		files: map[string]bool{"/etc/lvm/devices/kubusan": true},
@@ -192,7 +193,7 @@ func TestCheckSharedVGLockSpace(t *testing.T) {
 	host := healthyHost()
 	host.outputs[vgsDfKey("my-vg")] = okOut(sharedVGRow + "\n")
 	host.outputs[pvsDfKey("my-vg")] = okOut(
-		"/dev/sdb|sys_wwid|naa.6001405f30000002|100000|90000\n")
+		"/dev/sdb|my-vg|sys_wwid|naa.6001405f30000002|100000|90000\n")
 	host.outputs[lvsDfKey("my-vg")] = okOut("[my-vg-tpool]|thin_pool\n")
 	host.files["/etc/lvm/devices/my-vg.devices"] = true
 
