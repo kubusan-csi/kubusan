@@ -20,11 +20,25 @@ packages on RHEL, CentOS Stream, and Fedora nodes with:
 $ sudo dnf install lvm2-lockd sanlock
 ```
 
-Install the packages OpenShift RHCOS nodes with:
-```console
-# You may first need to configure a package repository in /etc/yum.repos.d/
-$ sudo rpm-ostree install lvm2-lockd sanlock && sudo systemctl reboot
-```
+Install the packages OpenShift RHCOS nodes with the supported RHCOS
+"coreos layering" flow: build a custom node image that layers
+`lvm2-lockd` and `sanlock` onto the cluster's base image
+(`rpm-ostree compose image --layered-image`), push it to a registry the
+cluster can pull from, and reference it via `osImageURL` in a
+`MachineConfig`.  See [Modifying the Red Hat Enterprise Linux CoreOS
+(RHCOS) base
+image](https://docs.redhat.com/en/documentation/openshift_container_platform/4.17/html/machine_configuration/mco-coreos-layering)
+for the exact procedure; nodes pick the image up through their machine
+config pool and keep it across upgrades.
+
+**Warning:** running `rpm-ostree install lvm2-lockd sanlock` directly on
+a node is *not* upgrade-safe.  Manually layered packages are discarded
+by the next pool update or rebase that changes the image — at the
+latest the next OpenShift upgrade — and KubuSAN silently loses lvmlockd
+and sanlock again.  Treat direct `rpm-ostree install` as an
+experiment-only shortcut.  (On RHEL, CentOS Stream and Fedora the
+`dnf`-installed packages above are ordinary packages and persist across
+updates.)
 
 Additionally, before you deploy KubuSAN, you need to make sure
 every node in your cluster provides the global resources that
@@ -137,6 +151,44 @@ Enable and restart associated services as follows:
 # systemctl restart sanlock lvmlockd
 ```
 
+On OpenShift, do not make these `/etc` edits by hand: ship them as a
+`MachineConfig` so every node — including ones added later — gets them
+reconciled.  For example, to enable the services and provide the
+sanlock configuration on workers:
+
+```yaml
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  labels:
+    machineconfiguration.openshift.io/role: worker
+  name: 99-kubusan-lvm
+spec:
+  config:
+    ignition:
+      version: 3.4.0
+    storage:
+      files:
+        - path: /etc/sanlock/sanlock.conf
+          mode: 0644
+          contents:
+            source: data:use_watchdog%20%3D%200%0A
+    systemd:
+      units:
+        - name: sanlock.service
+          enabled: true
+        - name: lvmlockd.service
+          enabled: true
+```
+
+The `local/host_id` is the exception: it must be unique per node, while
+machine config pools select by role, so write each node's
+`/etc/lvm/lvmlocal.conf` through a channel that can vary per machine
+(per-node Ignition, one dedicated pool per node, or your configuration
+management) rather than one shared file.  (`/etc` edits survive
+upgrades on RHCOS — but only the MachineConfig-managed ones are
+guaranteed and reconciled.)
+
 ## Shared VG configuration
 
 Finally, KubuSAN assumes that you have shared storage visible
@@ -191,13 +243,22 @@ Each node must have a devices file because KubuSAN restricts its LVM commands
 to access only devices listed in this file, reducing the chance of interference
 with other users of LVM.
 
-Finally, ensure that locking has been started on every node that will use the
-shared LVM Volume Group. This operation must be performed every time a node
-boots, either manually or automatically, such as from a systemd unit:
+Finally, the lockspace must be started on every node that will use the
+shared LVM Volume Group.  KubuSAN's node controller automates this: each
+time it starts on a node (node boot, driver upgrade or pod restart), it
+runs the lockspace start
 
 ```console
 $ sudo vgchange --devicesfile my-vg --lock-start
 ```
+
+on its own node and retries until the lockspace is up, so no manual step
+and no extra systemd unit are required.  The command remains useful as a
+diagnostic and manual fallback: if a node cannot start the lockspace
+(lvmlockd or sanlock not installed or running, no `host_id` in
+lvmlocal.conf, VG not visible), the node controller records a
+`LockspaceStartFailed` event on the ThinPoolLv naming the cause and
+keeps retrying — fix the cause and the node recovers without a restart.
 
 ## Installing KubuSAN
 

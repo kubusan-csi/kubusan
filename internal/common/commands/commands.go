@@ -414,6 +414,34 @@ func munge(input string) string {
 // tag fall back to the binding tag or report-only handling.
 var ManagedTag = config.Domain + "/managed"
 
+// LvmLockStart starts the lvmlockd lockspace of the shared volume group
+// vgName on this host (docs/1-getting-started.md, "Shared VG
+// configuration").  This is the operation lvm documents as "must be
+// performed every time a node boots"; lvm2 does not start lockspaces on
+// its own, so the node controller does it (see the node package's
+// LockspaceStarter).  Uses the same "--devicesfile <vg>" convention as
+// every other LVM call of the driver.
+//
+// lvmlockd lock-start is idempotent: current lvm2 treats an already
+// started (or still starting) lockspace as success and exits 0 (see
+// lockd_start_vg, where -EEXIST/-ESTARTING return 1 with only a debug
+// message).  Older lvm2 builds reported "already started" with a
+// non-zero exit code; that shape is suppressed here for idempotency.
+func LvmLockStart(vgName string) (Output, error) {
+	output, err := Lvm(
+		"vgchange",
+		"--devicesfile", vgName,
+		"--lock-start",
+		vgName,
+	)
+
+	if err != nil && strings.Contains(string(output.Combined), "already started") {
+		err = nil // suppress error for idempotency
+	}
+
+	return output, err
+}
+
 // Call lvcreate, and filter out errors if device already exists.
 func LvmLvCreateIdempotent(binding string, args ...string) (Output, error) {
 	prefixArgs := []string{"lvcreate", "--addtag", ManagedTag}

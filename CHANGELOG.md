@@ -5,6 +5,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **The node controller now starts the lvmlockd lockspace of the shared
+  VG on its own node automatically.**  LVM documents `vgchange --
+  lock-start` as an operation "performed every time a node boots", but
+  lvm2 never does it by itself - until now the getting-started guide
+  asked admins to run it manually (or wire up a systemd unit) after
+  every node boot.  The node controller manager gains a
+  `LockspaceStarter` runnable that, at process start and then level-
+  triggered every 30 s, runs `vgchange --devicesfile <vg> --lock-start
+  <vg>` on the local host for every shared VG learned from the driver
+  objects' `Spec.VgName` - the exact VG name and devices file the
+  reconcilers use.  Lock-start is idempotent (an already-started
+  lockspace counts as success), a converged VG is not poked again, and
+  failures never crash the controller or block the CSI path: they are
+  logged with root-cause hints (lvmlockd not installed/running, missing
+  `host_id` in lvmlocal.conf, sanlock not running, VG not visible) and
+  mirrored as `LockspaceStartFailed` Warning events on the VG's
+  ThinPoolLv, with `LockspaceStarted` Normal events on success.  The
+  lockspace concerns only lvmlockd, never LV activation, so this does
+  not interact with the activation/handoff logic.  On OpenShift the
+  node controller cannot install the lvmlockd/sanlock packages or the
+  per-node `host_id` (layered rpm-ostree installs are not upgrade-stable
+  and `/etc` is MCO territory), so docs/1 now documents the supported
+  routes instead: RHCOS coreos layering via a custom image
+  (`osImageURL`) with a warning that direct `rpm-ostree install` is
+  discarded at the next pool update, and `/etc` configuration (lvm.conf
+  drop-in, lvmlocal.conf, sanlock.conf, `systemctl enable sanlock
+  lvmlockd`) via `MachineConfig`.
+
 ### Fixed
 
 - **`dm.IsLvmActive` no longer reports every volume active on a fully
