@@ -133,9 +133,13 @@ $ podman build -f bundle.Dockerfile \
 $ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.0-beta
 ```
 
-* `operator-sdk bundle validate quay.io/... --select-all --list-validations`
-  locally before pushing; `optional` failures are OK, `required` are
-  not (mirrors what the OperatorHub CI runs).
+* `operator-sdk bundle validate <image> --image-builder podman \
+    --select-optional 'name in (operatorhubv2,operatorhub,community,capabilities,categories)'`
+  locally before pushing (operator-sdk ≥ 1.40 renamed the old
+  `--select-all`; run `--list-optional` for the current set);
+  `optional` findings are OK, `required` are not (mirrors what the
+  OperatorHub CI runs). Verified green 2026-12-02 with operator-sdk
+  v1.42.3 on the bundle built from the re-rolled `v0.17.0-beta` tag.
 * The bundle must be built from the re-rolled `v0.17.0-beta` tag: the
   first bundle pushed on 2026-12-02 predates the automation wave and
   lacks the operand-bootstrap RBAC and the sidecar-linked
