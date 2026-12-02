@@ -1,0 +1,57 @@
+# Storage preflight
+
+One command per node — deployed at once to the whole cluster — that
+answers the scariest question of the manual Runbook in
+[docs/1](../../../docs/1-getting-started.md) ("Shared VG
+configuration"): *does every node see the same shared LUNs, the same
+devices file, the same (shared) volume group, with locking started?*
+It changes nothing; creating PVs/VG remains the admin's Runbook job.
+
+## Run it
+
+```console
+$ kubectl apply -k deploy/kubernetes/preflight
+$ tests/preflight/preflight.sh collect
+```
+
+Before applying, edit `preflight-daemonset.yaml` and replace `my-vg`
+with one `--vg` per shared volume group your StorageClasses reference.
+A custom image works without editing the manifest:
+
+```console
+$ kubectl kustomize deploy/kubernetes/preflight |
+    sed -E 's#image: ghcr.io/kubusan-csi/kubusan:.*#image: my.registry/kubusan:tag#' |
+    kubectl apply -f -
+```
+
+The DaemonSet uses exactly the driver node pods' privileges (privileged
++ `hostPID`, needed to inspect the host through `nsenter` — see
+`internal/common/commands`) and no Kubernetes access at all (no service
+account token).  All cluster-side reading (`kubectl logs`, and the
+DaemonSet itself) is done with *your* kubectl credentials.
+
+## Reading the result
+
+Per node, the pod prints one JSON report on stdout and a compact
+summary on stderr; the exit code is 0 when the local node is ok and 1
+otherwise.  `tests/preflight/preflight.sh` collects the JSON from all
+node logs and prints the cross-node QUORUM TABLE:
+
+```
+resource                        agent1      agent2      server
+vg kubusan                         yes         yes         yes
+vg-visible kubusan                  yes         yes          no
+wwid 6001405f30000001              yes         yes          no
+FAIL: node server does NOT see vg-visible kubusan
+FAIL: node server: vg-not-visible:kubusan
+FAIL: node server: devices-file-missing:kubusan
+```
+
+Exit code 0 means every node saw every shared resource and every local
+report passed.
+
+## Teardown
+
+```console
+$ kubectl -n kubusan-system delete daemonset/storage-preflight
+```
