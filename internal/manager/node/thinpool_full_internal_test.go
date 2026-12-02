@@ -116,7 +116,7 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 	fakeCalls := fake.Calls("lvm")
 	var created bool
 	for _, args := range fakeCalls {
-		if len(args) > 0 && args[0] == "lvcreate" {
+		if lvmVerb(args) == "lvcreate" {
 			created = true
 		}
 	}
@@ -147,12 +147,39 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 func activationCallIndexes(fake *fakeexec.Fake) []int {
 	var idx []int
 	for i, args := range fake.Calls("lvm") {
-		if len(args) > 0 && args[0] == "lvchange" &&
-			!containsArgPair(args, "--activate", "n") {
+		if lvmVerb(args) == "lvchange" && !containsArgPair(args, "--activate", "n") {
 			idx = append(idx, i)
 		}
 	}
 	return idx
+}
+
+// stripLockdConfig removes the injected "--config <block>" pair that
+// commands.Lvm() carries after the verb, so Contains-style assertions
+// describe the driver's LVM invocation itself.
+func stripLockdConfig(args []string) []string {
+	stripped := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--config" && i+1 < len(args) {
+			i++
+			continue
+		}
+		stripped = append(stripped, args[i])
+	}
+	return stripped
+}
+
+// lvmVerb returns the LVM verb of a recorded command.  commands.Lvm()
+// injects a --config block directly after the verb; the skip branch
+// keeps the helper honest for either order.
+func lvmVerb(args []string) string {
+	if len(args) >= 3 && args[0] == "--config" {
+		return args[2]
+	}
+	if len(args) > 0 {
+		return args[0]
+	}
+	return ""
 }
 
 func containsArgPair(args []string, flag, value string) bool {
@@ -167,7 +194,7 @@ func containsArgPair(args []string, flag, value string) bool {
 func callIndexes(fake *fakeexec.Fake, verb string) []int {
 	var idx []int
 	for i, args := range fake.Calls("lvm") {
-		if len(args) > 0 && args[0] == verb {
+		if lvmVerb(args) == verb {
 			idx = append(idx, i)
 		}
 	}
@@ -268,7 +295,7 @@ func TestThinPoolFullWatchPending(t *testing.T) {
 func joinInternal(fake *fakeexec.Fake) string {
 	var sb strings.Builder
 	for _, args := range fake.Calls("lvm") {
-		sb.WriteString(strings.Join(args, " "))
+		sb.WriteString(strings.Join(stripLockdConfig(args), " "))
 		sb.WriteString("\n")
 	}
 	return sb.String()

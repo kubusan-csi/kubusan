@@ -57,6 +57,52 @@ const (
 		"        thin_pool_autoextend_threshold=95\n" +
 		"        thin_pool_autoextend_percent=20\n" +
 		"}\n"
+
+	// LvmLockdConfig is the LVM configuration the driver injects into
+	// every lvm command it runs (see commands.Lvm), replacing the
+	// "/etc/lvm/lvm.conf edits" step of the docs/1 getting-started guide.
+	//
+	// LVM has no conf.d, and the driver must not rewrite the host's
+	// lvm.conf (that file belongs to the host and to every other LVM
+	// user on it), so the settings travel on each command line instead.
+	// Verified against the lvm2 build we ship (2.03.43, Fedora 45): the
+	// exact string parses in one line, and an unknown setting is only a
+	// stderr warning ("Configuration setting ... unknown."), never a
+	// failed command - so on hosts with lvm2 older than 2.03.28 the
+	// version-gated validate_metadata below degrades to a log line.
+	// Driver report parsers read stdout only, so that warning is inert.
+	//
+	// The settings, each from docs/1-getting-started.md "LVM
+	// configuration":
+	//   - global/use_lvmlockd=1: mandatory to use a shared VG.  Read-only
+	//     reports never talk to lvmlockd, and plain (non-shared) VGs stay
+	//     fully usable: lvmlockd guards them with its in-memory global
+	//     lock (upstream lib/locking/lvmlockd.c: plain VGs are fine, only
+	//     the daemon must answer for metadata changes and activation).
+	//   - global/io_memory_size=32768: supports more volumes.
+	//   - global/thin_check_options: the lvm defaults plus
+	//     --skip-mappings, the documented speed-up for thin volumes.
+	//   - config/validate_metadata="none": faster thin processing
+	//     (lvm >= 2.03.28, see above).
+	//   - devices/{multipath,md}_component_detection=0: better
+	//     interaction with shared storage.
+	//   - backup/archive=0: stop filling the host disk with metadata
+	//     copies the driver cannot use.
+	//   - activation/reserved_memory=0: supports more volumes.
+	//
+	// Deliberately NOT in here: devices/global_filter and any devicesfile
+	// setting - the driver keeps scoping every command with its own
+	// "--devicesfile <vg>" convention; and local/host_id, which belongs
+	// into the host's lvmlocal.conf (written from the central
+	// host-id ConfigMap by the node controller, see
+	// internal/manager/node/hostid.go) so that admin tools and the
+	// sidecar see the same identity.
+	LvmLockdConfig = "global { use_lvmlockd = 1 io_memory_size = 32768 " +
+		"thin_check_options = [ \"-q\", \"--clear-needs-check-flag\", \"--skip-mappings\" ] } " +
+		"config { validate_metadata = \"none\" } " +
+		"devices { multipath_component_detection = 0 md_component_detection = 0 } " +
+		"backup { backup = 0 archive = 0 } " +
+		"activation { reserved_memory = 0 }"
 )
 
 var (

@@ -135,14 +135,17 @@ func TestLockspaceStarterStartsEachVGOnce(t *testing.T) {
 	}
 
 	// Exact command shape through RunOnHost (nsenter + timeout stripped
-	// by the fakes): one call per VG, never one per pool.
+	// by the fakes): one call per VG, never one per pool.  Every call
+	// carries the driver's injected --config (config.LvmLockdConfig)
+	// ahead of the sub-command.
 	calls := fake.Calls("lvm")
 	if len(calls) != 3 {
 		t.Fatalf("expected 3 lvm calls, got %d: %v", len(calls), calls)
 	}
-	want := []string{"vgchange", "--devicesfile", "vg0", "--lock-start", "vg0"}
-	want2 := []string{"vgchange", "--devicesfile", "vg1", "--lock-start", "vg1"}
-	want3 := []string{"vgchange", "--devicesfile", "vg2", "--lock-start", "vg2"}
+	cfg := []string{"--config", config.LvmLockdConfig}
+	want := append(append([]string{}, cfg...), "vgchange", "--devicesfile", "vg0", "--lock-start", "vg0")
+	want2 := append(append([]string{}, cfg...), "vgchange", "--devicesfile", "vg1", "--lock-start", "vg1")
+	want3 := append(append([]string{}, cfg...), "vgchange", "--devicesfile", "vg2", "--lock-start", "vg2")
 	if strings.Join(calls[0], " ") != strings.Join(want, " ") ||
 		strings.Join(calls[1], " ") != strings.Join(want2, " ") ||
 		strings.Join(calls[2], " ") != strings.Join(want3, " ") {

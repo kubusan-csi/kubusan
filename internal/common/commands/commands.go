@@ -380,12 +380,35 @@ func LvmCreateProfile(name string, contents string) error {
 	return nil
 }
 
-// Call an lvm command.
+// Lvm calls an lvm command on the host, injecting config.LvmLockdConfig
+// through the global --config switch on every invocation.  This is how
+// the driver applies the shared-VG requirements and the documented
+// performance settings WITHOUT owning the host's /etc/lvm/lvm.conf: LVM
+// has no conf.d, and overwriting a file that belongs to the host and to
+// every other LVM user there would be a hostile takeover.  The host-side
+// scripts of labs and runbooks keep their own (untouched) view.
+//
+// --config is a global switch and composes with the driver's
+// "--devicesfile <vg>" scoping (verified on lvm2 2.03.43); it must
+// appear exactly once, so callers must not pass their own --config.
+// It follows the verb, not precedes it: the lvm binary refuses global
+// options before the command name ("Specify options after a command",
+// verified on Fedora 44's lvm2 2.03.38 against a live shared VG).
 func Lvm(args ...string) (Output, error) {
 	log := log.FromContext(context.Background())
 	log.Info("LVM command", "args", args)
-	// Use the host's lvm
-	return RunOnHost(append([]string{"lvm"}, args...)...)
+	// Use the host's lvm, with the driver's config injected right after
+	// the verb.
+	lvmArgs := make([]string, 0, len(args)+3)
+	lvmArgs = append(lvmArgs, "lvm")
+	if len(args) > 0 {
+		lvmArgs = append(lvmArgs, args[0])
+	}
+	lvmArgs = append(lvmArgs, "--config", config.LvmLockdConfig)
+	if len(args) > 1 {
+		lvmArgs = append(lvmArgs, args[1:]...)
+	}
+	return RunOnHost(lvmArgs...)
 }
 
 // Munge a string into bytes suitable for lvchange --addtag.

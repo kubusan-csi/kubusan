@@ -138,7 +138,7 @@ func TestEnsureThinLvSize(t *testing.T) {
 func joinLvmCalls(fake *fakeexec.Fake) string {
 	var sb strings.Builder
 	for _, args := range fake.Calls("lvm") {
-		sb.WriteString(strings.Join(args, " "))
+		sb.WriteString(strings.Join(stripLockdConfig(args), " "))
 		sb.WriteString("\n")
 	}
 	return sb.String()
