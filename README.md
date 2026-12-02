@@ -187,6 +187,19 @@ driver and operator set up by themselves" in
 [docs/1-getting-started.md](docs/1-getting-started.md), which also
 lists honestly what remains manual.
 
+### Which mode? (short answer: Thin for VMs)
+
+The driver has one name (`kubusan.io`) and two volume modes, selected
+per StorageClass via the `mode` parameter: **Thin** (default) and
+**Linear**. For virtual machines the short answer is *Thin* — it is
+the only mode with snapshots and CSI cloning, it resizes while the VM
+runs, and its shared-access model is tuned for KubeVirt live
+migration. Linear is the thick-provisioning alternative: hard
+capacity guarantees and overhead-free multi-node Block sharing, no
+snapshots. The full comparison — feature matrix, trade-offs, ready to
+paste StorageClass YAMLs — is in
+[docs/12-storage-modes.md](docs/12-storage-modes.md).
+
 ### Where to go next
 
 | Document | Topic |
@@ -245,6 +258,7 @@ Roadmap:
 9. [Issue #93: an orphaned Snapshot CR stuck in creation wedged origin Volume deletion](docs/9-orphaned-snapshot-create-wedge.md)
 10. [Test & validation status (clusters, VMs, crash scenarios)](docs/10-test-status.md)
 11. [PR #99: why xfs UUID regeneration never fired on a lab cluster (and what fixed it)](docs/11-xfs-clone-duplicate-uuid.md)
+12. [Storage modes: Thin vs. Linear (feature matrix, VM guidance)](docs/12-storage-modes.md)
 
 ### Reporting issues
 
