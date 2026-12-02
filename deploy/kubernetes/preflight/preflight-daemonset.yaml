@@ -28,7 +28,14 @@ spec:
       # access, so no service account token is mounted.
       hostPID: true
       automountServiceAccountToken: false
-      restartPolicy: OnFailure
+      # DaemonSet pods must use restartPolicy: Always (Kubernetes
+      # rejects OnFailure there - found live on the lab3 cluster), so
+      # after each completed pass kubelet restarts the container with
+      # backoff; every run re-prints the same read-only report and the
+      # finished one stays readable via 'logs --previous'
+      # (tests/preflight/preflight.sh collects it that way).  Teardown
+      # deletes the DaemonSet; until then the loop is harmless.
+      restartPolicy: Always
       containers:
         - name: preflight
           image: kubusan

@@ -94,9 +94,10 @@ def select_pods():
 
 
 def finished(pod):
-    """A pass counts once its container has terminated at least once
-    (OnFailure restart policy: an exit 1 comes back as a restart, and
-    its report stays readable via --previous)."""
+    """A pass counts once its container has terminated at least once.
+    (DaemonSet pods must run with restartPolicy: Always, so even exit 0
+    comes back as a restart; the completed run's report stays readable
+    via --previous.)"""
     status = pod["status"]
     for cs in status.get("containerStatuses", []):
         if cs["state"].get("terminated") or cs["restartCount"] > 0:
