@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Standalone, on-demand storage preflight.  Deliberately NOT part of
+# the main deploy/kubernetes kustomization: it is a one-shot diagnostic
+# you run before or instead of fighting the Runbook, not a component of
+# the driver.
+
+resources:
+  - ../../namespace
+  - preflight-daemonset.yaml
+
+images:
+  - name: kubusan
+    newName: ghcr.io/kubusan-csi/kubusan
+    newTag: v0.17.0-beta

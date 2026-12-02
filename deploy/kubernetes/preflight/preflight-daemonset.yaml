@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Storage preflight: one read-only pass on every node answering
+# "does THIS node see the shared VG (and its LUNs) exactly as the
+# docs/1 Runbook requires?".  It creates nothing: PV/VG creation stays
+# the admin's Runbook (v0.18 will add the wizard); this DaemonSet only
+# reports.  See deploy/kubernetes/preflight/README.md and
+# tests/preflight/preflight.sh for the quorum table across nodes.
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: storage-preflight
+  namespace: kubusan-system
+spec:
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/name: kubusan
+      app.kubernetes.io/component: storage-preflight
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      # The preflight needs exactly the driver node pods' privileges to
+      # inspect the host through nsenter (hostPID to reach /proc/1's
+      # namespaces and root filesystem); it needs NO Kubernetes API
+      # access, so no service account token is mounted.
+      hostPID: true
+      automountServiceAccountToken: false
+      # DaemonSet pods must use restartPolicy: Always (Kubernetes
+      # rejects OnFailure there - found live on the lab3 cluster), so
+      # after each completed pass kubelet restarts the container with
+      # backoff; every run re-prints the same read-only report and the
+      # finished one stays readable via 'logs --previous'
+      # (tests/preflight/preflight.sh collects it that way).  Teardown
+      # deletes the DaemonSet; until then the loop is harmless.
+      restartPolicy: Always
+      containers:
+        - name: preflight
+          image: kubusan
+          args:
+            - preflight-storage
+            # EDIT: one --vg per shared volume group your StorageClasses
+            # reference (the lvmVolumeGroup parameter, docs/1).
+            - --vg
+            - my-vg
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+          resources:
+            limits:
+              cpu: 200m
+              memory: 64Mi
+            requests:
+              cpu: 10m
+              memory: 16Mi

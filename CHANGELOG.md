@@ -34,6 +34,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   discarded at the next pool update, and `/etc` configuration (lvm.conf
   drop-in, lvmlocal.conf, sanlock.conf, `systemctl enable sanlock
   lvmlockd`) via `MachineConfig`.
+- **Read-only storage preflight (`kubusan preflight-storage --vg
+  NAME`, `deploy/kubernetes/preflight/`,
+  `tests/preflight/preflight.sh`).**  The riskiest step of the manual
+  Runbook (docs/1) is that the shared volume group — PVs, devices
+  file, `--shared` activation, per-boot `--lock-start` — must be set
+  up identically on **every** node; a node that missed a step looks
+  healthy until the first volume lands on it.  The preflight replaces
+  the checking half of that Runbook with one command: per node it
+  lists block devices with WWN/serial (loop/rom ignored), reports the
+  visible VGs (shared flag, lock type, sizes, missing PVs, thin
+  pools), checks the devices file the driver's own `--devicesfile`
+  lens uses, and verifies the lvmlockd lockspace on shared VGs; the
+  verdict is one JSON document on stdout plus a human summary on
+  stderr, exit 0 local-ok / 1 with named reasons
+  (`devices-file-missing:…`, `vg-not-visible:…`,
+  `vg-lockspace-not-started:…`, …).  A DaemonSet (same privileges as
+  the driver node pods, no Kubernetes API access at all) runs it on
+  every node, and `preflight.sh` aggregates the reports into a
+  QUORUM table naming every node that does not see a shared LUN or VG
+  the others see.  Labs running a plain (non-shared) VG get a warning
+  instead of a failure.  Nothing is created or changed anywhere: PV/VG
+  creation stays the admin's explicit Runbook action (wizard planned
+  v0.18).
 
 ### Fixed
 
