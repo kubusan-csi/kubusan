@@ -126,7 +126,13 @@ for pod in pending:
 reports = {}
 for node, pod in sorted(done.items()):
     args = ["logs", pod["metadata"]["name"], "-c", "preflight"]
-    if pod["status"]["phase"] != "Succeeded":
+    # The newest completed pass lives in the CURRENT log whenever the
+    # container is terminated right now (Always-policy pods re-run with
+    # backoff; only while a fresh attempt is running is the last
+    # completed report the --previous one).
+    cs = next((c for c in pod["status"].get("containerStatuses", [])
+               if c["name"] == "preflight"), None)
+    if not (cs and cs["state"].get("terminated")):
         args.append("--previous")
     out = kubectl_run(*args)
     text = out.stdout.strip()
@@ -136,10 +142,23 @@ for node, pod in sorted(done.items()):
         continue
     with open(f"{outdir}/{node}.json", "w") as handle:
         handle.write(text + "\n")
-    try:
-        reports[node] = json.loads(text)
-    except json.JSONDecodeError:
+    # kubectl logs merges the pod's stdout+stderr streams: the report
+    # is the one JSON line, the human summary lines around it are not.
+    report = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            report = json.loads(line)
+        except json.JSONDecodeError:
+            pass
+        if report is not None:
+            break
+    if report is None:
         print(f"WARN: node {node}: log is not a JSON report")
+        continue
+    reports[node] = report
 
 nodes = sorted(reports)
 if not nodes:

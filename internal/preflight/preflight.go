@@ -298,6 +298,10 @@ func (e Env) listAllVGs(report *Report) []VGCheck {
 	}
 	for _, line := range strings.Split(string(out.Stdout), "\n") {
 		if vg, ok := parseVGLine(line); ok {
+			// every row of this scan IS visible BY scan; the field
+			// only stays false for the requested-VG checks that
+			// failed their --devicesfile lookup.
+			vg.Visible = true
 			list = append(list, vg)
 		}
 	}

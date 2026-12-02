@@ -117,6 +117,10 @@ func TestCheckPlainVGWarnsWithoutFailing(t *testing.T) {
 	if !vg.Visible || vg.DevicesFile != "/etc/lvm/devices/kubusan" {
 		t.Fatalf("unexpected vg finding: %+v", vg)
 	}
+	if len(report.AllVGs) != 1 || !report.AllVGs[0].Visible {
+		t.Fatalf("scan rows must be marked visible: %+v",
+			report.AllVGs)
+	}
 	if len(vg.PVs) != 1 || vg.PVs[0].Canonical != "6001405f30000001" {
 		t.Fatalf("unexpected PVs: %+v", vg.PVs)
 	}
