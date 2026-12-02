@@ -3,7 +3,7 @@
 > **You normally do not need to apply anything in this directory.**
 > The operator's operand reconciler
 > ([internal/operator/operands](../../../internal/operator/operands),
-> docs/5-operator.md "Operand bootstrap") creates and maintains these
+> docs/5-operator.md "What the operator creates for you") creates and maintains these
 > objects itself after a subscription install: the node DaemonSets, the
 > CSIDriver, the default VolumeSnapshotClass, the aggregated view
 > ClusterRole, plus the privileged PSA labels and (on OpenShift) the

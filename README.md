@@ -12,11 +12,15 @@
 > fork has been renamed **KubuSAN** (docs/7-kubusan-rename.md) and is
 > not affiliated with Red Hat.
 >
-> **Fork status: actively developed, released.** Development happens on
-> [github.com/kubusan-csi/kubusan].  Since v0.14.0 the project identity
-> is the fork-owned `kubusan.io` domain (API group, CSI driver name,
-> derived metadata keys); releases ship plain kustomize manifests and an
-> OLM operator bundle.
+> **Fork status: actively developed, pre-release.** Development happens
+> on [github.com/kubusan-csi/kubusan]; the current line is
+> **v0.17.0-beta** (alpha — see the upgrade caution in
+> [docs/1-getting-started.md](docs/1-getting-started.md)). Since v0.14.0
+> the project identity is the fork-owned `kubusan.io` domain (API group,
+> CSI driver name, derived metadata keys); releases ship plain kustomize
+> manifests and an OLM operator bundle. Since v0.17 the node hosts need
+> **no handwork at all** — the lock stack, kernel modules and per-node
+> LVM identity are automated (see the quick starts below).
 
 [KubeSAN project]: https://gitlab.com/kubesan/kubesan
 
@@ -39,7 +43,162 @@ vendor CSI plugin.
 
 ![Diagram showing KubuSAN volumes backed by a SAN LUN](img/overview.png)
 
-Features:
+## Quick starts
+
+Both supported installations deploy the same workloads (image
+`ghcr.io/kubusan-csi/kubusan:v0.17.0-beta`); pick one per cluster.
+Before either one: present your SAN LUN(s) to **every** node that will
+serve storage (zoning/multipath is your storage administration), and
+after either one: create the shared volume group once and a
+StorageClass — the exact commands are in
+[docs/1-getting-started.md](docs/1-getting-started.md).
+
+A note on refs: the quick starts apply the manifests from `main`,
+because the automation wave of the v0.17 line (containerized lock
+stack, operand bootstrap) landed *after* the `v0.17.0-beta` git tag was
+cut; once the next tag is published, replace `main` with it. The
+images the manifests pin are the rolling `v0.17.0-beta` beta builds.
+
+### Quick start A: install with the operator (OpenShift / OLM)
+
+One-time manual steps, then the operator does everything else:
+
+1. Create the install namespace **with the privileged PSA labels** —
+   OLM installs the operator into it, the operator's own pods are
+   privileged, and a pod cannot lift its own admission gate:
+
+   ```yaml
+   apiVersion: v1
+   kind: Namespace
+   metadata:
+     name: kubusan-system
+     labels:
+       pod-security.kubernetes.io/enforce: privileged
+       pod-security.kubernetes.io/enforce-version: latest
+       pod-security.kubernetes.io/audit: privileged
+       pod-security.kubernetes.io/audit-version: latest
+       pod-security.kubernetes.io/warn: privileged
+       pod-security.kubernetes.io/warn-version: latest
+   ```
+
+2. Subscribe (channel `stable`, package `kubusan-csi`):
+
+   ```yaml
+   apiVersion: operators.coreos.com/v1
+   kind: OperatorGroup
+   metadata:
+     name: kubusan-operator-group
+     namespace: kubusan-system
+   spec:
+     targetNamespaces:
+       - kubusan-system
+   ---
+   apiVersion: operators.coreos.com/v1alpha1
+   kind: Subscription
+   metadata:
+     name: kubusan-csi
+     namespace: kubusan-system
+   spec:
+     channel: stable
+     name: kubusan-csi
+     source: kubusan-beta-catalog          # your CatalogSource; redhat-operators once listed
+     sourceNamespace: kubusan-catalog      # namespace serving that catalog
+     startingCSV: kubusan-operator.v0.17.0-beta
+     installPlanApproval: Automatic
+   ```
+
+   Honest status: the operator is **not yet listed on OperatorHub** —
+   until the listing is live, `source`/`sourceNamespace` must point at
+   a catalog serving the bundle yourself (the verified offline recipe
+   is in [docs/5-operator.md](docs/5-operator.md)). Once listed, use
+   `redhat-operators` / `openshift-marketplace`.
+
+3. That was the installation. Within about a minute the operator
+   creates and keeps converged — all labelled `kubusan.io/managed=true`
+   — the two node DaemonSets (with the `lvmlockd` sidecar: containerized
+   `sanlock` + `lvmlockd`, no host packages needed), the `CSIDriver`
+   `kubusan.io`, the `VolumeSnapshotClass` `kubusan.io` (as soon as the
+   external-snapshotter CRDs exist), the `aggregate-kubusan-view`
+   ClusterRole, the namespace's privileged PSA labels, and on OpenShift
+   the privileged SCC grants for the four driver service accounts.
+
+Verify:
+
+```console
+$ kubectl -n kubusan-system get csv          # kubusan-operator.v0.17.0-beta  Succeeded
+$ kubectl -n kubusan-system get pods         # operator + both node DaemonSets Ready
+$ kubectl -n kubusan-system get ds -l kubusan.io/managed=true
+$ kubectl get csidriver kubusan.io -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
+true
+$ kubectl get volumesnapshotclass kubusan.io # present once the snapshot CRDs exist
+```
+
+Full semantics — adoption matrix, upgrade behavior, troubleshooting the
+operand log — are in [docs/5-operator.md](docs/5-operator.md).
+
+### Quick start B: install without an operator (kustomize)
+
+For plain Kubernetes — `kubectl apply -k` against the release
+kustomization (creates its own `kubusan-system` namespace with the
+privileged PSA labels; needs `kubectl` ≥ 1.27 for the kustomize
+`labels` fields, any recent one qualifies):
+
+```console
+$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=main
+```
+
+On OpenShift there is no operator involved here, so OLM's SCC
+automation is not either — but you do not need `oc adm policy` either:
+the dedicated overlay ships its own `kubusan`
+SecurityContextConstraint with grants for the four driver service
+accounts baked in. It installs into the `openshift-storage` namespace
+(so the usual LVMS-era namespace is reused), which must exist with
+privileged PSA labels before applying:
+
+```console
+$ kubectl create namespace openshift-storage   # skip if it already exists
+$ kubectl label namespace openshift-storage \
+    pod-security.kubernetes.io/enforce=privileged \
+    pod-security.kubernetes.io/audit=privileged \
+    pod-security.kubernetes.io/warn=privileged
+$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=main
+```
+
+(If you insist on a different namespace with the plain
+`deploy/kubernetes` overlay, grant SCCs yourself — `oc adm policy
+add-scc-to-user privileged -z cluster-controller-manager
+-z node-controller-manager -z csi-controller-plugin -z csi-node-plugin
+-n <namespace>` — and make sure the namespace carries the privileged
+PSA labels.)
+
+Verify:
+
+```console
+$ kubectl -n kubusan-system get pods         # or -n openshift-storage for the OpenShift overlay
+$ kubectl get csidriver kubusan.io
+$ kubectl get volumesnapshotclass kubusan.io # present once the snapshot CRDs exist; create the class by hand per docs/1 if you skipped the CRDs
+```
+
+Everything the DaemonSets set up on the nodes themselves (kernel
+modules, sanlock `host_id`, `lvmlocal.conf`, lockspace start) is part
+of the driver and works identically on both paths — see "What the
+driver and operator set up by themselves" in
+[docs/1-getting-started.md](docs/1-getting-started.md), which also
+lists honestly what remains manual.
+
+### Where to go next
+
+| Document | Topic |
+|---|---|
+| [docs/1-getting-started.md](docs/1-getting-started.md) | Prerequisites, creating the shared VG (the one piece of LVM handwork), StorageClasses, what stays manual |
+| [docs/2-architecture.md](docs/2-architecture.md) | How the driver works |
+| [docs/3-development.md](docs/3-development.md) | Building, testing, contributing code |
+| [docs/4-power-failure-spike.md](docs/4-power-failure-spike.md) | Power-failure recovery design & validation matrix |
+| [docs/5-operator.md](docs/5-operator.md) | OLM operator: subscription install, operand bootstrap, bundle tooling |
+| [docs/6-public-migration.md](docs/6-public-migration.md) | Public-repository migration runbook (maintainers) |
+
+## Features
+
 - Dynamic provisioning of `Block` and `Filesystem` volumes
 - Snapshots of `Block` and `Filesystem` volumes, taken at the volume
   layer (crash-consistent by default; opt-in freeze window quiesces
@@ -56,8 +215,11 @@ Features:
 - Self-healing after node crashes and driver restarts: crash-wedged
   device-mapper state is rebuilt from LVM reality at startup, stale
   attachments and orphaned logical volumes are reclaimed
+- Node hosts need nothing beyond `lvm2` (which RHCOS ships): the
+  shared-VG lock stack (`lvmlockd` + `sanlock`) runs as a sidecar,
+  kernel modules and per-node `host_id` are provisioned by the driver
 - Installation as plain manifests (kustomize) or as an OLM operator
-  bundle
+  (subscription-only — the operator bootstraps every operand itself)
 
 Roadmap:
 - [x] Recovery after power failure ([scenario matrix, validated on real

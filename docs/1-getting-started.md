@@ -1,371 +1,98 @@
 # Getting started
 
-## Setting up the cluster
+KubuSAN provisions Kubernetes volumes from a single shared LVM volume
+group on cluster-wide shared block storage (typically one or more SAN
+LUNs). This guide tells you what you must provide — a cluster, LUNs
+visible on every node, and one shared volume group — and what the
+driver does by itself since the v0.17 automation wave: the shared-VG
+lock stack, kernel modules, per-node identity, and LVM options.
 
-This guide assumes you already have a working cluster for Kubernetes;
-if you still need to set that up, you might try [CRI-O on
-Fedora](https://fedoramagazine.org/kubernetes-with-cri-o-on-fedora-linux-39/)
-for bare-metal.
+## What changed in the v0.17 automation wave
 
-In addition, by "every node," this guide refers to nodes sharing the SAN. This
+Earlier editions of this guide asked the administrator to prepare every
+node by hand: `dnf install lvm2-lockd sanlock` (or RHCOS coreos
+layering), an `/etc/lvm/lvm.conf` with `use_lvmlockd = 1` and friends,
+a unique sanlock `host_id` in `/etc/lvm/lvmlocal.conf` per machine, an
+`/etc/sanlock/sanlock.conf`, enabled systemd units, a
+`/etc/modules-load.d` drop-in, and `vgchange --lock-start` after every
+node boot. **All of that is gone.** The driver ships the lock stack as
+a sidecar container, injects its LVM options into every command it
+runs, reserves and writes the `host_id` itself, loads the kernel
+modules it needs, and starts lockspaces automatically on every node.
+The one piece of LVM handwork that remains is creating the shared
+volume group once ([below](#creating-the-shared-volume-group)).
+
+## Prerequisites
+
+By "every node", this guide refers to nodes sharing the SAN. This
 includes worker nodes and potentially control-plane nodes.
 
 [//]: # (Comment - this would be a good place to add information on
 how to set up a Kubevirt or minikube setup)
 
-Starting with v0.18, KubuSAN runs the shared-VG lock stack
-(`sanlock` supervised by `lvmlockd`) as a sidecar container in its own
-node DaemonSet, and provisions everything else the hosts need
-(kernel modules, the per-node `host_id`, the LVM options) itself.
-The cluster's nodes need no package installation, no LVM configuration
-and no systemd units for that stack; the sections below describe what
-the operator does and where the remaining manual steps are.  An
-administrator who prefers to run `lvmlockd`/`sanlock` natively on the
-hosts can still do so — see "Running the lock daemons natively" — and
-the sidecar then stands down on that node automatically.
+**Cluster.** Kubernetes 1.31 or later (the CSIDriver and sidecar
+feature baseline, and the operator bundle's `minKubeVersion`) or a
+current OpenShift/OKD. If you still need to set up a cluster for plain
+Kubernetes, you might try [CRI-O on
+Fedora](https://fedoramagazine.org/kubernetes-with-cri-o-on-fedora-linux-39/)
+for bare-metal.
 
-Additionally, before you deploy KubuSAN, you need to make sure
-every node in your cluster provides the global resources that
-KubuSAN will be using.
+**Kernel 5.14 or later** on every node, so that KubuSAN can utilize
+NBD netlink configuration for as many NBD devices as needed, rather
+than having to worry about setting the `nbds_max` module parameter.
 
-KubuSAN depends on the kernel modules `nbd` and `dm-thin-pool` being
-loaded on all nodes (modern `sanlock` needs no kernel module of its
-own: lease renewal is plain disk I/O from the daemon, and the optional
-watchdog reset goes through `/dev/watchdog`).  The node controller
-loads any that are missing at startup (`modprobe` in the host's mount
-namespace); to also have them loaded
-from boot — e.g. so that they are present before KubuSAN's pods ever
-run — you may still place this on each node:
+**Kernel modules `nbd` and `dm-thin-pool`.** The node controller loads
+any that are missing on its node at startup (`modprobe` in the host's
+mount namespace), verifies the result, and raises a
+`KernelModuleLoadFailed` Warning event naming the cause if a module
+cannot be loaded (blacklist, missing package). No `/etc/modules-load.d`
+drop-in is needed; place one only if you want the modules loaded before
+KubuSAN's pods ever run. Modern `sanlock` needs no kernel module of its
+own (lease renewal is plain disk I/O from the daemon), see "What stays
+manual" regarding fencing.
 
-```console
-$ sudo cat <<EOF | sudo tee /etc/modules-load.d/kubusan.conf
-nbd
-dm-thin-pool
-EOF
-$ systemctl restart systemd-modules-load.service
-```
+**Shared block devices.** KubuSAN assumes shared storage visible as a
+shared LVM volume group, backed by one or more block devices reachable
+from *every* node of the cluster — LUNs from a SAN. Presenting them is
+part of your storage administration and stays manual: zone the LUN(s)
+to all initiating hosts and set up multipath as your SAN requires.
+When you later grow a LUN on the array, present the new size to the
+nodes and grow the physical volume (`sudo pvresize <device>`; the
+volume group's free space follows immediately).
 
-On OpenShift RHCOS no custom base image is needed for the lock stack:
-`lvm2-lockd` and `sanlock` are *not* layered onto the node image any
-more; they live in the KubuSAN container image.
-
-The NBD module requires Linux kernel 5.14 or later on all nodes of the
-cluster; this is so that KubuSAN can utilize NBD netlink configuration
-for as many NBD devices as needed, rather than having to worry about
-setting the nbds_max module parameter.
-
-Note that the cross-node NBD data port (TCP 10809 on the
-node-controller-manager pods) serves exports without TLS or
-authentication until the v0.17 work lands; read "Known exposure" in
-[SECURITY.md](../SECURITY.md) and consider applying the
-`deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy template.
-
-Your Kubernetes cluster must have the external-snapshotter sidecar and
-its CRDs defined. Some Kubernetes distributions ship with them already
-available (including OpenShift), while others (including plain
-Kubernetes) do not.
-
-If you need to create them, use these commands to do so:
+**Snapshots (optional).** Volume snapshot and clone support needs the
+external-snapshotter sidecars and CRDs. Some Kubernetes distributions
+ship with them already available (including OpenShift), while others
+(including plain Kubernetes) do not. If you need to create them:
 
 ```console
 $ kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=v8.2.0"
 $ kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.2.0"
 ```
 
-## LVM configuration
+Without these CRDs the driver works fine for volumes; the default
+`VolumeSnapshotClass` simply does not exist yet — the operator defers
+it with a clear log line and creates it within a minute once the CRDs
+arrive ([docs/5-operator.md](5-operator.md)).
 
-KubuSAN has been tested with lvm 2.03.25 and 2.03.28; older versions
-are not guaranteed to work.  **No LVM configuration on the hosts is
-required for KubuSAN itself**: every LVM command the driver runs — in
-its containers and on the host via `nsenter` — carries the tuned
-options inline through `--config`, including `use_lvmlockd = 1`.  The
-options currently injected:
+**NBD data port.** The cross-node NBD data port (TCP 10809 on the
+node-controller-manager pods) serves exports without TLS or
+authentication until the v0.17 work lands; read "Known exposure" in
+[SECURITY.md](../SECURITY.md) and consider applying the
+`deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy template.
 
-```
-config {
-  # Only available in 2.03.28 or later; on older lvm the (unknown) key
-  # is ignored with a warning on stderr.
-  validate_metadata = "none"
-}
-devices {
-  # Recommended, to better interact with shared storage
-  multipath_component_detection = 0
-  md_component_detection = 0
-}
-backup {
-  # Avoids filling the host disk
-  backup = 0
-  archive = 0
-}
-global {
-  # Mandatory for a shared VG
-  use_lvmlockd = 1
-  # Optional; only -q and --clear-needs-check-flag are default, but adding
-  # --skip-mappings speeds up use of thin volumes
-  thin_check_options = [ "-q", "--clear-needs-check-flag", "--skip-mappings" ]
-  # Recommended to support a larger number of volumes (vgcreate should provide
-  # a --metadatasize of at least twice this)
-  io_memory_size = 32768
-}
-activation {
-  # Recommended, to support a larger number of volumes
-  reserved_memory = 0
-}
-```
+## Choosing an installation path
 
-Administrators who run `lvm` against the KubuSAN volume groups by hand
-can copy the same settings into `/etc/lvm/lvm.conf` for convenience;
-`global/sanlock_align_size = 2` (faster sanlock leases on 4k-native
-SANs, lvm 2.03.28+) is a host-side-only tuning that the driver does
-not inject because it is storage-dependent.
+Both paths deploy the identical workloads (two controller Deployments,
+two node DaemonSets with the lock-manager sidecar, CRDs, RBAC) from the
+same manifests, and the node automation described in this guide works
+the same on both — it lives in the driver itself. The difference is
+who owns and maintains the Kubernetes objects:
 
-### The sanlock `host_id`
-
-Sanlock identifies each host by a `host_id` between 1 and 2000 that
-must be unique among all hosts sharing a volume group — its leases on
-the shared disk are keyed by it, so two hosts using one id corrupt
-each other's locking.  KubuSAN assigns the ids for you: the node
-controller reserves one per node in the `kubusan-host-ids` ConfigMap in
-the driver's namespace (lowest free id, created on demand) and writes
-the node's `/etc/lvm/lvmlocal.conf` from it:
-
-```
-local {
-	# The lvmlockd sanlock host_id, assigned by the KubuSAN node
-	# controller; unique among all hosts, between 1 and 2000.
-	host_id = ...
-}
-```
-
-Two consequences to know about.  First, **the assignment is stable but
-not disposable**: entries for deleted nodes remain in the ConfigMap,
-because a sanlock identity stays recorded on the shared disk even
-while its host is down, and reusing that host_id for a new machine can
-stale-lock against the old one (lvmlockd's own `vg_lock_hosts` check
-refuses such reuse for `vgcreate`).  Prune a stale entry only when you
-are sure the old host is gone for good (`lvmlockctl --kill` / host
-reset aside).  Second, the ids live in one ConfigMap and the
-controller writes it with optimistic concurrency; a brand-new node
-takes over the id of a node that was removed since the last pass —
-that only happens after the old node is gone from the API, which is
-the safe ordering.
-
-If you want to fix a node's id by hand, pre-fill the `kubusan-host-ids`
-ConfigMap with a `node-name: id` entry before that node's controller
-first runs — it adopts the entry instead of picking a number.  Do not
-try to manage `/etc/lvm/lvmlocal.conf` itself: the node controller
-treats it as its own file and replaces foreign content (logging what
-it replaced).
-
-### Running the lock daemons natively (optional)
-
-The default is the containerized stack; nothing here is needed.  Run
-this section only if local policy requires the daemons on the host —
-e.g. other workloads on the nodes use the same shared VGs.  Install
-`lvm2-lockd` and `sanlock` (`dnf` on RHEL/CentOS/Fedora; on RHCOS via
-supported coreos layering — never a direct `rpm-ostree install`, which
-the next pool update discards), set `use_lvmlockd = 1` in
-`/etc/lvm/lvm.conf`, use the following settings in
-`/etc/sanlock/sanlock.conf` and enable the services:
-
-```
-# TODO enable watchdog and consider host reset scenarios
-use_watchdog = 0
-```
-
-```
-# systemctl enable sanlock lvmlockd
-# systemctl restart sanlock lvmlockd
-```
-
-On OpenShift, do not make these `/etc` edits by hand: ship them as a
-`MachineConfig` so every node — including ones added later — gets them
-reconciled.  For example, to enable the services and provide the
-sanlock configuration on workers:
-
-```yaml
-apiVersion: machineconfiguration.openshift.io/v1
-kind: MachineConfig
-metadata:
-  labels:
-    machineconfiguration.openshift.io/role: worker
-  name: 99-kubusan-lvm
-spec:
-  config:
-    ignition:
-      version: 3.4.0
-    storage:
-      files:
-        - path: /etc/sanlock/sanlock.conf
-          mode: 0644
-          contents:
-            source: data:use_watchdog%20%3D%200%0A
-    systemd:
-      units:
-        - name: sanlock.service
-          enabled: true
-        - name: lvmlockd.service
-          enabled: true
-```
-
-`local/host_id` (previous section) stays the operator's job; the
-container's takeover check is per-node, so mixing native daemons with
-the sidecar works node by node.
-
-**About `use_watchdog = 0`:** sanlock's watchdog is the last-resort
-fence — if the daemon cannot renew leases, the host resets itself
-through `/dev/watchdog` so its disk leases stop being honored.  With
-`0` that self-protection is off: a wedged host can keep stale leases
-longer, and lvmlockd only notices through its sanlock I/O timeout.
-The containerized stack likewise runs sanlock with `-w 0` (no wdmd,
-no host watchdog device), so this choice is honest about the current
-state on both paths: fencing hardening (watchdog or external fencing
-for lease expiry) is not yet part of KubuSAN's story; enabling it
-interacts with host reset policy and is tracked as future work.
-
-## Shared VG configuration
-
-Finally, KubuSAN assumes that you have shared storage visible
-as a shared LVM Volume Group accessible via one or more block devices
-shared to each node of the cluster, such as atop a LUN from a SAN.
-This is the one genuinely manual part of the setup, and it is
-deliberately operator-independent: an administrator who owns the SAN
-creates the VG, the driver consumes it.  The VG and lockspace can be
-created on any node with access to the LUN *after KubuSAN is
-deployed* — `vgcreate --shared` needs a running lvmlockd, and on a
-KubuSAN node the sidecar container already provides one that the
-host's own `lvm` binary talks to through `/run/lvm/lvmlockd.socket`.
-Here is how to create a VG named `my-vg` with sufficient room to
-carve out well over 10,000 simultaneous PersistentVolumeClaims and
-VolumeSnapshots:
-
-```console
-$ sudo lvm vgcreate --config 'global { use_lvmlockd = 1 }' \
-    --devicesfile my-vg --metadatasize 64M --shared my-vg /dev/my-san-lun
-```
-
-(The one-off `--config` flag covers this single administrative command;
-you do not need to put `use_lvmlockd` into the host's `lvm.conf` —
-every KubuSAN command injects the same setting itself.)
-
-KubuSAN assumes that it will be the sole owner of the shared volume
-group; you should not assume that any pre-existing data will be
-preserved.  KubuSAN also insists that the volume group name be no
-longer than 63 bytes.
-
-Other shared storage solutions, such as an NFS file mounted through
-loopback, or even /dev/nbdX pointing to a common NBD server, will
-likely work for hosting a shared VG, although they are less tested
-(the lab's shared-VG scenario runs on a single qemu-nbd target, which
-is sound for the same reason: all initiators' IO serializes on the
-one server).  However, shared storage based on host-based mirroring or
-replication is not likely to work correctly, since lvm documents that
-when lvmlockd uses sanlock for maintaining shared VG consistency, it
-works best when all io is ultimately directed to the same physical
-location.
-
-About the devices file: KubuSAN restricts its LVM commands to the
-devices listed in `/etc/lvm/devices/my-vg`, reducing the chance of
-interference with other users of LVM.  You do not need to create that
-file — while it is missing, LVM would reject every `--devicesfile`
-command for the VG, so the node controllers run `vgimportdevices
---devicesfile my-vg my-vg` themselves when they first see the VG,
-creating it and registering the VG's devices.  Pre-create it only if
-other tooling on the host should also see exactly the VG's devices
-from the start:
-
-```console
-# the "--lock-opt skipgl" works around a bug fixed in lvm 2.03.25
-$ sudo vgimportdevices --lock-opt skipgl my-vg --devicesfile my-vg
-```
-
-(The legacy `dmeventd.devices` recipe from earlier documentation is
-not needed: KubuSAN extends thin pools with its own auto-extend
-controller, not the host's dmeventd.)
-
-The lockspace must be started on every node that will use the
-shared LVM Volume Group.  KubuSAN's node controller automates this: each
-time it starts on a node (node boot, driver upgrade or pod restart), it
-runs the lockspace start
-
-```console
-$ sudo vgchange --devicesfile my-vg --lock-start
-```
-
-on its own node and retries until the lockspace is up, so no manual step
-and no extra systemd unit are required.  While the VG is referenced by
-driver objects, every pass re-verifies the lock-start, so a lockspace
-that died in the middle (killed daemon, lease loss) recovers without a
-pod restart too.  The command remains useful as a
-diagnostic and manual fallback: if a node cannot start the lockspace
-(the sidecar's lvmlockd not up, no `host_id` in lvmlocal.conf, VG not
-visible), the node controller records a
-`LockspaceStartFailed` event on the ThinPoolLv naming the cause and
-keeps retrying — fix the cause and the node recovers without a restart.
-
-## Verifying every node: the storage preflight
-
-The steps above must have happened on **every** node, identically — a
-node that missed one (a devices file that did not survive a reinstall,
-a LUN that is zoned to only some hosts, a forgotten `--lock-start`
-after a reboot) stays healthy-looking until the first volume lands on
-it.  One read-only command checks exactly that on every node:
-
-```console
-$ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
-$ tests/preflight/preflight.sh collect
-```
-
-Per node, the pod (`kubusan preflight-storage --vg my-vg`) prints one
-JSON report on stdout and a compact summary on stderr, using no more
-privilege than the driver's own node pods and changing nothing:
-
-```
-preflight node=server ok
-  devices: 1 disk(s)
-  vgs visible without devices file: 1
-  vg my-vg: visible=true devices-file=/etc/lvm/devices/my-vg shared=true lockspace=started free=21470642176/21470642176 pools=0
-```
-
-and one line of JSON:
-
-```json
-{"node":"server","generatedAt":"2026-12-02T10:00:00Z","ok":true,
- "devices":[{"name":"sda","wwn":"0x6001405f30000001",
-             "canonical":"6001405f30000001","sizeBytes":21474836480}],
- "volumeGroups":[{"name":"my-vg","visible":true,"shared":true,
-   "lockType":"sanlock","lockSpace":"started",
-   "devicesFile":"/etc/lvm/devices/my-vg",
-   "pvs":[{"device":"/dev/sda","idType":"sys_wwid",
-           "id":"naa.6001405f30000001",
-           "canonical":"6001405f30000001"}],"thinPools":[]}]}
-```
-
-Exit codes: `0` everything checked out on this node, `1` a named
-problem (each problem string names the cause, e.g.
-`devices-file-missing:my-vg`, `vg-not-visible:my-vg`,
-`vg-lockspace-not-started:my-vg`, `vg-missing-pvs:my-vg:1`), `2` usage
-error.  A plain (non-`--shared`) volume group, as labs run, is
-reported as a warning, not a failure.
-
-`tests/preflight/preflight.sh` then aggregates the per-node reports
-into a QUORUM table — one row per shared-LUN WWID and per requested
-volume group, one column per node — so a half-configured node is
-named, not guessed at:
-
-```
-resource                   agent1      agent2      server
-vg-visible my-vg              yes         yes          no
-wwid 6001405f30000001         yes         yes          no
-FAIL: node server does NOT see vg-visible my-vg
-FAIL: node server: devices-file-missing:my-vg
-```
-
-The preflight is read-only by design: creating the PVs and the shared
-VG remains the administrator's explicit action above (a wizard for it
-is planned for v0.18); see `deploy/kubernetes/preflight/README.md`.
-
-## Installing KubuSAN
+| Path | Good fit for | What you apply |
+|---|---|---|
+| **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace with privileged PSA labels, then OperatorGroup + Subscription — nothing else; details in [README quick start A](../README.md#quick-start-a-install-with-the-operator-openshift--olm) and [docs/5-operator.md](5-operator.md) |
+| **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (or `deploy/openshift`, which adds the OpenShift SCC); details in [README quick start B](../README.md#quick-start-b-install-without-an-operator-kustomize) |
 
 **CAUTION: While KubuSAN is in alpha (ie. a version string
   v0._minor_._patch_), there will be breaking changes between minor
@@ -421,21 +148,253 @@ LVM volumes tagged by the old driver are invisible to the new one;
 remove them explicitly (`lvs`/`lvremove` in the shared VG) if the VG is
 meant to start clean.
 
-If you are using OpenShift:
+Note on release refs: the kustomize quick starts apply from the
+rolling `main` branch, because the `v0.17.0-beta` *git tag* predates
+the automation wave (the sidecar DaemonSets and operand reconciler
+landed after it); the pinned *image* tag is `ghcr.io/kubusan-csi/kubusan:v0.17.0-beta`
+in all kustomizations. Once the next tag is cut, use it instead of
+`main` — pin a commit if you need byte-exact reproducibility.
+
+## Creating the shared volume group
+
+This is the one genuinely manual part of the setup, and it is
+deliberately installation-method-independent: an administrator who owns
+the SAN creates the VG, the driver consumes it. The VG and lockspace
+are created on any node with access to the LUN *after KubuSAN is
+deployed* — `vgcreate --shared` needs a running lvmlockd, and on a
+KubuSAN node the `lvmlockd` sidecar container already provides one that
+the host's own `lvm` binary talks to through `/run/lvm/lvmlockd.socket`
+(and `pvcreate`/`vgcreate` for a brand-new LUN work the same way).
+
+Here is how to create a VG named `my-vg` with sufficient room to carve
+out well over 10,000 simultaneous PersistentVolumeClaims and
+VolumeSnapshots:
 
 ```console
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.0-beta
+$ sudo lvm vgcreate --config 'global { use_lvmlockd = 1 }' \
+    --devicesfile my-vg --metadatasize 64M --shared my-vg /dev/my-san-lun
 ```
 
-Otherwise use the vanilla Kubernetes kustomization:
+(The one-off `--config` flag covers this single administrative command;
+you do not need to put `use_lvmlockd` into the host's `lvm.conf` — every
+KubuSAN command injects the same setting itself.)
+
+KubuSAN assumes that it will be the sole owner of the shared volume
+group; you should not assume that any pre-existing data will be
+preserved.  KubuSAN also insists that the volume group name be no
+longer than 63 bytes.
+
+Other shared storage solutions, such as an NFS file mounted through
+loopback, or even /dev/nbdX pointing to a common NBD server, will
+likely work for hosting a shared VG, although they are less tested
+(the lab's shared-VG scenario runs on a single qemu-nbd target, which
+is sound for the same reason: all initiators' IO serializes on the
+one server).  However, shared storage based on host-based mirroring or
+replication is not likely to work correctly, since lvm documents that
+when lvmlockd uses sanlock for maintaining shared VG consistency, it
+works best when all io is ultimately directed to the same physical
+location.
+
+About the devices file: KubuSAN restricts its LVM commands to the
+devices listed in `/etc/lvm/devices/my-vg`, reducing the chance of
+interference with other users of LVM.  **You do not need to create
+that file**: the node controllers run `vgimportdevices --devicesfile
+my-vg my-vg` themselves when they first see the VG, creating it and
+registering the VG's devices.  Pre-create it only if other tooling on
+the host should also see exactly the VG's devices from the start:
 
 ```console
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.0-beta
+# the "--lock-opt skipgl" works around a bug fixed in lvm 2.03.25
+$ sudo vgimportdevices --lock-opt skipgl my-vg --devicesfile my-vg
 ```
 
-Next, create a `StorageClass` that uses the KubuSAN CSI plugin and
-specifies the name of the shared volume group that you previously
-created (here, `my-vg`):
+(The legacy `dmeventd.devices` recipe from earlier documentation is
+not needed: KubuSAN extends thin pools with its own auto-extend
+controller, not the host's dmeventd.)
+
+The lockspace must be started on every node that will use the shared
+LVM volume group — LVM documents this as a per-boot operation, and lvm2
+never does it by itself. **KubuSAN's node controller automates it**:
+each time it starts on a node (node boot, driver upgrade or pod
+restart), it runs
+
+```console
+$ sudo vgchange --devicesfile my-vg --lock-start
+```
+
+on its own node and retries until the lockspace is up; while the VG is
+referenced by driver objects, every pass re-verifies the lock-start, so
+a lockspace that died in the middle (killed daemon, lease loss)
+recovers without a pod restart too. No manual step, no extra systemd
+unit. The command remains useful as a diagnostic and manual fallback:
+if a node cannot start the lockspace (the sidecar's lvmlockd not up, no
+`host_id` in lvmlocal.conf, VG not visible), the node controller records
+a `LockspaceStartFailed` event on the ThinPoolLv naming the cause and
+keeps retrying — fix the cause and the node recovers without a restart.
+
+Administrators who run `lvm` against the KubuSAN volume groups by hand
+will get the best results with the same options the driver injects into
+every one of its own LVM commands via `--config` — `use_lvmlockd = 1`
+plus the shared-storage tuning documented in `internal/common/config`
+(`LvmLockdConfig`: thin-check options, multipath/md component detection
+off, metadata backup/archive off, `io_memory_size`,
+`reserved_memory = 0`). Copy them into `/etc/lvm/lvm.conf` if you like;
+the driver never edits the host's `lvm.conf`. `global/sanlock_align_size
+= 2` (faster sanlock leases on 4k-native SANs, lvm 2.03.28+) is a
+host-side-only tuning the driver does not inject because it is
+storage-dependent.
+
+## Verifying every node: the storage preflight
+
+The steps above must have happened on **every** node, identically — a
+node that missed one (a LUN that is zoned to only some hosts, a LUN
+whose `pvresize` never ran) stays healthy-looking until the first
+volume lands on it.  One read-only command checks exactly that on every
+node:
+
+```console
+$ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
+$ tests/preflight/preflight.sh collect
+```
+
+Per node, the pod (`kubusan preflight-storage --vg my-vg`) prints one
+JSON report on stdout and a compact summary on stderr, using no more
+privilege than the driver's own node pods and changing nothing:
+
+```
+preflight node=server ok
+  devices: 1 disk(s)
+  vgs visible without devices file: 1
+  vg my-vg: visible=true devices-file=/etc/lvm/devices/my-vg shared=true lockspace=started free=21470642176/21470642176 pools=0
+```
+
+and one line of JSON:
+
+```json
+{"node":"server","generatedAt":"2026-12-02T10:00:00Z","ok":true,
+ "devices":[{"name":"sda","wwn":"0x6001405f30000001",
+             "canonical":"6001405f30000001","sizeBytes":21474836480}],
+ "volumeGroups":[{"name":"my-vg","visible":true,"shared":true,
+   "lockType":"sanlock","lockSpace":"started",
+   "devicesFile":"/etc/lvm/devices/my-vg",
+   "pvs":[{"device":"/dev/sda","idType":"sys_wwid",
+           "id":"naa.6001405f30000001",
+           "canonical":"6001405f30000001"}],"thinPools":[]}]}
+```
+
+Exit codes: `0` everything checked out on this node, `1` a named
+problem (each problem string names the cause, e.g.
+`devices-file-missing:my-vg`, `vg-not-visible:my-vg`,
+`vg-lockspace-not-started:my-vg`, `vg-missing-pvs:my-vg:1`), `2` usage
+error.  A plain (non-`--shared`) volume group, as labs run, is
+reported as a warning, not a failure.
+
+`tests/preflight/preflight.sh` then aggregates the per-node reports
+into a QUORUM table — one row per shared-LUN WWID and per requested
+volume group, one column per node — so a half-configured node is
+named, not guessed at:
+
+```
+resource                   agent1      agent2      server
+vg-visible my-vg              yes         yes          no
+wwid 6001405f30000001         yes         yes          no
+FAIL: node server does NOT see vg-visible my-vg
+FAIL: node server: devices-file-missing:my-vg
+```
+
+The preflight is read-only by design: creating the PVs and the shared
+VG remains the administrator's explicit action above (a wizard for it
+is planned, [issue #131](https://github.com/kubusan-csi/kubusan/issues/131));
+see `deploy/kubernetes/preflight/README.md`.
+
+## What the driver and operator set up by themselves
+
+Everything in this list is automatic on **both** installation paths
+unless noted; nothing here is a host configuration task any more.
+
+* **Lock stack as a sidecar.** The `node-controller-manager` pod runs
+  a container named `lvmlockd` (the `lvmlockd` flavour of the kubusan
+  binary, `internal/lockd`) that supervises `sanlock` and `lvmlockd` as
+  one unit and publishes their sockets at the host paths
+  `/run/lvm/lvmlockd.socket` and `/run/sanlock/sanlock.sock` — exactly
+  where the host's own `lvm` binaries look for them. RHCOS and standard
+  hosts therefore need only `lvm2` (which RHCOS ships); the
+  `lvm2-lockd` and `sanlock` packages are *not* needed on the host at
+  all. If a node already runs a live `lvmlockd` (an admin preference,
+  or other workloads sharing the VGs natively), the sidecar stands by
+  instead of fighting it and takes over automatically when that daemon
+  goes away.
+* **Kernel modules.** `nbd` and `dm-thin-pool` are `modprobe`d on
+  demand in the host's mount namespace, verified, with a
+  `KernelModuleLoadFailed` Warning event when that fails.
+* **Per-node `host_id`.** Sanlock identifies each host of a shared VG
+  by a numeric `host_id` (1..2000) that must be unique among all hosts
+  touching the VG and survive reboots — two hosts sharing one id
+  corrupt each other's locking. The node controller reserves one id per
+  node in the `kubusan-host-ids` ConfigMap in the driver's namespace
+  (lowest free id, created on demand, optimistic concurrency so two
+  nodes booting at the same instant can never claim the same id) and
+  writes the node's `/etc/lvm/lvmlocal.conf` from it. Two consequences
+  to know about: entries of deleted nodes are **kept** on purpose (a
+  sanlock identity stays recorded on the shared disk even while its
+  host is down; reusing that host_id for a new machine can stale-lock
+  against the old one), and `lvmlocal.conf` is KubuSAN-owned — to fix a
+  node's id, pre-fill the ConfigMap with a `node-name: id` entry before
+  that node's controller first runs; never manage the file itself (the
+  controller replaces foreign content, logging what it replaced).
+* **LVM options.** Every LVM command the driver runs — in its
+  containers and on the host via `nsenter` — carries the shared-VG
+  tuning inline via `--config` (including `use_lvmlockd = 1`). The
+  host's `/etc/lvm/lvm.conf` is never touched.
+* **Lockspace at boot.** `vgchange --lock-start` per shared VG on every
+  node start, re-verified every pass (see the volume-group section).
+* **Devices file.** `vgimportdevices` for VGs created without one
+  (see above).
+* **Operator path only:** the operand objects (`CSIDriver`,
+  `VolumeSnapshotClass`, view ClusterRole, both node DaemonSets) are
+  created and kept converged with the `kubusan.io/managed=true` marker,
+  the install namespace's privileged PSA labels are patched, and on
+  OpenShift the privileged SCC is granted to the four driver service
+  accounts *before* the workloads are created (adoption matrix and
+  ordering in [docs/5-operator.md](5-operator.md)).
+
+## What stays manual — the honest list
+
+No operator, no amount of automation, removes these; they are listed
+per path:
+
+1. **Present the LUN(s) multiply-reachable to every node** (SAN
+   zoning, multipath) — you own the storage; the driver deliberately
+   does not touch host storage plumbing beyond what is listed above.
+   After growing a LUN, `pvresize` on the nodes.
+2. **Create the shared VG once:** `sudo lvm vgcreate --config 'global {
+   use_lvmlockd = 1 }' --shared <vg> <pv...>` (exact command with the
+   recommended sizing above). This stays an explicit administrative
+   action — an accidental `--shared` VG against the wrong disks is
+   exactly what a driver must not be able to do by itself. A wizard is
+   planned ([issue #131](https://github.com/kubusan-csi/kubusan/issues/131)).
+3. **Operator path: the install namespace with privileged PSA labels
+   must exist before the Subscription** — OLM installs the operator
+   into it, and a pod cannot lift its own admission gate. One small
+   YAML, shown in the quick starts; afterwards the operator re-patches
+   the labels itself.
+4. **Getting the bundle while the OperatorHub listing is pending:**
+   serve it through your own CatalogSource (or wait for the listing;
+   [docs/5-operator.md](5-operator.md)).
+5. **Watchdog fencing is deliberately off.** The sidecar runs sanlock
+   with `-w 0` (no wdmd, no `/dev/watchdog`), matching what earlier
+   documentation ran with `use_watchdog = 0`. Consequence, stated
+   honestly: a partitioned or wedged node is *not* hard-fenced; if it
+   keeps stale leases, lvmlockd/sanlock lease timeouts are the only
+   safety net. Enabling watchdog or external fencing interacts with
+   host reset policy and is tracked as future work. If your operational
+   requirements include fencing, evaluate this gap before production.
+
+## Storage classes and claims
+
+Create a `StorageClass` that uses the KubuSAN CSI plugin and specifies
+the name of the shared volume group that you previously created (here,
+`my-vg`):
 
 ```yaml
 apiVersion: storage.k8s.io/v1
@@ -717,26 +676,30 @@ trigger is rewriting a volume whose old blocks a snapshot pins
 then heals the pressure on the interval/percent pace above; steady
 capacity planning stays PVC expansion or growing the volume group.
 
-For a raw-manifests install, set the variables directly in
-`deploy/kubernetes/manager/node.yaml` (and the other workload
-manifests you tune) before applying.  For an OLM install, note that
-these knobs live on the **node DaemonSets**, which OLM does not manage
-(they ship in `deploy/operator/extras/daemonsets.yaml`, applied by
-hand — see [docs/5-operator.md](5-operator.md)); the `Subscription`'s
-`spec.config.env` reaches only the operator Deployments and is *not* a
-path to these variables.  Either edit the extras before applying, or
-patch the live DaemonSets:
+For a raw-manifests (kustomize) install, set the variables in
+`deploy/kubernetes/manager/node.yaml` (and the other workload manifests
+you tune) before applying — or patch the live DaemonSets.
+
+On an **operator-managed** install these knobs live on the node
+DaemonSets, which the operand reconciler owns
+(`kubusan.io/managed=true` on the `node-controller-manager`
+DaemonSet): a one-off live edit such as
 
 ```console
 $ kubectl set env daemonset/node-controller-manager --namespace kubusan-system \
     KUBUSAN_AUTOEXTEND_INTERVAL=10s
 ```
 
-Re-applying the extras on an upgrade restores the shipped defaults and
-will overwrite such live edits, so keep your tuning in a patch or a
-GitOps overlay.  A configuration CR that promotes these knobs to
-first-class fields (with OLM form descriptors) is planned for v0.18
-([issue #131](https://github.com/kubusan-csi/kubusan/issues/131)).
+is reverted to the embedded release spec within one pass (60 s).  For
+a durable tuning you have three honest options: keep the change in a
+GitOps overlay that continuously re-applies over the operator's output
+(your tool wins on every sync), **remove the `kubusan.io/managed`
+marker label from the DaemonSet to opt that operand out of operator
+updates** (adoption semantics: unmarked objects are left alone — at
+the cost of missing future spec updates), or upstream the change into
+`deploy/kubernetes` for your build.  A configuration CR that promotes
+these knobs to first-class fields (with OLM form descriptors) is
+planned ([issue #131](https://github.com/kubusan-csi/kubusan/issues/131)).
 
 ## Keeping a Retain volume
 
