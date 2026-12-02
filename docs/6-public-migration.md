@@ -165,3 +165,4 @@ PR template at submission time — it has moved before).
 * P6: automate tag → images → bundle → PR in the Release workflow
   (`docs/3-development.md` gets the pipeline notes).
 * Optional FBC catalog image (docs/5-operator.md item 4) for CI.
+<!-- ci trigger probe -->
