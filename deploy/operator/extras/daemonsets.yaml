@@ -201,6 +201,31 @@ spec:
         volumeMounts:
         - mountPath: /run/qsd
           name: qsd-sock-dir
+      - args:
+        - lvmlockd
+        image: ghcr.io/kubusan-csi/kubusan:v0.17.0-beta
+        name: lvmlockd
+        resources:
+          limits:
+            memory: 128Mi
+          requests:
+            cpu: 25m
+            memory: 32Mi
+        securityContext:
+          privileged: true
+        startupProbe:
+          exec:
+            command:
+            - /usr/sbin/lvmlockctl
+            - --info
+          failureThreshold: 24
+          periodSeconds: 5
+          timeoutSeconds: 10
+        volumeMounts:
+        - mountPath: /run
+          name: host-run
+        - mountPath: /dev
+          name: dev
       hostPID: true
       initContainers:
       - command:
@@ -238,3 +263,6 @@ spec:
           path: /dev
           type: Directory
         name: dev
+      - hostPath:
+          path: /run
+        name: host-run

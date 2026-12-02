@@ -293,9 +293,15 @@ docs/1-getting-started.md.
 All nodes manipulate the same VG, so LVM-level coordination is required
 at all times:
 
-- `lvmlockd` with the `sanlock` backend runs on every node; the VG is a
+- `lvmlockd` with the `sanlock` backend runs on every node — as the
+  `lvmlockd` sidecar container of the node DaemonSet (a Go supervisor
+  that starts sanlock and restarts both together via kubelet), so the
+  hosts need no lock-stack installation; if an administrator does run
+  lvmlockd natively on a node, the sidecar stands down there and takes
+  over if the host daemon disappears.  The VG is a
   shared lockspace on the LUN itself. Every `lvm` invocation uses a
-  per-VG `--devicesfile` (`commands.Lvm*` helpers) so KubuSAN only ever
+  per-VG `--devicesfile` (`commands.Lvm*` helpers) plus the shared-VG
+  `--config` block so KubuSAN only ever
   touches its own VGs.
 - Volume ownership tags are stored in LVM itself (`lvcreate --addtag
   <domain>/binding=<munge(namespace/name)>`); a tag-based monotonic

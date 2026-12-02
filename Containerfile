@@ -60,7 +60,19 @@ FROM target
 
 # util-linux-core, e2fsprogs, and xfsprogs are for Filesystem volume support where
 # blkid(8) and mkfs are required by k8s.io/mount-utils.
-RUN dnf update -y && dnf install --nodocs --noplugins -qy nbd qemu-img util-linux-core e2fsprogs xfsprogs && dnf clean all
+#
+# lvm2, lvm2-lockd and sanlock also serve the "lvmlockd" flavour of the
+# kubusan binary (internal/lockd): the node DaemonSet runs it as a sidecar
+# so that no host needs any lock-daemon handwork.  Verified in the Fedora
+# 45 archives (probe container, 2026-12-02): lvm2-2.03.43 provides lvm and
+# the lvmlockd daemon binary, lvm2-lockd provides lvmlockd + lvmlockctl
+# (dnf: "lvm2-lockd ... provides the lvmlockd daemon"), and sanlock-5.1.1
+# provides /usr/sbin/sanlock.  Installing lvm2 here does NOT make the image
+# read the host's /etc/lvm - see the note in
+# deploy/kubernetes/manager/node.yaml.
+RUN dnf update -y && dnf install --nodocs --noplugins -qy \
+    nbd qemu-img util-linux-core e2fsprogs xfsprogs \
+    lvm2 lvm2-lockd sanlock && dnf clean all
 
 WORKDIR /kubusan
 

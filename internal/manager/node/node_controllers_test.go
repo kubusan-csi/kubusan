@@ -196,11 +196,22 @@ func setVolumeSpec(t *testing.T, name string, mutate func(*v1alpha1.Volume)) {
 	}
 }
 
-// joinCalls flattens the recorded argument lists of a fake command.
+// joinCalls flattens the recorded argument lists of a fake command,
+// hiding the injected "--config <block>" pair that commands.Lvm()
+// carries after the verb (Contains-style assertions then describe the
+// driver's LVM invocation itself).
 func joinCalls(fake *fakeexec.Fake, name string) string {
 	var sb strings.Builder
 	for _, args := range fake.Calls(name) {
-		sb.WriteString(strings.Join(args, " "))
+		stripped := make([]string, 0, len(args))
+		for i := 0; i < len(args); i++ {
+			if args[i] == "--config" && i+1 < len(args) {
+				i++
+				continue
+			}
+			stripped = append(stripped, args[i])
+		}
+		sb.WriteString(strings.Join(stripped, " "))
 		sb.WriteString("\n")
 	}
 	return sb.String()

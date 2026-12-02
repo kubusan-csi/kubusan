@@ -23,7 +23,23 @@ import (
 // dmsetup, nbd-client and nsenter executables installed on $PATH.  Do
 // not use t.Parallel here: fakeexec adjusts the process environment.
 
+// lvmConfigFlag mirrors the flag commands.Lvm() injects; a constant so
+// the assertions below cannot drift from the production spelling.
+const lvmConfigFlag = "--config"
+
 func containsSeq(haystack []string, needle ...string) bool {
+	// Hide the injected "--config <block>" pair that commands.Lvm()
+	// carries after the verb: sequence assertions describe the driver's
+	// LVM invocation, not the plumbing that makes it shared-VG-safe.
+	stripped := make([]string, 0, len(haystack))
+	for i := 0; i < len(haystack); i++ {
+		if haystack[i] == lvmConfigFlag && i+1 < len(haystack) {
+			i++
+			continue
+		}
+		stripped = append(stripped, haystack[i])
+	}
+	haystack = stripped
 outer:
 	for i := 0; i+len(needle) <= len(haystack); i++ {
 		for j := range needle {
@@ -34,6 +50,45 @@ outer:
 		return true
 	}
 	return false
+}
+
+// Every Lvm() call - and therefore every command wrapper built on it -
+// must carry the driver's injected config directly after the lvm
+// sub-command (lvm rejects global options before it).  This is how the
+// shared-VG requirements (global/use_lvmlockd) and the docs/1
+// performance settings
+// reach the host's lvm without editing the host's /etc/lvm/lvm.conf.
+func TestLvmInjectsConfig(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "  67108864 \n")
+
+	if _, err := commands.LvmSize("vg0", "lv1"); err != nil {
+		t.Fatalf("LvmSize() unexpected error: %v", err)
+	}
+	if _, err := commands.LvmLockStart("vg0"); err != nil {
+		t.Fatalf("LvmLockStart() unexpected error: %v", err)
+	}
+
+	calls := fake.Calls("lvm")
+	if len(calls) != 2 {
+		t.Fatalf("recorded %d lvm calls, want 2", len(calls))
+	}
+	for i, call := range calls {
+		if len(call) < 4 || call[1] != lvmConfigFlag || call[2] != config.LvmLockdConfig {
+			t.Fatalf("call %d must carry the injected --config pair after the verb, got %v", i, call)
+		}
+		// exactly one --config per command: a second one would override
+		// the driver's settings (lvm global switches are last-wins).
+		for _, arg := range call[3:] {
+			if arg == lvmConfigFlag {
+				t.Fatalf("call %d carries a second --config: %v", i, call)
+			}
+		}
+	}
+	// the injected string must actually enable lvmlockd locking.
+	if !strings.Contains(config.LvmLockdConfig, "use_lvmlockd = 1") {
+		t.Fatal("injected config must set use_lvmlockd = 1")
+	}
 }
 
 func TestLvmSize(t *testing.T) {

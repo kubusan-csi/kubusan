@@ -97,6 +97,7 @@ func RunNodeControllers() error {
 	}
 
 	return runManager(ctrlOpts, []func(ctrl.Manager) error{
+		nodecontrollers.SetUpHostProvisioner,
 		nodecontrollers.SetUpLockspaceStarter,
 		nodecontrollers.SetUpNBDExportNodeReconciler,
 		nodecontrollers.SetUpThinPoolLvNodeReconciler,

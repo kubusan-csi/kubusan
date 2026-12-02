@@ -210,7 +210,7 @@ func TestScanOrphanLvsReclaimsS2StyleLeak(t *testing.T) {
 	// Which LVs were lvremoved?
 	var removed []string
 	for _, call := range fake.Calls("lvm") {
-		if len(call) > 0 && call[0] == "lvremove" {
+		if lvmVerb(call) == "lvremove" {
 			removed = append(removed, call[len(call)-1])
 		}
 	}
@@ -295,7 +295,7 @@ func TestMaybeScanOrphansThrottlesPerVg(t *testing.T) {
 
 	var lists int
 	for _, call := range fake.Calls("lvm") {
-		if len(call) > 0 && call[0] == "lvs" {
+		if lvmVerb(call) == "lvs" {
 			lists++
 		}
 	}

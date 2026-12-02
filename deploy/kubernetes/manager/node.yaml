@@ -69,6 +69,54 @@ spec:
           volumeMounts:
             - mountPath: /run/qsd
               name: qsd-sock-dir
+        # Runs the cluster's lock managers on every node, as the LVM handbook
+        # requires ("lvmlockd must run on every host that uses shared volume
+        # groups"): sanlock, the SAN lock engine, supervised by lvmlockd. The
+        # "lvmlockd" flavour of the kubusan binary supervises both processes
+        # and exits when either of them dies so that kubelet restarts the
+        # container. On nodes where an administrator already runs lvmlockd
+        # natively the container takes no action and waits; it takes over
+        # when the host's daemon goes away.
+        #
+        # The container must not see the host's /etc/lvm: with the default
+        # (empty) system.devices filter the lvm commands that lvmlockd runs
+        # itself would not find the lockspace devices, so it gets its own
+        # tiny /etc/lvm. The daemons only serve the host's lvm clients over
+        # the /run/lvm socket, and those clients supply device and host_id
+        # information. The whole host /run is mounted rather than just its
+        # lvm/sanlock subdirectories because the HOST's lvm client checks
+        # the daemon's liveness through the pid file at LVMLOCKD_PIDFILE,
+        # which Fedora builds as /run/lvmlockd.pid - not below /run/lvm
+        # (verified against Fedora 44's /usr/sbin/lvm; the socket, by
+        # contrast, is /run/lvm/lvmlockd.socket). /dev is mounted because
+        # sanlock opens the (unused, -w 0) /dev/watchdog. The host's kernel
+        # modules (nbd, dm-thin-pool) are loaded by the node controller
+        # before its lock daemons are needed, see
+        # internal/manager/node/hostsetup.go.
+        - name: lvmlockd
+          image: kubusan
+          args:
+            - lvmlockd
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: host-run
+              mountPath: /run
+            - name: dev
+              mountPath: /dev
+          startupProbe:
+            exec:
+              # /usr/sbin must be spelled out: kubelet does not use a shell.
+              command: [/usr/sbin/lvmlockctl, --info]
+            periodSeconds: 5
+            timeoutSeconds: 10
+            failureThreshold: 24
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
       initContainers:
         - name: qemu-storage-daemon
           image: kubusan
@@ -103,3 +151,6 @@ spec:
           hostPath:
             path: /dev
             type: Directory
+        - name: host-run
+          hostPath:
+            path: /run

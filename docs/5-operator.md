@@ -258,7 +258,11 @@ is in [6-public-migration.md](6-public-migration.md).
 * The generator fails loudly on unknown kinds/images in the render —
   that is the drift alarm when `deploy/kubernetes` grows; teach
   `hack/generate_bundle.py` the new object on purpose then.
-* KubuSAN node agents require kernel ≥ 5.14, lvmlockd+sanlock and the
+* KubuSAN node agents require kernel ≥ 5.14 and the
   external-snapshotter CRDs on the cluster regardless of install
-  method (see `docs/1-getting-started.md`); the CSV's `minKubeVersion`
+  method; the lock daemons (`lvmlockd` + `sanlock`) need nothing on
+  the hosts because the node DaemonSet ships them as a sidecar (see
+  `docs/1-getting-started.md`).  The DaemonSets in
+  `deploy/operator/extras/daemonsets.yaml` already contain the
+  sidecar.  The CSV's `minKubeVersion`
   is 1.31 (sidecar/CSI feature baseline).

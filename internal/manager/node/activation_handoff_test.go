@@ -65,7 +65,7 @@ func handoffClient(objs ...client.Object) client.Client {
 func joinHandoffCalls(fake *fakeexec.Fake, name string) string {
 	var sb strings.Builder
 	for _, args := range fake.Calls(name) {
-		sb.WriteString(strings.Join(args, " "))
+		sb.WriteString(strings.Join(stripLockdConfig(args), " "))
 		sb.WriteString("\n")
 	}
 	return sb.String()

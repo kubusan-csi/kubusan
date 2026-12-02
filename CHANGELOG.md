@@ -7,6 +7,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **The shared-VG lock stack is now containerized: no host handwork
+  left (issue #138).**  What previously required, on *every* node,
+  `dnf install lvm2-lockd sanlock` (or RHCOS coreos layering), an
+  `/etc/lvm/lvm.conf` with `use_lvmlockd = 1` and friends, a per-node
+  `/etc/lvm/lvmlocal.conf` host_id, a `/etc/sanlock/sanlock.conf` and
+  two enabled systemd units is now done by the driver itself:
+  - The node DaemonSet runs a new `lvmlockd` container (the kubusan
+    binary's `lvmlockd` flavour, `internal/lockd`): a supervisor that
+    starts sanlock (`daemon -D -w 0 -e <node>`) and lvmlockd
+    `--foreground`, exits when either daemon dies so kubelet restarts
+    both, and serves the host's lvm clients through the host's
+    `/run/lvm/lvmlockd.socket`.  If a live lvmlockd already answers on
+    that socket - an admin still running the daemons natively - the
+    container does nothing and waits, then takes over when the host
+    daemon goes away.  The image carries `lvm2`, `lvm2-lockd` and
+    `sanlock`; the container deliberately does not mount the host's
+    `/etc/lvm` (the default empty `system.devices` filter would blind
+    the daemon's own lvm commands - clients supply devices and host_id
+    over the socket instead).
+  - A new `HostProvisioner` runnable (`internal/manager/node/
+    hostsetup.go`, `hostid.go`) prepares each host before lock work
+    starts: loads missing kernel modules (`nbd`, `dm-thin-pool`),
+    reserves a unique sanlock `host_id` (1-2000) for the node in the
+    `kubusan-host-ids` ConfigMap - lowest free id, optimistic
+    concurrency, entries of removed nodes retained because sanlock
+    identities live on the shared disk - writes the host's
+    `/etc/lvm/lvmlocal.conf` from it, and gates the first lock-start
+    on the lockd socket being live (bounded, ~5 min, then Ready anyway
+    with an `LvmlockdSidecarNotReady` event).
+  - Every LVM command (container and host via `nsenter`) now carries
+    the shared-VG tuning inline via one `--config` block
+    (`config.LvmLockdConfig`: `use_lvmlockd = 1`, `io_memory_size`,
+    `thin_check_options --skip-mappings`, `validate_metadata="none"`,
+    multipath/md detection off, backup/archive off,
+    `reserved_memory = 0`), so no host `lvm.conf` edit is needed;
+    unknown keys are a harmless stderr warning on lvm < 2.03.28.
+  - `LockspaceStarter` now skips plain (non-shared) VGs quietly and
+    re-verifies started lockspaces on every pass, recovering a lockspace
+    that died between passes.
+  The remaining manual steps are the ones that are inherently
+  administrative: presenting the LUN to the nodes and `vgcreate
+  --shared` (docs/1 rewritten around this; the native-daemon
+  instructions moved to an optional section).  New lab scenario
+  `tests/lab3/shared-lockd.sh` proves the whole chain on a second NBD
+  LUN: sidecar daemons on all nodes, host_id plumbing, host `lvm`
+  against the container daemon, provisioning, cross-node handoff with
+  sanlock lease migration, snapshot + clone on the shared VG - while
+  the plain VG's behavior is unchanged (lock commands against a
+  non-shared VG remain silent no-ops).
 - **The node controller now starts the lvmlockd lockspace of the shared
   VG on its own node automatically.**  LVM documents `vgchange --
   lock-start` as an operation "performed every time a node boots", but
