@@ -650,6 +650,51 @@ claims.  When both the snapshot and the restore name a file system
 type, they must be the same.  The driver records what a snapshot
 captured in the internal `Snapshot` object's `spec.filesystem`.
 
+## Tuning
+
+A few operational knobs are environment variables on the driver
+workloads.  All of them have safe defaults and are meant to be left
+alone unless the architecture notes in
+[docs/2-architecture.md](2-architecture.md) tell you otherwise; an
+invalid value is logged at startup and the default is kept.
+
+| Variable | Default | Workload | Meaning |
+|---|---|---|---|
+| `KUBUSAN_AUTOEXTEND_INTERVAL` | `30s` (Go duration) | `node-controller-manager` | How often each node re-probes thin-pool usage (data and metadata counters). |
+| `KUBUSAN_AUTOEXTEND_THRESHOLD` | `95.0` (percent) | `node-controller-manager` | Usage percentage at which a thin pool is grown. |
+| `KUBUSAN_AUTOEXTEND_PERCENT` | `20.0` (percent) | `node-controller-manager` | Geometric growth step per pass, capped by the free space in the volume group. |
+| `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `node-controller-manager` | `true`/`1`/`yes`/`on` turns in-driver auto-extension off (for hosts where `dmeventd` runs the LVM policy itself). |
+| `KUBUSAN_HOST_CMD_TIMEOUT` | `300` (whole seconds) | all workloads running LVM commands | Hard bound on every host command (issue K12: one hung `lvs` must not wedge a volume's reconciles forever). `0` removes the bound; commands that legitimately run for hours (large `dd` clone population, `blkdiscard`) are exempt. |
+| `KUBUSAN_DEV_LOGS` | unset | all workloads | `true` selects development-mode logging (stack traces on warnings); intended for debugging, not for production. |
+
+Auto-extension is a safety valve, not a capacity mechanism: without
+snapshots a pool can never outrun its volumes, and the realistic
+trigger is rewriting a volume whose old blocks a snapshot pins
+(copy-on-write demand can roughly double the pool's needs).  Growth
+then heals the pressure on the interval/percent pace above; steady
+capacity planning stays PVC expansion or growing the volume group.
+
+For a raw-manifests install, set the variables directly in
+`deploy/kubernetes/manager/node.yaml` (and the other workload
+manifests you tune) before applying.  For an OLM install, note that
+these knobs live on the **node DaemonSets**, which OLM does not manage
+(they ship in `deploy/operator/extras/daemonsets.yaml`, applied by
+hand — see [docs/5-operator.md](5-operator.md)); the `Subscription`'s
+`spec.config.env` reaches only the operator Deployments and is *not* a
+path to these variables.  Either edit the extras before applying, or
+patch the live DaemonSets:
+
+```console
+$ kubectl set env daemonset/node-controller-manager --namespace kubusan-system \
+    KUBUSAN_AUTOEXTEND_INTERVAL=10s
+```
+
+Re-applying the extras on an upgrade restores the shipped defaults and
+will overwrite such live edits, so keep your tuning in a patch or a
+GitOps overlay.  A configuration CR that promotes these knobs to
+first-class fields (with OLM form descriptors) is planned for v0.18
+([issue #131](https://github.com/kubusan-csi/kubusan/issues/131)).
+
 ## Keeping a Retain volume
 
 With `reclaimPolicy: Retain`, deleting the PVC releases the
