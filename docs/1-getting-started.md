@@ -260,6 +260,68 @@ lvmlocal.conf, VG not visible), the node controller records a
 `LockspaceStartFailed` event on the ThinPoolLv naming the cause and
 keeps retrying — fix the cause and the node recovers without a restart.
 
+## Verifying every node: the storage preflight
+
+The steps above must have happened on **every** node, identically — a
+node that missed one (a devices file that did not survive a reinstall,
+a LUN that is zoned to only some hosts, a forgotten `--lock-start`
+after a reboot) stays healthy-looking until the first volume lands on
+it.  One read-only command checks exactly that on every node:
+
+```console
+$ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
+$ tests/preflight/preflight.sh collect
+```
+
+Per node, the pod (`kubusan preflight-storage --vg my-vg`) prints one
+JSON report on stdout and a compact summary on stderr, using no more
+privilege than the driver's own node pods and changing nothing:
+
+```
+preflight node=server ok
+  devices: 1 disk(s)
+  vgs visible without devices file: 1
+  vg my-vg: visible=true devices-file=/etc/lvm/devices/my-vg shared=true lockspace=started free=21470642176/21470642176 pools=0
+```
+
+and one line of JSON:
+
+```json
+{"node":"server","generatedAt":"2026-12-02T10:00:00Z","ok":true,
+ "devices":[{"name":"sda","wwn":"0x6001405f30000001",
+             "canonical":"6001405f30000001","sizeBytes":21474836480}],
+ "volumeGroups":[{"name":"my-vg","visible":true,"shared":true,
+   "lockType":"sanlock","lockSpace":"started",
+   "devicesFile":"/etc/lvm/devices/my-vg",
+   "pvs":[{"device":"/dev/sda","idType":"sys_wwid",
+           "id":"naa.6001405f30000001",
+           "canonical":"6001405f30000001"}],"thinPools":[]}]}
+```
+
+Exit codes: `0` everything checked out on this node, `1` a named
+problem (each problem string names the cause, e.g.
+`devices-file-missing:my-vg`, `vg-not-visible:my-vg`,
+`vg-lockspace-not-started:my-vg`, `vg-missing-pvs:my-vg:1`), `2` usage
+error.  A plain (non-`--shared`) volume group, as labs run, is
+reported as a warning, not a failure.
+
+`tests/preflight/preflight.sh` then aggregates the per-node reports
+into a QUORUM table — one row per shared-LUN WWID and per requested
+volume group, one column per node — so a half-configured node is
+named, not guessed at:
+
+```
+resource                   agent1      agent2      server
+vg-visible my-vg              yes         yes          no
+wwid 6001405f30000001         yes         yes          no
+FAIL: node server does NOT see vg-visible my-vg
+FAIL: node server: devices-file-missing:my-vg
+```
+
+The preflight is read-only by design: creating the PVs and the shared
+VG remains the administrator's explicit action above (a wizard for it
+is planned for v0.18); see `deploy/kubernetes/preflight/README.md`.
+
 ## Installing KubuSAN
 
 **CAUTION: While KubuSAN is in alpha (ie. a version string
