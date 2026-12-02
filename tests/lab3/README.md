@@ -37,6 +37,13 @@ T1 lab (`~/.local/share/kubusan-lab`); both can run side by side
   assumption. The NBD server never dies during the power-fail scenario
   (only agent VMs are killed), which is exactly how a real SAN survives
   a host crash.
+* **Second LUN (lun1, 1 GiB, wwn 0x6001405f30000002, port 10889).**
+  Carries only the shared-VG scenario (`shared-lockd.sh`): a
+  `vgcreate --shared` VG with sanlock leases. Kept strictly separate
+  from lun0 so the shared experiments can never damage the plain
+  kubusan VG that every other script depends on — and a shared VG on a
+  single qemu-nbd target is sound (all initiators' IO serializes at the
+  one server; docs/1's caution is about host-based replication).
 * **Firmware: OVMF (UEFI), not SeaBIOS.** On this nested-KVM host
   (dev machine is an LXC container on an AMD-KVM host) SeaBIOS hangs in
   POST at the moment a VM has any second disk beyond root+cdrom —
@@ -85,6 +92,12 @@ $ tests/lab3/pool-full-snapshot.sh  # issue #92: snapshot at a full thin pool
                                  # self-heals via pool extension; deleting a
                                  # VolumeSnapshot whose create never bound
                                  # reclaims the orphaned CR -> PASSED
+$ tests/lab3/shared-lockd.sh     # issue #138: containerized sanlock+lvmlockd
+                                 # sidecar; a --shared VG on the second LUN
+                                 # (lun1) provisioned, written, handed across
+                                 # nodes, snapshotted and cloned; the plain
+                                 # kubusan VG on lun0 must stay untouched ->
+                                 # SHARED LOCKD PASSED
 $ tests/lab3/vm3-ctl.sh all status|start|stop|kill
 $ tests/lab3/vm3-ctl.sh server ssh
 $ tests/lab3/teardown.sh         # ACPI shutdown + NBD server; --kill; --all = rm state

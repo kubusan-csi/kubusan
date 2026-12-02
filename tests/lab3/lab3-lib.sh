@@ -142,11 +142,32 @@ wait_node_ready() { # <node> [rounds]
 	return 1
 }
 
-# --- shared LUN: host qemu-storage-daemon ----------------------------------
+# --- shared LUN: host qemu-nbd ---------------------------------------------
 qsd_pid="${lab3_dir}/qsd.pid"
+
+# Second LUN (1 GiB is plenty): the shared-VG scenario
+# (tests/lab3/shared-lockd.sh) creates a --shared VG on this disk.
+# Strictly separate from lun0, which carries the plain kubusan VG that
+# the whole smoke suite depends on; the scenario must never touch lun0.
+# A single-path NBD export is a legitimate sanlock target: all nodes'
+# IOs serialize on the one qemu-nbd server, so no split-brain is
+# possible (docs/1's warning concerns host-based replication).
+# 3 GiB minimum: the sanlock lvmlock LV alone occupies ~256 MiB of the
+# VG, and the driver's default thin pool is 1 GiB.
+lun1_size="${KUBUSAN_LAB3_LUN1_SIZE:-3G}"
+lun1_port="${KUBUSAN_LAB3_LUN1_PORT:-10889}"
+lun1_export="lun1"
+lun1_wwn="0x6001405f30000002"
+lun1_wwid="naa.6001405f30000002"
+lun1_byid="/dev/disk/by-id/scsi-36001405f30000002"
+lun1_qsd_pid="${lab3_dir}/qsd-lun1.pid"
 
 qsd_alive() {
 	[[ -f "${qsd_pid}" ]] && kill -0 "$(cat "${qsd_pid}")" 2>/dev/null
+}
+
+lun1_qsd_alive() {
+	[[ -f "${lun1_qsd_pid}" ]] && kill -0 "$(cat "${lun1_qsd_pid}")" 2>/dev/null
 }
 
 ensure_lun() {
@@ -166,8 +187,34 @@ ensure_lun() {
 	qsd_alive || { echo "FATAL: NBD server did not start:" >&2; tail -5 "${lab3_dir}/qsd.log" >&2; return 1; }
 }
 
+# ensure_lun1 brings up the shared-VG LUN. Separate qemu-nbd instance on
+# its own port; called only by shared-lockd.sh, so a lab without the
+# shared scenario is unaffected.
+ensure_lun1() {
+	mkdir -p "${lab3_dir}"
+	if [[ ! -f "${lab3_dir}/lun1.raw" ]]; then
+		echo "creating shared-VG LUN image (${lun1_size} sparse)"
+		qemu-img create -f raw "${lab3_dir}/lun1.raw" "${lun1_size}" >/dev/null
+	else
+		# Grow-only: an image from an earlier default must not stay too
+		# small for the pool.  Running NBD clients keep their old size
+		# until they reconnect (i.e. until the VMs restart), and a VG
+	# already carved out of the old size needs pvresize - not a
+			# problem for this scratch LUN, whose scenario script recreates
+		# the VG deterministically.
+		qemu-img resize "${lab3_dir}/lun1.raw" "${lun1_size}" >/dev/null || true
+	fi
+	if lun1_qsd_alive; then return 0; fi
+	echo "starting shared-VG NBD server (qemu-nbd) on 127.0.0.1:${lun1_port}"
+	qemu-nbd --fork --persistent --shared=8 --format=raw \
+		--port="${lun1_port}" --bind=127.0.0.1 \
+		--export-name="${lun1_export}" --pid-file="${lun1_qsd_pid}" \
+		"${lab3_dir}/lun1.raw" >"${lab3_dir}/qsd-lun1.log" 2>&1
+	lun1_qsd_alive || { echo "FATAL: shared-VG NBD server did not start:" >&2; tail -5 "${lab3_dir}/qsd-lun1.log" >&2; return 1; }
+}
+
 qsd_stop() {
-	qsd_alive || return 0
-	kill "$(cat "${qsd_pid}")" 2>/dev/null || true
-	rm -f "${qsd_pid}"
+	if qsd_alive; then kill "$(cat "${qsd_pid}")" 2>/dev/null || true; fi
+	if lun1_qsd_alive; then kill "$(cat "${lun1_qsd_pid}")" 2>/dev/null || true; fi
+	rm -f "${qsd_pid}" "${lun1_qsd_pid}"
 }

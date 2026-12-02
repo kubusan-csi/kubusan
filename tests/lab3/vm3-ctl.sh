@@ -70,6 +70,7 @@ vm_start() { # <node>
 		return 0
 	fi
 	ensure_lun
+	ensure_lun1
 	ensure_vars "${node}"
 	rm -f "${mon}"
 	# A SIGKILLed qemu can leave the kernel holding the qcow2 write lock
@@ -85,6 +86,8 @@ vm_start() { # <node>
 		-blockdev "driver=nbd,node-name=lun0,server.type=inet,server.host=127.0.0.1,server.port=${lun_port},export=${lun_export}" \
 		-device virtio-scsi-pci,id=scsi0 \
 		-device "scsi-hd,drive=lun0,bus=scsi0.0,serial=KUBUSAN-LAB3,wwn=${lun_wwn}" \
+		-blockdev "driver=nbd,node-name=lun1,server.type=inet,server.host=127.0.0.1,server.port=${lun1_port},export=${lun1_export}" \
+		-device "scsi-hd,drive=lun1,bus=scsi0.0,serial=KUBUSAN-LAB3-SHARED,wwn=${lun1_wwn}" \
 		-cdrom "${seed}" \
 		-netdev "user,id=wan,hostfwd=tcp:127.0.0.1:$(node_ssh_port "${node}")-:22" \
 		-device "virtio-net-pci,netdev=wan,mac=$(node_mac_wan "${node}")" \
