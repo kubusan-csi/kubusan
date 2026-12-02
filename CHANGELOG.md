@@ -135,6 +135,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   creation stays the admin's explicit Runbook action (wizard planned
   v0.18).
 
+### Changed
+
+- **Documentation overhaul for the automation wave (PRs #140/#141).**
+  The README gained two quick starts: "install with the operator
+  (OpenShift/OLM)" — namespace with privileged PSA labels, then
+  OperatorGroup + Subscription, nothing else, with the expectations and
+  verification commands — and "install without an operator
+  (kustomize)" — the verified `kubectl apply -k` against
+  `deploy/kubernetes` (plain Kubernetes) and `deploy/openshift` (whose
+  shipped `kubusan` SCC covers the OpenShift grants, no manual
+  `oc adm policy` needed with the overlay as shipped).  docs/5 gained
+  a user-facing "Install from a subscription" chapter (bundle 0.17.0-beta,
+  honest catalog/OperatorHub status), "What the operator creates for
+  you" (operand list, level-triggered 60 s semantics, adoption matrix)
+  replacing the old "what the CSV does not contain" framing, plus
+  Upgrading and Troubleshooting chapters (operand-reconciler log lines,
+  including the "operand exists without the kubusan.io/managed marker"
+  adoption message).  docs/1 was rebuilt around the new reality: the
+  host package installs, `lvm.conf`/`lvmlocal.conf`/`sanlock.conf`
+  recipes, the `modules-load.d` drop-in and the per-boot
+  `vgchange --lock-start` steps are gone (a short "what changed in
+  v0.17" note stands in), the one remaining piece of LVM handwork
+  (`vgcreate --shared` with the inline `--config`) is documented as
+  such, and both docs now carry an explicit "what stays manual" list —
+  PSA-labeled namespace before the Subscription, catalog serving until
+  the OperatorHub listing is live, LUN presentation + `pvresize`, the
+  one-time `vgcreate --shared`, and the deliberate absence of watchdog
+  fencing (`sanlock -w 0`).
+
+
 ### Fixed
 
 - **The ocp4bm UAT install traps around a fresh OLM subscription are

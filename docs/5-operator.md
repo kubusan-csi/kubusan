@@ -1,9 +1,18 @@
-# KubuSAN operator bundle (OperatorHub / OLM)
+# KubuSAN operator (OLM / OperatorHub)
 
-Status: **foundation** — an offline-validated, static-operand operator
-bundle exists; what is still missing for an OperatorHub pull request is
-listed at the bottom. Written for maintainers; user-facing install docs
-will live next to the catalog once published.
+Status: **installable** — a subscription-only install converges to a
+fully working driver with no manual object application (validated
+end-to-end on a 3-node OCP 4.22 cluster). The OperatorHub listing is
+the remaining step; until it is live you subscribe through your own
+catalog (see "Install from a subscription" below). The remaining
+OperatorHub-PR tasks are listed at the bottom for maintainers.
+
+Component versions (v0.17.0-beta line): bundle package `kubusan-csi`,
+channel `stable`, CSV `kubusan-operator.v0.17.0-beta`; operand image
+`ghcr.io/kubusan-csi/kubusan:v0.17.0-beta`; CSV `minKubeVersion` 1.31.
+The operand automation described here (the operand reconciler) landed
+in this beta line with PRs #140/#141; the git tag `v0.17.0-beta` may
+predate it — see the note in the [README](../README.md) quick start.
 
 ## What exists
 
@@ -14,8 +23,8 @@ will live next to the catalog once published.
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
 | `config/operator/kustomization.yaml` | Rendering input: `deploy/kubernetes` with the image ref pinned for the bundle. |
 | `hack/generate-bundle.sh`, `hack/generate_bundle.py` | The generator (needs `kubectl`'s kustomize and `python3` + PyYAML). |
-| `internal/operator/operands/` | Operand reconciler + the manifests it embeds (`manifests.yaml`, generated; see "Things the CSV deliberately does not contain"). |
-| `deploy/operator/extras/` | The same object set as plain YAML — reference and uninstall aid; since 0.18 the operator applies it itself, admins apply nothing (see its README). |
+| `internal/operator/operands/` | Operand reconciler + the manifests it embeds (`manifests.yaml`, generated; see "What the operator creates for you"). |
+| `deploy/operator/extras/` | The same object set as plain YAML — reference and uninstall aid; the operator applies it itself, admins apply nothing (see its README). |
 | Makefile | `bundle`, `bundle-build`, `bundle-validate`, `operator-sdk` targets. |
 
 Regenerate after any change to `deploy/kubernetes/**`, and commit the
@@ -30,12 +39,13 @@ $ make bundle-build       # podman build -t localhost/kubusan-bundle:v0.13.0 -f 
 `createdAt` in the CSV defaults to the git committer date, so
 re-generation is deterministic (override with `BUNDLE_CREATED_AT`).
 
-## How it works (static operand style)
+## How it works (static operands + a bootstrap reconciler)
 
 KubuSAN has no operand CR: the driver works exactly as with plain
-`kubectl apply -k deploy/kubernetes`. The bundle therefore only
-re-packages the existing workloads; no operator reconcile loop was
-written and none is needed:
+`kubectl apply -k deploy/kubernetes`. The bundle re-packages the
+controller workloads, and one small reconcile loop — the operand
+reconciler of the next section — bootstraps the objects a bundle cannot
+carry:
 
 * The **CSV install strategy** (`install.spec.deployments`) carries the
   two controller Deployments (`cluster-controller-manager`,
@@ -55,60 +65,215 @@ written and none is needed:
   (group `kubusan.io`, v1alpha1), with `alm-examples` and
   short descriptions for the OperatorHub CRD table.
 
-### Things the CSV deliberately does *not* contain — the operand reconciler does
+## What the operator creates for you
 
-OLM cannot create these from a bundle, so since 0.18 the **operator
-itself** does: the operand reconciler
-(`internal/operator/operands`) runs inside `cluster-controller-manager`,
-applies the manifest set embedded at build time
-(`internal/operator/operands/manifests.yaml`, generated from the same
-`deploy/kubernetes` render by `hack/generate-operands.sh`; the CI `bundle`
-job fails on drift) and re-runs at startup, then every 60 s (10 s after a
-failed pass — level-triggered, converges without restarts):
+An OLM bundle cannot carry these objects: install strategies support
+only `Deployment`
+([operator-lifecycle-manager#1022](https://github.com/operator-framework/operator-lifecycle-manager/issues/1022)),
+`DaemonSet` is not on the
+[bundle object allow-list](https://github.com/operator-framework/operator-registry/blob/main/pkg/lib/bundle/supported_resources.go)
+either (putting node agents into `install.spec.deployments` would
+validate but produce single-replica Deployments), and cluster-scoped
+objects are out of reach for a namespaced OLM install. So the
+**operator itself** creates and maintains them: the operand reconciler
+(`internal/operator/operands`) runs leader-elected inside
+`cluster-controller-manager` and applies the manifest set embedded at
+build time (`internal/operator/operands/manifests.yaml`, generated from
+the same `deploy/kubernetes` render by `hack/generate-operands.sh`; the
+CI `bundle` job fails on drift).
 
-* **The two node DaemonSets** (`csi-node-plugin`,
-  `node-controller-manager`). OLM install strategies only support
-  `Deployment`
-  ([operator-lifecycle-manager#1022](https://github.com/operator-framework/operator-lifecycle-manager/issues/1022)),
-  and `DaemonSet` is not on the
-  [bundle object allow-list](https://github.com/operator-framework/operator-registry/blob/main/pkg/lib/bundle/supported_resources.go)
-  either. Putting them into `install.spec.deployments` would validate but
-  OLM would create single-replica Deployments — rejected.
-* The `CSIDriver` object, `VolumeSnapshotClass` and the
-  `aggregate-kubusan-view` ClusterRole (cluster-scoped; namespaced OLM
-  operators cannot own them). The VolumeSnapshotClass is deferred with a
-  clear log until the external-snapshotter CRDs exist.
-* The privileged **PSA labels** on the install namespace (merge-patched,
-  labels only) and — when the cluster serves `security.openshift.io/v1`
-  — the **privileged SCC grants** for the four driver service accounts.
+| Object | Scope | Notes |
+|---|---|---|
+| DaemonSet `node-controller-manager` | install namespace | includes the `lvmlockd` sidecar container: containerized `sanlock` + `lvmlockd`, so nodes need no lock-daemon packages |
+| DaemonSet `csi-node-plugin` | install namespace | CSI node plugin + registrar + liveness probe |
+| `CSIDriver` `kubusan.io` | cluster | |
+| `VolumeSnapshotClass` `kubusan.io` | cluster | created only while the external-snapshotter CRDs exist; otherwise deferred with a log line and retried — it appears within one pass (≤ 60 s) after the CRDs arrive |
+| ClusterRole `aggregate-kubusan-view` | cluster | aggregated `view`-aggregator storage view role |
+| privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive |
+| privileged **SCC grants** (OpenShift only) | cluster | the four driver service accounts are added to the `privileged` SCC's users — the same change `oc adm policy add-scc-to-user privileged -z <sa>` makes, so the principals show up where admins expect them |
 
-Ordering is deliberate (ocp4bm UAT lessons): PSA labels → SCC grants →
-ClusterRole/CSIDriver → **DaemonSets last**; pods created before the
-grant sit in `CreateContainerConfigError`/CrashLoop, and SCC admission is
-checked at pod creation, so grants racing the DaemonSets are too late.
-If the SCC step fails, the pass aborts and retries early.
+The semantics:
 
-**Adoption matrix** (marker label `kubusan.io/managed=true`):
+* **Level-triggered, not one-shot.** The pass runs at startup, then
+  every 60 s, and 10 s after a failed pass. A deleted operand, a
+  late-installed snapshot CRD, or a manual repair converges without
+  restarting anything.
+* **Order is deliberate** (ocp4bm UAT lessons): PSA labels → SCC
+  grants → ClusterRole → CSIDriver → **DaemonSets** →
+  VolumeSnapshotClass. SCC admission is checked at pod creation, so a
+  grant racing the DaemonSets from the same pass is too late — pods
+  without it sit in `CreateContainerConfigError`/CrashLoop. If the SCC
+  step fails, the pass aborts and retries early rather than creating
+  doomed pods.
+* **Marker-based ownership.** Every object the operator creates carries
+  the label `kubusan.io/managed=true`. That label is the adoption
+  switch:
 
 | Existing object | Origin | Behavior |
 |---|---|---|
-| none | fresh OLM install | operator creates it, stamped with the marker; later operator versions update it (OLM = operator is owner) |
-| marked | earlier operator version | updated toward the embedded release spec |
-| unmarked | kustomize install or manual `kubectl apply` of the extras | left untouched; the installer stays owner (the operator only fills what is missing; delete the object to hand it over) |
+| none | fresh OLM install | operator creates it, stamped with the marker; later operator versions update it |
+| marked `kubusan.io/managed=true` | earlier operator version | updated toward the embedded spec of the running release; admin-added labels/annotations survive, the spec is the generated truth |
+| present, unmarked | kustomize install, or a manual `kubectl apply` of `deploy/operator/extras/` | left untouched — the installer stays owner; the operator only fills what is missing. Delete the object to hand it over (it is recreated, marked, within one pass) |
 
 Two bootstrap limits no operator-side automation can remove on a cold
-OpenShift cluster: the install **namespace must carry the privileged PSA
-labels before the operator pod itself runs** (a pod cannot lift its own
-admission gate), and the operator's own privileged Deployment must pass
-SCC admission. The latter is solved in the CSV: the RBAC `use` rule on the
-privileged SCC (`kubusan-privileged-scc` in
+OpenShift cluster: the install **namespace must carry the privileged
+PSA labels before the operator pod itself runs** (a pod cannot lift its
+own admission gate), and the operator's own privileged Deployment must
+pass SCC admission. The latter is solved in the CSV: the RBAC `use` rule
+on the privileged SCC (`kubusan-privileged-scc` in
 `deploy/kubernetes/rbac/operand_bootstrap.yaml`) flows into the CSV
 clusterPermissions for all four driver service accounts, which OLM binds
-*before* it creates the workloads — the explicit `oc adm policy`-style
-grant by the reconciler is the belt, the RBAC rule the braces.
+*before* it creates the workloads — the explicit SCC-users grant by the
+reconciler is the belt, the RBAC rule the braces.
 `deploy/operator/extras/` remains generated as the plain reference and
 uninstall aid (its README says so); applying it manually is no longer
 part of the install flow.
+
+## Install from a subscription
+
+This is the intended OLM flow (identical to
+[README quick start A](../README.md#quick-start-a-install-with-the-operator-openshift--olm));
+nothing else is applied by hand. It works on OpenShift (built-in OLM)
+and on vanilla Kubernetes with OLM installed.
+
+**Prerequisite 1 — a catalog that serves the package `kubusan-csi`.**
+The operator is **not yet listed on OperatorHub** (remaining steps at
+the bottom); `source`/`sourceNamespace` in the Subscription must point
+at a catalog you serve yourself until it is. Build the bundle
+(`make bundle`, then `podman build -f bundle.Dockerfile` + push) and
+wrap it in a `CatalogSource` — the verified offline recipe, including
+the single-bundle configMap catalog layout, is in "Full OLM install
+from a catalog" below. Once the listing is live, use
+`source: redhat-operators` / `sourceNamespace: openshift-marketplace`.
+
+**Prerequisite 2 — the target namespace, with the privileged PSA
+labels already on it.** OLM installs the operator *into* the namespace
+you choose, and the operator's own pods are privileged. A pod cannot
+lift its own admission gate, so the namespace must carry the labels
+**before** the Subscription exists. The operator re-patches them
+level-triggered afterwards (covering label loss and reinstalls), but
+not for the very first start.
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubusan-system
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/warn: privileged
+    pod-security.kubernetes.io/warn-version: latest
+```
+
+Then OperatorGroup + Subscription — after the operator pod is up, it
+does everything else by itself (see "What the operator creates for
+you"):
+
+```yaml
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kubusan-operator-group
+  namespace: kubusan-system
+spec:
+  targetNamespaces:
+    - kubusan-system
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: kubusan-csi
+  namespace: kubusan-system
+spec:
+  channel: stable
+  name: kubusan-csi
+  source: kubusan-beta-catalog          # your CatalogSource; redhat-operators once listed
+  sourceNamespace: kubusan-catalog      # namespace serving that catalog
+  startingCSV: kubusan-operator.v0.17.0-beta
+  installPlanApproval: Automatic
+```
+
+Verify (all of it should hold within about a minute of the CSV
+reporting `Succeeded`):
+
+```console
+$ kubectl -n kubusan-system get csv          # kubusan-operator.v0.17.0-beta  Succeeded
+$ kubectl -n kubusan-system get pods         # operator Deployments + both node DaemonSets Ready
+$ kubectl -n kubusan-system get ds -l kubusan.io/managed=true
+$ kubectl get csidriver kubusan.io -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
+true
+$ kubectl get clusterrole aggregate-kubusan-view -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
+true
+$ kubectl get volumesnapshotclass kubusan.io # present once the external-snapshotter CRDs exist
+$ kubectl get scc privileged -o jsonpath='{.users}' | tr ',' '\n' | grep kubusan
+system:serviceaccount:kubusan-system:cluster-controller-manager
+system:serviceaccount:kubusan-system:node-controller-manager
+system:serviceaccount:kubusan-system:csi-controller-plugin
+system:serviceaccount:kubusan-system:csi-node-plugin
+```
+
+(The last command is OpenShift-only.) What the driver still needs from
+the administrator — the shared volume group and the LUNs behind it —
+is in [docs/1-getting-started.md](1-getting-started.md).
+
+## Upgrading
+
+* **Operator upgrades** follow ordinary OLM semantics (channel bump or
+  an explicit `startingCSV`). After the CSV flips, every marked operand
+  moves toward the new embedded spec within one pass (≤ 60 s).
+  Admin-added labels and annotations survive; specs do not — put real
+  workload changes into a GitOps overlay over `deploy/kubernetes` (and
+  the release's bundle), not into live edits the operator will
+  overwrite.
+* **Immutable-field drift** (a DaemonSet `.spec.selector` or
+  `CSIDriver.spec.attachRequired` changing across releases) cannot be
+  updated in place. The reconciler logs `operand drift touches an
+  immutable field; an administrator must delete the object to let the
+  operator recreate it`; delete the object, the next pass recreates
+  it.
+* **From a kustomize install**: your objects carry no
+  `kubusan.io/managed` marker, so the operator leaves them alone and
+  only fills gaps (adoption matrix). To move under the operator,
+  delete the operand objects you want handed over — DaemonSets,
+  `CSIDriver`, `VolumeSnapshotClass`, the view ClusterRole — never
+  PVCs or the driver's `Volume`/`Snapshot` CRs; the reconciler
+  recreates them marked within 60 s. Volumes and snapshots on the
+  shared VG are untouched by their Kubernetes objects changing owners.
+* **Rolling beta**: the `v0.17.0-beta` bundle is re-published as the
+  beta line moves (same CSV version). Re-installing the same version
+  can need delete-Subscription + delete-CSV + re-subscribe (OLM v0.46
+  behavior seen in the mini-lab, below). The alpha-compatibility
+  warning in [docs/1-getting-started.md](1-getting-started.md) applies
+  to every v0.x upgrade.
+
+## Troubleshooting the operand reconciler
+
+The reconciler runs inside the `cluster-controller-manager` Deployment
+under the logger name `operand-reconciler`:
+
+```console
+$ kubectl -n kubusan-system logs deploy/cluster-controller-manager | grep operand-reconciler
+```
+
+| Log line | Meaning / action |
+|---|---|
+| `created operand` | Object was missing and is now operator-owned (`kubusan.io/managed=true`) — normal on fresh installs and after deletions |
+| `operand exists without the kubusan.io/managed marker; leaving it to its installer (kustomize or manual apply) — delete it to have the operator adopt it` | The adoption matrix at work: an object of that name predates the operator (a kustomize install, or someone applied `deploy/operator/extras/` by hand). Nothing is broken — the operator will never touch it. Delete it if you *want* operator ownership (recreated, marked, within one pass) |
+| `external-snapshotter CRDs are not installed yet; deferring the VolumeSnapshotClass (retried next pass)` | Harmless while the cluster has no snapshot CRDs; install them (docs/1) and the class appears within 60 s |
+| `added privileged PSA labels` / `granted the privileged SCC to the driver service accounts` | The namespace/SCC bootstrap ran — expected on fresh clusters; a `granted` line reappearing means something removed the grants |
+| `operand pass incomplete, retrying early` | One or more steps failed; the wrapped errors name them. The next pass runs after 10 s — fix the cause and everything converges without a restart |
+| `operand drift touches an immutable field; ...` | Manual delete of that operand, see Upgrading |
+
+Symptoms that used to bite fresh OLM installs (ocp4bm UAT) and what
+automates them now: driver pods in `CreateContainerConfigError` or
+CrashLoop meant a missing privileged-SCC grant (now granted *before*
+the DaemonSets, with the CSV `use` rule covering the operator's own
+pods); pods rejected at admission meant an unlabeled namespace (the
+install prerequisite above); a missing `VolumeSnapshotClass` is almost
+always the snapshot CRDs being absent (the deferral log line).
 
 ## Image references
 
@@ -192,8 +357,10 @@ Verified 2026-11-22 in the mini-lab (OLM v0.46, single node): a
 configMap-served CatalogSource + OperatorGroup + Subscription brought the
 CSV to `Succeeded`; applying `deploy/operator/extras/daemonsets.yaml`
 into the install namespace then gave a fully functional driver
-(`tests/lab/smoke.sh` green). That is exactly the flow an OperatorHub
-user gets, minus the public catalog. Quirks found with OLM v0.46:
+(`tests/lab/smoke.sh` green). *That last applying step is what the
+operand reconciler does by itself today; what is still current is the
+catalog serving below — it is the "manual bundle loading" path while
+the OperatorHub listing is pending.* Quirks found with OLM v0.46:
 
 * `CatalogSource` is `operators.coreos.com/v1alpha1` (not `v1`).
 * `sourceType` is lowercase `configmap`, and the configMap uses the
@@ -232,8 +399,9 @@ is in [6-public-migration.md](6-public-migration.md).
    cairosvg command in the SVG header comment after design changes.
 3. **community-operators PR structure** — the PR lives in
    `operator-framework/community-operators`
-   (`operators/kubusan-csi/0.13.0/`): bundle + `tests/scorecard/`
-   config (already in-repo at `bundle/tests/scorecard/config.yaml`,
+   (`operators/kubusan-csi/0.13.0/`): bundle + scorecard-config
+   directory (in that PR repo; already in this repo at
+   `bundle/tests/scorecard/config.yaml`,
    6/6 green locally; test image pinned by digest, v1.42.3 =
    `sha256:2370b520...`) + `supersedes:`/`replaces:` empty for the
    first version, plus an `OWNERS_ALIASES` PR. The pipeline also runs
@@ -251,22 +419,22 @@ is in [6-public-migration.md](6-public-migration.md).
    e.g. other CSI drivers), Red Hat *certification* likely will not →
    plan for the community directory, not certified. Document the
    rationale even more prominently (0.5 d).
-6. **Upgrading from plain kustomize installs** — Volumes/Snapshots CRs
-   survive, but OLM refuses to take over CRDs/workloads it doesn't own.
-   Write a migration recipe: `kubectl delete -k deploy/kubernetes`
-   (CRDs included? — CRs of owned CRDs must not be deleted; verify OLM
-   adopts the CRDs when they carry no owner references), install the
-   operator, apply extras (~0.5 d incl. lab test).
+6. **Upgrading from plain kustomize installs** — recipe now defined by
+   the adoption matrix: Volumes/Snapshots CRs and the shared VG are
+   untouched; unmarked objects stay with the kustomize install until an
+   admin deletes them to hand them over (docs/5 "Upgrading"). Verify
+   on a lab cluster that OLM adopts the owned CRDs when they carry no
+   owner references (~0.5 d incl. lab test).
 7. **Multi-arch bundle** — the published operand image is amd64-only
    today (`make container-multiarch` builds multi-arch locally, but no
    pipeline publishes it); the bundle image is content-addressed YAML
    in `scratch`, so build it with
    `--platform=linux/amd64,linux/arm64,...` (or `--all-platforms`) when
    publishing to ghcr so the index entry has no arch skew (~1 h).
-8. **CSIDriver/StorageClass UX** — done in 0.18 for everything the
-   operator can own (CSIDriver, VolumeSnapshotClass, view role, SCC
-   grants, PSA labels: operand reconciler). StorageClasses remain manual
-   by design (site choices).
+8. **CSIDriver/StorageClass UX** — done in this beta line for
+   everything the operator can own (CSIDriver, VolumeSnapshotClass,
+   view role, SCC grants, PSA labels: operand reconciler).
+   StorageClasses remain manual by design (site choices).
 9. **CI job** — `make bundle && git diff --exit-code` (drift guard) +
    `make bundle-validate` in the existing workflow set (~1 h; note:
    generator needs python3+PyYAML and kubectl).
