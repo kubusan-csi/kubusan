@@ -14,6 +14,7 @@ import (
 	"kubusan.io/kubusan/internal/common/config"
 	clustercontrollers "kubusan.io/kubusan/internal/manager/cluster"
 	nodecontrollers "kubusan.io/kubusan/internal/manager/node"
+	"kubusan.io/kubusan/internal/operator/operands"
 )
 
 var (
@@ -70,6 +71,11 @@ func RunClusterControllers() error {
 	}
 
 	return runManager(ctrlOpts, []func(ctrl.Manager) error{
+		// Creates and maintains the operands an OLM subscription cannot
+		// install (node DaemonSets, CSIDriver, VolumeSnapshotClass, view
+		// role, privileged SCC grants, PSA labels); see
+		// internal/operator/operands and docs/5-operator.md.
+		operands.SetUpOperandReconciler,
 		clustercontrollers.SetUpSnapshotReconciler,
 		clustercontrollers.SetUpThinPoolLvReconciler,
 		clustercontrollers.SetUpVolumeReconciler,

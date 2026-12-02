@@ -14,7 +14,8 @@ will live next to the catalog once published.
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
 | `config/operator/kustomization.yaml` | Rendering input: `deploy/kubernetes` with the image ref pinned for the bundle. |
 | `hack/generate-bundle.sh`, `hack/generate_bundle.py` | The generator (needs `kubectl`'s kustomize and `python3` + PyYAML). |
-| `deploy/operator/extras/` | Generated manifests OLM cannot install from a bundle; admins apply them (see its README). |
+| `internal/operator/operands/` | Operand reconciler + the manifests it embeds (`manifests.yaml`, generated; see "Things the CSV deliberately does not contain"). |
+| `deploy/operator/extras/` | The same object set as plain YAML — reference and uninstall aid; since 0.18 the operator applies it itself, admins apply nothing (see its README). |
 | Makefile | `bundle`, `bundle-build`, `bundle-validate`, `operator-sdk` targets. |
 
 Regenerate after any change to `deploy/kubernetes/**`, and commit the
@@ -54,11 +55,16 @@ written and none is needed:
   (group `kubusan.io`, v1alpha1), with `alm-examples` and
   short descriptions for the OperatorHub CRD table.
 
-### Things the CSV deliberately does *not* contain
+### Things the CSV deliberately does *not* contain — the operand reconciler does
 
-OLM cannot create these from a bundle, so they are generated into
-`deploy/operator/extras/` for admins (`kubectl apply`-able, see the
-README there):
+OLM cannot create these from a bundle, so since 0.18 the **operator
+itself** does: the operand reconciler
+(`internal/operator/operands`) runs inside `cluster-controller-manager`,
+applies the manifest set embedded at build time
+(`internal/operator/operands/manifests.yaml`, generated from the same
+`deploy/kubernetes` render by `hack/generate-operands.sh`; the CI `bundle`
+job fails on drift) and re-runs at startup, then every 60 s (10 s after a
+failed pass — level-triggered, converges without restarts):
 
 * **The two node DaemonSets** (`csi-node-plugin`,
   `node-controller-manager`). OLM install strategies only support
@@ -66,18 +72,43 @@ README there):
   ([operator-lifecycle-manager#1022](https://github.com/operator-framework/operator-lifecycle-manager/issues/1022)),
   and `DaemonSet` is not on the
   [bundle object allow-list](https://github.com/operator-framework/operator-registry/blob/main/pkg/lib/bundle/supported_resources.go)
-  either (`operator-sdk bundle validate` rejects it: "unsupported media
-  type registry+v1 for bundle object"). Putting the DaemonSet specs
-  into `install.spec.deployments` *would* validate, but OLM would
-  create them as single-replica Deployments — silently one node agent
-  per cluster instead of per node. Rejected for that reason.
-  Consequence: they must be applied after the subscription and
-  re-applied on upgrade (documented in `extras/daemonsets.yaml`).
-* `Namespace` (with the privileged PSA labels — the namespace the
-  subscription installs into needs these!).
+  either. Putting them into `install.spec.deployments` would validate but
+  OLM would create single-replica Deployments — rejected.
 * The `CSIDriver` object, `VolumeSnapshotClass` and the
   `aggregate-kubusan-view` ClusterRole (cluster-scoped; namespaced OLM
-  operators cannot own them).
+  operators cannot own them). The VolumeSnapshotClass is deferred with a
+  clear log until the external-snapshotter CRDs exist.
+* The privileged **PSA labels** on the install namespace (merge-patched,
+  labels only) and — when the cluster serves `security.openshift.io/v1`
+  — the **privileged SCC grants** for the four driver service accounts.
+
+Ordering is deliberate (ocp4bm UAT lessons): PSA labels → SCC grants →
+ClusterRole/CSIDriver → **DaemonSets last**; pods created before the
+grant sit in `CreateContainerConfigError`/CrashLoop, and SCC admission is
+checked at pod creation, so grants racing the DaemonSets are too late.
+If the SCC step fails, the pass aborts and retries early.
+
+**Adoption matrix** (marker label `kubusan.io/managed=true`):
+
+| Existing object | Origin | Behavior |
+|---|---|---|
+| none | fresh OLM install | operator creates it, stamped with the marker; later operator versions update it (OLM = operator is owner) |
+| marked | earlier operator version | updated toward the embedded release spec |
+| unmarked | kustomize install or manual `kubectl apply` of the extras | left untouched; the installer stays owner (the operator only fills what is missing; delete the object to hand it over) |
+
+Two bootstrap limits no operator-side automation can remove on a cold
+OpenShift cluster: the install **namespace must carry the privileged PSA
+labels before the operator pod itself runs** (a pod cannot lift its own
+admission gate), and the operator's own privileged Deployment must pass
+SCC admission. The latter is solved in the CSV: the RBAC `use` rule on the
+privileged SCC (`kubusan-privileged-scc` in
+`deploy/kubernetes/rbac/operand_bootstrap.yaml`) flows into the CSV
+clusterPermissions for all four driver service accounts, which OLM binds
+*before* it creates the workloads — the explicit `oc adm policy`-style
+grant by the reconciler is the belt, the RBAC rule the braces.
+`deploy/operator/extras/` remains generated as the plain reference and
+uninstall aid (its README says so); applying it manually is no longer
+part of the install flow.
 
 ## Image references
 
@@ -232,9 +263,10 @@ is in [6-public-migration.md](6-public-migration.md).
    in `scratch`, so build it with
    `--platform=linux/amd64,linux/arm64,...` (or `--all-platforms`) when
    publishing to ghcr so the index entry has no arch skew (~1 h).
-8. **CSIDriver/StorageClass UX** — extras are applied manually today;
-   optionally provide a small `kustomize` overlay (namespace
-   parameter) or document a Helm/Kustomize post-install hook (~2 h).
+8. **CSIDriver/StorageClass UX** — done in 0.18 for everything the
+   operator can own (CSIDriver, VolumeSnapshotClass, view role, SCC
+   grants, PSA labels: operand reconciler). StorageClasses remain manual
+   by design (site choices).
 9. **CI job** — `make bundle && git diff --exit-code` (drift guard) +
    `make bundle-validate` in the existing workflow set (~1 h; note:
    generator needs python3+PyYAML and kubectl).

@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# RBAC for the operand reconciler (internal/operator/operands): the
+# cluster-controller-manager creates and maintains the objects an OLM
+# subscription cannot install from a bundle - the node DaemonSets, the
+# CSIDriver, the default VolumeSnapshotClass, the aggregated view role,
+# the privileged PSA labels on the driver namespace - and grants the
+# privileged SCC to the driver service accounts on OpenShift.
+#
+# See docs/5-operator.md ("Operand bootstrap").
+
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: kubusan-operand-bootstrap
+rules:
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    verbs: [get, list, watch, create, update, patch]
+  # clusterroles: maintain aggregate-kubusan-view.  `escalate` is
+  # required because that role grants kubusan.io reads cluster-wide,
+  # more than the reconciler's own ClusterRole holds (RBAC escalation
+  # protection).  The reconciler never creates or edits any other
+  # RBAC object.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [get, list, watch, create, update, patch, escalate]
+  # namespaces: add the privileged pod-security labels to the driver
+  # namespace (merge patch, labels only).
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, patch]
+  # serviceaccounts: existence checks before creating workloads.
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get]
+  # securitycontextconstraints (OpenShift only; inert elsewhere): the
+  # explicit user-list grant on the privileged SCC, i.e. what
+  # `oc adm policy add-scc-to-user privileged` does.  The grant guard
+  # ("you may only add users to an SCC you can use yourself") is
+  # satisfied by the kubusan-privileged-scc binding below.
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [privileged]
+    verbs: [get, update, patch]
+
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: kubusan-operand-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubusan-operand-bootstrap
+subjects:
+  - kind: ServiceAccount
+    name: cluster-controller-manager
+    namespace: kubusan-system
+
+---
+# The privileged SCC for the four driver service accounts, expressed as
+# an RBAC `use` rule instead of (or in addition to) the SCC's own user
+# list.  This is the bootstrap fix for the ocp4bm UAT finding "grant the
+# privileged SCC to the driver SAs before the CSV becomes Ready": under
+# OLM the CSV derives its clusterPermissions from this file, so OLM
+# binds them *before* it creates the operator's own Deployment - which
+# is itself privileged and would otherwise sit in SCC denial (the
+# operator could never grant its way out from a pod that cannot start).
+# The rule lists both group spellings: `security.openshift.io` is the
+# documented one (OpenShift "Managing security context constraints"),
+# `securitycontextconstraints.openshift.io` is the legacy spelling older
+# SCC admission builds match.
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: kubusan-privileged-scc
+rules:
+  - apiGroups: [security.openshift.io, securitycontextconstraints.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [privileged]
+    verbs: [use]
+
+---
+# Subjects may reference service accounts that do not exist yet (fresh
+# OLM install): RBAC resolves them dynamically once OLM creates them
+# from the CSV permissions.
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: kubusan-privileged-scc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubusan-privileged-scc
+subjects:
+  - kind: ServiceAccount
+    name: cluster-controller-manager
+    namespace: kubusan-system
+  - kind: ServiceAccount
+    name: node-controller-manager
+    namespace: kubusan-system
+  - kind: ServiceAccount
+    name: csi-controller-plugin
+    namespace: kubusan-system
+  - kind: ServiceAccount
+    name: csi-node-plugin
+    namespace: kubusan-system

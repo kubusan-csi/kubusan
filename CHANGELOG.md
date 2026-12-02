@@ -7,6 +7,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **The operator now bootstraps every operand itself: an OLM subscription
+  installs a working driver without applying anything by hand (issue
+  #139).**  The new operand reconciler
+  (`internal/operator/operands`, runs leader-elected inside
+  `cluster-controller-manager`) creates and maintains — at startup,
+  then level-triggered every 60 s (10 s after a failed pass) — the
+  objects an OLM bundle cannot carry: the two node DaemonSets, the
+  `CSIDriver`, the default `VolumeSnapshotClass` (deferred with a clear
+  log until the external-snapshotter CRDs arrive), the
+  `aggregate-kubusan-view` ClusterRole, the privileged PSA labels on the
+  driver namespace and, on OpenShift, the privileged SCC grants for the
+  four driver service accounts.  The manifest set is generated from
+  `deploy/kubernetes` into an embedded `manifests.yaml`
+  (`hack/generate-operands.sh`, wired into `make bundle`; the new CI
+  `bundle` job fails on drift), so `deploy/kubernetes` stays the single
+  source of truth.  Adoption is marker-based (`kubusan.io/managed=true`):
+  the operator updates only what it created — objects from a kustomize
+  install or a manual extras apply keep their owner and are only
+  back-filled where missing (matrix in docs/5-operator.md).  New RBAC
+  (`deploy/kubernetes/rbac/operand_bootstrap.yaml`): the
+  `kubusan-operand-bootstrap` role for the reconciler and
+  `kubusan-privileged-scc` binding the `use` verb on the privileged SCC
+  to all four driver SAs — the CSV derives it, so OLM binds it before
+  creating the (privileged) workloads.  `deploy/operator/extras/` stays
+  generated as reference and uninstall aid; applying it is no longer
+  part of the install flow.
+
+
 - **The shared-VG lock stack is now containerized: no host handwork
   left (issue #138).**  What previously required, on *every* node,
   `dnf install lvm2-lockd sanlock` (or RHCOS coreos layering), an
@@ -108,6 +136,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   v0.18).
 
 ### Fixed
+
+- **The ocp4bm UAT install traps around a fresh OLM subscription are
+  gone (issue #139).**  A subscription used to need manual work before
+  and right after the CSV turned Ready, each step a CrashLoop or a
+  silently half-working driver if forgotten: applying the extras
+  DaemonSets, pre-creating the namespace with privileged PSA labels,
+  granting the privileged SCC to the four driver SAs *before* the CSV
+  became Ready (the operator Deployment itself is privileged, so this
+  included granting the operator its own way in), applying the
+  `CSIDriver`, the `VolumeSnapshotClass` and the `aggregate-kubusan-view`
+  ClusterRole.  The operand reconciler (see Added) now performs all of
+  it — SCC grants strictly before the workloads — and the privileged-SCC
+  `use` rules ride in the CSV's clusterPermissions, so even the
+  operator's own pods pass SCC admission on a cold cluster.  The one
+  remaining manual step is inherently pre-operator: on a dedicated
+  install namespace, its privileged PSA labels must exist before the
+  operator's first pod schedules (no pod can lift its own admission
+  gate); documented in docs/5-operator.md and `extras/README.md`.
 
 - **`dm.IsLvmActive` no longer reports every volume active on a fully
   quiesced node (second root cause of F5, found while verifying the

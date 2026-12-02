@@ -5,15 +5,16 @@
 #
 # The KubuSAN node components must run once per node, but OLM's CSV
 # install strategy only supports Deployments and the OLM bundle
-# object allow-list does not include DaemonSets. Apply these two
-# DaemonSets into the namespace the KubuSAN operator subscription
-# installs into, e.g.:
+# object allow-list does not include DaemonSets.  The operator
+# therefore creates and maintains them itself (operand reconciler,
+# internal/operator/operands); applying this file is NOT needed after
+# a subscription install.
 #
-#   kubectl -n kubusan-system apply -f daemonsets.yaml
+# It remains the plain-YAML reference of what the operator applies
+# into the install namespace (serviceAccountName: csi-node-plugin /
+# node-controller-manager) and doubles as the uninstall aid:
 #
-# They need the ServiceAccounts (and their role bindings) that OLM
-# creates for the subscription, so apply them *after* installing the
-# operator. Re-apply after each operator upgrade.
+#   kubectl -n <install-namespace> delete -f daemonsets.yaml
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
