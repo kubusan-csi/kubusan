@@ -51,6 +51,45 @@ jobs:
             exit 1
           }
 
+  # bundle/, deploy/operator/extras/ and the embedded operand manifests
+  # (internal/operator/operands/manifests.yaml) are generated from
+  # deploy/kubernetes; see docs/5-operator.md.  The generator needs
+  # kubectl's kustomize and python3+PyYAML.
+  bundle:
+    name: Bundle, extras and embedded operands in sync
+    runs-on: ubuntu-latest
+    env:
+      # The rendered YAML must byte-match what maintainers generate; the
+      # built-in kustomize version matters, so pin kubectl (update
+      # together with regenerated bundle commits).
+      KUBECTL_VERSION: v1.36.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install generator dependencies
+        run: |
+          set -o errexit -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+          curl -fsSL -o kubectl \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+
+      - name: Regenerate and check for drift
+        run: |
+          set -o errexit -o pipefail
+          # createdAt defaults to the git committer date, which differs
+          # on PR merge commits; pin it to the committed CSV's value.
+          BUNDLE_CREATED_AT=$(python3 -c "import yaml; print(yaml.safe_load(" \
+            "open('bundle/manifests/kubusan-operator.clusterserviceversion.yaml'))" \
+            "['metadata']['annotations']['createdAt'])")
+          export BUNDLE_CREATED_AT
+          make bundle
+          git diff --exit-code -- bundle deploy/operator/extras internal/operator/operands || {
+            echo '::error::bundle, extras or embedded operand manifests are out of date; run "make bundle" and commit'
+            exit 1
+          }
+
       # Runs the full unit suite with coverage; `make lint` (vet included)
       # runs as a prerequisite of the same target chain.
       - name: Unit tests with coverage
