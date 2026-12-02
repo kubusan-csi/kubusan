@@ -1,9 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Regenerates the OperatorHub bundle (bundle/) and the cluster-scoped
-# extras (deploy/operator/extras/) from deploy/kubernetes, rendered
-# through the config/operator overlay. See docs/5-operator.md.
+# Regenerates the OperatorHub bundle (bundle/), the cluster-scoped extras
+# (deploy/operator/extras/) and the operator's embedded operand manifests
+# (internal/operator/operands/manifests.yaml) from deploy/kubernetes,
+# rendered through the config/operator overlay. See docs/5-operator.md.
 
 set -o errexit -o pipefail -o nounset
 
@@ -82,3 +83,12 @@ fi
 args+=(--created-at "${created_at}")
 
 python3 "${script_dir}/generate_bundle.py" "${args[@]}"
+
+# The operator embeds the operand set (DaemonSets, CSIDriver,
+# VolumeSnapshotClass, aggregated view ClusterRole) and reconciles it
+# itself, so an OLM install needs no manual extras application
+# (internal/operator/operands).  Same render, no image pinning: the
+# embedded copy carries the reference pinned in deploy/kubernetes.
+python3 "${script_dir}/generate_operands.py" \
+	--rendered "${rendered}" \
+	--out "${repo_root}/internal/operator/operands/manifests.yaml"

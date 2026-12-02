@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package operands_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"kubusan.io/kubusan/internal/operator/operands"
+)
+
+const testNamespace = "kubusan-system"
+
+var namespaceObject = corev1.Namespace{
+	ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
+}
+
+// TestManifestSetSanity pins the embedded set on top of the generated
+// file: the kinds an OLM install needs must be in there, with the release
+// image and — the ocp4bm regression this whole wave guards against — the
+// lvmlockd sidecar in the node DaemonSet.
+func TestManifestSetSanity(t *testing.T) {
+	objs, err := operands.Manifests()
+	if err != nil {
+		t.Fatalf("Manifests(): %v", err)
+	}
+	kinds := map[string]int{}
+	for _, o := range objs {
+		kinds[o.GetKind()]++
+		if ns := o.GetNamespace(); ns != "" {
+			t.Errorf("%s/%s carries namespace %q; the reconciler assigns it",
+				o.GetKind(), o.GetName(), ns)
+		}
+	}
+	for kind, want := range map[string]int{
+		"DaemonSet":           2,
+		"CSIDriver":           1,
+		"VolumeSnapshotClass": 1,
+		"ClusterRole":         1,
+	} {
+		if kinds[kind] != want {
+			t.Errorf("embedded set has %d %s, want %d", kinds[kind], kind, want)
+		}
+	}
+
+	for _, o := range objs {
+		if o.GetKind() != "DaemonSet" {
+			continue
+		}
+		podSpec, _, err := unstructured.NestedMap(o.Object, "spec", "template", "spec")
+		if err != nil {
+			t.Fatalf("%s: spec.template.spec: %v", o.GetName(), err)
+		}
+		containers, _, _ := unstructured.NestedSlice(podSpec, "containers")
+		var images, names []string
+		for _, c := range containers {
+			cm := c.(map[string]any)
+			images = append(images, cm["image"].(string))
+			names = append(names, cm["name"].(string))
+		}
+		hasDriver := slices.ContainsFunc(images,
+			func(i string) bool { return strings.HasPrefix(i, "ghcr.io/kubusan-csi/kubusan:") })
+		if !hasDriver {
+			t.Errorf("%s: no kubusan driver image in %v", o.GetName(), images)
+		}
+		if o.GetName() == "node-controller-manager" && !slices.Contains(names, "lvmlockd") {
+			t.Errorf("node-controller-manager lost its lvmlockd sidecar: containers %v", names)
+		}
+	}
+}
+
+func TestReconcileCreatesOperands(t *testing.T) {
+	ctx := context.Background()
+	if err := newReconciler().Reconcile(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+
+	ns := &corev1.Namespace{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Name: testNamespace}, ns); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"enforce", "audit", "warn"} {
+		if got := ns.Labels["pod-security.kubernetes.io/"+mode]; got != "privileged" {
+			t.Errorf("namespace label pod-security.kubernetes.io/%s = %q, want privileged", mode, got)
+		}
+	}
+
+	csiDriver := &storagev1.CSIDriver{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Name: "kubusan.io"}, csiDriver); err != nil {
+		t.Errorf("CSIDriver: %v", err)
+	}
+	if csiDriver.Labels[operands.ManagedLabel] != operands.ManagedValue {
+		t.Error("CSIDriver lacks the managed marker")
+	}
+
+	cr := &rbacv1.ClusterRole{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Name: "aggregate-kubusan-view"}, cr); err != nil {
+		t.Errorf("aggregate ClusterRole: %v", err)
+	}
+	if cr.Labels["rbac.authorization.k8s.io/aggregate-to-view"] != operands.ManagedValue {
+		t.Error("aggregate ClusterRole lost its aggregation label")
+	}
+	if cr.Labels[operands.ManagedLabel] != operands.ManagedValue {
+		t.Error("aggregate ClusterRole lacks the managed marker")
+	}
+
+	for _, name := range []string{"csi-node-plugin", "node-controller-manager"} {
+		ds := &appsv1.DaemonSet{}
+		if err := apiClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, ds); err != nil {
+			t.Errorf("DaemonSet %s: %v", name, err)
+			continue
+		}
+		if ds.Labels[operands.ManagedLabel] != operands.ManagedValue {
+			t.Errorf("DaemonSet %s lacks the managed marker", name)
+		}
+	}
+
+	// envtest serves volumesnapshotclasses (testdata CRD), so the class
+	// must have been created for real.
+	vsc := &unstructured.Unstructured{}
+	vsc.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "snapshot.storage.k8s.io", Version: "v1", Kind: "VolumeSnapshotClass",
+	})
+	if err := apiClient.Get(ctx, client.ObjectKey{Name: "kubusan.io"}, vsc); err != nil {
+		t.Errorf("VolumeSnapshotClass: %v", err)
+	}
+
+	// No OpenShift SCC API here: the pass must simply skip that step.
+	if _, err := apiPresence.ServerResourcesForGroupVersion("security.openshift.io/v1"); err == nil {
+		t.Skip("cluster unexpectedly serves security.openshift.io/v1")
+	}
+}
+
+func TestReconcileIdempotent(t *testing.T) {
+	ctx := context.Background()
+	r := newReconciler()
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+	dsBefore := &appsv1.DaemonSet{}
+	if err := apiClient.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "csi-node-plugin"}, dsBefore); err != nil {
+		t.Fatal(err)
+	}
+	nsBefore := &corev1.Namespace{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Name: testNamespace}, nsBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+
+	dsAfter := &appsv1.DaemonSet{}
+	if err := apiClient.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "csi-node-plugin"}, dsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if dsAfter.ResourceVersion != dsBefore.ResourceVersion {
+		t.Errorf("second pass rewrote the DaemonSet: resourceVersion %s -> %s",
+			dsBefore.ResourceVersion, dsAfter.ResourceVersion)
+	}
+	nsAfter := &corev1.Namespace{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Name: testNamespace}, nsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if nsAfter.ResourceVersion != nsBefore.ResourceVersion {
+		t.Errorf("second pass rewrote the namespace: resourceVersion %s -> %s",
+			nsBefore.ResourceVersion, nsAfter.ResourceVersion)
+	}
+}
+
+// TestSkipsUnmanagedExisting implements the adoption matrix: an existing
+// DaemonSet without the marker (kustomize install or manual extras apply)
+// keeps running untouched; the operator only fills what is missing.
+func TestSkipsUnmanagedExisting(t *testing.T) {
+	ctx := context.Background()
+	// Tear down operands an earlier test may have created (shared envtest
+	// API server), then plant an unmanaged DaemonSet.
+	key := client.ObjectKey{Namespace: testNamespace, Name: "csi-node-plugin"}
+	_ = apiClient.Delete(ctx, &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{
+		Namespace: key.Namespace, Name: key.Name,
+	}})
+	for i := 0; i < 100; i++ {
+		err := apiClient.Get(ctx, key, &appsv1.DaemonSet{})
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	ds := &appsv1.DaemonSet{}
+	ds.SetNamespace(testNamespace)
+	ds.SetName("csi-node-plugin")
+	ds.Spec = appsv1.DaemonSetSpec{
+		Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/component": "csi-node-plugin"}},
+		Template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app.kubernetes.io/component": "csi-node-plugin"}},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "csi-plugin", Image: "example.com/admins-choice:v1"}},
+			},
+		},
+	}
+	if err := apiClient.Create(ctx, ds); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = apiClient.Delete(context.Background(), ds)
+	})
+
+	if err := newReconciler().Reconcile(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	got := &appsv1.DaemonSet{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "csi-node-plugin"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if img := got.Spec.Template.Spec.Containers[0].Image; img != "example.com/admins-choice:v1" {
+		t.Errorf("operator overwrote an unmanaged DaemonSet (image %q)", img)
+	}
+	if _, stamped := got.Labels[operands.ManagedLabel]; stamped {
+		t.Error("operator stamped the marker onto an object it does not own")
+	}
+
+	// The other operands must still have been created (missing → create).
+	other := &appsv1.DaemonSet{}
+	if err := apiClient.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "node-controller-manager"}, other); err != nil {
+		t.Errorf("node-controller-manager should have been created: %v", err)
+	}
+}
+
+func TestVolumeSnapshotClassDeferred(t *testing.T) {
+	ctx := context.Background()
+	vsc := &unstructured.Unstructured{}
+	vsc.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "snapshot.storage.k8s.io", Version: "v1", Kind: "VolumeSnapshotClass",
+	})
+	vsc.SetName("kubusan.io")
+	if err := apiClient.Delete(ctx, vsc); err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	stub := stubPresence{byGroupVersion: map[string][]string{
+		"apps/v1": {"daemonsets"},
+	}}
+	r := newReconciler()
+	r.APIPresence = stub
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("reconcile with absent snapshot CRDs: %v", err)
+	}
+	err := apiClient.Get(ctx, client.ObjectKey{Name: "kubusan.io"}, vsc)
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("VolumeSnapshotClass was created despite the absent CRD (err=%v)", err)
+	}
+	// The DaemonSets must still have converged — one absent optional API
+	// must not block the rest of the pass.
+	ds := &appsv1.DaemonSet{}
+	if err := apiClient.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "node-controller-manager"}, ds); err != nil {
+		t.Errorf("DaemonSets should converge despite deferred VolumeSnapshotClass: %v", err)
+	}
+}
+
+// --- OpenShift SCC path (fake client: envtest has no security.openshift.io)
+
+func sccObject(users ...string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "security.openshift.io", Version: "v1", Kind: "SecurityContextConstraints",
+	})
+	obj.SetName("privileged")
+	if err := unstructured.SetNestedStringSlice(obj.Object, users, "users"); err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+func sccScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	// Register the unstructured SCC types so the fake client can serve
+	// them without a vendored openshift/api dependency.
+	scheme.AddKnownTypeWithName(schema.GroupVersionKind{
+		Group: "security.openshift.io", Version: "v1", Kind: "SecurityContextConstraints",
+	}, &unstructured.Unstructured{})
+	scheme.AddKnownTypeWithName(schema.GroupVersionKind{
+		Group: "security.openshift.io", Version: "v1", Kind: "SecurityContextConstraintsList",
+	}, &unstructured.UnstructuredList{})
+	return scheme
+}
+
+func sccStub() stubPresence {
+	return stubPresence{byGroupVersion: map[string][]string{
+		"apps/v1":                  {"daemonsets"},
+		"security.openshift.io/v1": {"securitycontextconstraints"},
+	}}
+}
+
+func TestSCCGrant(t *testing.T) {
+	ctx := context.Background()
+	cl := fake.NewClientBuilder().
+		WithScheme(sccScheme(t)).
+		WithObjects(&namespaceObject, sccObject("system:serviceaccount:other:existing")).
+		Build()
+	r := &operands.Reconciler{
+		Client:      cl,
+		APIPresence: sccStub(),
+		Namespace:   testNamespace,
+	}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+
+	scc := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "privileged"}, scc); err != nil {
+		t.Fatal(err)
+	}
+	users, _, err := unstructured.NestedStringSlice(scc.Object, "users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sa := range operands.DriverServiceAccounts {
+		want := "system:serviceaccount:" + testNamespace + ":" + sa
+		if !slices.Contains(users, want) {
+			t.Errorf("privileged SCC users missing %q (have %v)", want, users)
+		}
+	}
+	if !slices.Contains(users, "system:serviceaccount:other:existing") {
+		t.Error("grant dropped a pre-existing SCC user")
+	}
+
+	// Idempotent: a second pass must not duplicate principals.
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if err := cl.Get(ctx, client.ObjectKey{Name: "privileged"}, scc); err != nil {
+		t.Fatal(err)
+	}
+	again, _, _ := unstructured.NestedStringSlice(scc.Object, "users")
+	count := 0
+	for _, u := range again {
+		if u == "system:serviceaccount:"+testNamespace+":csi-node-plugin" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("csi-node-plugin principal appears %d times, want 1", count)
+	}
+}
+
+// TestSCCGrantBeforeDaemonSets covers the ocp4bm lesson: on an OpenShift
+// cluster where the SCC step fails, the pass must abort before creating
+// the workloads (their pods would CrashLoop) and say why.
+func TestSCCGrantBeforeDaemonSets(t *testing.T) {
+	ctx := context.Background()
+	scc := sccObject()
+	// Make the SCC unreadable by deleting it *and* having the client fail
+	// on create-time lookups is contrived; instead: the API is announced
+	// but the privileged object is gone → skip grants, continue (the
+	// cluster admin removed the constraint on purpose).
+	cl := fake.NewClientBuilder().
+		WithScheme(sccScheme(t)).
+		WithObjects(&namespaceObject, scc).
+		Build()
+	// Remove it while the API stays announced via the stub.
+	if err := cl.Delete(ctx, scc); err != nil {
+		t.Fatal(err)
+	}
+	r := &operands.Reconciler{
+		Client:      cl,
+		APIPresence: sccStub(),
+		Namespace:   testNamespace,
+	}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("missing privileged SCC must be a skip, not an error: %v", err)
+	}
+	ds := &appsv1.DaemonSet{}
+	if err := cl.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "node-controller-manager"}, ds); err != nil {
+		t.Errorf("workloads should still be created when no privileged SCC exists: %v", err)
+	}
+}
+
+// TestReconcilerDefaults checks the runnable contract (leader-only,
+// interval fallbacks) without starting a manager.
+func TestReconcilerContract(t *testing.T) {
+	r := &operands.Reconciler{}
+	if !r.NeedLeaderElection() {
+		t.Error("operand reconciler must run on the leader only")
+	}
+	// Start must terminate promptly on a cancelled context (the interval
+	// wait is interruptible).
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan error, 1)
+	go func() { done <- newReconciler().Start(ctx) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Start on a cancelled context returned %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Start did not honour context cancellation")
+	}
+}

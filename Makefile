@@ -182,8 +182,12 @@ BUNDLE_IMG ?= localhost/kubusan-bundle:v$(BUNDLE_VERSION)
 OPERATOR_SDK_VERSION ?= v1.42.3
 OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk-$(OPERATOR_SDK_VERSION)
 
+.PHONY: operands
+operands: ## Regenerate the operator's embedded operand manifests.
+	hack/generate-operands.sh
+
 .PHONY: bundle
-bundle: ## Regenerate the OLM bundle and the cluster-scoped extras.
+bundle: ## Regenerate the OLM bundle, the extras and the embedded operands.
 	hack/generate-bundle.sh --version $(BUNDLE_VERSION) --image $(BUNDLE_IMAGE)
 
 .PHONY: bundle-build
