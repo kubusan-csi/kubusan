@@ -22,7 +22,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.17.0-beta
-    createdAt: '2026-12-02T10:29:53Z'
+    createdAt: '2026-12-02T15:49:45Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -46,11 +46,13 @@ spec:
     \n* `lvmlockd` + `sanlock` installed and configured on every node, with a\n\
     \  shared VG already created from the LUN\n* kernel modules `nbd` (kernel\
     \ >= 5.14) and `dm-thin-pool` loaded\n* the external-snapshotter CRDs installed\
-    \ for snapshot support\n\n**After installing this operator** apply the extras\
-    \ from\n[deploy/operator/extras](https://github.com/kubusan-csi/kubusan/tree/main/deploy/operator/extras)\n\
-    into the install namespace and cluster: the node DaemonSets (OLM install\n\
-    strategies only support Deployments), the CSIDriver object, and your\nStorageClasses;\
-    \ OperatorHub subscriptions cannot create those kinds.\n"
+    \ for snapshot support\n\n**After installing this operator** nothing else\
+    \ is required for the\ndriver itself: the operator creates and maintains the\
+    \ node DaemonSets,\nthe CSIDriver object, the default VolumeSnapshotClass\
+    \ (once the\nexternal-snapshotter CRDs exist), the aggregated `view` role\
+    \ and — on\nOpenShift — the privileged SCC grants. You only need to add your\
+    \ own\nStorageClasses; they encode site choices (volume group names, resize\n\
+    behavior).\n"
   keywords:
   - storage
   - csi
@@ -392,6 +394,18 @@ spec:
           - patch
         - &id005
           apiGroups:
+          - ''
+          resources:
+          - configmaps
+          verbs:
+          - create
+          - get
+          - list
+          - patch
+          - update
+          - watch
+        - &id006
+          apiGroups:
           - kubusan.io
           resources:
           - nbdexports
@@ -406,7 +420,7 @@ spec:
           - patch
           - update
           - watch
-        - &id006
+        - &id007
           apiGroups:
           - kubusan.io
           resources:
@@ -416,7 +430,7 @@ spec:
           - volumes/finalizers
           verbs:
           - update
-        - &id007
+        - &id008
           apiGroups:
           - kubusan.io
           resources:
@@ -467,6 +481,7 @@ spec:
           - patch
       - serviceAccountName: node-controller-manager
         rules:
+        - *id005
         - apiGroups:
           - ''
           resources:
@@ -474,20 +489,98 @@ spec:
           verbs:
           - create
           - patch
-        - *id005
         - *id006
         - *id007
+        - *id008
       clusterPermissions:
       - serviceAccountName: cluster-controller-manager
         rules:
-        - &id008
+        - apiGroups:
+          - apps
+          resources:
+          - daemonsets
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+        - apiGroups:
+          - storage.k8s.io
+          resources:
+          - csidrivers
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+        - apiGroups:
+          - snapshot.storage.k8s.io
+          resources:
+          - volumesnapshotclasses
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+        - apiGroups:
+          - rbac.authorization.k8s.io
+          resources:
+          - clusterroles
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+          - escalate
+        - apiGroups:
+          - ''
+          resources:
+          - namespaces
+          verbs:
+          - get
+          - patch
+        - apiGroups:
+          - ''
+          resources:
+          - serviceaccounts
+          verbs:
+          - get
+        - apiGroups:
+          - security.openshift.io
+          resourceNames:
+          - privileged
+          resources:
+          - securitycontextconstraints
+          verbs:
+          - get
+          - update
+          - patch
+        - &id009
+          apiGroups:
+          - security.openshift.io
+          - securitycontextconstraints.openshift.io
+          resourceNames:
+          - privileged
+          resources:
+          - securitycontextconstraints
+          verbs:
+          - use
+        - &id010
           apiGroups:
           - ''
           resources:
           - nodes
           verbs:
           - get
-        - &id009
+        - &id011
           apiGroups:
           - ''
           resources:
@@ -497,7 +590,7 @@ spec:
           verbs:
           - get
           - list
-        - &id010
+        - &id012
           apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -682,11 +775,16 @@ spec:
           verbs:
           - update
           - patch
+        - *id009
+      - serviceAccountName: csi-node-plugin
+        rules:
+        - *id009
       - serviceAccountName: node-controller-manager
         rules:
-        - *id008
         - *id009
         - *id010
+        - *id011
+        - *id012
   customresourcedefinitions:
     owned:
     - name: nbdexports.kubusan.io
@@ -715,11 +813,11 @@ spec:
         displayName: Size Bytes
         description: The size of the export. Write-once at creation.
       resources:
-      - &id011
+      - &id013
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id012
+      - &id014
         name: node-controller-manager
         version: v1
         kind: DaemonSet
@@ -766,8 +864,8 @@ spec:
         displayName: Vg Name
         description: Should be set from creation and never updated.
       resources:
-      - *id011
-      - *id012
+      - *id013
+      - *id014
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -789,8 +887,8 @@ spec:
         displayName: Vg Name
         description: Should be set from creation and never updated.
       resources:
-      - *id011
-      - *id012
+      - *id013
+      - *id014
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -829,8 +927,8 @@ spec:
         displayName: Wipe Policy
         description: Should be set from creation and never updated.
       resources:
-      - *id011
-      - *id012
+      - *id013
+      - *id014
     required: []
   apiservicedefinitions:
     owned: []

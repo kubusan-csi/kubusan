@@ -9,7 +9,11 @@
 #   deploy/operator/extras/
 #                       cluster-scoped objects OLM cannot install from a
 #                       bundle (Namespace, CSIDriver, VolumeSnapshotClass,
-#                       the aggregated view ClusterRole)
+#                       the aggregated view ClusterRole) plus the node
+#                       DaemonSets.  The operator's operand reconciler
+#                       (internal/operator/operands) creates and maintains
+#                       these itself starting with 0.18; the directory
+#                       remains the plain-YAML reference and uninstall aid.
 #
 # Design notes (also in docs/5-operator.md):
 #
@@ -53,15 +57,16 @@ DAEMONSETS_INTRO = (
     "#\n"
     "# The KubuSAN node components must run once per node, but OLM's CSV\n"
     "# install strategy only supports Deployments and the OLM bundle\n"
-    "# object allow-list does not include DaemonSets. Apply these two\n"
-    "# DaemonSets into the namespace the KubuSAN operator subscription\n"
-    "# installs into, e.g.:\n"
+    "# object allow-list does not include DaemonSets.  The operator\n"
+    "# therefore creates and maintains them itself (operand reconciler,\n"
+    "# internal/operator/operands); applying this file is NOT needed after\n"
+    "# a subscription install.\n"
     "#\n"
-    "#   kubectl -n kubusan-system apply -f daemonsets.yaml\n"
+    "# It remains the plain-YAML reference of what the operator applies\n"
+    "# into the install namespace (serviceAccountName: csi-node-plugin /\n"
+    "# node-controller-manager) and doubles as the uninstall aid:\n"
     "#\n"
-    "# They need the ServiceAccounts (and their role bindings) that OLM\n"
-    "# creates for the subscription, so apply them *after* installing the\n"
-    "# operator. Re-apply after each operator upgrade.\n"
+    "#   kubectl -n <install-namespace> delete -f daemonsets.yaml\n"
 )
 
 # Short human descriptions for the OperatorHub CRD table; keyed by CRD
@@ -181,11 +186,13 @@ Kubernetes-managed volumes using LVM.
 * kernel modules `nbd` (kernel >= 5.14) and `dm-thin-pool` loaded
 * the external-snapshotter CRDs installed for snapshot support
 
-**After installing this operator** apply the extras from
-[deploy/operator/extras](https://github.com/kubusan-csi/kubusan/tree/main/deploy/operator/extras)
-into the install namespace and cluster: the node DaemonSets (OLM install
-strategies only support Deployments), the CSIDriver object, and your
-StorageClasses; OperatorHub subscriptions cannot create those kinds.
+**After installing this operator** nothing else is required for the
+driver itself: the operator creates and maintains the node DaemonSets,
+the CSIDriver object, the default VolumeSnapshotClass (once the
+external-snapshotter CRDs exist), the aggregated `view` role and — on
+OpenShift — the privileged SCC grants. You only need to add your own
+StorageClasses; they encode site choices (volume group names, resize
+behavior).
 """
 
 ALM_EXAMPLES = [
