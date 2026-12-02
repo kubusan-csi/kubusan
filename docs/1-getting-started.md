@@ -148,12 +148,12 @@ LVM volumes tagged by the old driver are invisible to the new one;
 remove them explicitly (`lvs`/`lvremove` in the shared VG) if the VG is
 meant to start clean.
 
-Note on release refs: the kustomize quick starts apply from the
-rolling `main` branch, because the `v0.17.0-beta` *git tag* predates
-the automation wave (the sidecar DaemonSets and operand reconciler
-landed after it); the pinned *image* tag is `ghcr.io/kubusan-csi/kubusan:v0.17.0-beta`
-in all kustomizations. Once the next tag is cut, use it instead of
-`main` — pin a commit if you need byte-exact reproducibility.
+Note on release refs: the kustomize quick starts pin the
+`v0.17.0-beta` tag, which since 2026-12-02 carries the automation wave
+(the sidecar DaemonSets and operand reconciler included); the pinned
+*image* tag is `ghcr.io/kubusan-csi/kubusan:v0.17.0-beta` in all
+kustomizations. Beta builds replace the image under that tag, so pin a
+commit and the image digest if you need byte-exact reproducibility.
 
 ## Creating the shared volume group
 

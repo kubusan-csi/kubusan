@@ -53,11 +53,12 @@ after either one: create the shared volume group once and a
 StorageClass — the exact commands are in
 [docs/1-getting-started.md](docs/1-getting-started.md).
 
-A note on refs: the quick starts apply the manifests from `main`,
-because the automation wave of the v0.17 line (containerized lock
-stack, operand bootstrap) landed *after* the `v0.17.0-beta` git tag was
-cut; once the next tag is published, replace `main` with it. The
-images the manifests pin are the rolling `v0.17.0-beta` beta builds.
+A note on refs: the quick starts pin the `v0.17.0-beta` tag, which
+carries the full automation wave (containerized lock stack, operand
+bootstrap). The tag is rolled forward on the beta line and pre-release
+images replace `ghcr.io/kubusan-csi/kubusan:v0.17.0-beta` under the
+same name; pin a commit and the image digest if you need byte-exact
+reproducibility.
 
 ### Quick start A: install with the operator (OpenShift / OLM)
 
@@ -144,7 +145,7 @@ privileged PSA labels; needs `kubectl` ≥ 1.27 for the kustomize
 `labels` fields, any recent one qualifies):
 
 ```console
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=main
+$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.0-beta
 ```
 
 On OpenShift there is no operator involved here, so OLM's SCC
@@ -161,7 +162,7 @@ $ kubectl label namespace openshift-storage \
     pod-security.kubernetes.io/enforce=privileged \
     pod-security.kubernetes.io/audit=privileged \
     pod-security.kubernetes.io/warn=privileged
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=main
+$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.0-beta
 ```
 
 (If you insist on a different namespace with the plain
