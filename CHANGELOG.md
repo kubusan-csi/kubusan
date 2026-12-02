@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- docs/12 storage-modes reference: a single consolidated page for the
+  Thin vs. Linear volume modes — feature matrix with code-grounded
+  verdicts, per-mode trade-offs, and VM-workload guidance
+  (`docs/12-storage-modes.md`), cross-linked from the README, docs/1
+  and docs/10.
+
 - **The operator now bootstraps every operand itself: an OLM subscription
   installs a working driver without applying anything by hand (issue
   #139).**  The new operand reconciler

@@ -10,6 +10,12 @@ Unit/envtest coverage lives in CI (`go test ./internal/...`,
 15 packages, lint, `csi-sanity` where a test image is deployable) and
 is not itemized here.
 
+Which features exist per volume mode (Thin vs. Linear) is summarized
+in [docs/12-storage-modes.md](12-storage-modes.md); note that
+snapshot, clone and autoextend runs below are Thin-mode by their
+nature (those features do not exist on Linear), and the power-failure
+spike exercised thin volumes.
+
 ## Environments
 
 | Env | What it is | Storage backend |

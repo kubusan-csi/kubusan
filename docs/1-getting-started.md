@@ -451,8 +451,9 @@ following parameters:
   already visible to all nodes in the cluster.  (In the future, we
   plan to add a way to inform KubuSAN about topological constraints,
   such as a volume group visible to only a subset of the cluster)
-- mode: Optional. At present, this defaults to "Thin". Specifies the mode to
-  use for each volume created by this storage class, can be:
+- mode: Optional. At present, this defaults to "Thin". Specifies the
+  mode to use for each volume created by this storage class, can be:
+  (full comparison of the two modes: [docs/12-storage-modes.md](12-storage-modes.md))
   - "Thin": Volumes are backed by a thin pool LV, and can be sparse
     (unused portions of the volume do not consume storage from the
     VG).  Snapshots, cloning, and online resize are quick, however,
