@@ -292,6 +292,26 @@ func PathExistsOnHost(hostPath string) (bool, error) {
 	}
 }
 
+// KernelModuleLoaded reports whether the kernel module modName is loaded
+// on the host.  sysfs spells module names with underscores (the modprobe
+// name "dm-thin-pool" shows up as /sys/module/dm_thin_pool), so normalize
+// before the stat.  This is the host-side equivalent of checking lsmod,
+// without forking a process for it.
+func KernelModuleLoaded(modName string) (bool, error) {
+	sysfs := "/proc/1/root/sys/module/" + strings.ReplaceAll(modName, "-", "_")
+	return PathExistsOnHost(strings.TrimPrefix(sysfs, "/proc/1/root"))
+}
+
+// LoadKernelModule loads a kernel module on the host (modprobe is
+// idempotent - loading an already-loaded module succeeds).  The command
+// runs in the host's namespaces through nsenter, so it sees the host's
+// /lib/modules and works even on hosts like RHCOS that keep the kernel
+// modules out of our container.
+func LoadKernelModule(modName string) error {
+	_, err := RunOnHost("modprobe", modName)
+	return err
+}
+
 func Dmsetup(args ...string) (Output, error) {
 	log := log.FromContext(context.Background())
 	log.Info("dmsetup command", "args", args)
@@ -340,41 +360,75 @@ func LvmCreateProfile(name string, contents string) error {
 		return fmt.Errorf("lvm profile name \"%s\" must not be \"..\"", name)
 	}
 
-	// This process runs in the host PID namespace, so the host's root dir is accessible through the init process.
-	profileDir := "/proc/1/root/etc/lvm/profile"
-	profilePath := path.Join(profileDir, name+".profile")
+	return writeManagedFileOnHost("etc/lvm/profile", name+".profile", contents)
+}
 
-	f, err := os.CreateTemp(profileDir, "kubusan-*")
+// WriteLvmLocalConf atomically writes /etc/lvm/lvmlocal.conf on the host
+// (see HostProvisioner in internal/manager/node: the file carries the
+// sanlock host_id reserved for this node).  Like LvmCreateProfile it
+// writes through the init process's root so the host's real file is
+// replaced, and it creates /etc/lvm first on hosts where no LVM package
+// ever ran.
+func WriteLvmLocalConf(contents string) error {
+	return writeManagedFileOnHost("etc/lvm", "lvmlocal.conf", contents)
+}
+
+// ReadLvmLocalConf returns the current contents of the host's
+// /etc/lvm/lvmlocal.conf ("" when the file does not exist).
+func ReadLvmLocalConf() (string, error) {
+	data, err := os.ReadFile("/proc/1/root/etc/lvm/lvmlocal.conf")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// writeManagedFileOnHost atomically replaces dirName/fileName under the
+// host's root (reached through the init process, see
+// PathExistsOnHost).  The path components are compiled-in constants
+// (callers pass e.g. "etc/lvm"), never user input, so no traversal
+// checks are needed here; LvmCreateProfile guards its user-derived name
+// before delegating.
+func writeManagedFileOnHost(dirName, fileName, contents string) error {
+	// This process runs in the host PID namespace, so the host's root dir is accessible through the init process.
+	dirPath := path.Join("/proc/1/root", dirName)
+	targetPath := path.Join(dirPath, fileName)
+
+	if err := os.MkdirAll(dirPath, 0o750); err != nil {
+		return fmt.Errorf("failed to create host directory %s: %s", dirName, err)
+	}
+
+	f, err := os.CreateTemp(dirPath, "kubusan-*")
 	if err != nil {
-		return fmt.Errorf("failed to create temporary file for lvm profile \"%s\": %s", name, err)
+		return fmt.Errorf("failed to create temporary file for \"%s\": %s", targetPath, err)
 	}
 	fClosed := false
 	fRenamed := false
 	defer func() {
 		if !fClosed {
 			if err := f.Close(); err != nil {
-				panic(fmt.Sprintf("failed to close lvm profile \"%s\": %s", name, err))
+				panic(fmt.Sprintf("failed to close \"%s\": %s", targetPath, err))
 			}
 		}
 		if !fRenamed {
 			if err := os.Remove(f.Name()); err != nil {
-				panic(fmt.Sprintf("failed to remove temporary file for lvm profile \"%s\": %s", name, err))
+				panic(fmt.Sprintf("failed to remove temporary file for \"%s\": %s", targetPath, err))
 			}
 		}
 	}()
 
 	if err := f.Chmod(0644); err != nil {
-		return fmt.Errorf("failed to chmod lvm profile \"%s\": %s", name, err)
+		return fmt.Errorf("failed to chmod \"%s\": %s", targetPath, err)
 	}
 	if _, err := f.WriteString(contents); err != nil {
-		return fmt.Errorf("failed to write lvm profile \"%s\": %s", name, err)
+		return fmt.Errorf("failed to write \"%s\": %s", targetPath, err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("failed to close lvm profile \"%s\": %s", name, err)
+		return fmt.Errorf("failed to close \"%s\": %s", targetPath, err)
 	}
 	fClosed = true
-	if err := os.Rename(f.Name(), profilePath); err != nil {
-		return fmt.Errorf("failed to rename lvm profile \"%s\": %s", name, err)
+	if err := os.Rename(f.Name(), targetPath); err != nil {
+		return fmt.Errorf("failed to rename \"%s\": %s", targetPath, err)
 	}
 	fRenamed = true
 	return nil

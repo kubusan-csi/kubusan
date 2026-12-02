@@ -80,6 +80,12 @@ type LockspaceStarter struct {
 	// commands.LvmLockStart (tests inject a stub).
 	lockStart func(vgName string) (commands.Output, error)
 
+	// WaitFor gates the first pass on node provisioning (kernel modules,
+	// host_id, lvmlocal.conf, and a bounded wait for the lvmlockd
+	// socket - see HostProvisioner).  SetUpLockspaceStarter wires it to
+	// the provisioner singleton; unit tests leave it nil to run cold.
+	WaitFor func(ctx context.Context) error
+
 	// started remembers the VGs whose lockspace start succeeded.
 	started map[string]bool
 }
@@ -92,6 +98,11 @@ func SetUpLockspaceStarter(mgr ctrl.Manager) error {
 	return mgr.Add(&LockspaceStarter{
 		Client:   mgr.GetClient(),
 		Recorder: mgr.GetEventRecorderFor("kubusan-lockspace-node"),
+		// Host provisioning (and its bounded lockd-socket wait) must
+		// have had its chance before the first lock-start attempt;
+		// SetUpHostProvisioner registers before this in the manager
+		// wiring, so the singleton is set.
+		WaitFor: hostProvisionerSingleton.WaitReady,
 	})
 }
 
@@ -108,6 +119,18 @@ func (s *LockspaceStarter) Start(ctx context.Context) error {
 	interval := s.Interval
 	if interval <= 0 {
 		interval = lockspacePollInterval
+	}
+
+	// Start-dependency: sanlock and lvmlockd (the pod's lockd sidecar)
+	// plus the provisioning steps must have had their bounded chance
+	// first, so the early passes do not fire "lvmlockd is not running"
+	// events while the stack is still booting.  WaitFor is bounded and
+	// never fails the manager.
+	if s.WaitFor != nil {
+		logger.V(1).Info("waiting for node host provisioning before the first lockspace pass")
+		if err := s.WaitFor(ctx); err != nil {
+			return nil // shutdown while waiting
+		}
 	}
 
 	for {

@@ -103,6 +103,24 @@ const (
 		"devices { multipath_component_detection = 0 md_component_detection = 0 } " +
 		"backup { backup = 0 archive = 0 } " +
 		"activation { reserved_memory = 0 }"
+
+	// HostIDConfigMapName is the ConfigMap (in the driver namespace)
+	// holding the central sanlock/lvmlockd host_id assignment: one key
+	// per node name, one host_id per key.  lvm's sanlock lock manager
+	// needs every host of a shared VG to present a host_id that is
+	// unique among all hosts touching that VG and stable across reboots
+	// (docs/1-getting-started.md "LVM configuration"); on OpenShift the
+	// MCO-managed /etc makes per-node lvmlocal.conf editing painful, so
+	// the node controller reserves the ids here - the API server is the
+	// only place that can hand them out without collisions (updates run
+	// under optimistic concurrency) - and writes each node's file from
+	// its own entry.
+	HostIDConfigMapName = "kubusan-host-ids"
+
+	// Sanlock's own limit (docs/1, lvmlocal.conf section): host_id is an
+	// integer in 1..2000.
+	MinHostID = 1
+	MaxHostID = 2000
 )
 
 var (
