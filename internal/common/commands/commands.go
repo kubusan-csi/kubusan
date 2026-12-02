@@ -673,6 +673,80 @@ func LvmLvUpdateCounterIfLower(vgName string, lvName string, key string, value i
 	return value, nil
 }
 
+// LvmDevicesFilePresent reports whether the host carries the per-VG
+// devices file /etc/lvm/devices/<vgName>.  It matters because every
+// "--devicesfile <vg>" command is a hard error ("Devices file not
+// found", exit 5, verified on Fedora 44's lvm2 2.03.38) while the file
+// is missing - an externally created VG (the documented shared-VG
+// workflow) arrives without it.  The name is path-sanitized like
+// LvmCreateProfile's, because it reaches a path outside the container's
+// mount namespace.
+func LvmDevicesFilePresent(vgName string) (bool, error) {
+	if strings.ContainsAny(vgName, "/") {
+		return false, fmt.Errorf("vg name %q must not contain a '/' character", vgName)
+	}
+	if vgName == ".." {
+		return false, fmt.Errorf("vg name %q must not be \"..\"", vgName)
+	}
+	_, err := os.Stat(path.Join("/proc/1/root/etc/lvm/devices", vgName))
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// LvmImportDevices creates the per-VG devices file from the devices the
+// VG actually uses (vgimportdevices writes the file named by
+// --devicesfile itself; verified on a live shared VG).
+func LvmImportDevices(vgName string) (Output, error) {
+	return Lvm("vgimportdevices", "--devicesfile", vgName, vgName)
+}
+
+// LvmVGIsShared reports whether the volume group vgName exists (through
+// the driver's "--devicesfile <vg>" lens, like every other command) and
+// is a shared VG managed by lvmlockd.  The answer comes from the VG
+// metadata itself (vg_shared / vg_lock_type), the same fields the
+// preflight reads.  Callers must treat an error as "unknown" (the VG may
+// not be visible on this node yet) rather than "not shared".
+func LvmVGIsShared(vgName string) (bool, error) {
+	output, err := Lvm(
+		"vgs",
+		"--devicesfile", vgName,
+		vgName,
+		"--options", "vg_shared,vg_lock_type",
+		"--separator", "|",
+		"--noheadings",
+	)
+
+	if err != nil {
+		combined := strings.Join(strings.Fields(string(output.Combined)), " ")
+		if len(combined) > 200 {
+			combined = combined[:200] + "..."
+		}
+		return false, fmt.Errorf("could not read VG %s: %s: %w", vgName, combined, err)
+	}
+	for _, line := range strings.Split(string(output.Stdout), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "|")
+		if len(fields) < 2 {
+			return false, fmt.Errorf("unexpected vgs output %q", line)
+		}
+		shared := strings.TrimSpace(fields[0])
+		lockType := strings.TrimSpace(fields[1])
+		if shared == "1" || shared == "shared" || (lockType != "" && lockType != "-" && lockType != "none") {
+			return true, nil
+		}
+		return false, nil
+	}
+	return false, fmt.Errorf("VG %s not visible in the vgs report", vgName)
+}
+
 // Return the current size of the LV.
 func LvmSize(vgName string, lvName string) (int64, error) {
 	output, err := Lvm(

@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -82,7 +83,21 @@ func newTestLockspaceStarter(t *testing.T, rec record.EventRecorder, objects ...
 		WithRuntimeObjects(objects...).
 		Build()
 
-	return &LockspaceStarter{Client: c, Recorder: rec, started: map[string]bool{}}
+	// The production default for sharedCheck hits the host via lvm;
+	// these tests default to "everything is a shared VG" and assert the
+	// plain-VG skip separately.  devicesFilePresent defaults to "file is
+	// there" (the operator-created VGs of the other scenarios always
+	// have it); the import-on-missing path is asserted on its own.
+	return &LockspaceStarter{
+		Client:      c,
+		Recorder:    rec,
+		started:     map[string]bool{},
+		skipped:     map[string]bool{},
+		sharedCheck: func(string) (bool, error) { return true, nil },
+		devicesFilePresent: func(string) (bool, error) {
+			return true, nil
+		},
+	}
 }
 
 func testPool(name, vg string) *v1alpha1.ThinPoolLv {
@@ -109,7 +124,9 @@ func runLockspacePass(t *testing.T, s *LockspaceStarter) {
 // A first pass starts the lockspace of every distinct VG on this node -
 // via the production invocation path, with exactly the VG name and
 // devices file the reconcilers use - and reports success as an event.
-// Already-started VGs are not poked again.
+// Later passes keep re-verification (the idempotent lock-start doubling
+// as the liveness probe) but stay silent on success: one vgchange per VG
+// and pass, no repeated events.
 func TestLockspaceStarterStartsEachVGOnce(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("lvm", 0, "  Global lock for VG vg0 started for node node-a (1)")
@@ -137,15 +154,15 @@ func TestLockspaceStarterStartsEachVGOnce(t *testing.T) {
 	// Exact command shape through RunOnHost (nsenter + timeout stripped
 	// by the fakes): one call per VG, never one per pool.  Every call
 	// carries the driver's injected --config (config.LvmLockdConfig)
-	// ahead of the sub-command.
+	// directly after the sub-command.
 	calls := fake.Calls("lvm")
 	if len(calls) != 3 {
 		t.Fatalf("expected 3 lvm calls, got %d: %v", len(calls), calls)
 	}
 	cfg := []string{"--config", config.LvmLockdConfig}
-	want := append(append([]string{}, cfg...), "vgchange", "--devicesfile", "vg0", "--lock-start", "vg0")
-	want2 := append(append([]string{}, cfg...), "vgchange", "--devicesfile", "vg1", "--lock-start", "vg1")
-	want3 := append(append([]string{}, cfg...), "vgchange", "--devicesfile", "vg2", "--lock-start", "vg2")
+	want := append(append([]string{"vgchange"}, cfg...), "--devicesfile", "vg0", "--lock-start", "vg0")
+	want2 := append(append([]string{"vgchange"}, cfg...), "--devicesfile", "vg1", "--lock-start", "vg1")
+	want3 := append(append([]string{"vgchange"}, cfg...), "--devicesfile", "vg2", "--lock-start", "vg2")
 	if strings.Join(calls[0], " ") != strings.Join(want, " ") ||
 		strings.Join(calls[1], " ") != strings.Join(want2, " ") ||
 		strings.Join(calls[2], " ") != strings.Join(want3, " ") {
@@ -165,15 +182,25 @@ func TestLockspaceStarterStartsEachVGOnce(t *testing.T) {
 		t.Fatalf("success event should be Normal, got %s", ok[0].eventType)
 	}
 
-	// "Ruhe": a second pass issues no further commands and re-events
-	// nothing.
+	// Re-verification, "Ruhe" in the observable sense: a second pass
+	// re-pokes exactly the started VGs (no fresh shared-checks, no new
+	// VGs invented) and re-events nothing.
 	before := len(fake.Calls("lvm"))
 	runLockspacePass(t, s)
-	if after := len(fake.Calls("lvm")); after != before {
-		t.Fatalf("second pass must not re-run lock-start, calls went %d -> %d", before, after)
+	after := fake.Calls("lvm")
+	if len(after) != before+3 {
+		t.Fatalf("second pass must re-verify the 3 started VGs once each, calls went %d -> %d", before, len(after))
+	}
+	for _, call := range after[before:] {
+		if !strings.Contains(strings.Join(call, " "), "--lock-start") {
+			t.Fatalf("re-verification must use the idempotent lock-start: %v", call)
+		}
 	}
 	if n := len(rec.find(EventReasonLockspaceStarted)); n != 3 {
 		t.Fatalf("second pass must not re-emit success events, got %d", n)
+	}
+	if n := len(rec.find(EventReasonLockspaceStartFailed)); n != 0 {
+		t.Fatalf("silent re-verification must not warn, got %d", n)
 	}
 }
 
@@ -241,15 +268,164 @@ func TestLockspaceStarterRetriesUntilLockdConverges(t *testing.T) {
 		t.Fatalf("expected a success event after converging, got %d", n)
 	}
 
-	// Pass 3: quiet.
+	// Pass 3: re-verification succeeds, stays quiet.
 	runLockspacePass(t, s)
-	if n := len(fake.Calls("lvm")); n != 2 {
-		t.Fatalf("converged VG must not be poked again, got %d attempts", n)
+	if n := len(fake.Calls("lvm")); n != 3 {
+		t.Fatalf("converged VG is only re-verified, got %d attempts", n)
+	}
+	if n := len(rec.find(EventReasonLockspaceStarted)); n != 1 {
+		t.Fatalf("re-verification must not re-emit success events, got %d", n)
+	}
+	if n := len(rec.find(EventReasonLockspaceStartFailed)); n != 1 {
+		t.Fatalf("re-verification success must not warn, got %d", n)
+	}
+}
+
+// Plain (non-shared) volume groups - what the labs and many mixed
+// clusters run - are never touched: no lock-start, no events.  This is
+// the "existing behavior on non-shared VGs" contract: before
+// lvmlockd existed, nothing locked them, and nothing may spam their
+// controllers now.
+func TestLockspaceSkipsPlainVGsSilently(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "  Global lock for VG vg0 started for node node-a (1)")
+
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "plain-vg"))
+	s.sharedCheck = func(vg string) (bool, error) { return false, nil }
+
+	runLockspacePass(t, s)
+	runLockspacePass(t, s)
+
+	if n := len(fake.Calls("lvm")); n != 0 {
+		t.Fatalf("plain VGs must never be lock-started, got %d calls", n)
+	}
+	if len(rec.events) != 0 {
+		t.Fatalf("plain VGs must produce no events, got %v", rec.events)
+	}
+	if s.started["plain-vg"] || !s.skipped["plain-vg"] {
+		t.Fatalf("plain VG must be remembered as skipped: started=%v skipped=%v",
+			s.started["plain-vg"], s.skipped["plain-vg"])
+	}
+}
+
+// A shared check that cannot answer (VG not visible) falls through to
+// the lock-start so the failure keeps its event trail (VG-not-visible
+// hints) instead of going silent.
+func TestLockspaceUnknownSharednessStillAttempts(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddWithStderr("lvm", 5, "", "  Failed to find volume group \"vg0\"")
+
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "vg0"))
+	s.sharedCheck = func(string) (bool, error) { return false, errors.New("VG vg0 not visible") }
+
+	runLockspacePass(t, s)
+
+	if n := len(fake.Calls("lvm")); n != 1 {
+		t.Fatalf("unknown sharedness must still attempt lock-start, got %d calls", n)
+	}
+	warns := rec.find(EventReasonLockspaceStartFailed)
+	if len(warns) != 1 || !strings.Contains(warns[0].message, "/etc/lvm/devices") {
+		t.Fatalf("expected the VG-not-visible warning, got %v", rec.events)
+	}
+}
+
+// The lockspace going away under a "started" VG - the lvmlockd sidecar
+// restarting is the realistic trigger this re-verification exists
+// for - must be noticed (one Warning, state cleared) and re-established
+// (success event again) once lockd answers.
+func TestLockspaceRegressionIsDetectedAndRecovered(t *testing.T) {
+	fake := fakeexec.New(t)
+	okLine := "  Global lock for VG vg0 started for node node-a (1)"
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 0, Stdout: okLine},            // pass 1: start
+		fakeexec.Result{ExitCode: 0, Stdout: okLine},            // pass 2: verify ok
+		fakeexec.Result{ExitCode: 113, Stdout: lockdMissingErr}, // pass 3: lockd restarted, gone
+		fakeexec.Result{ExitCode: 0, Stdout: okLine},            // pass 4: re-started
+	)
+
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "vg0"))
+
+	runLockspacePass(t, s)
+	if !s.started["vg0"] {
+		t.Fatal("setup: pass 1 must start the lockspace")
+	}
+	runLockspacePass(t, s)
+	if !s.started["vg0"] {
+		t.Fatal("setup: pass 2 must keep it started")
+	}
+	if n := len(rec.find(EventReasonLockspaceStartFailed)); n != 0 {
+		t.Fatalf("quiet verification must not warn, got %d", n)
+	}
+
+	runLockspacePass(t, s)
+	if s.started["vg0"] {
+		t.Fatal("a failing verification must clear the started state")
+	}
+	regressions := rec.find(EventReasonLockspaceStartFailed)
+	if len(regressions) != 1 || !strings.Contains(regressions[0].message, "no longer started") {
+		t.Fatalf("expected one regression warning, got %v", regressions)
+	}
+
+	runLockspacePass(t, s)
+	if !s.started["vg0"] {
+		t.Fatal("the next pass must re-establish the lockspace")
+	}
+	if n := len(rec.find(EventReasonLockspaceStarted)); n != 2 {
+		t.Fatalf("recovery must emit the success event again, got %d", n)
 	}
 }
 
 // The warning must point at the specific missing setup step for the
 // canonical lvm2 diagnostics (lockd_start_vg failure texts).
+// An externally created VG (the documented shared-VG admin workflow)
+// has no /etc/lvm/devices/<vg> when this node first sees it - and every
+// --devicesfile command, down to the shared check, is a hard error
+// without it.  The pass must create the file with vgimportdevices
+// before touching the VG, lock-start in the same pass, and never import
+// again while the file stands.
+func TestLockspaceCreatesMissingDevicesFile(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "  Added 1 devices to devices file.")
+
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "vg-ext"))
+
+	var imported []string
+	present := false
+	s.devicesFilePresent = func(string) (bool, error) { return present, nil }
+	s.importDevices = func(vg string) (commands.Output, error) {
+		imported = append(imported, vg)
+		out, err := commands.LvmImportDevices(vg)
+		present = true
+		return out, err
+	}
+
+	runLockspacePass(t, s)
+
+	if len(imported) != 1 || imported[0] != "vg-ext" {
+		t.Fatalf("missing devices file must trigger exactly one import, got %v", imported)
+	}
+	calls := fake.Calls("lvm")
+	// Import first, then the lock-start in the very same pass.
+	if len(calls) != 2 || lvmVerb(calls[0]) != "vgimportdevices" {
+		t.Fatalf("expected import then lock-start, got %v", calls)
+	}
+	if !strings.Contains(strings.Join(calls[0], " "), "--devicesfile vg-ext") {
+		t.Fatalf("import must write the per-VG devices file: %v", calls[0])
+	}
+	if !s.started["vg-ext"] {
+		t.Fatal("the importing pass must already have started the lockspace")
+	}
+
+	runLockspacePass(t, s)
+	if len(imported) != 1 {
+		t.Fatalf("no re-import while the file stands, got %v", imported)
+	}
+}
+
 func TestLockspaceFailureHints(t *testing.T) {
 	cases := []struct {
 		output string

@@ -55,10 +55,27 @@ const (
 // of every shared VG used on this node started.  It learns the VG names
 // exactly like the rest of the node controller does - from the
 // `Spec.VgName` of the driver's objects in the watched namespace, the
-// same string the reconcilers pass as `--devicesfile` - and runs
-// commands.LvmLockStart on the local host for every VG whose start has
-// not yet succeeded.  A successful VG is not poked again ("Ruhe" after
-// success); the periodic pass only watches for NEW VGs appearing.
+// same string the reconcilers pass as `--devicesfile`.
+//
+// Per pass and VG it distinguishes three states:
+//
+//   - never attempted: check whether the VG is actually shared
+//     (commands.LvmVGIsShared).  Plain (non-shared) VGs - what the labs
+//     and mixed clusters run - are skipped silently and stay untouched:
+//     locking them was never lvmlockd's job.  Unknown (VG not visible
+//     yet) counts as "try", so the failure events keep naming that
+//     cause like before.
+//   - not started: run commands.LvmLockStart; success events the
+//     transition and moves the VG to "started".
+//   - started: re-run the same lock-start as the cheap, idempotent
+//     liveness probe (current lvm2 treats an already-started lockspace
+//     as success and exits 0, so this costs one local vgchange per VG
+//     and pass).  A failure means the lockspace went away underneath us
+//   - the containerized lvmlockd restarted, or someone ran
+//     --lock-stop - and the VG drops back to "not started" with a
+//     Warning event, so the next pass (once lockd answers again)
+//     re-establishes it.  Success stays silent: events mark
+//     transitions, not polls.
 //
 // Failures never crash the manager and never block the CSI path: each VG
 // is attempted independently, errors are logged with root-cause hints and
@@ -80,6 +97,19 @@ type LockspaceStarter struct {
 	// commands.LvmLockStart (tests inject a stub).
 	lockStart func(vgName string) (commands.Output, error)
 
+	// sharedCheck answers whether a VG is lvmlockd-managed; nil selects
+	// commands.LvmVGIsShared (tests inject a stub).
+	sharedCheck func(vgName string) (bool, error)
+
+	// devicesFilePresent reports whether the host has the per-VG devices
+	// file that every --devicesfile command requires; nil selects
+	// commands.LvmDevicesFilePresent (tests inject a stub).
+	devicesFilePresent func(vgName string) (bool, error)
+
+	// importDevices creates the devices file from the VG's devices; nil
+	// selects commands.LvmImportDevices (tests inject a stub).
+	importDevices func(vgName string) (commands.Output, error)
+
 	// WaitFor gates the first pass on node provisioning (kernel modules,
 	// host_id, lvmlocal.conf, and a bounded wait for the lvmlockd
 	// socket - see HostProvisioner).  SetUpLockspaceStarter wires it to
@@ -88,6 +118,9 @@ type LockspaceStarter struct {
 
 	// started remembers the VGs whose lockspace start succeeded.
 	started map[string]bool
+
+	// skipped remembers the VGs confirmed plain (not lvmlockd-managed).
+	skipped map[string]bool
 }
 
 // SetUpLockspaceStarter registers the lockspace starter with the node
@@ -116,6 +149,9 @@ func (s *LockspaceStarter) Start(ctx context.Context) error {
 	if s.started == nil {
 		s.started = make(map[string]bool)
 	}
+	if s.skipped == nil {
+		s.skipped = make(map[string]bool)
+	}
 	interval := s.Interval
 	if interval <= 0 {
 		interval = lockspacePollInterval
@@ -128,8 +164,14 @@ func (s *LockspaceStarter) Start(ctx context.Context) error {
 	// never fails the manager.
 	if s.WaitFor != nil {
 		logger.V(1).Info("waiting for node host provisioning before the first lockspace pass")
-		if err := s.WaitFor(ctx); err != nil {
-			return nil // shutdown while waiting
+		// WaitFor only ever returns the context error (bounded grace
+		// on provisioning, never a failure of its own): either way the
+		// manager shuts down here.
+		err := s.WaitFor(ctx)
+		shuttingDown := ctx.Err() != nil
+		_ = err
+		if shuttingDown {
+			return nil //nolint:nilerr // WaitFor surfaces only ctx completion; shutting down is not a failure
 		}
 	}
 
@@ -147,11 +189,13 @@ func (s *LockspaceStarter) Start(ctx context.Context) error {
 	}
 }
 
-// pass runs one level-triggered sweep: list the VGs this node must serve,
-// attempt the lockspace start of every not-yet-started one, and report
-// whether all known VGs are now up.  Exported behaviour is exercised via
-// Start; unit tests call this directly.  The returned error is limited to
-// listing failures.
+// pass runs one level-triggered sweep over the VGs this node must
+// serve: plain VGs are identified once and skipped, not-yet-started
+// shared VGs get their lockspace started, and already-started ones are
+// re-verified with the idempotent lock-start (see the type doc).
+// Events mark transitions only.  Exported behaviour is exercised via
+// Start; unit tests call this directly.  The returned error is limited
+// to listing failures.
 func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 	targets, err := s.listVGs(ctx)
 	if err != nil {
@@ -168,22 +212,97 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 	if lockStart == nil {
 		lockStart = commands.LvmLockStart
 	}
+	sharedCheck := s.sharedCheck
+	if sharedCheck == nil {
+		sharedCheck = commands.LvmVGIsShared
+	}
+	devicesFilePresent := s.devicesFilePresent
+	if devicesFilePresent == nil {
+		devicesFilePresent = commands.LvmDevicesFilePresent
+	}
+	importDevices := s.importDevices
+	if importDevices == nil {
+		importDevices = commands.LvmImportDevices
+	}
 
 	for _, vg := range vgs {
-		if s.started[vg] {
+		// Every --devicesfile command is a hard error while the file is
+		// missing ("Devices file not found", verified on lvm 2.03.38),
+		// and an externally created VG - the documented shared-VG
+		// workflow - arrives without one.  vgimportdevices creates it
+		// and registers the VG's devices; cheap and idempotent, so it
+		// runs before anything else that touches the VG on this node.
+		present, err := devicesFilePresent(vg)
+		if err != nil {
+			logger.Error(err, "could not check the per-VG devices file; will retry", "vg", vg)
 			continue
 		}
+		if !present {
+			output, err := importDevices(vg)
+			if err != nil {
+				combined := truncateOneLine(string(output.Combined))
+				logger.Error(err, "could not create the per-VG devices file; will retry",
+					"vg", vg, "output", combined)
+				s.eventf(targets[vg], corev1.EventTypeWarning, EventReasonLockspaceStartFailed,
+					"could not create /etc/lvm/devices/%s on node %s (vgimportdevices failed): %s",
+					vg, config.LocalNodeName, combined)
+				continue
+			}
+			logger.Info("created the per-VG devices file",
+				"vg", vg, "output", truncateOneLine(string(output.Combined)))
+		}
+
+		if s.started[vg] {
+			// Re-verification.  lvmlockd lock-start is idempotent, so
+			// this doubles as the liveness probe for "our lockspace is
+			// still up in lvmlockd" - which the started map alone cannot
+			// know once the lockd sidecar has been restarted.
+			output, err := lockStart(vg)
+			if err == nil {
+				continue // still up: silence
+			}
+			combined := truncateOneLine(string(output.Combined))
+			delete(s.started, vg)
+			logger.Error(err, "lockspace is no longer confirmed started on this node; will re-start it",
+				"vg", vg, "output", combined)
+			s.eventf(targets[vg], corev1.EventTypeWarning, EventReasonLockspaceStartFailed,
+				"lvmlockd lockspace for VG %s on node %s is no longer started (lvmlockd restarted or lockspace stopped?): %s",
+				vg, config.LocalNodeName, combined)
+			continue
+		}
+		if s.skipped[vg] {
+			continue
+		}
+
+		shared, err := sharedCheck(vg)
+		if err != nil {
+			// "Unknown" (VG not visible, lvm not answering): fall
+			// through to the lock-start, whose failure events name this
+			// cause exactly like before - and a VG that never even shows
+			// up in vgs deserves the noise.
+			logger.V(1).Info("cannot tell whether the VG is shared; attempting lock-start anyway",
+				"vg", vg, "err", err.Error())
+		} else if !shared {
+			// A plain VG is nobody's lockspace: no command, no event.
+			// (docs/1's lock-start step exists for shared VGs; keeping
+			// plain-VG nodes silent preserves their pre-lvmlockd
+			// behavior.)
+			s.skipped[vg] = true
+			logger.Info("VG is not shared; no lvmlockd lockspace needed", "vg", vg)
+			continue
+		}
+
 		output, err := lockStart(vg)
 		if err == nil {
 			s.started[vg] = true
 			logger.Info("lockspace started on this node",
-				"vg", vg, "output", truncateOneLine(string(output.Combined), lockspaceEventMsgMax))
+				"vg", vg, "output", truncateOneLine(string(output.Combined)))
 			s.eventf(targets[vg], corev1.EventTypeNormal, EventReasonLockspaceStarted,
 				"lvmlockd lockspace for VG %s is started on node %s", vg, config.LocalNodeName)
 			continue
 		}
 
-		combined := truncateOneLine(string(output.Combined), lockspaceEventMsgMax)
+		combined := truncateOneLine(string(output.Combined))
 		hint := lockspaceFailureHint(string(output.Combined))
 		logger.Error(err, "could not start lvmlockd lockspace on this node; will retry",
 			"vg", vg, "output", combined, "hint", hint)
@@ -241,31 +360,35 @@ func (s *LockspaceStarter) eventf(obj client.Object, eventType, reason, messageF
 // setup step that is most likely missing on this node.  The matched
 // phrases are the exact diagnostics of lockd_start_vg in lvm2's
 // lib/locking/lvmlockd.c (verified against lvm2 main, v2.03.x).
+// Since the containerized lockd stack (the pod's lvmlockd container),
+// the hints point there first - the host package route of docs/1 only
+// applies to non-driver-managed installs.
 func lockspaceFailureHint(combined string) string {
 	switch {
 	case strings.Contains(combined, "lvmlockd is not enabled"):
-		return "set global/use_lvmlockd = 1 in /etc/lvm/lvm.conf on this node"
+		return "the driver injects global/use_lvmlockd = 1 via --config on every command; if this appears anyway, an ancient lvm2 rejected the injection (docs/1 documents setting it in /etc/lvm/lvm.conf)"
 	case strings.Contains(combined, "invalid sanlock host_id"),
 		strings.Contains(combined, "host_id"):
-		return "set the unique local/host_id in /etc/lvm/lvmlocal.conf on this node"
+		return "the node controller writes local/host_id into /etc/lvm/lvmlocal.conf from the " + config.HostIDConfigMapName + " ConfigMap; look for a recent HostIDReservationFailed event"
 	case strings.Contains(combined, "lock manager sanlock is not running"),
 		strings.Contains(combined, "sanlock"):
-		return "install and start sanlock on this node (systemctl enable --now sanlock)"
+		return "sanlock should run in the lvmlockd container of this node's node-controller-manager pod (kubectl logs -c lvmlockd); host installs: systemctl enable --now sanlock"
 	case strings.Contains(combined, "lvmlockd is not running"),
 		strings.Contains(combined, "lvmlockd not available"):
-		return "install and start lvmlockd on this node (dnf install lvm2-lockd; systemctl enable --now lvmlockd)"
+		return "lvmlockd should run in the lvmlockd container of this node's node-controller-manager pod (kubectl logs -c lvmlockd); host installs: dnf install lvm2-lockd && systemctl enable --now lvmlockd"
 	case strings.Contains(combined, "Failed to find volume group"),
 		strings.Contains(combined, "No volume group found"),
 		strings.Contains(combined, "not found"):
 		return "the VG is not visible on this node: check the shared LUN and /etc/lvm/devices/<vg>"
 	default:
-		return "check lvmlockd, sanlock and the lvmlocal.conf host_id on this node"
+		return "check the lvmlockd container of this node's node-controller-manager pod, and the " + config.HostIDConfigMapName + " host_id in /etc/lvm/lvmlocal.conf"
 	}
 }
 
 // truncateOneLine collapses whitespace and clips long command output so
 // it survives as a single event/log line.
-func truncateOneLine(s string, limit int) string {
+func truncateOneLine(s string) string {
+	limit := lockspaceEventMsgMax
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > limit {
 		return s[:limit] + "..."
