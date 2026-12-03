@@ -14,7 +14,7 @@
 >
 > **Fork status: actively developed, pre-release.** Development happens
 > on [github.com/kubusan-csi/kubusan]; the current line is
-> **v0.17.0-beta** (alpha — see the upgrade caution in
+> **v0.17.0-beta** (beta — see the upgrade caution in
 > [docs/1-getting-started.md](docs/1-getting-started.md)). Since v0.14.0
 > the project identity is the fork-owned `kubusan.io` domain (API group,
 > CSI driver name, derived metadata keys); releases ship plain kustomize

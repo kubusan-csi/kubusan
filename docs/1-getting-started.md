@@ -94,9 +94,9 @@ who owns and maintains the Kubernetes objects:
 | **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace with privileged PSA labels, then OperatorGroup + Subscription — nothing else; details in [README quick start A](../README.md#quick-start-a-install-with-the-operator-openshift--olm) and [docs/5-operator.md](5-operator.md) |
 | **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (or `deploy/openshift`, which adds the OpenShift SCC); details in [README quick start B](../README.md#quick-start-b-install-without-an-operator-kustomize) |
 
-**CAUTION: While KubuSAN is in alpha (ie. a version string
-  v0._minor_._patch_), there will be breaking changes between minor
-  releases.  There are no guarantees that any PVCs or VolumeSnapshots
+**CAUTION: While KubuSAN is pre-1.0 (ie. a version string
+  v0._minor_._patch_, beta line since v0.17.0-beta), there will be
+  breaking changes between minor releases.  There are no guarantees that any PVCs or VolumeSnapshots
   you create under one minor version will still work if you upgrade a
   KubuSAN deployment in-place to another minor version.  The only safe
   approach to using a new minor version is to completely uninstall the
