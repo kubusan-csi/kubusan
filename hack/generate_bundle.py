@@ -9,11 +9,12 @@
 #   deploy/operator/extras/
 #                       cluster-scoped objects OLM cannot install from a
 #                       bundle (Namespace, CSIDriver, VolumeSnapshotClass,
-#                       the aggregated view ClusterRole) plus the node
-#                       DaemonSets.  The operator's operand reconciler
-#                       (internal/operator/operands) creates and maintains
-#                       these itself starting with 0.18; the directory
-#                       remains the plain-YAML reference and uninstall aid.
+#                       PriorityClass, the aggregated view ClusterRole)
+#                       plus the node DaemonSets.  The operator's operand
+#                       reconciler (internal/operator/operands) creates
+#                       and maintains these itself starting with 0.18;
+#                       the directory remains the plain-YAML reference
+#                       and uninstall aid.
 #
 # Design notes (also in docs/5-operator.md):
 #
@@ -309,7 +310,13 @@ def split_objects(docs):
             out["clusterrolebindings"].append(doc)
         elif kind == "ServiceAccount":
             out["serviceaccounts"].append(name)
-        elif kind in ("Namespace", "CSIDriver", "VolumeSnapshotClass"):
+        elif kind in ("Namespace", "CSIDriver", "VolumeSnapshotClass",
+                      "PriorityClass"):
+            # PriorityClass: cluster-scoped, not on the bundle
+            # allow-list, and no CSV mechanism can express it — the
+            # operand reconciler creates it (before the DaemonSets,
+            # see internal/operator/operands applyOrder), the extras
+            # directory carries it for kustomize users and uninstall.
             out["extras"].append(doc)
         else:
             sys.exit(f"ERROR: rendered object {kind}/{name} is unknown to the "
@@ -582,6 +589,7 @@ def main():
         "Namespace": lambda o: "namespace.yaml",
         "CSIDriver": lambda o: "csidriver.yaml",
         "VolumeSnapshotClass": lambda o: "volume-snapshot-class.yaml",
+        "PriorityClass": lambda o: f"{o['metadata']['name']}.priorityclass.yaml",
         "ClusterRole": lambda o: f"{o['metadata']['name']}.clusterrole.yaml",
     }
     others = [o for o in extras if o["kind"] != "DaemonSet"]

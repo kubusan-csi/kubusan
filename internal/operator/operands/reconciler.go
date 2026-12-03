@@ -57,6 +57,7 @@ const (
 	snapshotClassResource   = "volumesnapshotclasses"
 	volumeSnapshotClassKind = "VolumeSnapshotClass"
 	clusterRoleKind         = "ClusterRole"
+	priorityClassKind       = "PriorityClass"
 	daemonSetKind           = "DaemonSet"
 	csiDriverKind           = "CSIDriver"
 	privilegedPSALabelValue = "privileged"
@@ -82,11 +83,14 @@ var DriverServiceAccounts = []string{
 	"csi-node-plugin",
 }
 
-// applyOrder fixes what is created before what: the view role and the
-// CSIDriver are cheap prerequisites, the DaemonSets must only come after
-// the SCC grants (enforced in Reconcile before this loop), the snapshot
-// class last because it depends on externally installed CRDs.
-var applyOrder = []string{clusterRoleKind, csiDriverKind, daemonSetKind, volumeSnapshotClassKind}
+// applyOrder fixes what is created before what: the PriorityClass
+// first because the DaemonSet pod templates reference it and pod
+// creation fails while it is missing; the view role and the CSIDriver
+// are cheap prerequisites; the DaemonSets must only come after the SCC
+// grants (enforced in Reconcile before this loop); the snapshot class
+// last because it depends on externally installed CRDs.
+var applyOrder = []string{priorityClassKind, clusterRoleKind, csiDriverKind,
+	daemonSetKind, volumeSnapshotClassKind}
 
 // APIPresence answers which resources a (group, version) serves.  The
 // production implementation is discovery.NewForConfig; tests inject stubs.

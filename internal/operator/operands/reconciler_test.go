@@ -55,6 +55,7 @@ func TestManifestSetSanity(t *testing.T) {
 		"CSIDriver":           1,
 		"VolumeSnapshotClass": 1,
 		"ClusterRole":         1,
+		"PriorityClass":       1,
 	} {
 		if kinds[kind] != want {
 			t.Errorf("embedded set has %d %s, want %d", kinds[kind], kind, want)
@@ -68,6 +69,12 @@ func TestManifestSetSanity(t *testing.T) {
 		podSpec, _, err := unstructured.NestedMap(o.Object, "spec", "template", "spec")
 		if err != nil {
 			t.Fatalf("%s: spec.template.spec: %v", o.GetName(), err)
+		}
+		// Both node workloads must ride the dedicated PriorityClass
+		// (finding N11: system-node-critical is kube-system-only).
+		if pc, _, _ := unstructured.NestedString(podSpec, "priorityClassName"); pc != "kubusan-node-critical" {
+			t.Errorf("%s: priorityClassName = %q, want kubusan-node-critical",
+				o.GetName(), pc)
 		}
 		containers, _, _ := unstructured.NestedSlice(podSpec, "containers")
 		var images, names []string

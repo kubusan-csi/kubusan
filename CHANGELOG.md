@@ -145,6 +145,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Every container in `deploy/kubernetes` — and with it the CSV
+  deployments and the operand DaemonSets — now carries requests and
+  limits, and the node workloads run under a dedicated PriorityClass
+  (finding N11).**  The `qemu-storage-daemon` sidecar previously had
+  none; the lock-manager sidecar's 128 Mi memory cap was a fault
+  mechanism (an OOM-kill there drops `sanlock`/`lvmlockd` and every
+  volume operation on the node follows) and is now 512 Mi with the
+  rationale documented where it lives.  The new cluster-scoped
+  PriorityClass `kubusan-node-critical` (value 900000000 — under the
+  1e9 user-defined ceiling, above every default workload class,
+  because `system-node-critical` is reserved for kube-system) is
+  created by the operand reconciler **before** the DaemonSets
+  (pods referencing a missing class are rejected), ships in
+  `deploy/kubernetes` + `deploy/operator/extras` and is pinned by the
+  operand sanity/ordering tests.  All numbers are deliberately coarse
+  documented starting points — docs/5-operator.md "Resource sizing"
+  says where and how to tune.
+
 - **The operator's install modes are now OwnNamespace +
   SingleNamespace; AllNamespaces is off (finding N15b).**  KubuSAN
   installs per namespace (OperatorGroup + `WATCH_NAMESPACE`

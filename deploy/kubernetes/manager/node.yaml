@@ -17,6 +17,10 @@ spec:
         kubectl.kubernetes.io/default-container: manager
     spec:
       serviceAccountName: node-controller-manager
+      # See deploy/kubernetes/priorityclass.yaml: the lock-manager
+      # sidecar of this pod holds the shared-VG leases, so the whole
+      # pod outranks general node workloads under pressure.
+      priorityClassName: kubusan-node-critical
       terminationGracePeriodSeconds: 10
       hostPID: true
       containers:
@@ -116,7 +120,15 @@ spec:
               cpu: 25m
               memory: 32Mi
             limits:
-              memory: 128Mi
+              # Generous on purpose (finding N11): sanlock and
+              # lvmlockd are small C daemons (single-digit MiB RSS
+              # each), but an OOM-kill of THIS container takes the
+              # node's lock managers down and every volume operation
+              # on the node follows — the headroom over normal usage
+              # is the point, not the tightness.  512Mi is ~50x the
+              # observed footprint; sites with unusual lease counts
+              # should tune it up rather than down.
+              memory: 512Mi
       initContainers:
         - name: qemu-storage-daemon
           image: kubusan
@@ -138,6 +150,20 @@ spec:
               port: *port
             initialDelaySeconds: 1
             periodSeconds: 1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              # qemu-storage-daemon holds per-export state, not data
+              # (NBD streams through the kernel page cache), so it is
+              # a small process.  The limit is headroom, not an
+              # expected footprint — raise it with the connection
+              # counts on NBD-heavy sites (finding N11: every node
+              # container carries requests+limits now; tune per
+              # cluster, see docs/5-operator.md).
+              cpu: 500m
+              memory: 256Mi
           volumeMounts:
             - name: qsd-sock-dir
               mountPath: /run/qsd

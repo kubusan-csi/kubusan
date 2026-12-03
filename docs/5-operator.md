@@ -110,6 +110,7 @@ CI `bundle` job fails on drift).
 | `CSIDriver` `kubusan.io` | cluster | |
 | `VolumeSnapshotClass` `kubusan.io` | cluster | created only while the external-snapshotter CRDs exist; otherwise deferred with a log line and retried — it appears within one pass (≤ 60 s) after the CRDs arrive |
 | ClusterRole `aggregate-kubusan-view` | cluster | aggregated `view`-aggregator storage view role |
+| PriorityClass `kubusan-node-critical` | cluster | the node workloads' pod templates reference it and kubelet/cluster-autoscaler take it seriously: below the 1e9 user ceiling, above every default workload class (system-node-critical is reserved for kube-system, so it cannot be used). Applied **before** the DaemonSets — pods referencing a missing class are rejected |
 | privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive |
 | privileged **SCC grants** (OpenShift only) | cluster | the two **node** service accounts (`node-controller-manager`, `csi-node-plugin`) are added to the `privileged` SCC's users — the same change `oc adm policy add-scc-to-user privileged -z <sa>` makes, so the principals show up where admins expect them. The two CSV service accounts are deliberately *not* granted: their pods are restricted and must be admitted by restricted-v2 |
 
@@ -121,12 +122,13 @@ The semantics:
   restarting anything.
 * **Order is deliberate** (acceptance-run lessons from the reference
   OpenShift test cluster): PSA labels → SCC
-  grants → ClusterRole → CSIDriver → **DaemonSets** →
+  grants → PriorityClass → ClusterRole → CSIDriver → **DaemonSets** →
   VolumeSnapshotClass. SCC admission is checked at pod creation, so a
   grant racing the DaemonSets from the same pass is too late — pods
-  without it sit in `CreateContainerConfigError`/CrashLoop. If the SCC
-  step fails, the pass aborts and retries early rather than creating
-  doomed pods.
+  without it sit in `CreateContainerConfigError`/CrashLoop; the same
+  reasoning covers the PriorityClass the node pods reference. If the
+  SCC step fails, the pass aborts and retries early rather than
+  creating doomed pods.
 * **Marker-based ownership.** Every object the operator creates carries
   the label `kubusan.io/managed=true`. That label is the adoption
   switch:
@@ -168,6 +170,23 @@ Kubernetes — a plain namespace suffices.
 `deploy/operator/extras/` remains generated as the plain reference and
 uninstall aid (its README says so); applying it manually is no longer
 part of the install flow.
+
+**Resource sizing.** Every container in `deploy/kubernetes` (and
+therefore the CSV deployments and the operand DaemonSets) carries
+requests and limits. The numbers are deliberately coarse, not tuned
+benchmarks: requests are small so scheduling never fails on paper,
+limits are generous headroom over what the processes measurably use
+(the Go controllers, the small C lock daemons, qemu-storage-daemon
+which holds per-export state rather than data). Two places where
+tightness would be a **fault mechanism**, called out where they live:
+the `lvmlockd` sidecar's memory limit (an OOM-kill there drops the
+node's lock managers and every volume operation follows — see the
+comment in `deploy/kubernetes/manager/node.yaml`) and the node pods'
+PriorityClass (`kubusan-node-critical`, since `system-node-critical`
+is reserved for kube-system). Real clusters should tune the numbers
+for their node sizes via a GitOps overlay over
+`deploy/kubernetes` (operator installs: the specs are regenerated
+truth, live edits get reverted — see Upgrading).
 
 ## Install from a subscription
 

@@ -2,10 +2,12 @@
 
 # RBAC for the operand reconciler (internal/operator/operands): the
 # cluster-controller-manager creates and maintains the objects an OLM
-# subscription cannot install from a bundle - the node DaemonSets, the
-# CSIDriver, the default VolumeSnapshotClass, the aggregated view role,
-# the privileged PSA labels on the driver namespace - and grants the
-# privileged SCC to the driver service accounts on OpenShift.
+# subscription cannot install from a bundle - the node DaemonSets (via
+# the namespaced role in operand_daemonsets.yaml), the node
+# PriorityClass, the CSIDriver, the default VolumeSnapshotClass, the
+# aggregated view role, the privileged PSA labels on the driver
+# namespace - and grants the privileged SCC to the driver service
+# accounts on OpenShift.
 #
 # See docs/5-operator.md ("Operand bootstrap").
 
@@ -27,6 +29,13 @@ rules:
     verbs: [get, list, watch, create, update, patch]
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshotclasses]
+    verbs: [get, list, watch, create, update, patch]
+  # priorityclasses: the kubusan-node-critical class the node DaemonSet
+  # pod templates reference (deploy/kubernetes/priorityclass.yaml).
+  # Created before the DaemonSets (applyOrder); preemption-relevant,
+  # deliberately not namespaced.
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
     verbs: [get, list, watch, create, update, patch]
   # clusterroles: maintain the ONE ClusterRole the operand reconciler
   # owns, aggregate-kubusan-view.  Name-scoping is the whole point:

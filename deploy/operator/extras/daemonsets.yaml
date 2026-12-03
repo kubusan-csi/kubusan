@@ -114,6 +114,7 @@ spec:
         volumeMounts:
         - mountPath: /run/csi
           name: socket-dir
+      priorityClassName: kubusan-node-critical
       serviceAccountName: csi-node-plugin
       volumes:
       - hostPath:
@@ -208,7 +209,7 @@ spec:
         name: lvmlockd
         resources:
           limits:
-            memory: 128Mi
+            memory: 512Mi
           requests:
             cpu: 25m
             memory: 32Mi
@@ -246,6 +247,13 @@ spec:
           periodSeconds: 1
           tcpSocket:
             port: 10809
+        resources:
+          limits:
+            cpu: 500m
+            memory: 256Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
         restartPolicy: Always
         securityContext:
           privileged: true
@@ -254,6 +262,7 @@ spec:
           name: qsd-sock-dir
         - mountPath: /dev
           name: dev
+      priorityClassName: kubusan-node-critical
       serviceAccountName: node-controller-manager
       terminationGracePeriodSeconds: 10
       volumes:

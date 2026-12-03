@@ -535,6 +535,17 @@ spec:
           - update
           - patch
         - apiGroups:
+          - scheduling.k8s.io
+          resources:
+          - priorityclasses
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+        - apiGroups:
           - rbac.authorization.k8s.io
           resources:
           - clusterroles

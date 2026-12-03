@@ -23,6 +23,10 @@ labels:
 
 resources:
   - ../namespace
+  # Before csi/manager: their pod templates reference the class, and
+  # the operand reconciler's apply order (internal/operator/operands)
+  # creates it before the DaemonSets for the same reason.
+  - priorityclass.yaml
   - crd
   - csi
   - manager
