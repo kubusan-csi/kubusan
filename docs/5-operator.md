@@ -98,7 +98,8 @@ The semantics:
   every 60 s, and 10 s after a failed pass. A deleted operand, a
   late-installed snapshot CRD, or a manual repair converges without
   restarting anything.
-* **Order is deliberate** (ocp4bm UAT lessons): PSA labels → SCC
+* **Order is deliberate** (acceptance-run lessons from the reference
+  OpenShift test cluster): PSA labels → SCC
   grants → ClusterRole → CSIDriver → **DaemonSets** →
   VolumeSnapshotClass. SCC admission is checked at pod creation, so a
   grant racing the DaemonSets from the same pass is too late — pods
@@ -323,7 +324,8 @@ $ kubectl -n kubusan-system logs deploy/cluster-controller-manager | grep operan
 | `operand pass incomplete, retrying early` | One or more steps failed; the wrapped errors name them. The next pass runs after 10 s — fix the cause and everything converges without a restart |
 | `operand drift touches an immutable field; ...` | Manual delete of that operand, see Upgrading |
 
-Symptoms that used to bite fresh OLM installs (ocp4bm UAT) and what
+Symptoms that used to bite fresh OLM installs (seen on the reference
+OpenShift test cluster) and what
 automates them now: driver pods in `CreateContainerConfigError` or
 CrashLoop meant a missing privileged-SCC grant (now granted *before*
 the DaemonSets, with the CSV `use` rule covering the node pods — the

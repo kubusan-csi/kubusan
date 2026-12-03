@@ -24,11 +24,12 @@ spike exercised thin volumes.
 | **lab cluster B (local qemu)** | Local qemu/KVM 3-node k3s cluster (cluster *nodes* are VMs) | qemu `nbd-client`/NBD LUN, VG `kubusan` |
 | T1 mini-lab (historical) | single-node k3s + loopback LUN | loop file |
 
-Reference driver build for the current state below: **v0.16.0**
-(lab A and lab B each ran dedicated builds carrying #92/#93/#98/#99;
-#98 is merged).  The tagged `v0.16.0` image itself has not yet run a
-full suite on a cluster — that run is scheduled for the v0.16.1 round
-on lab cluster B.
+Reference driver builds for the state recorded below: dedicated
+pre-release builds carrying #92/#93/#98/#99, run separately on lab A
+and lab B.  The tagged `v0.16.0` image itself never ran a full suite;
+the follow-up rounds shipped as v0.16.1 and the v0.17.0-beta
+automation wave and are tracked in the CHANGELOG, not here.  Treat
+this page as the v0.16-era snapshot it is.
 
 ## Current state — container (Pod) tests on lab A
 
@@ -148,7 +149,7 @@ feature gate (`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`).
 * **External RBAC cleanup helper in the lab**: `manager-role` gets deleted
   periodically by an outside actor; a watchdog re-applies it, but a
   suite run hitting a deletion window sees 403-backoff timeouts.
-## Application-consistent snapshots (PR #98, validating 2026-11-27/28)
+## Quiesced snapshots — file-system consistency (PR #98, validating 2026-11-27/28)
 
 Quiesced snapshots (VolumeSnapshotClass parameter `kubusan.io/quiesce:
 "true"`): node-side FIFREEZE window with a 30 s auto-thaw watchdog.

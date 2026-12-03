@@ -200,8 +200,9 @@ jobs:
           # only a real trailer (its own paragraph at the end of the
           # message) counts - 'Signed-off-by: ...' quoted or discussed
           # inside the body is not a sign-off - and the trailer must
-          # carry a 'Name <email>' whose e-mail is the commit author's
-          # (case-insensitive), per developercertificate.org.
+          # carry a 'Name <email>' whose name and e-mail are the
+          # commit author's (compared case-insensitively, surrounding
+          # whitespace ignored), per developercertificate.org.
           while IFS=$'\t' read -r sha subject; do
             trailer=$(git log -1 --format='%(trailers:key=Signed-off-by,only=)' \
                         "$sha" | head -n 1)
@@ -223,6 +224,12 @@ jobs:
             author_email=$(git log -1 --format='%ae' "$sha")
             if [ "${email,,}" != "${author_email,,}" ]; then
               missing+=("$sha $subject -- trailer e-mail ${email} is not the author e-mail ${author_email}")
+            fi
+            author_name=$(git log -1 --format='%an' "$sha")
+            trailer_name=$(printf '%s' "$name" \
+                             | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+            if [ "${trailer_name,,}" != "${author_name,,}" ]; then
+              missing+=("$sha $subject -- trailer name '${trailer_name}' is not the author name '${author_name}'")
             fi
           done < <(git log --no-merges --format='%H%x09%s' "$BASE_SHA..$HEAD_SHA")
 

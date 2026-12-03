@@ -123,14 +123,15 @@ for all new installations.  (Releases before v0.14.0, and their example
 kustomization URLs, install the old identity.)
 
 Moving existing data to a cluster running the renamed driver is manual
-and **not automated**: the two practical routes are a volume
-snapshot/restore across the installations (create a VolumeSnapshot on
-the old cluster, transfer the snapshot content, and restore it into a
-StorageClass served by the new `kubusan.io` driver), or a raw copy of
-the volume contents (`dd` for block volumes, `rsync` for mounted
-filesystems) into freshly provisioned PVCs.  Either way, plan a
-maintenance window and verify the copies before decommissioning the
-old cluster's volumes.
+and **not automated**: the one practical route is a raw copy of the
+volume contents (`dd` for block volumes, `rsync` for mounted
+filesystems) into freshly provisioned PVCs.  VolumeSnapshot/restore
+does **not** cross the boundary: a snapshot's content lives in the old
+installation's shared VG under the old identity, and the `kubusan.io`
+driver cannot ingest it (it is the same blindness the reinstall notes
+below describe for leftover LVs).  Either way, plan a maintenance
+window and verify the copies before decommissioning the old cluster's
+volumes.
 
 Reinstalling on a cluster that previously ran any KubuSAN driver
 (cutover, lab reuse, or a failed attempt) requires removing the old
@@ -255,13 +256,13 @@ node:
 ```console
 $ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
 $ tests/preflight/preflight.sh collect
+```
 
 On OpenShift the preflight pods run with the namespace's `default`
 service account and need its admission grant before they create:
 `oc adm policy add-scc-to-user privileged -z default -n <namespace>`
 (run it once before `apply -k`; remove it afterwards with
 `remove-scc-from-user`).
-```
 
 Per node, the pod (`kubusan preflight-storage --vg my-vg`) prints one
 JSON report on stdout and a compact summary on stderr, using no more
@@ -744,7 +745,7 @@ CR.
 When the node that activates a volume's LVM thin LV dies, the volume
 stays pinned to it and pods cannot start elsewhere until that node
 rejoins. If it is not coming back (or not soon), you can command the
-driver to activate the volume on a surviving node (upstream issue #65).
+driver to activate the volume on a surviving node.
 
 **Precondition — verify, do not assume**: the node that last activated
 the volume MUST be confirmed powered off or otherwise fenced from the
