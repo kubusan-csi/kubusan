@@ -75,7 +75,6 @@ rules:
   resources:
   - nbdexports/finalizers
   - snapshots/finalizers
-  - thinpoollvs/finalizers
   - volumes/finalizers
   verbs:
   - update
