@@ -339,7 +339,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   (event plus backoff park, no silent re-freeze).
 
 - **Duplicate-node verification during NBD export replay queries the
-  real node list (finding N3).**  `qemu-storage-daemon` keeps no block
+  real node list.**  `qemu-storage-daemon` keeps no block
   backends, so `query-block` answers an empty list even while
   `blockdev-add` nodes are live.  The duplicate-node check the export
   path relies on asked `query-block` anyway and expected a fabricated
@@ -357,7 +357,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   `TestQueryNamedBlockNodesRealShape`.
 
 - **The `kubusan.io/force-activate` takeover annotation is now consumed
-  on the volume node path too (finding N4).**  The annotation exempts
+  on the volume node path too.**  The annotation exempts
   the named node from `NodeStageVolume`'s cross-node RWO guard — the
   stage error even tells the operator to set it — but only the
   ThinPoolLv node controller ever consumed the one-shot command.
@@ -737,11 +737,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   now issues a blind, EINVAL-tolerant FITHAW immediately before the
   umount, whoever froze it; and a detach that meets the leaked state
   created outside the driver (kubelet racing a mount helper, an
-  operator's umount) - remove EBUSY, no mount, open count > 0 - runs
-  one bounded recovery: temporary mount, thaw, umount, retry, loudly.
-  Any lookup or recovery failure keeps the previous bounded-wait
-  behavior.  An outsider who freezes *and* unmounts by hand must still
-  thaw by hand; the docs say so.
+  operator's umount) - remove EBUSY, no mount, open count > 0 -
+  reported it with the previous bounded-wait behavior.  The automatic
+  recovery designed for exactly that state (temporary mount, thaw,
+  umount, retry) shipped broken in this release: its decisive sysfs
+  read exists on no kernel, so it never fired.  It was removed before
+  v0.17.0 as unsafe to enable - see the Unreleased entry.  An outsider
+  who freezes *and* unmounts by hand must still thaw by hand; the docs
+  say so.
 - **The freeze window is now bounded on every path the driver runs**
   (three separate escapes closed).  A node that had frozen the file
   system but could not
