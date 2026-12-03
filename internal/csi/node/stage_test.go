@@ -441,3 +441,73 @@ func TestNodeStageVolumeRejectsForeignSingleNodeOwner(t *testing.T) {
 		}
 	})
 }
+
+// N4: the force-activate annotation must be ONE-SHOT on the
+// linear/volume node path too, not just on the thin-pool path.  Before
+// the fix NodeStageVolume exempted the named node forever: a takeover
+// completed, the annotation survived (only the ThinPoolLv reconciler
+// consumed it, and linear volumes have none), and the RWO guard stayed
+// disabled for every future conflict on that volume - while the stage
+// error message itself instructs the operator to set it.
+func TestNodeStageVolumeForceTakeoverConsumedOnVolumePath(t *testing.T) {
+	const remote = "dead-node-b"
+
+	linearRWO := func(mut func(*v1alpha1.Volume)) *v1alpha1.Volume {
+		return newVolume(t, "pvc-linear-rwo", func(v *v1alpha1.Volume) {
+			v.Spec.Mode = v1alpha1.VolumeModeLinear
+			v.Spec.AccessModes = []v1alpha1.VolumeAccessMode{v1alpha1.VolumeAccessModeSingleNodeSingleWriter}
+			v.Spec.AttachToNodes = []string{remote}
+			v.Status.AttachedToNodes = []string{remote, stageNode}
+			if mut != nil {
+				mut(v)
+			}
+		})
+	}
+	req := func(t *testing.T) *csi.NodeStageVolumeRequest {
+		return &csi.NodeStageVolumeRequest{
+			VolumeId:          "pvc-linear-rwo",
+			StagingTargetPath: filepath.Join(t.TempDir(), "stage"),
+			VolumeCapability:  blockCapability(),
+		}
+	}
+	stored := func(t *testing.T, s *NodeServer) *v1alpha1.Volume {
+		v := &v1alpha1.Volume{}
+		if err := s.client.Get(context.Background(), client.ObjectKey{Name: "pvc-linear-rwo", Namespace: config.Namespace}, v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	// Stage 1: takeover onto stageNode with the annotation armed. The
+	// stage must succeed AND consume the annotation exactly like the
+	// thin-pool reconciler does.
+	s := newTestNodeServer(t, linearRWO(func(v *v1alpha1.Volume) {
+		v.Annotations = map[string]string{config.ForceActivateAnnotation: stageNode}
+	}))
+	if _, err := s.NodeStageVolume(context.Background(), req(t)); err != nil {
+		t.Fatalf("armed takeover must stage: %v", err)
+	}
+	if got := stored(t, s).GetAnnotations()[config.ForceActivateAnnotation]; got != "" {
+		t.Errorf("completed takeover left the annotation %q behind: on the linear path nothing consumes it, so the RWO guard stays disabled forever", got)
+	}
+
+	// Stage 2: the takeover result stands (only stageNode holds the
+	// volume): staging stays idempotent even with the annotation gone.
+	takeoverStand := linearRWO(nil)
+	takeoverStand.Spec.AttachToNodes = []string{stageNode}
+	s2 := newTestNodeServer(t, takeoverStand)
+	if _, err := s2.NodeStageVolume(context.Background(), req(t)); err != nil {
+		t.Fatalf("re-stage on the established owner must stay idempotent: %v", err)
+	}
+
+	// Stage 3: a new conflict while remote holds again (the consumed
+	// command must NOT exempt anybody): rejected.
+	reconflict := linearRWO(func(v *v1alpha1.Volume) {
+		v.Status.AttachedToNodes = []string{remote}
+	})
+	s3 := newTestNodeServer(t, reconflict)
+	_, err := s3.NodeStageVolume(context.Background(), req(t))
+	if err == nil || status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("a stale (consumed) takeover must not exempt a fresh conflict, got %v", err)
+	}
+}

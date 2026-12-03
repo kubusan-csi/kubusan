@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/mount-utils"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
@@ -154,7 +155,55 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 
 	// success
 
+	// The issue #65 takeover this staging may have completed is a
+	// ONE-SHOT command: consume the force-activate annotation here too,
+	// not only in the ThinPoolLv node controller.  Linear/volume-mode
+	// volumes have no ThinPoolLv, so without this the annotation named
+	// this node forever and stagesConflictingWithRemoteOwner stayed
+	// exempt - re-opening exactly the two-writers-on-one-RWO-window the
+	// guard exists for, long after the deliberate takeover was over.
+	// Best effort: staging itself succeeded, and both consumers re-check
+	// the annotation on a fresh read, so a failed cleanup only leaves
+	// the (pre-existing) exemption in place and a later stage or
+	// reconcile removes it.
+	if forcedTakeoverRequestedLocally(volume) {
+		if err := s.consumeForceTakeover(ctx, namespacedName); err != nil {
+			log.FromContext(ctx).Error(err,
+				"could not consume the completed force-activate takeover annotation; the single-node guard stays exempt for this volume until a later stage or reconcile removes it",
+				"volumeId", req.VolumeId, "node", config.LocalNodeName)
+		}
+	}
+
 	return &csi.NodeStageVolumeResponse{}, nil
+}
+
+// consumeForceTakeover removes the kubusan.io/force-activate annotation
+// from the Volume once staging on the named node has succeeded, making
+// the operator command one-shot.  Mirrors the thin-pool path
+// (internal/manager/node consumeForceTakeover): optimistic-lock retry
+// over a fresh read, no-op when the annotation is gone or aimed at
+// another node, no-op when the Volume is already deleted.
+func (s *NodeServer) consumeForceTakeover(ctx context.Context, namespacedName client.ObjectKey) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &v1alpha1.Volume{}
+		if err := s.client.Get(ctx, namespacedName, fresh); err != nil {
+			if errors.IsNotFound(err) {
+				return nil // deletion raced us: no command left to consume
+			}
+			return err
+		}
+		if fresh.GetAnnotations()[config.ForceActivateAnnotation] != config.LocalNodeName {
+			return nil // already consumed, gone, or aimed elsewhere
+		}
+		delete(fresh.Annotations, config.ForceActivateAnnotation)
+		if err := s.client.Update(ctx, fresh); err != nil {
+			return err
+		}
+		log.FromContext(ctx).Info("force-activate takeover staged; consumed the one-shot annotation "+
+			"(annotate the same node again to command another takeover)",
+			"volume", namespacedName.Name, "node", config.LocalNodeName)
+		return nil
+	})
 }
 
 // capabilityIsSingleNode reports whether a CSI access mode pins the
@@ -196,12 +245,13 @@ func volumeAdmitsMultiNode(volume *v1alpha1.Volume) bool {
 // has then already resolved the multi-writer question deliberately,
 // so NodeStageVolume must not block the takeover it was asked for.
 // The command is one-shot: completing a takeover CONSUMES the
-// annotation (the node controller removes it), so a consumed takeover
-// no longer exempts - while the fenced former owner still lingers in
-// Spec.AttachToNodes, kubelet's staging retries ride out the stale
-// entry until the reclaim or a re-annotation.  (Must mirror
-// forceTakeoverRequested in internal/manager/node, which the CSI
-// plugin does not import.)
+// annotation (NodeStageVolume removes it after a successful stage on
+// the named node, and the ThinPoolLv node controller removes it once
+// activation is established), so a consumed takeover no longer exempts
+// - while the fenced former owner still lingers in Spec.AttachToNodes,
+// kubelet's staging retries ride out the stale entry until the reclaim
+// or a re-annotation.  (Must mirror forceTakeoverRequested in
+// internal/manager/node, which the CSI plugin does not import.)
 func forcedTakeoverRequestedLocally(volume *v1alpha1.Volume) bool {
 	return config.LocalNodeName != "" &&
 		volume.GetAnnotations()[config.ForceActivateAnnotation] == config.LocalNodeName

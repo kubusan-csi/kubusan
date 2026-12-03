@@ -283,6 +283,91 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   administrative).  The snapshot CRD schema carried the same stale
   claim through the API doc comment.  Text corrected at all three
   sources; bundle regenerated (byte-stable, createdAt pinned).
+- **The K11 dead-client re-check runs again after the export was already
+  stopped.**  `awaitClientDetach` promises that past the
+  drain deadline the wait is re-armed so a later pass re-checks the
+  remaining clients — a node that died only after the first deadline
+  pass is then pruned.  That re-check was dead: it lives inside the
+  drain handshake, which the export-host loop gated on `spec.path != ""`,
+  and the very deadline pass that proceeds with the abrupt teardown
+  clears `spec.path`.  A client whose node became NotReady afterwards
+  was never pruned, and the export (plus the backing LV and the
+  activation handoff riding on it) waited forever — the exact
+  forever-wait K11 was introduced to end.  The deadline-pass handshake
+  now re-runs whenever a drain was requested, its deadline passed and
+  clients remain, independent of `spec.path`.  Pin:
+  `TestHandoffClientDiesAfterPathClearedIsPrunedOnRecheck` (healthy
+  client at the deadline, dead one pass later, export released on the
+  re-armed wake).
+
+- **The frozen-superblock ("Q8") auto-recovery on detach was removed as
+  dead code and hazard — the detach path now reports honestly.**  `RemoveForDetach` used to answer remove-EBUSY with a
+  temporary mount → FITHAW → umount cycle whenever the device was
+  unmounted and its open count was above zero.  The decisive read,
+  `/sys/dev/block/MAJ:MIN/open`, exists on no kernel (verified against
+  6.x sysfs trees), so the check always failed and the recovery never
+  fired — the AUTO-REPAIR log line was fiction, kept green by unit tests
+  that faked the very sysfs file.  Repairing the detection "as written"
+  would have made the cycle live for the first time: the first transient
+  opener (udev, a scanner, a block-mode volume of a starting pod)
+  matches the remaining conditions, and the cycle mounted the device
+  read-write without an fstype behind its holder.  `RemoveForDetach` now
+  only diagnoses (read-only: device node present? mounted anywhere on
+  the host?) and, for the unmounted-but-open state, fails with
+  "frozen device still open; manual recovery required" — naming the
+  holder-hunt and the manual FITHAW escape — while the reconcile requeues.
+  Pins: the rewritten
+  `internal/common/dm/frozen_recovery_test.go` (never mounts even on the
+  old leak signature; honest verdict only when the diagnosis can back
+  it).
+
+- **A second snapshot taking over an expired freeze window now aborts
+  like an owner timeout instead of clearing it quietly.**
+  `Volume.status.freeze` owned by another snapshot whose deadline had
+  passed was garbage-collected silently by the next snapshot's create:
+  no `KubusanFreezeTimeout` event, no freeze-failure backoff and —
+  worst — no withdrawal of the capture that the dead window may already
+  have ordered into the ThinPoolLv, which then leaked or poisoned a
+  later window.  The takeover now runs the same abort path as the
+  owner's own expired window: warning event on the volume, one rung on
+  the per-volume failure ladder, and `RemoveBlob` withdrawal of the
+  foreign capture with its draining marker so the foreign snapshot's
+  next window finishes the teardown before re-freezing.  Pins:
+  `TestQuiesceForeignExpiredWindowAbortsLikeOwnerTimeout` (pure
+  decision; the scripted BlobManager asserts the foreign withdrawal and
+  the marker) and the reworked `TestQuiesceClearsForeignExpiredRequest`
+  (event plus backoff park, no silent re-freeze).
+
+- **Duplicate-node verification during NBD export replay queries the
+  real node list.**  `qemu-storage-daemon` keeps no block
+  backends, so `query-block` answers an empty list even while
+  `blockdev-add` nodes are live.  The duplicate-node check the export
+  path relies on asked `query-block` anyway and expected a fabricated
+  reply shape, so every idempotent export replay after a manager
+  restart was rejected forever with "query-block does not list the
+  node" and the startup rebuild adopted nothing from a surviving
+  daemon.  The check now queries `query-named-block-nodes` and parses
+  the real `BlockDeviceInfo` shape (top-level `node-name` and `file`,
+  `image.filename` as documented fallback) captured live from
+  qemu-storage-daemon 10.2.2; the QMP fakes in the tests only speak
+  captured real replies from here on.  Pins:
+  `TestStartExportReplayAfterManagerRestart`,
+  `TestBlockdevAddDuplicateSameFileAccepted`,
+  `TestSyncBlockdevStateRebuildsFromDaemon`, `TestSyncServerStateStartup`,
+  `TestQueryNamedBlockNodesRealShape`.
+
+- **The `kubusan.io/force-activate` takeover annotation is now consumed
+  on the volume node path too.**  The annotation exempts
+  the named node from `NodeStageVolume`'s cross-node RWO guard — the
+  stage error even tells the operator to set it — but only the
+  ThinPoolLv node controller ever consumed the one-shot command.
+  Linear/volume-mode volumes have no ThinPoolLv, so after a completed
+  takeover the annotation named the node forever and silently disabled
+  the guard for every later conflict on that volume.
+  `NodeStageVolume` now removes it after a successful stage on the
+  named node (fresh read, no-op when gone or aimed elsewhere, best
+  effort — a failed cleanup only defers to a later stage).  Pin:
+  `TestNodeStageVolumeForceTakeoverConsumedOnVolumePath`.
 
 - **`preflight-storage` now checks shared (lvmlockd) volume groups end
   to end (two gaps the acceptance run on the reference OpenShift test
@@ -652,11 +737,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   now issues a blind, EINVAL-tolerant FITHAW immediately before the
   umount, whoever froze it; and a detach that meets the leaked state
   created outside the driver (kubelet racing a mount helper, an
-  operator's umount) - remove EBUSY, no mount, open count > 0 - runs
-  one bounded recovery: temporary mount, thaw, umount, retry, loudly.
-  Any lookup or recovery failure keeps the previous bounded-wait
-  behavior.  An outsider who freezes *and* unmounts by hand must still
-  thaw by hand; the docs say so.
+  operator's umount) - remove EBUSY, no mount, open count > 0 -
+  reported it with the previous bounded-wait behavior.  The automatic
+  recovery designed for exactly that state (temporary mount, thaw,
+  umount, retry) shipped broken in this release: its decisive sysfs
+  read exists on no kernel, so it never fired.  It was removed before
+  v0.17.0 as unsafe to enable - see the Unreleased entry.  An outsider
+  who freezes *and* unmounts by hand must still thaw by hand; the docs
+  say so.
 - **The freeze window is now bounded on every path the driver runs**
   (three separate escapes closed).  A node that had frozen the file
   system but could not

@@ -372,18 +372,19 @@ var abandonedQuiesceCaptures sync.Map // snapshot name -> struct{}
 // removeAbandonedCapture drives the blob-level teardown of a capture
 // whose window was aborted and returns nil once the order is fully
 // withdrawn from the ThinPoolLv.  Any non-finished outcome keeps the
-// marker set so every later pass retries before a new window opens.
-// A nil blobMgr (pure-decision unit tests) is a no-op success.
-func (r *SnapshotReconciler) removeAbandonedCapture(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) error {
+// marker set (under blobName) so every later pass retries before a new
+// window opens.  A nil blobMgr (pure-decision unit tests) is a no-op
+// success.
+func (r *SnapshotReconciler) removeAbandonedCapture(ctx context.Context, blobMgr blobs.BlobManager, blobName string, owner client.Object) error {
 	if blobMgr == nil {
 		return nil
 	}
-	err := blobMgr.RemoveBlob(ctx, snapshot.Name, snapshot)
+	err := blobMgr.RemoveBlob(ctx, blobName, owner)
 	if err == nil {
-		abandonedQuiesceCaptures.Delete(snapshot.Name)
+		abandonedQuiesceCaptures.Delete(blobName)
 		return nil
 	}
-	abandonedQuiesceCaptures.Store(snapshot.Name, struct{}{})
+	abandonedQuiesceCaptures.Store(blobName, struct{}{})
 	return err
 }
 
@@ -403,7 +404,7 @@ func (r *SnapshotReconciler) removeAbandonedCapture(ctx context.Context, blobMgr
 // announced (round-2 review Q2).  A still-pending removal is fine:
 // the marker makes later pass(es) finish it before any new freeze.
 func (r *SnapshotReconciler) withdrawAbortedCapture(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) {
-	err := r.removeAbandonedCapture(ctx, blobMgr, snapshot)
+	err := r.removeAbandonedCapture(ctx, blobMgr, snapshot.Name, snapshot)
 	if err == nil {
 		return
 	}
@@ -412,6 +413,28 @@ func (r *SnapshotReconciler) withdrawAbortedCapture(ctx context.Context, blobMgr
 		return
 	}
 	log.FromContext(ctx).Error(err, "quiesce: could not withdraw the aborted window's snapshot LV; retrying before any new freeze")
+}
+
+// withdrawForeignAbortedCapture withdraws the capture a FOREIGN
+// snapshot's aborted window may have ordered (N5).  The teardown and
+// the draining marker belong to the foreign snapshot: whoever clears
+// its expired window must run them, because after the clear that
+// snapshot's own passes no longer know the window ever existed.  A
+// foreign Snapshot CR that is already gone still gets its LV ordered
+// out (owner references to a deleted object are garbage-collected by
+// k8s, so a name-only stand-in suffices for the removal).
+func (r *SnapshotReconciler) withdrawForeignAbortedCapture(ctx context.Context, blobMgr blobs.BlobManager, foreignName string) {
+	foreign := &v1alpha1.Snapshot{}
+	err := r.Get(ctx, types.NamespacedName{Name: foreignName, Namespace: config.Namespace}, foreign)
+	if err != nil && !errors.IsNotFound(err) {
+		abandonedQuiesceCaptures.Store(foreignName, struct{}{})
+		log.FromContext(ctx).Error(err, "quiesce: could not read the foreign snapshot whose expired window was cleared; its capture teardown is marked for retry", "foreignSnapshot", foreignName)
+		return
+	}
+	if errors.IsNotFound(err) {
+		foreign = &v1alpha1.Snapshot{ObjectMeta: metav1.ObjectMeta{Name: foreignName, Namespace: config.Namespace}}
+	}
+	r.withdrawAbortedCapture(ctx, blobMgr, foreign)
 }
 
 // reconcileQuiesce drives the freeze request for this snapshot and
@@ -441,13 +464,27 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 		expired := !now.Before(freeze.Deadline.Time)
 		switch {
 		case freeze.RequestedBy != snapshot.Name && expired:
-			// A foreign request whose nodes must have thawed anyway:
-			// garbage.  Clear quietly and re-evaluate.
-			log.Info("clearing expired freeze request owned by another snapshot", "requestedBy", freeze.RequestedBy)
+			// A foreign request whose nodes must have thawed anyway.
+			// Clearing it quietly (the old behavior) was NOT a no-op:
+			// the foreign window may already have ordered its capture
+			// into the ThinPoolLv, and nobody ever withdrew it - and
+			// this create sails into a fresh freeze with no event, no
+			// failure ladder and no pace.  A dead foreign window is a
+			// freeze failure for this volume just like this snapshot's
+			// own expired window (case expired below): run the same
+			// abort path - event, backoff ladder, withdrawal of the
+			// foreign capture with its draining marker.
+			freezeErr := fmt.Errorf("snapshot %s aborted: the expired freeze request of snapshot %s (deadline %s) was cleared and all nodes auto-thaw at that deadline; the volume is backing off before a fresh window",
+				snapshot.Name, freeze.RequestedBy, freeze.Deadline.Time.Format(time.RFC3339))
+			log.Error(freezeErr, "quiesce: FOREIGN FREEZE WINDOW EXPIRED, withdrawing its capture",
+				"foreignSnapshot", freeze.RequestedBy,
+				"retryAfter", noteFreezeFailure(volume.Name, now).String())
+			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
 			if err := r.clearFreeze(ctx, volume); err != nil {
 				return false, err
 			}
-			return false, util.NewWatchPending("cleared an expired freeze request")
+			r.withdrawForeignAbortedCapture(ctx, blobMgr, freeze.RequestedBy)
+			return false, freezeErr
 		case freeze.RequestedBy != snapshot.Name:
 			// Somebody else's live request owns the file systems: never
 			// double-freeze; wait it out (its deadline is the bound).
@@ -549,7 +586,7 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 	// events, the KubusanFreezeTimeout of the aborted attempt already
 	// told the story.
 	if _, draining := abandonedQuiesceCaptures.Load(snapshot.Name); draining {
-		if err := r.removeAbandonedCapture(ctx, blobMgr, snapshot); err != nil {
+		if err := r.removeAbandonedCapture(ctx, blobMgr, snapshot.Name, snapshot); err != nil {
 			return false, err
 		}
 	}
