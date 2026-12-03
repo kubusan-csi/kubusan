@@ -16,9 +16,10 @@ a unique sanlock `host_id` in `/etc/lvm/lvmlocal.conf` per machine, an
 `/etc/sanlock/sanlock.conf`, enabled systemd units, a
 `/etc/modules-load.d` drop-in, and `vgchange --lock-start` after every
 node boot. **All of that is gone.** The driver ships the lock stack as
-a sidecar container, injects its LVM options into every command it
-runs, reserves and writes the `host_id` itself, loads the kernel
-modules it needs, and starts lockspaces automatically on every node.
+its own `kubusan-lockd` pod per node, injects its LVM options into
+every command it runs, reserves and writes the `host_id` itself, loads
+the kernel modules it needs, and starts lockspaces automatically on
+every node.
 The one piece of LVM handwork that remains is creating the shared
 volume group once ([below](#creating-the-shared-volume-group)).
 
@@ -84,10 +85,10 @@ authentication until the v0.17 work lands; read "Known exposure" in
 ## Choosing an installation path
 
 Both paths deploy the identical workloads (two controller Deployments,
-two node DaemonSets with the lock-manager sidecar, CRDs, RBAC) from the
-same manifests, and the node automation described in this guide works
-the same on both — it lives in the driver itself. The difference is
-who owns and maintains the Kubernetes objects:
+three node DaemonSets including the `kubusan-lockd` lock-manager, CRDs,
+RBAC) from the same manifests, and the node automation described in
+this guide works the same on both — it lives in the driver itself.
+The difference is who owns and maintains the Kubernetes objects:
 
 | Path | Good fit for | What you apply |
 |---|---|---|
@@ -163,9 +164,10 @@ deliberately installation-method-independent: an administrator who owns
 the SAN creates the VG, the driver consumes it. The VG and lockspace
 are created on any node with access to the LUN *after KubuSAN is
 deployed* — `vgcreate --shared` needs a running lvmlockd, and on a
-KubuSAN node the `lvmlockd` sidecar container already provides one that
-the host's own `lvm` binary talks to through `/run/lvm/lvmlockd.socket`
-(and `pvcreate`/`vgcreate` for a brand-new LUN work the same way).
+KubuSAN node the `kubusan-lockd` pod (a dedicated DaemonSet in the
+driver's namespace) already provides one that the host's own `lvm`
+binary talks to through `/run/lvm/lvmlockd.socket` (and
+`pvcreate`/`vgcreate` for a brand-new LUN work the same way).
 
 Here is how to create a VG named `my-vg` with sufficient room to carve
 out well over 10,000 simultaneous PersistentVolumeClaims and
@@ -228,10 +230,15 @@ referenced by driver objects, every pass re-verifies the lock-start, so
 a lockspace that died in the middle (killed daemon, lease loss)
 recovers without a pod restart too. No manual step, no extra systemd
 unit. The command remains useful as a diagnostic and manual fallback:
-if a node cannot start the lockspace (the sidecar's lvmlockd not up, no
-`host_id` in lvmlocal.conf, VG not visible), the node controller records
-a `LockspaceStartFailed` event on the ThinPoolLv naming the cause and
-keeps retrying — fix the cause and the node recovers without a restart.
+if a node cannot start the lockspace (the `kubusan-lockd` pod's
+lvmlockd not up, no `host_id` in lvmlocal.conf, VG not visible), the
+node controller records a `LockspaceStartFailed` event on the ThinPoolLv
+naming the cause and keeps retrying — fix the cause and the node
+recovers without a restart. The lock pod itself is also self-healing:
+when it restarts (upgrade, eviction, crash), its supervisor re-takes
+this node's sanlock leases — lockspace plus every ACTIVE logical volume
+— so volumes activated before the restart do not stay lockless; watch
+`sanlock lsm -m <host_id>` on the node to see the lease generation move.
 
 Administrators who run `lvm` against the KubuSAN volume groups by hand
 will get the best results with the same options the driver injects into
@@ -319,18 +326,25 @@ see `deploy/kubernetes/preflight/README.md`.
 Everything in this list is automatic on **both** installation paths
 unless noted; nothing here is a host configuration task any more.
 
-* **Lock stack as a sidecar.** The `node-controller-manager` pod runs
-  a container named `lvmlockd` (the `lvmlockd` flavour of the kubusan
-  binary, `internal/lockd`) that supervises `sanlock` and `lvmlockd` as
-  one unit and publishes their sockets at the host paths
+* **Lock stack as a dedicated DaemonSet.** A separate `kubusan-lockd`
+  DaemonSet (one pod per node, alongside the `node-controller-manager`
+  pods) runs the `lockd` container — the `lvmlockd` flavour of the
+  kubusan binary, `internal/lockd` — which supervises `sanlock` and
+  `lvmlockd` as one unit and publishes their sockets at the host paths
   `/run/lvm/lvmlockd.socket` and `/run/sanlock/sanlock.sock` — exactly
   where the host's own `lvm` binaries look for them. RHCOS and standard
   hosts therefore need only `lvm2` (which RHCOS ships); the
   `lvm2-lockd` and `sanlock` packages are *not* needed on the host at
   all. If a node already runs a live `lvmlockd` (an admin preference,
-  or other workloads sharing the VGs natively), the sidecar stands by
+  or other workloads sharing the VGs natively), the lock pod stands by
   instead of fighting it and takes over automatically when that daemon
-  goes away.
+  goes away. Because the lock stack has its own lifecycle, a lock pod
+  that restarts re-takes the node's sanlock leases (lockspace plus
+  every active volume) before anything else runs — see the
+  volume-group section above. The operator sequences the rollout: the
+  dedicated lock pods cover the nodes *before* the node DaemonSet is
+  updated to its sidecar-free form, and rolls lock pods itself one
+  node at a time (its update strategy is `OnDelete`).
 * **Kernel modules.** `nbd` and `dm-thin-pool` are `modprobe`d on
   demand in the host's mount namespace, verified, with a
   `KernelModuleLoadFailed` Warning event when that fails.
@@ -393,7 +407,7 @@ per path:
 4. **Getting the bundle while the OperatorHub listing is pending:**
    serve it through your own CatalogSource (or wait for the listing;
    [docs/5-operator.md](5-operator.md)).
-5. **Watchdog fencing is deliberately off.** The sidecar runs sanlock
+5. **Watchdog fencing is deliberately off.** The lock pod runs sanlock
    with `-w 0` (no wdmd, no `/dev/watchdog`), matching what earlier
    documentation ran with `use_watchdog = 0`. Consequence, stated
    honestly: a partitioned or wedged node is *not* hard-fenced; if it

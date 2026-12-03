@@ -579,14 +579,14 @@ func (e Env) lockSpace(name string, shared bool,
 	if err != nil {
 		// On a shared VG this is itself fatal: without the daemon the
 		// node can never take part.  Name the operational cause (the
-		// driver ships the daemon as the node sidecar) instead of
-		// leaving a socket or binary error to interpret.
+		// driver ships the daemon in the kubusan-lockd DaemonSet)
+		// instead of leaving a socket or binary error to interpret.
 		return lockSpaceUnknown, firstLine(out.Combined),
 			append(problems,
 				"lvmlockd-unavailable:"+name+": no lock daemon "+
 					"answering on this node ("+commandError(out, err)+
-					"); the driver runs it as the lvmlockd sidecar "+
-					"of the node DaemonSet, see docs/1"),
+					"); the driver runs it in the kubusan-lockd "+
+					"DaemonSet, see docs/1"),
 			append(warnings, "lvmlockctl-unavailable: cannot verify "+
 				"lock-start on a shared VG")
 	}

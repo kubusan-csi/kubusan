@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Shared-VG scenario (Tier T2, issue #138): proves the containerized
-# lock stack end to end.  The lock daemons (sanlock supervised by
-# lvmlockd) run as the "lvmlockd" sidecar of the node DaemonSet - no
+# lock stack end to end.  The lock daemons (sanlock + lvmlockd under
+# one supervisor) run in the dedicated kubusan-lockd DaemonSet - no
 # host installs anything.  On the SECOND lab LUN (lun1, strictly
 # separate from the plain kubusan VG on lun0 that smoke.sh depends on)
 # the script creates a --shared VG out of band, exactly like an
@@ -29,27 +29,27 @@ source "${script_dir}/lab3-lib.sh"
 vg=kubusan-shared
 fail() { echo "SHARED LOCKD FAILED: $*" >&2; exit 1; }
 
-lockd_pod() { # <node> -> the lvmlockd sidecar pod running there
+lockd_pod() { # <node> -> the kubusan-lockd pod running there
 	local pod
 	pod=$(lab3_ssh server "kubectl -n kubusan-system get pods \
-		-l app.kubernetes.io/component=node-controller-manager \
+		-l app.kubernetes.io/component=lockd \
 		--field-selector spec.nodeName=${1} \
 		-o jsonpath='{.items[0].metadata.name}'" 2>/dev/null) || true
-	[[ -n "${pod}" ]] || { echo "no node-controller pod on ${1}" >&2; return 1; }
+	[[ -n "${pod}" ]] || { echo "no kubusan-lockd pod on ${1}" >&2; return 1; }
 	echo "${pod}"
 }
 
-# --- 0) the lock stack must already run on every node from the sidecar ----
-# (deploy.sh brought the DaemonSet up; the sidecar started sanlock +
-# lvmlockd because no host daemon answered on /run/lvm.)
+# --- 0) the lock stack must already run on every node from the lock DS ----
+# (deploy.sh brought the DaemonSets up; the lockd container started
+# sanlock + lvmlockd because no host daemon answered on /run/lvm.)
 for node in "${nodes[@]}"; do
 	wait_ssh "${node}" 20 || fail "node ${node} not reachable (vm3-ctl.sh all start?)"
 	for daemon in sanlock lvmlockd; do
 		lab3_ssh "${node}" "pgrep -x ${daemon} >/dev/null" ||
-			fail "${daemon} is not running on ${node} (lvmlockd sidecar?)"
+			fail "${daemon} is not running on ${node} (kubusan-lockd pod?)"
 	done
 done
-echo "=== sanlock + lvmlockd running on all ${#nodes[@]} nodes (sidecar)"
+echo "=== sanlock + lvmlockd running on all ${#nodes[@]} nodes (kubusan-lockd DaemonSet)"
 
 # host_id provisioning: the ConfigMap carries one entry per node and the
 # hosts' lvmlocal.conf files agree with it.
@@ -61,10 +61,10 @@ for node in "${nodes[@]}"; do
 done
 echo "=== host_id ConfigMap and per-node lvmlocal.conf present"
 
-# The sidecar's own lvmlockctl must reach its daemon through the shared
+# The lock pod's own lvmlockctl must reach its daemon through the shared
 # /run/lvm socket.
 for node in "${nodes[@]}"; do
-	lab3_ssh server "kubectl -n kubusan-system exec $(lockd_pod "${node}") -c lvmlockd -- lvmlockctl --info" >/dev/null ||
+	lab3_ssh server "kubectl -n kubusan-system exec $(lockd_pod "${node}") -c lockd -- lvmlockctl --info" >/dev/null ||
 		fail "lvmlockctl cannot reach the daemon on ${node}"
 done
 echo "=== lvmlockd control socket live on all nodes"
@@ -135,7 +135,7 @@ for node in "${nodes[@]}"; do
 	lab3_ssh "${node}" "sudo lvm vgs --config 'global { use_lvmlockd = 1 }' --shared --noheadings -o vg_name --select vg_name=${vg}" |
 		grep -q "${vg}" || fail "${node}: shared VG ${vg} not visible"
 done
-echo "=== shared VG ${vg} recreated and visible on all nodes (host lvm via the sidecar daemon)"
+echo "=== shared VG ${vg} recreated and visible on all nodes (host lvm via the lock pod daemon)"
 
 # --- 2) a StorageClass on the shared VG + the workload --------------------
 lab3_ssh server "KUBUSAN_LAB3_IMAGE_TAG=${image_tag} VG=${vg} bash -s" <<'REMOTE'
@@ -205,14 +205,14 @@ echo "=== provisioned and written on the shared VG"
 REMOTE
 
 # Once a driver object names the VG, every node controller lock-starts
-# it; all sidecars must list the lockspace.
+# it; every lock pod must list the lockspace.
 for node in "${nodes[@]}"; do
 	for _ in $(seq 24); do
-		lab3_ssh server "kubectl -n kubusan-system exec $(lockd_pod "${node}") -c lvmlockd -- lvmlockctl --info" 2>/dev/null |
+		lab3_ssh server "kubectl -n kubusan-system exec $(lockd_pod "${node}") -c lockd -- lvmlockctl --info" 2>/dev/null |
 			grep -q "${vg}" && break
 		sleep 5
 	done
-	lab3_ssh server "kubectl -n kubusan-system exec $(lockd_pod "${node}") -c lvmlockd -- lvmlockctl --info" |
+	lab3_ssh server "kubectl -n kubusan-system exec $(lockd_pod "${node}") -c lockd -- lvmlockctl --info" |
 		grep -q "${vg}" || fail "${node}: lockspace ${vg} not started (node-controller events?)"
 done
 echo "=== lockspace ${vg} started on all nodes"

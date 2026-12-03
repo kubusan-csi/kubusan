@@ -140,6 +140,64 @@ metadata:
   labels:
     app.kubernetes.io/name: kubusan
     app.kubernetes.io/version: v0.17.0-beta
+  name: kubusan-lockd
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: lockd
+      app.kubernetes.io/name: kubusan
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: lockd
+        app.kubernetes.io/name: kubusan
+        app.kubernetes.io/version: v0.17.0-beta
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - lvmlockd
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        image: ghcr.io/kubusan-csi/kubusan:v0.17.0-beta
+        name: lockd
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+        securityContext:
+          privileged: true
+        volumeMounts:
+        - mountPath: /run
+          name: host-run
+        - mountPath: /dev
+          name: dev
+      dnsPolicy: Default
+      hostNetwork: true
+      hostPID: true
+      priorityClassName: kubusan-node-critical
+      serviceAccountName: node-controller-manager
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - hostPath:
+          path: /dev
+          type: Directory
+        name: dev
+      - hostPath:
+          path: /run
+        name: host-run
+  updateStrategy:
+    type: OnDelete
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/version: v0.17.0-beta
   name: node-controller-manager
 spec:
   selector:
@@ -203,23 +261,6 @@ spec:
         volumeMounts:
         - mountPath: /run/qsd
           name: qsd-sock-dir
-      - args:
-        - lvmlockd
-        image: ghcr.io/kubusan-csi/kubusan:v0.17.0-beta
-        name: lvmlockd
-        resources:
-          limits:
-            memory: 512Mi
-          requests:
-            cpu: 25m
-            memory: 32Mi
-        securityContext:
-          privileged: true
-        volumeMounts:
-        - mountPath: /run
-          name: host-run
-        - mountPath: /dev
-          name: dev
       hostPID: true
       initContainers:
       - command:
@@ -265,6 +306,3 @@ spec:
           path: /dev
           type: Directory
         name: dev
-      - hostPath:
-          path: /run
-        name: host-run

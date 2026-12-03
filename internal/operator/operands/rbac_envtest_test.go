@@ -110,6 +110,7 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 	for _, o := range []client.Object{
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "aggregate-kubusan-view"}},
 		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "csi-node-plugin"}},
+		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "kubusan-lockd"}},
 		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "node-controller-manager"}},
 	} {
 		if err := apiClient.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) {
@@ -121,6 +122,10 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 	if err := r.Reconcile(ctx); err != nil {
 		t.Fatalf("operand pass with the shipped (narrowed) roles: %v", err)
 	}
+	// envtest runs no DaemonSet controller: report the freshly created
+	// lockd operand covered, or the finding-N2 migration gate would
+	// defer the second pass for the wrong reason.
+	markLockdCovered(t)
 	if err := r.Reconcile(ctx); err != nil {
 		t.Fatalf("second operand pass (update path, named escalate): %v", err)
 	}
@@ -224,5 +229,27 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 	if err := restricted.List(ctx,
 		&appsv1.DaemonSetList{}, client.InNamespace(testNamespace)); err != nil {
 		t.Errorf("listing DaemonSets in the install namespace must work: %v", err)
+	}
+
+	// The finding-N2 rollout traffic: pods may be listed and deleted in
+	// the install namespace (and nowhere else), but never planted.
+	if err := restricted.List(ctx, &corev1.PodList{},
+		client.InNamespace(testNamespace)); err != nil {
+		t.Errorf("listing pods in the install namespace must work (lockd rollout): %v", err)
+	}
+	if err := restricted.Delete(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "does-not-exist"},
+	}); apierrors.IsForbidden(err) {
+		t.Errorf("deleting a pod in the install namespace must be allowed (404 is fine, Forbidden is not): %v", err)
+	}
+	if err := restricted.Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "squatter-pod"},
+		Spec:       corev1PodTemplate("squatter").Spec,
+	}); !apierrors.IsForbidden(err) {
+		t.Errorf("creating a pod: got %v, want Forbidden", err)
+	}
+	if err := restricted.List(ctx, &corev1.PodList{},
+		client.InNamespace("default")); !apierrors.IsForbidden(err) {
+		t.Errorf("listing pods in another namespace: got %v, want Forbidden", err)
 	}
 }

@@ -38,6 +38,7 @@ first command-line argument (`cmd/main.go`):
 | `csi-node-plugin` | DaemonSet, with node-driver-registrar | Implements CSI stage/publish; resolves a volume to a local device (or NBD connection), formats and mounts filesystems |
 | `cluster-controller-manager` | Deployment | Reconciles `Volume` and `Snapshot` specs against cluster intent and bootstraps the OLM operands; runs restricted, with no host access at all (`internal/manager/cluster`) |
 | `node-controller-manager` | DaemonSet, with a `qemu-storage-daemon` sidecar | Does the actual LVM work on its node — pool LV create/remove included (`ThinPoolLv` reconcile) — keeps `ThinPoolLv.Status` current, serves `NBDExport` objects via QMP (`internal/manager/node`) |
+| `lvmlockd` | DaemonSet `kubusan-lockd` (container `lockd`) | Supervises `sanlock` + `lvmlockd` as one unit on every node, publishes their sockets under the host's `/run`, honors an admin-provided host daemon instead of fighting it, and re-takes the node's leases (lockspace + active LVs) after a pod restart (`internal/lockd`) |
 
 ## Volume modes and the blob abstraction
 
@@ -294,11 +295,16 @@ All nodes manipulate the same VG, so LVM-level coordination is required
 at all times:
 
 - `lvmlockd` with the `sanlock` backend runs on every node — as the
-  `lvmlockd` sidecar container of the node DaemonSet (a Go supervisor
-  that starts sanlock and restarts both together via kubelet), so the
-  hosts need no lock-stack installation; if an administrator does run
-  lvmlockd natively on a node, the sidecar stands down there and takes
-  over if the host daemon disappears.  The VG is a
+  dedicated `kubusan-lockd` DaemonSet (a Go supervisor that starts
+  sanlock and lvmlockd together and restarts the pair as one unit), so
+  the hosts need no lock-stack installation; if an administrator does
+  run lvmlockd natively on a node, the lock pod stands down there and
+  takes over if the host daemon disappears.  The pod has its own
+  lifecycle (update strategy `OnDelete`, rolled node-by-node by the
+  operand reconciler), and after any restart its supervisor re-takes
+  this node's sanlock leases — lockspace plus every active LV — before
+  settling into supervision, so a killed lock pod never leaves
+  activated volumes lockless for long.  The VG is a
   shared lockspace on the LUN itself. Every `lvm` invocation uses a
   per-VG `--devicesfile` (`commands.Lvm*` helpers) plus the shared-VG
   `--config` block so KubuSAN only ever

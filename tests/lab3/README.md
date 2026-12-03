@@ -93,11 +93,20 @@ $ tests/lab3/pool-full-snapshot.sh  # issue #92: snapshot at a full thin pool
                                  # VolumeSnapshot whose create never bound
                                  # reclaims the orphaned CR -> PASSED
 $ tests/lab3/shared-lockd.sh     # issue #138: containerized sanlock+lvmlockd
-                                 # sidecar; a --shared VG on the second LUN
+                                 # in the dedicated kubusan-lockd DaemonSet;
+                                 # a --shared VG on the second LUN
                                  # (lun1) provisioned, written, handed across
                                  # nodes, snapshotted and cloned; the plain
                                  # kubusan VG on lun0 must stay untouched ->
                                  # SHARED LOCKD PASSED
+$ tests/lab3/lockd-takeover.sh   # the lockd pod lifecycle: kill the lock pod
+                                 # under an active Thin-LV and watch the lease
+                                 # re-take (data + device stay put); then walk
+                                 # a live cluster back into the pre-migration
+                                 # sidecar form and migrate it forward again
+                                 # (takeover + re-take + cross-node handoff),
+                                 # printing the exact lock-gap windows ->
+                                 # LOCKD TAKEOVER PASSED
 $ tests/lab3/vm3-ctl.sh all status|start|stop|kill
 $ tests/lab3/vm3-ctl.sh server ssh
 $ tests/lab3/teardown.sh         # ACPI shutdown + NBD server; --kill; --all = rm state

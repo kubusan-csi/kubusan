@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The node-local lock-manager stack (sanlock supervised by lvmlockd) as
+# its OWN DaemonSet, one pod per node (finding N2; see internal/lockd).
+#
+# Why this is NOT a sidecar of the node-controller-manager pod: a
+# sidecar dies with every operator upgrade, rollout restart, OOM kill
+# and eviction of that pod, and every such death releases this node's
+# LV leases while the activated volumes keep running - an unguarded
+# window that only re-acquisition can close.  As a dedicated DaemonSet
+# the daemons survive everything that touches the driver's work pods,
+# and the deaths that remain (node reboots, planned upgrades) are
+# covered by the supervisor's lease keeper (internal/lockd/leases.go),
+# which re-takes the lock of every still-active LV with
+# "lvchange --lockstart" - a lock-only operation that never activates
+# or deactivates a device.
+#
+# Update strategy OnDelete is the second half of the story: a template
+# change (image bump) must NOT restart the lock stack by accident.  The
+# operand reconciler (internal/operator/operands) drives the rollout
+# instead - one pod per reconciliation pass, deleting an old-revision
+# pod only while every node still holds a ready lockd - so a planned
+# upgrade never takes more than one node's lock stack down at a time.
+# An operator image bump therefore rolls out by itself; manual installs
+# delete the pods themselves, e.g.
+#   kubectl -n kubusan-system delete pods -l app.kubernetes.io/component=lockd
+# one node at a time (the replacement rejoins, the keeper re-takes the
+# leases of that node's active volumes within seconds).
+#
+# Networking: hostNetwork so the pod's network namespace IS the host's.
+# The control sockets themselves are filesystem AF_UNIX under the
+# mounted host /run and reach across namespaces either way, but
+# lvmlockctl --info answers over an ABSTRACT socket - namespace-scoped,
+# and the reason the old sidecar's standby detection and the
+# liveness probes were structurally blind (finding N14).  In the host
+# namespace the supervisor's standby validation, the docs' lvmlockctl
+# diagnostics and host-provided daemons (docs/1 adoption mode) all
+# agree; the pod opens no TCP port (dnsPolicy Default, no Service).
+#
+# The pod needs the same host reach as the old sidecar had: the whole
+# /run (socket at /run/lvm/lvmlockd.socket plus the lvm client's pid
+# file at LVMLOCKD_PIDFILE = /run/lvmlockd.pid, which Fedora builds
+# outside /run/lvm - verified against Fedora 44's /usr/sbin/lvm) and
+# /dev (sanlock opens the unused, -w 0 watchdog node).  hostPID for the
+# supervisor's foreign-daemon classification (internal/lockd/foreign.go)
+# and the lease keeper's host commands through nsenter.  The pod ships
+# nothing to the host: no packages, no systemd units (docs/1's
+# containerized posture).
+#
+# The container deliberately does NOT see the host's /etc/lvm: with the
+# default (empty) system.devices filter the lvm commands that lvmlockd
+# runs itself would not find the lockspace devices, so it gets its own
+# tiny /etc/lvm.  The daemons only serve lvm clients over the /run/lvm
+# socket, and those clients supply device and host_id information.
+#
+# Scheduling: the pod is as un-evictable as Kubernetes allows -
+# kubusan-node-critical priority (deploy/kubernetes/priorityclass.yaml)
+# and NO memory limit (finding N2): sanlock and lvmlockd are small C
+# daemons (single-digit MiB RSS each), but an OOM kill takes the node's
+# lock managers down and every volume operation on the node follows.
+# Requests keep the accounting honest; a site under memory pressure
+# must be able to lose the scheduler's tie-break here, not the leases.
+#
+# No probes - deliberately (finding N14, carried over): the supervisor
+# IS the liveness signal (it exits when either daemon dies, so kubelet
+# restarts the container with a consistent pair), and no in-pod
+# consumer gates on this container being "ready".  A standby container
+# (host-managed lvmlockd, docs/1 adoption mode) would crash-loop behind
+# any client-side probe.
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kubusan-lockd
+  namespace: kubusan-system
+spec:
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/component: lockd
+  updateStrategy:
+    # Planned restarts only (see the header); the operand reconciler
+    # drives the per-node rollout, kustomize installs do it by hand.
+    type: OnDelete
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: node-controller-manager
+      automountServiceAccountToken: false
+      priorityClassName: kubusan-node-critical
+      hostPID: true
+      hostNetwork: true
+      dnsPolicy: Default
+      # 30 s: the supervisor gives its daemons a short TERM grace
+      # (socket cleanup, lease-release handshakes); the rest is margin
+      # for the container runtime.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: lockd
+          image: kubusan
+          args:
+            - lvmlockd
+          env:
+            # Reported as the sanlock lease name ("sanlock client
+            # status"), so an admin sees the Kubernetes node name.
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            # NO limits, on purpose (finding N2): see the header. An
+            # OOM-kill here costs this node every volume operation it
+            # serves until the pod is back.
+          volumeMounts:
+            - name: host-run
+              mountPath: /run
+            - name: dev
+              mountPath: /dev
+      volumes:
+        - name: dev
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: host-run
+          hostPath:
+            path: /run

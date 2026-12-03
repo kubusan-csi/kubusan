@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package lockd
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+
+	"kubusan.io/kubusan/internal/common/commands"
+)
+
+// The keeper is tested entirely through its command seams: what matters
+// for correctness (finding N2) is WHICH LVs get re-locked (only
+// active LVs of shared VGs), that lockspaces are started before the LV
+// locks, and that the walk ends on its own.
+
+type keeperRecorder struct {
+	mu         sync.Mutex
+	lockSpaces []string
+	lockStarts []string // "vg/lv"
+}
+
+type keeperFixture struct {
+	vgs         []string
+	shared      map[string]bool
+	sharedErr   map[string]error
+	active      map[string][]string
+	activeErr   map[string]error
+	startVGErr  map[string]error
+	startLVErr  map[string]error // keyed "vg/lv"
+	failFirst   int              // fail the first N calls of each mutating command
+	rec         keeperRecorder
+	callsLocked int
+	callsLV     int
+}
+
+func newKeeperFixture() *keeperFixture {
+	return &keeperFixture{
+		shared:     map[string]bool{},
+		sharedErr:  map[string]error{},
+		active:     map[string][]string{},
+		activeErr:  map[string]error{},
+		startVGErr: map[string]error{},
+		startLVErr: map[string]error{},
+	}
+}
+
+func (f *keeperFixture) keeper() *leaseKeeper {
+	return &leaseKeeper{
+		devicesFiles: func() ([]string, error) { return f.vgs, nil },
+		vgIsShared: func(vg string) (bool, error) {
+			if err, ok := f.sharedErr[vg]; ok {
+				return false, err
+			}
+			return f.shared[vg], nil
+		},
+		lockStartVG: func(vg string) (commands.Output, error) {
+			f.rec.mu.Lock()
+			f.callsLocked++
+			n := f.callsLocked
+			f.rec.lockSpaces = append(f.rec.lockSpaces, vg)
+			f.rec.mu.Unlock()
+			if n <= f.failFirst {
+				return commands.Output{}, errors.New("lvmlockd not available")
+			}
+			if err, ok := f.startVGErr[vg]; ok {
+				return commands.Output{}, err
+			}
+			return commands.Output{}, nil
+		},
+		activeLVs: func(vg string) ([]string, error) {
+			if err, ok := f.activeErr[vg]; ok {
+				return nil, err
+			}
+			return f.active[vg], nil
+		},
+		lockStartLV: func(vg, lv string) (commands.Output, error) {
+			f.rec.mu.Lock()
+			f.callsLV++
+			n := f.callsLV
+			f.rec.lockStarts = append(f.rec.lockStarts, vg+"/"+lv)
+			f.rec.mu.Unlock()
+			if n <= f.failFirst {
+				return commands.Output{}, errors.New("lockspace not started")
+			}
+			if err, ok := f.startLVErr[vg+"/"+lv]; ok {
+				return commands.Output{}, err
+			}
+			return commands.Output{}, nil
+		},
+		interval:    time.Millisecond,
+		quietPasses: 2,
+		window:      5 * time.Second,
+	}
+}
+
+func quiet() logr.Logger { return logr.Discard() }
+
+// Shared VGs: the lockspace is started and every ACTIVE LV (and only
+// those) gets re-locked.  Plain VGs are skipped without any command.
+func TestKeeperReTakesLocksOfActiveLVs(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"plain-vg", "shared-vg"}
+	f.shared = map[string]bool{"plain-vg": false, "shared-vg": true}
+	f.active = map[string][]string{"shared-vg": {"pool0", "lv-1", "lv-2"}}
+
+	pending := f.keeper().pass(quiet())
+	if pending != 0 {
+		t.Fatalf("clean pass must report no pending work, got %d", pending)
+	}
+	if len(f.rec.lockSpaces) != 1 || f.rec.lockSpaces[0] != "shared-vg" {
+		t.Fatalf("plain VGs must not get a lock-start: %v", f.rec.lockSpaces)
+	}
+	want := []string{"shared-vg/pool0", "shared-vg/lv-1", "shared-vg/lv-2"}
+	if len(f.rec.lockStarts) != len(want) {
+		t.Fatalf("lockstarts = %v, want %v", f.rec.lockStarts, want)
+	}
+	for i := range want {
+		if f.rec.lockStarts[i] != want[i] {
+			t.Fatalf("lockstarts = %v, want %v", f.rec.lockStarts, want)
+		}
+	}
+}
+
+// Nothing active anywhere: pass is clean, and the run loop terminates
+// after the quiet passes instead of spinning until the window expires.
+func TestKeeperStopsWhenNothingActive(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.shared = map[string]bool{"shared-vg": true}
+	f.active = map[string][]string{"shared-vg": nil}
+
+	done := make(chan struct{})
+	k := f.keeper()
+	go func() { k.run(context.Background(), quiet()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("keeper did not stop after the quiet passes")
+	}
+	if len(f.rec.lockStarts) != 0 {
+		t.Fatalf("nothing is active, nothing must be lock-started: %v", f.rec.lockStarts)
+	}
+}
+
+// A VG that cannot be read (LUN still settling) counts as pending: the
+// walk stays alive and retries it on the next pass.
+func TestKeeperRetriesUnreadableVG(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.sharedErr = map[string]error{"shared-vg": errors.New("cannot read")}
+
+	if pending := f.keeper().pass(quiet()); pending == 0 {
+		t.Fatal("an unreadable VG must count as pending")
+	}
+	if len(f.rec.lockSpaces) != 0 {
+		t.Fatalf("no command may run against an unreadable VG: %v", f.rec.lockSpaces)
+	}
+}
+
+// Lockspaces before LV locks: while the lockspace start fails, no LV
+// re-lock is attempted (the daemon would refuse them anyway), and the
+// pass keeps pending so the walk retries.
+func TestKeeperWaitsForLockspace(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.shared = map[string]bool{"shared-vg": true}
+	f.active = map[string][]string{"shared-vg": {"lv-1"}}
+	f.startVGErr = map[string]error{"shared-vg": errors.New("lock manager sanlock is not running")}
+
+	if pending := f.keeper().pass(quiet()); pending == 0 {
+		t.Fatal("a failing lockspace start must keep the walk alive")
+	}
+	if len(f.rec.lockStarts) != 0 {
+		t.Fatalf("no LV locks before the lockspace is up: %v", f.rec.lockStarts)
+	}
+}
+
+// The walk bounds itself even on a permanently broken node: with an
+// error that never clears, run() returns when the window expires.
+func TestKeeperWindowBoundsTheWalk(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.sharedErr = map[string]error{"shared-vg": errors.New("still broken")}
+
+	k := f.keeper()
+	k.window = 100 * time.Millisecond
+	start := time.Now()
+	k.run(context.Background(), quiet())
+	if time.Since(start) > 3*time.Second {
+		t.Fatal("run did not return when the window expired")
+	}
+}
+
+// Cancellation (pod shutdown mid-recovery) ends the walk promptly.
+func TestKeeperStopsOnContext(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.sharedErr = map[string]error{"shared-vg": errors.New("still broken")}
+
+	k := f.keeper()
+	k.window = time.Hour
+	k.interval = 50 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { k.run(ctx, quiet()); close(done) }()
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("run did not return on cancel")
+	}
+}
