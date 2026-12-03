@@ -239,14 +239,6 @@ spec:
             memory: 32Mi
         securityContext:
           privileged: true
-        startupProbe:
-          exec:
-            command:
-            - /usr/sbin/lvmlockctl
-            - --info
-          failureThreshold: 24
-          periodSeconds: 5
-          timeoutSeconds: 10
         volumeMounts:
         - mountPath: /run
           name: host-run

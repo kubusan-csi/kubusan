@@ -271,6 +271,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The lock-manager sidecar no longer crash-loops hosts it must
+  stand by for (finding N14).**  Its startupProbe ran
+  `lvmlockctl --info`, but AF_UNIX connections only answer inside the
+  network namespace that created the listening socket — a
+  host-managed `lvmlockd` (the documented adoption path) is
+  unreachable from the pod netns, so the probe failed forever and
+  kubelet killed a container that was behaving correctly.  A
+  client-side probe cannot tell "foreign daemon alive in another
+  netns" from "no daemon", so the probe is gone rather than made
+  mode-dependent: the supervisor's self-exiting design *is* the
+  liveness signal, and the node controller waits on the socket itself
+  before starting lockspaces.  The standby-detection blindness itself
+  is documented in `internal/lockd/lockd.go` and queued for wave H.
+
 - **The privileged SCC grant no longer drops concurrent writers
   (finding N15).**  The operand reconciler read the SCC `users` list,
   appended the node service accounts and merged the result back — a

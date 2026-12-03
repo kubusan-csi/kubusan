@@ -108,13 +108,24 @@ spec:
               mountPath: /run
             - name: dev
               mountPath: /dev
-          startupProbe:
-            exec:
-              # /usr/sbin must be spelled out: kubelet does not use a shell.
-              command: [/usr/sbin/lvmlockctl, --info]
-            periodSeconds: 5
-            timeoutSeconds: 10
-            failureThreshold: 24
+          # No probes here — deliberately (finding N14).  The removed
+          # startupProbe ran `lvmlockctl --info`, which can only ever
+          # answer for a daemon THIS container can reach: AF_UNIX
+          # connections are bound to the network namespace that
+          # created the listening socket, and this container (no
+          # hostNetwork) lives in the pod netns.  On the standby path
+          # of the supervisor (internal/lockd/lockd.go: a host-managed
+          # lvmlockd already answers on /run/lvm/lvmlockd.socket) the
+          # client therefore never reaches the daemon, the probe fails
+          # forever and kubelet crash-loops a container that is doing
+          # exactly the right thing — and a client-side check cannot
+          # tell "foreign daemon alive in another netns" from "no
+          # daemon".  liveness/readiness add nothing else: the
+          # supervisor IS the liveness signal (it exits when either
+          # daemon dies, so kubelet restarts the container with a
+          # consistent pair), and no in-pod consumer gates on this
+          # container being "ready" — the node controller waits on the
+          # socket itself before starting lockspaces.
           resources:
             requests:
               cpu: 25m
