@@ -243,6 +243,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The privileged SCC grant no longer drops concurrent writers
+  (finding N15).**  The operand reconciler read the SCC `users` list,
+  appended the node service accounts and merged the result back — a
+  plain merge patch applies unconditionally, so anything a cluster
+  administrator added to the same SCC in the read-modify-write gap was
+  silently lost.  The grant now carries a resourceVersion precondition
+  and retries the whole read→merge→patch on Conflict (the upstream
+  optimistic-concurrency idiom), so every attempt merges into the
+  freshly read list; `TestSCCGrantConflictRetry` plants an
+  administrator-style concurrent write and pins both the retry and the
+  precondition.
+
 - **The storage preflight's cross-node quorum now fails in both
   directions.**  The planned node set of the
   `storage-preflight` DaemonSet — not the nodes that happen to report —

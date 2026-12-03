@@ -4,6 +4,7 @@ package operands_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"kubusan.io/kubusan/internal/operator/operands"
 )
@@ -364,6 +366,93 @@ func TestSCCGrant(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("csi-node-plugin principal appears %d times, want 1", count)
+	}
+}
+
+// TestSCCGrantConflictRetry covers finding N15: the privileged SCC's
+// users list is edited concurrently by cluster administrators, and a
+// plain merge patch would silently overwrite whatever they added in
+// the read-modify-write gap.  The interceptor writes an
+// administrator-style change right between the reconciler's Get and
+// Patch (and reports the resulting Conflict): the retry must re-read
+// and merge the admin's principal, not lose it.
+func TestSCCGrantConflictRetry(t *testing.T) {
+	ctx := context.Background()
+	adminUser := "system:serviceaccount:other:admin-added"
+	patchCalls := 0
+	cl := fake.NewClientBuilder().
+		WithScheme(sccScheme(t)).
+		WithObjects(&namespaceObject, sccObject("system:serviceaccount:other:existing")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
+				patch client.Patch, opts ...client.PatchOption) error {
+				u, ok := obj.(*unstructured.Unstructured)
+				if !ok || u.GetKind() != "SecurityContextConstraints" {
+					return c.Patch(ctx, obj, patch, opts...)
+				}
+				patchCalls++
+				if patchCalls == 1 {
+					// The grant must ride on the resourceVersion
+					// precondition — without it there is no race to
+					// lose and no conflict to merge around.
+					data, err := patch.Data(obj)
+					if err != nil {
+						return err
+					}
+					if !strings.Contains(string(data), "resourceVersion") {
+						t.Error("SCC grant patch lacks the resourceVersion " +
+							"precondition (MergeFromWithOptimisticLock)")
+					}
+					// The administrator grants someone else first; our
+					// preconditioned patch loses the race.
+					fresh := sccObject()
+					if err := c.Get(ctx, client.ObjectKey{Name: "privileged"}, fresh); err != nil {
+						return err
+					}
+					users, _, err := unstructured.NestedStringSlice(fresh.Object, "users")
+					if err != nil {
+						return err
+					}
+					users = append(users, adminUser)
+					if err := unstructured.SetNestedStringSlice(fresh.Object, users, "users"); err != nil {
+						return err
+					}
+					if err := c.Update(ctx, fresh); err != nil {
+						return err
+					}
+					return apierrors.NewConflict(
+						schema.GroupResource{Group: "security.openshift.io",
+							Resource: "securitycontextconstraints"},
+						"privileged", errors.New("admin updated the SCC first"))
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		}).
+		Build()
+	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("reconcile with a conflicted SCC grant: %v", err)
+	}
+	if patchCalls < 2 {
+		t.Errorf("expected the grant to retry after the Conflict, saw %d patch attempts", patchCalls)
+	}
+	scc := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "privileged"}, scc); err != nil {
+		t.Fatal(err)
+	}
+	users, _, err := unstructured.NestedStringSlice(scc.Object, "users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"system:serviceaccount:other:existing",
+		adminUser,
+		"system:serviceaccount:" + testNamespace + ":node-controller-manager",
+		"system:serviceaccount:" + testNamespace + ":csi-node-plugin",
+	} {
+		if !slices.Contains(users, want) {
+			t.Errorf("users after the conflict retry: missing %q (have %v)", want, users)
+		}
 	}
 }
 
