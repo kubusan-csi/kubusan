@@ -214,8 +214,9 @@ func Resume(ctx context.Context, name string, sizeBytes int64, devPath string) e
 }
 
 // Tear down the wrappers.  Should only be called when the device is not in use.
-// (The detach path goes through RemoveForDetach, which recovers from the
-// frozen-superblock leak; dmsetupRemove is the seam both share.)
+// (The detach path goes through RemoveForDetach, which adds an honest
+// diagnosis when the device turns out to be still open; dmsetupRemove is
+// the seam both share.)
 func Remove(ctx context.Context, name string) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 

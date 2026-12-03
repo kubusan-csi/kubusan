@@ -283,6 +283,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   administrative).  The snapshot CRD schema carried the same stale
   claim through the API doc comment.  Text corrected at all three
   sources; bundle regenerated (byte-stable, createdAt pinned).
+- **The frozen-superblock ("Q8") auto-recovery on detach was removed as
+  dead code and hazard — the detach path now reports honestly.**  `RemoveForDetach` used to answer remove-EBUSY with a
+  temporary mount → FITHAW → umount cycle whenever the device was
+  unmounted and its open count was above zero.  The decisive read,
+  `/sys/dev/block/MAJ:MIN/open`, exists on no kernel (verified against
+  6.x sysfs trees), so the check always failed and the recovery never
+  fired — the AUTO-REPAIR log line was fiction, kept green by unit tests
+  that faked the very sysfs file.  Repairing the detection "as written"
+  would have made the cycle live for the first time: the first transient
+  opener (udev, a scanner, a block-mode volume of a starting pod)
+  matches the remaining conditions, and the cycle mounted the device
+  read-write without an fstype behind its holder.  `RemoveForDetach` now
+  only diagnoses (read-only: device node present? mounted anywhere on
+  the host?) and, for the unmounted-but-open state, fails with
+  "frozen device still open; manual recovery required" — naming the
+  holder-hunt and the manual FITHAW escape — while the reconcile requeues.
+  Pins: the rewritten
+  `internal/common/dm/frozen_recovery_test.go` (never mounts even on the
+  old leak signature; honest verdict only when the diagnosis can back
+  it).
+
 - **A second snapshot taking over an expired freeze window now aborts
   like an owner timeout instead of clearing it quietly.**
   `Volume.status.freeze` owned by another snapshot whose deadline had
