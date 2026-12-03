@@ -573,7 +573,10 @@ running VM without guest-agent support — safe for the file system
 itself, but not application-consistent.
 
 For a quieter moment, opt in with a `VolumeSnapshotClass` parameter and
-snapshot through that class:
+snapshot through that class. Quiescing is a **beta** feature — the
+window works as documented below, but it has seen far less production
+time than the crash-consistent default; when in doubt, take the
+default and treat quiescing as an upgrade, not a baseline:
 
 ```yaml
 apiVersion: snapshot.storage.k8s.io/v1
@@ -627,8 +630,11 @@ What quiescing guarantees — and what it does not:
   `KubusanFreezeTimeout` event appears on the volume, and the snapshot
   is retried automatically with a fresh window (repeated failures back
   off from 10 s to a minute between attempts).  A partitioned node can
-  delay a snapshot, but never freeze anything indefinitely.  In the
-  happy path the freeze lasts only seconds — creating an LVM snapshot
+  delay a snapshot, but never freeze anything indefinitely *inside a
+  mount the driver owns* — the one documented state no watchdog can
+  reach is a freeze an outsider applied *and* unmounted by hand (see
+  Freeze ownership).  In the happy path the freeze lasts only
+  seconds — creating an LVM snapshot
   is instantaneous even on a busy volume.
 - A frozen file system cannot serve writes *or* an unmount, so
   deleting a pod on the mounting node while the volume is frozen makes
@@ -650,10 +656,11 @@ Coexisting with other freezers needs a persisted "we froze it" marker;
 tracked for v0.17.  One kernel caveat behind the thaw-before-unmount
 rule (measured on 6.19): unmounting a frozen file system *succeeds* but
 pins its block device until something thaws it, so the driver never
-unmounts without thawing first and a detached device that still carries
-an outsider's freeze is recovered automatically - an outsider that
-freezes *and unmounts* by hand, though, must also `fsfreeze -u` by
-hand, because at that point no mount and no memory of the freeze is
+unmounts without thawing first. A device that leaves the cluster still
+carrying somebody else's freeze is beyond every watchdog: whatever the
+driver's detach path manages there in a given release, an outsider
+that freezes *and unmounts* by hand must plan for a manual
+`fsfreeze -u` — at that point no mount and no memory of the freeze is
 left for anyone else to act on.
 
 Restores must match what the snapshot captured: filesystem snapshots
