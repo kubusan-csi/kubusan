@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Namespaced half of the operand bootstrap RBAC (the cluster half is
+# operand_bootstrap.yaml).  The operand reconciler
+# (internal/operator/operands) creates and maintains the node
+# DaemonSets of its OWN installation namespace only: apply() assigns
+# r.Namespace (= WATCH_NAMESPACE) to every namespaced operand and
+# kinds.go declares DaemonSet the only namespaced kind, so a
+# cluster-wide daemonsets grant asked for more than the code uses and
+# let a stolen operator token plant DaemonSets in every namespace.
+#
+# On the kustomize path this Role lives in the installation namespace
+# (here: kubusan-system, the idiom of every namespaced file in this
+# directory).  On the OLM path hack/generate_bundle.py folds
+# RoleBindings into the CSV's install.spec.permissions, and OLM
+# materializes the Role in whichever namespace the OperatorGroup/
+# Subscription targets — the grant is bounded to the install namespace
+# on both paths.
+#
+# See docs/5-operator.md ("Operand bootstrap").
+
+---
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: kubusan-operand-daemonsets
+  namespace: kubusan-system
+rules:
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [get, list, watch, create, update, patch]
+
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: kubusan-operand-daemonsets
+  namespace: kubusan-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kubusan-operand-daemonsets
+subjects:
+  - kind: ServiceAccount
+    name: cluster-controller-manager
+    namespace: kubusan-system

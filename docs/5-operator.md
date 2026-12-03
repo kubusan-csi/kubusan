@@ -59,6 +59,22 @@ carry:
 * **Env-var plumbing keeps it namespace-agnostic**: all workloads read
   `WATCH_NAMESPACE` from `metadata.namespace`, so they run in whichever
   namespace the OperatorGroup/Subscription targets.
+* **The operand-bootstrap RBAC is least-privilege by scope**
+  (`deploy/kubernetes/rbac/operand_bootstrap.yaml` +
+  `operand_daemonsets.yaml`): the node DaemonSets are granted by a
+  Role in the install namespace only (the reconciler creates them
+  nowhere else; the CSV carries the grant as `permissions`, so OLM
+  materializes it in the targeted namespace), and the aggregated
+  `view` ClusterRole is held strictly by name — the reconciler owns
+  exactly the rules that role aggregates, so no `escalate` verb
+  appears anywhere near roles/clusterroles and neither a stolen
+  operator token nor an aggregation label can widen the grant.
+  `internal/operator/operands/rbac_envtest_test.go` proves against
+  the real RBAC authorizer that a full reconcile pass succeeds with
+  nothing but these roles and that the escalation attempts it must
+  refuse are refused; `internal/operator/csvpolicy/rbacpolicy_test.go`
+  pins the same shape statically (whitelist) and with it the CSV
+  half, which envtest cannot exercise.
 * `deploymentStrategy: deployment`; install modes OwnNamespace +
   SingleNamespace + AllNamespaces (MultiNamespace false).
 * Owned CRDs: `Volume`, `Snapshot`, `ThinPoolLv`, `NBDExport`

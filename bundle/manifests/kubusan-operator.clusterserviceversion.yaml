@@ -378,6 +378,17 @@ spec:
       permissions:
       - serviceAccountName: cluster-controller-manager
         rules:
+        - apiGroups:
+          - apps
+          resources:
+          - daemonsets
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
         - &id003
           apiGroups:
           - coordination.k8s.io
@@ -502,17 +513,6 @@ spec:
       - serviceAccountName: cluster-controller-manager
         rules:
         - apiGroups:
-          - apps
-          resources:
-          - daemonsets
-          verbs:
-          - get
-          - list
-          - watch
-          - create
-          - update
-          - patch
-        - apiGroups:
           - storage.k8s.io
           resources:
           - csidrivers
@@ -539,13 +539,28 @@ spec:
           resources:
           - clusterroles
           verbs:
+          - create
+        - apiGroups:
+          - rbac.authorization.k8s.io
+          resourceNames:
+          - aggregate-kubusan-view
+          resources:
+          - clusterroles
+          verbs:
+          - get
+          - update
+          - patch
+        - apiGroups:
+          - kubusan.io
+          resources:
+          - volumes
+          - snapshots
+          - thinpoollvs
+          - nbdexports
+          verbs:
           - get
           - list
           - watch
-          - create
-          - update
-          - patch
-          - escalate
         - apiGroups:
           - ''
           resources:

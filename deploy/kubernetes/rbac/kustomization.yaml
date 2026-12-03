@@ -7,6 +7,7 @@ resources:
   - leader_election_role.yaml
   - kubusan_view.yaml
   - operand_bootstrap.yaml
+  - operand_daemonsets.yaml
   - role_binding.yaml
   - role.yaml
   - service_account.yaml

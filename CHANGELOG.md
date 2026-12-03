@@ -500,6 +500,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   follow-up status update in the same pass no longer conflicts with
   the claim itself.
 
+### Security
+
+- **The operand reconciler's RBAC can no longer be traded for
+  cluster-admin (finding N1).**  The `kubusan-operand-bootstrap`
+  ClusterRole used to hold `get/list/watch/create/update/patch/escalate`
+  on *all* ClusterRoles: one stolen operator token could edit (or
+  create, with aggregation labels) any role in the cluster.  The grant
+  is now pinned to the single role the reconciler owns,
+  `aggregate-kubusan-view` (name-scoped `get/update/patch`, plus a
+  `create` the API server's escalation protection caps at the
+  operator's own permission set — and the reconciler now holds exactly
+  that role's aggregated reads itself, so `escalate` is gone from
+  roles/clusterroles entirely).  The node DaemonSet grant moved from
+  cluster-wide to a Role in the install namespace
+  (`operand_daemonsets.yaml`; on the OLM path it arrives as CSV
+  `permissions` and OLM scopes it to the targeted namespace).  New
+  proofs: `internal/operator/operands/rbac_envtest_test.go` (full
+  reconcile pass as the operand service account against the real
+  RBAC authorizer, plus the forbidden escalation attempts) and
+  `internal/operator/csvpolicy/rbacpolicy_test.go` (whitelist over the
+  YAML and the CSV shape).
+
 ## v0.17.0-beta — 2026-11-30
 
 ### Fixed
