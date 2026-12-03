@@ -173,21 +173,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **`preflight-storage` can now check shared (lvmlockd) volume groups
-  (finding F-3 of the ocp4bm acceptance run).**  The preflight ran its
-  LVM queries through its own bounded host runner, so — unlike every
-  command the driver itself runs (`commands.Lvm`) — they went out
-  WITHOUT the settings the driver injects via `--config`: on a sanlock
-  shared VG every `vgs`/`pvs`/`lvs` query answered "requires
-  lvmlockd" (exit 1 on every node) while docs/1 shows exactly such a
-  VG (`shared=true`, `lockspace=started`) as the example.  The
+- **`preflight-storage` now checks shared (lvmlockd) volume groups end
+  to end (finding F-3 and its follow-up F-4 of the ocp4bm acceptance
+  run; this F-4 is the second preflight gap found while fixing F-3,
+  not the test-infra F-4 of the acceptance report).**  (F-3:) The
+  preflight ran its LVM queries through its own bounded host runner,
+  so — unlike every command the driver itself runs (`commands.Lvm`) —
+  they went out WITHOUT the settings the driver injects via `--config`:
+  on a sanlock shared VG every `vgs`/`pvs`/`lvs` query answered
+  "requires lvmlockd" (exit 1 on every node) while docs/1 shows exactly
+  such a VG (`shared=true`, `lockspace=started`) as the example.  The
   production Env now passes its argv through the new
   `commands.WithLvmConfig` — the same injection, in the same position
   (directly after the verb), composing with the preflight's own
-  `--devicesfile` scoping.  Non-lvm commands (`lsblk`, `lvmlockctl`)
-  are untouched, and plain VGs stay fully usable under
-  `use_lvmlockd = 1` (config.go documents why for each setting).  New
-  fakeexec-based tests pin the command shape of both paths.
+  `--devicesfile` scoping.  Non-lvm commands (`lsblk`) are untouched,
+  and plain VGs stay fully usable under `use_lvmlockd = 1` (config.go
+  documents why for each setting).  (F-4:) Fixing F-3 exposed the next
+  wall: the lockspace probe asked the HOST for `lvmlockctl`, but since
+  the containerized lock stack (issue #138) hosts carry no lock daemon
+  and no `lvmlockctl` binary — on the documented zero-handwork path
+  the preflight failed with `No such file or directory`, directly
+  contradicting the beta's promise.  The probe now runs the
+  `lvmlockctl` that ships in our image (lvm2-lockd) INSIDE the
+  preflight pod against the host's published
+  `/run/lvm/lvmlockd.socket` — no `--config` and no `host_id` needed
+  (a pure daemon query), joined into the daemon's network namespace via
+  the shared host PID namespace because `lvmlockctl --info` transfers
+  its answer over an ABSTRACT socket (measured: from a foreign netns
+  the bind fails "socket error -98" or the reply never arrives); the
+  DaemonSet gained a `host-run` mount mirroring the node DaemonSet.
+  Where no lock daemon answers, the report now names the operational
+  cause ("no lock daemon answering on this node … the driver runs it
+  as the lvmlockd sidecar") instead of a binary hunt, and the
+  `lockSpace()` matcher was pinned to the live `lvmlockctl --info`
+  format measured in lab3 (VG stanza + `LS` line; the daemon lists
+  only started lockspaces), with the older `lockspace lock_start`
+  spelling still accepted for native-lockd hosts.  The preflight
+  DaemonSet is outside the operand/bundle render
+  (`deploy/kubernetes` does not include it), so no
+  operands/extras/bundle regeneration is implied.  New fakeexec and
+  fixture-based tests pin the command shape of both paths, the probe's
+  container-local placement, and every lock state's verdict.
 
 - **The ocp4bm UAT install traps around a fresh OLM subscription are
   gone (issue #139).**  A subscription used to need manual work before

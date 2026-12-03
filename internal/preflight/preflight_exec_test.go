@@ -86,10 +86,13 @@ func assertNoConfig(t *testing.T, fake *fakeexec.Fake, name string) {
 }
 
 func TestNewEnvInjectsLvmConfigSharedVG(t *testing.T) {
+	// The lock probe joins the netns of the lvmlockd this fixture
+	// makes visible (pid 4321); everything else runs as usual.
+	withProcRoot(t, procFixtureWithLockd(t, "4321"))
 	fake := fakeexec.New(t)
 	fake.Add("lsblk", 0, "sdb disk 100000 0x6001405f30000002 LAB-LUN\n")
 	fake.Add("lvm", 0, sharedVGRow)
-	fake.Add("lvmlockctl", 0, "VG my-vg lockspace lock_start sanlock\n")
+	fake.Add("lvmlockctl", 0, lockInfoStarted)
 
 	env := NewEnv()
 	// The host-filesystem check is not under test here (it stats
@@ -131,9 +134,55 @@ func TestNewEnvInjectsLvmConfigSharedVG(t *testing.T) {
 			fake.Calls("lvm"))
 	}
 
-	// Non-lvm commands of the preflight path stay untouched.
+	// Non-lvm HOST commands stay untouched, and the lock-daemon probe
+	// never runs on the host: it runs in this pod (the image ships
+	// lvmlockctl), using nsenter to join only the daemon's NETns (the
+	// dump is an abstract socket) while answering through the mounted
+	// /run.  The recording fake nsenter separates the two kinds: host
+	// commands carry "--all" (and never lvmlockctl), the probe joins
+	// the fixture pid with --net.
 	assertNoConfig(t, fake, "lsblk")
-	assertNoConfig(t, fake, "lvmlockctl")
+	nsenter := fake.Calls("nsenter")
+	hostCalls, joinCalls := 0, 0
+	for _, call := range nsenter {
+		if strings.Contains(strings.Join(call, " "), "lvmlockctl") {
+			joinCalls++
+			want := []string{"--target", "4321", "--net",
+				"lvmlockctl", "--info"}
+			if strings.Join(call, " ") != strings.Join(want, " ") {
+				t.Fatalf("probe nsenter argv = %v, want %v",
+					call, want)
+			}
+			continue
+		}
+		hostCalls++
+	}
+	if hostCalls == 0 {
+		t.Fatalf("host commands must still run through nsenter: %v",
+			nsenter)
+	}
+	if joinCalls != 1 {
+		t.Fatalf("exactly one netns join for the lock probe: %v",
+			nsenter)
+	}
+	lockCalls := fake.Calls("lvmlockctl")
+	if len(lockCalls) != 1 ||
+		strings.Join(lockCalls[0], " ") != "--info" {
+		t.Fatalf("lock probe must run once, container-local: %v",
+			lockCalls)
+	}
+	// The probe is still bounded (RunInContainerWithTimeout): the
+	// wrapper sits directly in front of it.
+	var bounded bool
+	for _, call := range fake.Calls("timeout") {
+		if strings.Contains(strings.Join(call, " "), "lvmlockctl") {
+			bounded = true
+		}
+	}
+	if !bounded {
+		t.Fatalf("the lock probe must carry the cmdBound wrapper: %v",
+			fake.Calls("timeout"))
+	}
 }
 
 // The plain-VG path (labs) keeps working through the production env:
@@ -142,6 +191,7 @@ func TestNewEnvInjectsLvmConfigSharedVG(t *testing.T) {
 // fully usable under use_lvmlockd = 1), the verdict stays a warning,
 // and no lvmlockctl probe runs.
 func TestNewEnvPlainVGPathUnchanged(t *testing.T) {
+	withProcRoot(t, emptyProc(t))
 	fake := fakeexec.New(t)
 	fake.Add("lsblk", 0, "sda disk 21474836480 0x6001405f30000001 KUBUSAN-LAB3\n")
 	fake.Add("lvm", 0, vgRow)

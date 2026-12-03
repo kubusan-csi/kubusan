@@ -6,8 +6,10 @@
 // THIS node with the same facts every other node must agree on.
 //
 // READ-ONLY BY DESIGN.  This package runs no command that changes host
-// state: every host invocation is a report query (lsblk, lvm vgs/pvs/lvs,
-// lvmlockctl --info) or an os.Stat under /proc/1/root.  Creating PVs and
+// state: every host invocation is a report query (lsblk, lvm vgs/pvs/
+// lvs), the lock-daemon query (lvmlockctl --info) runs in this pod
+// against the host's published socket, and the file checks are os.Stat
+// under /proc/1/root.  Creating PVs and
 // VGs stays the admin's Runbook job (and, from the v0.18 wizard, an
 // explicit product feature with its own confirmation flow); the preflight
 // only names facts and errors so that a misconfigured node is found
@@ -109,9 +111,12 @@ type Report struct {
 }
 
 // Env isolates the outside world for testability: Run executes a command
-// on the host, FileExists stats a path on the host.
+// on the host, RunLocal executes one in the preflight's own container
+// (the lock-daemon probe, see lockSpace), FileExists stats a path on the
+// host.
 type Env struct {
 	Run        func(command ...string) (commands.Output, error)
+	RunLocal   func(command ...string) (commands.Output, error)
 	FileExists func(hostPath string) (bool, error)
 	NodeName   string
 }
@@ -130,6 +135,9 @@ func NewEnv() Env {
 		Run: func(command ...string) (commands.Output, error) {
 			return commands.RunOnHostWithTimeout(cmdBound,
 				commands.WithLvmConfig(command...)...)
+		},
+		RunLocal: func(command ...string) (commands.Output, error) {
+			return commands.RunInContainerWithTimeout(cmdBound, command...)
 		},
 		FileExists: commands.PathExistsOnHost,
 		NodeName:   detectNodeName(),
@@ -474,40 +482,137 @@ const (
 	lockSpaceUnknown    = "unknown"
 )
 
-// lockSpace asks lvmlockd (through lvmlockctl --info, itself read-only)
-// whether this node started the VG's lockspace, i.e. whether the
-// per-boot "vgchange --devicesfile <vg> --lock-start" step of docs/1
-// happened HERE.  On a shared VG a missing lockspace is a hard problem:
-// the node cannot use the VG at all until it starts.
+// procRoot is the /proc of the PID namespace this process runs in.  The
+// preflight pod shares the host's (hostPID: true), so this lists the
+// host's lock daemons too.  A variable so tests can point it at a
+// fixture directory.
+var procRoot = "/proc"
+
+// lockDaemonPID returns the pid of a running lvmlockd in our PID
+// namespace ("" when none runs).
+func lockDaemonPID() string {
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return ""
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := strconv.ParseUint(entry.Name(), 10, 32); err != nil {
+			continue
+		}
+		comm, err := os.ReadFile(procRoot + "/" + entry.Name() + "/comm")
+		if err == nil && strings.TrimSpace(string(comm)) == "lvmlockd" {
+			return entry.Name()
+		}
+	}
+	return ""
+}
+
+// lockProbe builds the lvmlockctl --info argv for the current node.
+//
+// The subtlety, measured in lab3: lvmlockctl --info delivers its answer
+// over an ABSTRACT unix socket ("lvmlockd-dump.sock", see lvm2's
+// do_dump/setup_dump_socket — sun_path[0] == 0), and abstract sockets
+// are network-namespace-scoped.  Run from another netns the plain
+// filesystem connect would succeed, but the dump bind fails
+// ("socket error -98") or the answer never arrives (30 s timeout kill).
+// The lock daemon of a driver-managed node runs inside the node
+// DaemonSet's lvmlockd sidecar, whose pod netns is not ours: with
+// hostPID we can read its pid from /proc and join only its netns
+// (nsenter --net, image-provided binary) while still answering through
+// the mounted host /run/lvm/lvmlockd.socket.  A native daemon (pre-#138
+// hosts, or running kubusan preflight-storage directly on a host) is
+// found the same way and its netns is the host's anyway; with no
+// daemon at all the plain lvmlockctl run fails with "Cannot connect to
+// lvmlockd." which lockSpace names as the operational cause.
+func lockProbe() []string {
+	if pid := lockDaemonPID(); pid != "" {
+		return []string{"nsenter", "--target", pid, "--net",
+			"lvmlockctl", "--info"}
+	}
+	return []string{"lvmlockctl", "--info"}
+}
+
+// lockSpace asks the node's lock daemon whether this node started the
+// VG's lockspace, i.e. whether the per-boot "vgchange --devicesfile
+// <vg> --lock-start" step of docs/1 happened HERE.  On a shared VG a
+// missing lockspace is a hard problem: the node cannot use the VG at
+// all until it starts.
+//
+// The probe runs lvmlockctl in THIS container, not on the host: since
+// the lock stack moved into the node DaemonSet's lvmlockd sidecar
+// (issue #138), a host without any LVM lock tooling is the documented
+// default, and a host-side binary lookup failed the preflight on the
+// zero-handwork path with "No such file or directory".  The image
+// ships lvm2-lockd (Containerfile), and the DaemonSet mounts the
+// host's /run, so lvmlockctl here talks to the sidecar's published
+// /run/lvm/lvmlockd.socket, joined into the daemon's netns for the
+// abstract dump socket (see lockProbe).  --info is a pure daemon
+// query: no --config (commands.WithLvmConfig leaves its argv
+// untouched), no host_id.
+//
+// The answer format is the live one (lab3, lvm2 2.03.43): one stanza
+// per VG the daemon knows,
+//
+//	VG <name> lock_type=sanlock <uuid>
+//	LS sanlock lvm_<name>
+//	LK VG un ver 0
+//
+// where the LS line marks the lockspace STARTED on this node; a VG
+// whose lockspace this node never started appears without one.  The
+// older spelling this package originally pinned ("VG <name> lockspace
+// lock_start <lm>") is accepted too, so pre-#138 hosts with a native
+// daemon keep reporting honestly.
 func (e Env) lockSpace(name string, shared bool,
 	problems, warnings []string,
 ) (string, string, []string, []string) {
 	if !shared {
 		return lockSpaceUnknown, "", problems, warnings
 	}
-	out, err := e.Run("lvmlockctl", "--info")
+	runLocal := e.RunLocal
+	if runLocal == nil {
+		runLocal = e.Run
+	}
+	out, err := runLocal(lockProbe()...)
 	if err != nil {
-		// On a shared VG this is itself fatal: without lvmlockd the
-		// node can never take part (and is exactly the forgotten
-		// package/docs/1 failure class), so fail with a named reason
-		// rather than guessing.
+		// On a shared VG this is itself fatal: without the daemon the
+		// node can never take part.  Name the operational cause (the
+		// driver ships the daemon as the node sidecar) instead of
+		// leaving a socket or binary error to interpret.
 		return lockSpaceUnknown, firstLine(out.Combined),
-			append(problems, "lvmlockd-unavailable:"+name+": "+
-				commandError(out, err)),
+			append(problems,
+				"lvmlockd-unavailable:"+name+": no lock daemon "+
+					"answering on this node ("+commandError(out, err)+
+					"); the driver runs it as the lvmlockd sidecar "+
+					"of the node DaemonSet, see docs/1"),
 			append(warnings, "lvmlockctl-unavailable: cannot verify "+
 				"lock-start on a shared VG")
 	}
+	stanza := false
 	for _, line := range strings.Split(string(out.Stdout), "\n") {
-		if !strings.Contains(line, "VG "+name+" lockspace") {
+		if strings.HasPrefix(line, "VG "+name+" ") {
+			stanza = true
+			if strings.Contains(line, "lockspace") &&
+				strings.Contains(line, "lock_start") {
+				// older single-line spelling, lockspace started
+				return lockSpaceStarted, strings.TrimSpace(line),
+					problems, warnings
+			}
 			continue
 		}
-		if strings.Contains(line, "lock_start") {
+		if !stanza {
+			continue
+		}
+		if strings.HasPrefix(line, "VG ") {
+			// the daemon knows a later VG; our stanza had no LS line
+			break
+		}
+		if strings.HasPrefix(line, "LS ") {
 			return lockSpaceStarted, strings.TrimSpace(line),
 				problems, warnings
 		}
-		return lockSpaceNotStarted, strings.TrimSpace(line),
-			append(problems, "vg-lockspace-not-started:"+name),
-			warnings
 	}
 	return lockSpaceNotStarted, "",
 		append(problems, "vg-lockspace-not-started:"+name), warnings
