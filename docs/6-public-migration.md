@@ -48,12 +48,28 @@ $ git push --force --tags origin
 GH support can run `git gc` on the backend if the repo size does not
 shrink promptly.
 
-### Bewusst akzeptiert (2026-11-29)
+### Bewusst akzeptiert (2026-11-29; corrected after an external review)
 
-* Issue/PR cross-references still point into the purged pod logs —
-  the blobs are gone and held hostnames of a decommissioned test
-  cluster only; a full scan confirmed zero credential patterns.
-  Accepted; a second history rewrite is not worth the churn.
+* Issue/PR cross-references still point into the purged pod logs.
+  What is actually in them: the original entry recorded "a full scan
+  confirmed zero credential patterns" - that claim was wrong. An
+  external review found kubeconfig remnants in those logs, including
+  service-account tokens and internal network addresses. Every one
+  of them belonged to our own test clusters - clusters that were
+  never public, whose certificates, tokens and identities we control
+  outright.
+* Why acceptance still carries here: the repository was private from
+  its very first commit, so the logs' exposure surface was GitHub's
+  own internal systems (stored objects, support tooling) and never
+  the public internet; and because the affected clusters are ours,
+  the mitigation is one-sided and complete - rotate the tokens or
+  retire the clusters, at any time, without consulting anyone. That
+  is exactly the policy at the end of this list.
+* A second history rewrite would not even change the mechanics: a
+  local filter-repo pass cannot reach GitHub's `refs/pull/*`
+  references, so deleting those objects is a GitHub-support act,
+  not a git act - and it is not worth opening that door for material
+  that was never publicly reachable.
 * Lab names in issue text revisions (edit history): accepted, same
   reasoning.
 * Credential policy for anything that could ever have been logged or
@@ -64,11 +80,17 @@ shrink promptly.
 GitHub package visibility is **not** inherited from the repository
 (GitHub docs), so every asset flips on its own, in this order:
 
-1. **Private vulnerability reporting** — repository Settings →
-   Advanced Security → *Private vulnerability reporting*: enable
-   (SECURITY.md is already in place).
-2. **Repository public** — Settings → General → *Change visibility* →
+1. **Repository public** — Settings → General → *Change visibility* →
    Public.
+2. **Private vulnerability reporting** — *immediately afterwards*:
+   Settings → Security → Advanced Security → *Private vulnerability
+   reporting* → *Enable*.  This cannot precede the flip — GitHub
+   offers PVR only on public repositories (docs: "Owners and
+   administrators of public repositories can …").  Enabling it is
+   what brings the advisory machinery to life: the Security tab's
+   "Report a vulnerability" form and the reporting route SECURITY.md
+   links start working at that moment (until then the advisories
+   path 404s, which is why SECURITY.md says "if enabled").
 3. **ghcr package public** — ghcr.io → package `kubusan-csi/kubusan` →
    *Package settings* → *Change visibility* → **PUBLIC**.  **This is
    one-way** (a public package cannot be made private again), and it
@@ -100,9 +122,9 @@ $ for ref in v0.17.0-beta sha256:343c2aa4ade7492699fa9437eb828f6346bba696104b4bf
    repository is public; it cannot be set via the API.
 6. **Branch protection** — protect `main`: required status checks
    *DCO sign-off*, *Build, lint and unit tests*, *Bundle, extras and
-   embedded operands in sync* and *Container image builds*; allow
-   merge commits only (disable squash and rebase merges, per the
-   merge-commit policy in CONTRIBUTING.md).
+   embedded operands in sync*, *Container image builds* and
+   *release.sh dry-run*; allow merge commits only (disable squash and
+   rebase merges, per the merge-commit policy in CONTRIBUTING.md).
 7. **Delete stale branches** — every already-merged feature/release
    branch, so the public branch list is clean.
 8. **OperatorHub** — continue with Steps 3 and 4 (Quay bundle image,

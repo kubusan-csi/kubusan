@@ -68,13 +68,21 @@ populated (linear mode, some restore paths) the node controller runs
 
 - `.github/workflows/ci.yml` runs on every push/PR: generated-files
   check, lint + vet, unit tests with coverage and the coverage floor,
-  and a container-image build validation.
+  the bundle drift job (re-runs `make bundle` with the CSV `createdAt`
+  pinned from the committed file and diffs `bundle/`,
+  `deploy/operator/extras/` and `internal/operator/operands/`),
+  a container-image build validation, the `dco` sign-off check, and
+  the `release.sh` dry-run guard (see below).
 - `.github/workflows/release.yml` runs on `v*` tags: publishes the
   container image to `ghcr.io/kubusan-csi/kubusan` (`<tag>` + `latest`,
   linux/amd64 only — `make container-multiarch` exists locally but
   nothing publishes multi-arch yet) and creates the GitHub release.
   Maintainers run `release.sh` locally to prepare the release commit
-  (version pins plus operator bundle regeneration).
+  (version pins, generated files, plus operator bundle regeneration).
+  `./release.sh --dry-run VERS PREV` rehearses the whole flow — every
+  edit, generator and verification — without committing, and CI runs
+  exactly that on every push/PR (the `release.sh dry-run` job), so a
+  broken release script is red before anyone reaches for it.
 
 ## Running e2e tests
 

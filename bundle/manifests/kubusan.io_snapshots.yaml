@@ -103,12 +103,19 @@ spec:
                   volume, so the file system (and its data) comes back intact
                   on
 
-                  any restore; it is crash-consistent, i.e. equivalent to what
-                  the
+                  any restore; by default it is crash-consistent, i.e. equivalent
 
-                  file system would look like after an unclean shutdown, because
+                  to what the file system would look like after an unclean
 
-                  no guest or file system freeze is performed.
+                  shutdown.  A snapshot created through a VolumeSnapshotClass
+
+                  with the kubusan.io/quiesce parameter captures the file system
+
+                  inside a bounded driver-side freeze window (beta):
+
+                  file-system consistency on the mounting node, never
+
+                  guest-level.
 
 
                   Block-mode snapshots leave this unset.  Snapshots created by

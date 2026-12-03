@@ -107,6 +107,55 @@ jobs:
             exit 1
           }
 
+  # release.sh must keep working on main: it is the release.  Run it
+  # as --dry-run against the version the beta line rolls into (the
+  # current Makefile pin stripped of its prerelease suffix, else
+  # patch+1): every version pin, doc reference and generator step is
+  # exercised and every check verified, then the trap restores the
+  # tree.  Nothing here pushes, tags or touches a registry - the
+  # script has no publish path and --dry-run skips even the commit.
+  release-dry-run:
+    name: release.sh dry-run
+    runs-on: ubuntu-latest
+    env:
+      KUBECTL_VERSION: v1.36.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          # release.sh runs `make generate` (controller-gen via go install).
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install generator dependencies
+        run: |
+          set -o errexit -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+          curl -fsSL -o kubectl \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+          rm kubectl   # the dry run insists on a clean worktree
+
+      - name: Dry-run the release script
+        run: |
+          set -o errexit -o pipefail
+          current=$(sed -n 's/^BUNDLE_VERSION ?= //p' Makefile)
+          if [[ $current == *-* ]]; then
+              next=${current%%-*}          # the beta line rolls into its release
+          else
+              next=${current%.*}.$(( ${current##*.} + 1 ))
+          fi
+          ./release.sh --dry-run "v${next}" "v${current}"
+          # The dry run's trap must have restored everything.
+          git diff --exit-code
+          test -z "$(git status --porcelain)" || {
+            echo '::error::release.sh --dry-run left the worktree dirty'
+            git status --short
+            exit 1
+          }
+
   container:
     name: Container image builds
     runs-on: ubuntu-latest
@@ -152,8 +201,9 @@ jobs:
           # only a real trailer (its own paragraph at the end of the
           # message) counts - 'Signed-off-by: ...' quoted or discussed
           # inside the body is not a sign-off - and the trailer must
-          # carry a 'Name <email>' whose e-mail is the commit author's
-          # (case-insensitive), per developercertificate.org.
+          # carry a 'Name <email>' whose name and e-mail are the
+          # commit author's (compared case-insensitively, surrounding
+          # whitespace ignored), per developercertificate.org.
           while IFS=$'\t' read -r sha subject; do
             trailer=$(git log -1 --format='%(trailers:key=Signed-off-by,only=)' \
                         "$sha" | head -n 1)
@@ -175,6 +225,12 @@ jobs:
             author_email=$(git log -1 --format='%ae' "$sha")
             if [ "${email,,}" != "${author_email,,}" ]; then
               missing+=("$sha $subject -- trailer e-mail ${email} is not the author e-mail ${author_email}")
+            fi
+            author_name=$(git log -1 --format='%an' "$sha")
+            trailer_name=$(printf '%s' "$name" \
+                             | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+            if [ "${trailer_name,,}" != "${author_name,,}" ]; then
+              missing+=("$sha $subject -- trailer name '${trailer_name}' is not the author name '${author_name}'")
             fi
           done < <(git log --no-merges --format='%H%x09%s' "$BASE_SHA..$HEAD_SHA")
 

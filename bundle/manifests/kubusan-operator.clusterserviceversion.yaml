@@ -37,22 +37,26 @@ spec:
     Kubernetes-managed volumes using LVM.\n\n**Features**\n\n* Thin provisioning\
     \ with snapshots and fast clones (LVM thin pools),\n  or plain linear volumes\
     \ mountable ReadWriteMany from every node\n* Snapshots of both block and filesystem\
-    \ volumes; filesystem snapshots\n  are crash-consistent (captured at the volume\
-    \ layer, without a file\n  system freeze) and restore into the same volume\
-    \ mode\n* Volumes expandable online (thin) and offline (linear), for block\
-    \ and\n  filesystem modes\n* Multi-node access to thin volumes over NBD, coordinated\
-    \ through the\n  cluster so that only one node ever holds the LVM lock\n\n\
-    **Prerequisites** (see the [getting started guide](https://github.com/kubusan-csi/kubusan/blob/main/docs/1-getting-started.md))\n\
-    \n* `lvmlockd` + `sanlock` installed and configured on every node, with a\n\
-    \  shared VG already created from the LUN\n* kernel modules `nbd` (kernel\
-    \ >= 5.14) and `dm-thin-pool` loaded\n* the external-snapshotter CRDs installed\
-    \ for snapshot support\n\n**After installing this operator** nothing else\
-    \ is required for the\ndriver itself: the operator creates and maintains the\
-    \ node DaemonSets,\nthe CSIDriver object, the default VolumeSnapshotClass\
-    \ (once the\nexternal-snapshotter CRDs exist), the aggregated `view` role\
-    \ and — on\nOpenShift — the privileged SCC grants. You only need to add your\
-    \ own\nStorageClasses; they encode site choices (volume group names, resize\n\
-    behavior).\n"
+    \ volumes; filesystem captures\n  are crash-consistent by default and restore\
+    \ into the same volume\n  mode; an opt-in VolumeSnapshotClass parameter\n\
+    \  (`kubusan.io/quiesce: \"true\"`, beta) freezes the file system inside\n\
+    \  the capture window for file-system consistency\n* Volumes expandable online\
+    \ (thin) and offline (linear), for block and\n  filesystem modes\n* Multi-node\
+    \ access to thin volumes over NBD, coordinated through the\n  cluster so that\
+    \ only one node ever holds the LVM lock\n\n**Prerequisites** (see the [getting\
+    \ started guide](https://github.com/kubusan-csi/kubusan/blob/main/docs/1-getting-started.md))\n\
+    \n* the shared block device (SAN LUN) presented to every node that will\n\
+    \  serve storage\n* one shared LVM volume group created from it (`vgcreate\
+    \ --shared`)\n  after the driver is deployed — no host `lvmlockd`/`sanlock`\n\
+    \  installation, no kernel-module or per-node LVM-identity handwork:\n  since\
+    \ v0.17 the driver containers run the lock stack and prepare\n  the hosts\
+    \ themselves\n* the external-snapshotter CRDs installed for snapshot support\n\
+    \n**After installing this operator** nothing else is required for the\ndriver\
+    \ itself: the operator creates and maintains the node DaemonSets,\nthe CSIDriver\
+    \ object, the default VolumeSnapshotClass (once the\nexternal-snapshotter\
+    \ CRDs exist), the aggregated `view` role and — on\nOpenShift — the privileged\
+    \ SCC grants. You only need to add your own\nStorageClasses; they encode site\
+    \ choices (volume group names, resize\nbehavior).\n"
   keywords:
   - storage
   - csi
@@ -828,26 +832,31 @@ spec:
       displayName: Snapshot
       description: A Snapshot is an LVM thin snapshot of one Volume, created on
         demand by the CSI external-snapshotter. Both block-mode and filesystem-mode
-        volumes can be snapshotted; filesystem snapshots are crash-consistent
-        (captured at the volume layer, without a file system freeze). A snapshot
-        can be referenced as the contents source of a new Volume of the same mode.
+        volumes can be snapshotted; filesystem captures are crash-consistent by
+        default, and a VolumeSnapshotClass with the parameter kubusan.io/quiesce
+        "true" adds a bounded file-system freeze window around the capture (beta).
+        A snapshot can be referenced as the contents source of a new Volume of
+        the same mode.
       specDescriptors:
       - path: binding
         displayName: Binding
         description: Should be set from creation and never updated, if available.
       - path: filesystem
         displayName: Filesystem
-        description: Filesystem records the file system that was present on the
+        description: 'Filesystem records the file system that was present on the
           source volume when the snapshot was taken, if the source was a Filesystem-mode
           volume. The snapshot captures the raw logical volume, so the file system
-          (and its data) comes back intact on any restore; it is crash-consistent,
+          (and its data) comes back intact on any restore; by default it is crash-consistent,
           i.e. equivalent to what the file system would look like after an unclean
-          shutdown, because no guest or file system freeze is performed. Block-mode
-          snapshots leave this unset. Snapshots created by older drivers also
-          leave it unset and can therefore only be restored as block volumes (filesystem
-          snapshots did not exist before this field). Restores only accept destinations
-          whose volume mode - and file system type, when both sides name one -
-          match these contents. Should be set from creation and never updated.
+          shutdown. A snapshot created through a VolumeSnapshotClass with the
+          kubusan.io/quiesce parameter captures the file system inside a bounded
+          driver-side freeze window (beta): file-system consistency on the mounting
+          node, never guest-level. Block-mode snapshots leave this unset. Snapshots
+          created by older drivers also leave it unset and can therefore only
+          be restored as block volumes (filesystem snapshots did not exist before
+          this field). Restores only accept destinations whose volume mode - and
+          file system type, when both sides name one - match these contents. Should
+          be set from creation and never updated.'
       - path: quiesce
         displayName: Quiesce
         description: 'Quiesce records that the snapshot create requested a driver-side

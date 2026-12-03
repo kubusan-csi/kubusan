@@ -44,9 +44,13 @@ type SnapshotSpec struct {
 	// source volume when the snapshot was taken, if the source was a
 	// Filesystem-mode volume.  The snapshot captures the raw logical
 	// volume, so the file system (and its data) comes back intact on
-	// any restore; it is crash-consistent, i.e. equivalent to what the
-	// file system would look like after an unclean shutdown, because
-	// no guest or file system freeze is performed.
+	// any restore; by default it is crash-consistent, i.e. equivalent
+	// to what the file system would look like after an unclean
+	// shutdown.  A snapshot created through a VolumeSnapshotClass
+	// with the kubusan.io/quiesce parameter captures the file system
+	// inside a bounded driver-side freeze window (beta):
+	// file-system consistency on the mounting node, never
+	// guest-level.
 	//
 	// Block-mode snapshots leave this unset.  Snapshots created by
 	// older drivers also leave it unset and can therefore only be

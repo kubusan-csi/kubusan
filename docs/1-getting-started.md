@@ -123,14 +123,15 @@ for all new installations.  (Releases before v0.14.0, and their example
 kustomization URLs, install the old identity.)
 
 Moving existing data to a cluster running the renamed driver is manual
-and **not automated**: the two practical routes are a volume
-snapshot/restore across the installations (create a VolumeSnapshot on
-the old cluster, transfer the snapshot content, and restore it into a
-StorageClass served by the new `kubusan.io` driver), or a raw copy of
-the volume contents (`dd` for block volumes, `rsync` for mounted
-filesystems) into freshly provisioned PVCs.  Either way, plan a
-maintenance window and verify the copies before decommissioning the
-old cluster's volumes.
+and **not automated**: the one practical route is a raw copy of the
+volume contents (`dd` for block volumes, `rsync` for mounted
+filesystems) into freshly provisioned PVCs.  VolumeSnapshot/restore
+does **not** cross the boundary: a snapshot's content lives in the old
+installation's shared VG under the old identity, and the `kubusan.io`
+driver cannot ingest it (it is the same blindness the reinstall notes
+below describe for leftover LVs).  Either way, plan a maintenance
+window and verify the copies before decommissioning the old cluster's
+volumes.
 
 Reinstalling on a cluster that previously ran any KubuSAN driver
 (cutover, lab reuse, or a failed attempt) requires removing the old
@@ -255,13 +256,13 @@ node:
 ```console
 $ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
 $ tests/preflight/preflight.sh collect
+```
 
 On OpenShift the preflight pods run with the namespace's `default`
 service account and need its admission grant before they create:
 `oc adm policy add-scc-to-user privileged -z default -n <namespace>`
 (run it once before `apply -k`; remove it afterwards with
 `remove-scc-from-user`).
-```
 
 Per node, the pod (`kubusan preflight-storage --vg my-vg`) prints one
 JSON report on stdout and a compact summary on stderr, using no more
@@ -573,7 +574,10 @@ running VM without guest-agent support — safe for the file system
 itself, but not application-consistent.
 
 For a quieter moment, opt in with a `VolumeSnapshotClass` parameter and
-snapshot through that class:
+snapshot through that class. Quiescing is a **beta** feature — the
+window works as documented below, but it has seen far less production
+time than the crash-consistent default; when in doubt, take the
+default and treat quiescing as an upgrade, not a baseline:
 
 ```yaml
 apiVersion: snapshot.storage.k8s.io/v1
@@ -627,8 +631,11 @@ What quiescing guarantees — and what it does not:
   `KubusanFreezeTimeout` event appears on the volume, and the snapshot
   is retried automatically with a fresh window (repeated failures back
   off from 10 s to a minute between attempts).  A partitioned node can
-  delay a snapshot, but never freeze anything indefinitely.  In the
-  happy path the freeze lasts only seconds — creating an LVM snapshot
+  delay a snapshot, but never freeze anything indefinitely *inside a
+  mount the driver owns* — the one documented state no watchdog can
+  reach is a freeze an outsider applied *and* unmounted by hand (see
+  Freeze ownership).  In the happy path the freeze lasts only
+  seconds — creating an LVM snapshot
   is instantaneous even on a busy volume.
 - A frozen file system cannot serve writes *or* an unmount, so
   deleting a pod on the mounting node while the volume is frozen makes
@@ -650,10 +657,11 @@ Coexisting with other freezers needs a persisted "we froze it" marker;
 tracked for v0.17.  One kernel caveat behind the thaw-before-unmount
 rule (measured on 6.19): unmounting a frozen file system *succeeds* but
 pins its block device until something thaws it, so the driver never
-unmounts without thawing first and a detached device that still carries
-an outsider's freeze is recovered automatically - an outsider that
-freezes *and unmounts* by hand, though, must also `fsfreeze -u` by
-hand, because at that point no mount and no memory of the freeze is
+unmounts without thawing first. A device that leaves the cluster still
+carrying somebody else's freeze is beyond every watchdog: whatever the
+driver's detach path manages there in a given release, an outsider
+that freezes *and unmounts* by hand must plan for a manual
+`fsfreeze -u` — at that point no mount and no memory of the freeze is
 left for anyone else to act on.
 
 Restores must match what the snapshot captured: filesystem snapshots
@@ -737,7 +745,7 @@ CR.
 When the node that activates a volume's LVM thin LV dies, the volume
 stays pinned to it and pods cannot start elsewhere until that node
 rejoins. If it is not coming back (or not soon), you can command the
-driver to activate the volume on a surviving node (upstream issue #65).
+driver to activate the volume on a surviving node.
 
 **Precondition — verify, do not assume**: the node that last activated
 the volume MUST be confirmed powered off or otherwise fenced from the

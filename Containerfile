@@ -84,7 +84,8 @@ COPY --from=nbd /bin/nbd-client /usr/sbin/
 # and runtimes are free to give the container a PATH without the sbin
 # dirs - CRI-O on OpenShift 4.22 defaults to /usr/local/bin:/usr/bin.
 # RHEL/RHCOS keep lvm, dmsetup and the mkfs.* binaries in /usr/sbin, so
-# the first host command died with exit 127 there (found on ocp4bm after
+# the first host command died with exit 127 there (found on the
+# reference OpenShift test cluster after
 # the v0.17.0-beta tag; the k3s lab runtimes happened to include sbin,
 # which is why lab3 stayed green).  This covers every exec path,
 # including the direct ones in internal/csi/node that bypass

@@ -149,7 +149,7 @@ patches them in its first pass; needs `kubectl` ≥ 1.27 for the kustomize
 `labels` fields, any recent one qualifies):
 
 ```console
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.0-beta
+$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.0-beta"
 ```
 
 On OpenShift there is no operator involved here, so OLM's SCC
@@ -168,7 +168,7 @@ $ kubectl label namespace openshift-storage \
     pod-security.kubernetes.io/enforce=privileged \
     pod-security.kubernetes.io/audit=privileged \
     pod-security.kubernetes.io/warn=privileged
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.0-beta
+$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.0-beta"
 ```
 
 (If you insist on a different namespace with the plain
@@ -222,8 +222,8 @@ paste StorageClass YAMLs — is in
 
 - Dynamic provisioning of `Block` and `Filesystem` volumes
 - Snapshots of `Block` and `Filesystem` volumes, taken at the volume
-  layer (crash-consistent by default; opt-in freeze window quiesces
-  the mounting node of `Filesystem` volumes — issue #97)
+  layer (crash-consistent by default; opt-in beta freeze window
+  quiesces the mounting node of `Filesystem` volumes — issue #97)
 - Cloning
 - `ReadWriteMany` (RWX) support for `Block` volumes (shared LUN + NBD
   exports across nodes, no external services)

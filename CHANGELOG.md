@@ -145,6 +145,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Freeze/quiescing claims made honest across the docs.**  Quiescing
+  is labelled beta wherever it is offered (README feature list,
+  docs/1, the operator bundle text); the CHANGELOG claim "bounded
+  unconditionally" is now "bounded on every path the driver runs",
+  with the documented outsider exception named; and the
+  "recovered automatically" promise for a detached device carrying
+  an outsider's freeze is gone - recovering that state is a
+  deliberate act, whoever performs it.
+- **docs/6 discloses what the purged pod logs actually contained.**
+  An external review disproved the recorded "zero credential
+  patterns": the logs held kubeconfig remnants including
+  service-account tokens and internal addresses - all of them from
+  our own, never-public test clusters.  The entry now states that,
+  why acceptance still holds (repository private from the first
+  commit, exposure limited to GitHub-internal systems, every
+  affected cluster ours to rotate or retire at will), and that a
+  second local rewrite cannot remove GitHub's `refs/pull/*` refs -
+  that would need GitHub support.  Its flip order is fixed too:
+  private vulnerability reporting is only offered on public
+  repositories, so it now runs immediately *after* the visibility
+  flip, not before.
+- **Public-content neutrality and stale-reference sweep.**  The
+  reference cluster's name is replaced by "the reference OpenShift
+  test cluster" in docs/5 and the Containerfile; internal review
+  bookkeeping (round/review IDs) is gone from CHANGELOG, docs and
+  deploy comments; docs/1 no longer offers VolumeSnapshot/restore
+  across the v0.14 rename boundary (snapshot content cannot be
+  ingested by the renamed driver - raw copy is the honest route),
+  its preflight prose left the code fence, and the dangling
+  "upstream issue #65" citation is gone; docs/10 declares itself a
+  v0.16-era snapshot and its quiescing section is titled for what
+  it validates (file-system, not application, consistency);
+  CONTRIBUTING and docs/3 name the bundle drift job and the new
+  release.sh dry-run guard; the `dco` CI job now compares the
+  trailer's name with the commit author as well as the e-mail,
+  making the documented rule the enforced one.
+
 - **Self-service install: an OLM subscription needs no pre-prepared
   namespace anymore.**  Both pods the CSV deploys —
   `cluster-controller-manager` and `csi-controller-plugin` — run
@@ -216,11 +253,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   compared only among the nodes that see the VG, and same-wwid devices
   are checked for conflicting sizes (`tests/preflight/quorum_test.sh`
   drives the collector offline against a stub kubectl).
+- **`release.sh` was red on main, missed version pins, and had no
+  safety rehearsal.**  Its install-URL checks still targeted docs/1
+  (the quick starts live in the README now), so a run aborted
+  mid-way leaving a modified tree; the preflight kustomization's
+  image pin, the current-version references in README/docs/5
+  (banner, quick-start tag, operand image, CSV names) and the
+  generated files were not part of the bump; and a bump that
+  silently did nothing passed the prefix greps (v0.17.0 matches
+  inside v0.17.0-beta).  Now every doc version reference is bumped
+  and verified token-exact, `make generate` runs before
+  `make bundle`, everything the CI drift job diffs is staged with
+  the release commit, `--dry-run` executes the whole flow and
+  restores the tree via trap (exit 1 on any finding), and the run
+  ends with the manual OLM follow-up reminder
+  (spec.replaces/skipRange in the community-operators CSV).  A new
+  CI job, *release.sh dry-run*, runs the rehearsal on every push/PR
+  against the version the beta line rolls into - no push, no tag,
+  no registry access.  The README quick-start URLs are quoted in
+  their console fences (an unquoted `?` is a zsh glob).
+- **The operator bundle described pre-v0.17 reality.**  The CSV
+  said filesystem snapshots are captured "without a file system
+  freeze" - the driver has offered a beta quiescing window since
+  v0.16 and is the only freeze agent on the file systems it mounts
+  - and its Prerequisites still demanded host lvmlockd/sanlock
+  setup, kernel-module loading and a pre-created shared VG, which
+  since the v0.17 automation wave the driver containers perform
+  themselves (LUN presentation and one `vgcreate --shared` remain
+  administrative).  The snapshot CRD schema carried the same stale
+  claim through the API doc comment.  Text corrected at all three
+  sources; bundle regenerated (byte-stable, createdAt pinned).
 
 - **`preflight-storage` now checks shared (lvmlockd) volume groups end
-  to end (finding F-3 and its follow-up F-4 of the ocp4bm acceptance
-  run; this F-4 is the second preflight gap found while fixing F-3,
-  not the test-infra F-4 of the acceptance report).**  (F-3:) The
+  to end (two gaps the acceptance run on the reference OpenShift test
+  cluster found back to back).**  First gap: The
   preflight ran its LVM queries through its own bounded host runner,
   so — unlike every command the driver itself runs (`commands.Lvm`) —
   they went out WITHOUT the settings the driver injects via `--config`:
@@ -232,8 +298,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   (directly after the verb), composing with the preflight's own
   `--devicesfile` scoping.  Non-lvm commands (`lsblk`) are untouched,
   and plain VGs stay fully usable under `use_lvmlockd = 1` (config.go
-  documents why for each setting).  (F-4:) Fixing F-3 exposed the next
-  wall: the lockspace probe asked the HOST for `lvmlockctl`, but since
+  documents why for each setting).  Second gap: fixing the first
+  exposed the next wall: the lockspace probe asked the HOST for
+  `lvmlockctl`, but since
   the containerized lock stack (issue #138) hosts carry no lock daemon
   and no `lvmlockctl` binary — on the documented zero-handwork path
   the preflight failed with `No such file or directory`, directly
@@ -259,7 +326,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   fixture-based tests pin the command shape of both paths, the probe's
   container-local placement, and every lock state's verdict.
 
-- **The ocp4bm UAT install traps around a fresh OLM subscription are
+- **The install traps the acceptance run found around a fresh OLM
+  subscription are
   gone (issue #139).**  A subscription used to need manual work before
   and right after the CSV turned Ready, each step a CrashLoop or a
   silently half-working driver if forgotten: applying the extras
@@ -278,8 +346,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   gate); documented in docs/5-operator.md and `extras/README.md`.
 
 - **`dm.IsLvmActive` no longer reports every volume active on a fully
-  quiesced node (second root cause of F5, found while verifying the
-  snapshot-activation fix in the 3-node lab).**  When a host has no
+  quiesced node (second root cause of the snapshot livelock, found
+  while verifying the snapshot-activation fix in the 3-node lab).**
+  When a host has no
   device-mapper devices at all, `dmsetup info --select ...` answers the
   selection with the fallback sentence "No devices found" on stdout and
   exit 0 (with at least one dm device present an unmatched selection
@@ -294,7 +363,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   stderr-noise and failure cases.
 
 - **The serial-console guest harness parses long commands correctly
-  (test infra, F7-F9 of the v0.17.0-beta ocp4bm UAT).**
+  (test infra; three harness bugs from the acceptance run on the
+  reference OpenShift test cluster).**
   `tests/kubevirt/guest_console.py` searched the begin-marker boundary
   as `__B_<tag>__` while it printf-emits `__B_<tag>_`, so the boundary
   was never found and the "drop the first line" echo fallback failed on
@@ -309,19 +379,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   In `vm-migration-zero-eio.sh`: `status.attachedToNodes` /
   `spec.clients` are rendered by kubectl's jsonpath as JSON arrays
   (`["node"]`) without spaces, so the substring assertions
-  `*" ${node} "*` never matched (F8) - membership is now element-wise
+  `*" ${node} "*` never matched - membership is now element-wise
   on the normalized list; and the activation-handover history verdict
   now waits for the target node to actually appear in the 2 s sampler
   log before stopping it, closing the race where the CR had migrated
-  but the sampler had not yet recorded it (F9).  Functional
-  re-validation of the whole zero-EIO scenario is the ocp4bm
-  assessment round's job; the separately patched verification there
-  (2/2 migrations, ERR=0/IOERR=0, attachedToNodes=[acm3]) showed the
-  product behaviour is sound once these harness bugs are out.
+  but the sampler had not yet recorded it.  Functional
+  re-validation of the whole zero-EIO scenario is the assessment
+  round on the reference OpenShift test cluster's job; the separately
+  patched verification there (2/2 migrations, ERR=0/IOERR=0, every
+  migration target attached) showed the product behaviour is sound
+  once these harness bugs are out.
 
 - **A snapshot of a quiet volume no longer livelocks on a full,
-  deactivated thin pool (issue #92 family, F5 of the v0.17.0-beta
-  ocp4bm UAT).**  Filling a volume past the autoextend threshold while
+  deactivated thin pool (issue #92 family, seen in the acceptance run
+  on the reference OpenShift test cluster).**  Filling a volume past
+  the autoextend threshold while
   its writer pod runs, deleting that pod (the node controller
   deactivates thin LV and pool), and then taking a snapshot used to
   hang forever: the snapshot `lvcreate --snapshot` fired against the
@@ -549,7 +621,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   claimed full availability while its file system was still being
   grown.  All three are now evaluated independently.
 - **A Linear clone or restore no longer exposes the previous tenant's
-  bytes inside the copied range** (round-2 review K8).  The population
+  bytes inside the copied range**.  The population
   copy runs `dd conv=sparse`, which skips zero blocks in the *source* -
   so wherever the snapshot had zeros, the target LV kept whatever it
   held before, and the tail wipe only covered
@@ -572,7 +644,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   source pool itself.
 - **The driver never unmounts a frozen file system, and detaching a
   volume recovers from a freeze that survived an outside umount**
-  (Q8, measured on kernel 6.19).  Unmounting a frozen superblock
+  (measured on kernel 6.19).  Unmounting a frozen superblock
   *succeeds* there yet pins the backing device forever (open=1 with no
   userspace holder, `dmsetup remove` wedged on EBUSY, and every later
   mount comes back frozen with the first write in D state).  Every
@@ -585,8 +657,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   Any lookup or recovery failure keeps the previous bounded-wait
   behavior.  An outsider who freezes *and* unmounts by hand must still
   thaw by hand; the docs say so.
-- **The freeze window is now bounded unconditionally** (round-2 review
-  Q1, Q3, Q5).  A node that had frozen the file system but could not
+- **The freeze window is now bounded on every path the driver runs**
+  (three separate escapes closed).  A node that had frozen the file
+  system but could not
   record its confirmation (the API dying at exactly that write) used
   to stay frozen past the deadline forever - within the process and
   across restarts; separately, a broken or pending device flow
@@ -598,20 +671,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   retry re-issues it.  The auto-thaw memo re-arms per window (a second
   window of the same snapshot is no longer skipped at its expiry), and
   the node's `KubusanThawed` event only appears when the ioctl really
-  unfroze something.
+  unfroze something.  The bound covers the driver's own flows; the
+  outsider state documented in the entry above (a freeze applied *and*
+  unmounted by hand, with no mount left to thaw) stays a manual act.
 - **A capture that outlives its freeze window is withdrawn, not
-  delivered** (Q2).  The snapshot LV an aborted window had ordered used
+  delivered**.  The snapshot LV an aborted window had ordered used
   to stay pending in the pool and could land long after the nodes
   auto-thawed - then the next window found it, stamped the snapshot
   Available and announced `KubusanFrozen` for a post-thaw capture.  The
   aborting pass now tears the pending LV down, no new window opens
   while a teardown runs, and the frozen-capture claim requires the
   window to still be active.
-- **Deleting or reclaiming a snapshot releases its freeze request**
-  (Q6): a stuck quiesced VolumeSnapshot could be deleted while its
+- **Deleting or reclaiming a snapshot releases its freeze request**:
+  a stuck quiesced VolumeSnapshot could be deleted while its
   request, naming the dead snapshot, sat on the source volume forever.
 - **The freeze-failure backoff resets when the capture lands, not when
-  the nodes confirm** (Q4).  A capture that could never land (pool at
+  the nodes confirm**.  A capture that could never land (pool at
   its threshold) reached the confirmation gate in every window and
   reset the ladder there, freezing the application 30 s out of every
   41 s until the VolumeSnapshot was deleted; consecutive failed windows
@@ -620,8 +695,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Security
 
 - **The unauthenticated NBD data port is now documented and has an
-  opt-in mitigation** (K4, the "fix now" step of the round-2 review;
-  TLS/authz stays the v0.17 item).  `qemu-storage-daemon` serves
+  opt-in mitigation** (an interim step; TLS/authz stays the v0.17
+  item).  `qemu-storage-daemon` serves
   exports on TCP 10809 of the node-controller-manager pods with no TLS
   and no auth.  SECURITY.md gained a known-exposure section (what pod
   network access buys - raw read/write of every volume while it is
@@ -645,8 +720,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   RWX lands - today a Filesystem volume is staged on exactly one),
   take the LVM snapshot inside that quiet window, and thaw again -
   writes block briefly instead of failing, and a crashed orchestrator
-  cannot leave a frozen file system behind (the freeze is bounded and
-  self-healing).
+  cannot leave a frozen file system behind: the freeze is bounded and
+  every mounting node thaws itself at the deadline.
   The guarantee is file-system consistency on the host; guest-level
   quiescing (qemu-guest-agent) and multi-transaction application
   atomicity remain the consumer's tools.  Block-mode volumes reject
@@ -850,7 +925,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - Reclamation of stale `spec.attachToNodes` entries (PR #46,
-  issue #44): a pod force-deleted (or skipped by kubelet, NF-16) left
+  issue #44): a pod force-deleted (or skipped by kubelet) left
   the node's staging record behind forever, wedging `DeleteVolume` with
   "volume is still staged" and pinning the storage.  A node-level sweep
   now proves idleness via pods→PVCs→PVs on the local node, waits two
@@ -942,7 +1017,7 @@ of the pre-fix wedge) and both reclamation events observed live.
   tag; the node sweep reports them but deliberately never deletes
   them.
 - Force-deleting a pod using an RWX block volume can leave a zombie
-  kubelet bind-mount until the kubelet restarts (NF-16, documented in
+  kubelet bind-mount until the kubelet restarts (documented in
   `docs/4-power-failure-spike.md`).
 
 ## v0.12.1 — 2026-11-22
@@ -1048,14 +1123,14 @@ and making the test suite runnable against any cluster.
   volume left the device-mapper device suspended with an invalid table
   while the API objects claimed the resize had succeeded; the node
   controller now reality-checks the backing LV size and grows it
-  (grow-only) before loading tables (NF-11).
+  (grow-only) before loading tables.
 - `NodeUnstageVolume`/`NodeUnpublishVolume` return success for unknown
   volumes as the CSI spec requires; kubelet previously retried
-  `NOT_FOUND` forever (NF-12).
+  `NOT_FOUND` forever.
 - Volume deletion converges when the backing LV was removed
-  out-of-band instead of hanging silently (NF-13).
+  out-of-band instead of hanging silently.
 - A stale block-mode staging symlink left behind by a crash no longer
-  prevents the volume from being re-staged after reboot (NF-16).
+  prevents the volume from being re-staged after reboot.
 - The mini-lab deployer actually applies the locally built image
   (the previous override never matched the kustomize output).
 

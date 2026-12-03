@@ -15,11 +15,36 @@
 #      publishes the image and the GitHub release:
 #        git tag vX.Y.Z && git push <github-remote> vX.Y.Z
 #   4. Build and push the operator bundle image for the new version
-#      (this script already regenerated bundle/ and
-#      deploy/operator/extras/; the push itself stays manual):
+#      (this script already regenerated bundle/,
+#      deploy/operator/extras/ and the operator's embedded operand
+#      manifests; the push itself stays manual):
 #      build bundle/ as quay.io/kubusan-csi/kubusan-operator-bundle:vX.Y.Z,
 #      push it and verify with operator-sdk bundle validate
 #      --select-optional name=operatorhub.
+#   5. OLM upgrade path (manual, at community-operators submission
+#      time - docs/6-public-migration.md Step 4): the first listed
+#      version ships without replaces/skipRange.  Every later release
+#      must set spec.replaces: kubusan-operator.vPREV (or a
+#      spec.skipRange covering the versions it skips) in the
+#      community-operators copy of the CSV before opening that PR.
+#      The CSV generated here carries neither field; this script only
+#      prints the reminder.
+#
+# --dry-run performs every step of a real release - all edits, make
+# generate, make bundle, every verification - but commits nothing: it
+# restores the worktree on exit (trap, also on failure) and exits 1 on
+# the first finding.  The CI "release.sh dry-run" job uses it as a
+# guard; nothing it does pushes, tags or touches a registry.
+#
+# Version references the script bumps: the image pins in
+# deploy/kubernetes and deploy/kubernetes/preflight, the Makefile's
+# BUNDLE_VERSION, the install URLs and the current-version prose in
+# README.md ("current line" banner, quick starts, CSV names) and in
+# docs/1-getting-started.md and docs/5-operator.md.  What it does NOT
+# touch: historical statements (CHANGELOG, "since v..." sentences) and
+# docs/6-public-migration.md (its pins document the one-time public
+# flip); review those two kinds of mentions manually in the release
+# PR, together with the beta wording around the README banner.
 #
 # The release tag must point at a commit whose manifests already pin
 # the release image (newTag: vX.Y.Z), so kubectl apply -k ...?ref=vX.Y.Z
@@ -31,11 +56,18 @@
 set -euo pipefail
 
 GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
 RED='\033[0;31m'
 RESET='\033[0m'
 
+DRY_RUN=0
+if test "${1:-}" = "--dry-run"; then
+    DRY_RUN=1
+    shift
+fi
+
 if test $# != 2; then
-    echo "Usage: $0 VERS PREV_VERS" >&2
+    echo "Usage: $0 [--dry-run] VERS PREV_VERS" >&2
     exit 1
 fi
 VERSION=$1
@@ -47,16 +79,61 @@ if ! [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
     exit 1
 fi
 
+# fail RED_MSG prints to stderr and exits 1 (via require/require_version
+# semantics: the first finding is a failed release).
+fail() {
+    printf '%b\n' "${RED}$1${RESET}" >&2
+    exit 1
+}
+
 # sed -i never complains about a pattern that did not match, so every
 # edit below is verified after the fact.  require PATTERN FILE fails
 # the release when the expected result is absent.
 require() {
     local pattern=$1 file=$2
     if ! grep -qE -- "$pattern" "$file"; then
-        printf '%b\n' "${RED}release edit failed: '${pattern}' not found in ${file}${RESET}" >&2
-        exit 1
+        fail "release edit failed: '${pattern}' not found in ${file}"
     fi
 }
+
+# require_current VERSION CONTEXT: reads the version tokens found for
+# CONTEXT (one per line, from `grep -ohP ... | require_current ...`).
+# There must be at least one, and all must be exactly the release
+# version.  This catches both failure directions: an edit that never
+# happened, and a reference the bump missed (grep prefixes alone would
+# not: "v0.17.0" is a prefix of "v0.17.0-beta").
+require_current() {
+    local vers=$1 context=$2 tokens stale
+    tokens=$(sort -u)
+    if test -z "$tokens"; then
+        fail "release edit failed: no version reference found for ${context}"
+    fi
+    stale=$(printf '%s\n' "$tokens" | grep -vxF -- "$vers" || true)
+    if test -n "$stale"; then
+        fail "stale version references for ${context}: $(echo "$stale" | tr '\n' ' ')"
+    fi
+}
+
+# Both modes require a pristine tree: every edit is verified after the
+# fact, the release commit must carry exactly the release edits, and
+# --dry-run's cleanup must be able to tell generator output from
+# somebody's work in progress.
+if ! git diff --quiet || ! git diff --cached --quiet \
+        || test -n "$(git ls-files --others --exclude-standard)"; then
+    fail "worktree is not clean (modified or untracked files); commit or stash first"
+fi
+
+if test "$DRY_RUN" = 1; then
+    # Leave nothing behind on any exit path, including the require
+    # failures: revert tracked edits, remove generator output that did
+    # not exist before.  bash keeps the original exit status.
+    dry_run_cleanup() {
+        git checkout -- . 2>/dev/null || true
+        git clean -fdq -- api bundle config deploy internal 2>/dev/null || true
+        printf '%b\n' "${YELLOW}dry run: worktree restored, nothing committed${RESET}"
+    }
+    trap dry_run_cleanup EXIT
+fi
 
 printf '%b\n' "${GREEN}Pinning the version in source, manifests and docs${RESET}"
 
@@ -72,24 +149,59 @@ sed -i "s/app.kubernetes.io\/version: .*/app.kubernetes.io\/version: ${VERSION}/
     deploy/kubernetes/kustomization.yaml
 require "app.kubernetes.io/version: ${VERSION}\$" deploy/kubernetes/kustomization.yaml
 
+# The standalone preflight pins the same image (it runs driver binaries).
+sed -i "s/newTag: .*/newTag: ${VERSION}/" deploy/kubernetes/preflight/kustomization.yaml
+require "newTag: ${VERSION}\$" deploy/kubernetes/preflight/kustomization.yaml
+
 # Getting-started install commands must reference the new tag.  The
 # URLs look like github.com/kubusan-csi/kubusan//deploy/<dir>?ref=vX.Y.Z
-# - keep this pattern in sync with docs/1-getting-started.md.
-sed -i -E "s|(kubusan-csi/kubusan//deploy/(openshift\|kubernetes)\?ref=)v[0-9][^ )]*|\1${VERSION}|g" \
-    docs/1-getting-started.md
-require "deploy/openshift\?ref=${VERSION}" docs/1-getting-started.md
-require "deploy/kubernetes\?ref=${VERSION}" docs/1-getting-started.md
+# and live in README.md's quick starts, quoted inside the console
+# fences (an unquoted "?" is a zsh glob - keep the quoting, CI's
+# release.sh dry-run job checks this script against it).
+sed -i -E "s#(kubusan-csi/kubusan//deploy/(openshift|kubernetes)\?ref=)v[0-9][^\"' )]*#\1${VERSION}#g" \
+    README.md
+require "kubusan//deploy/openshift[?]ref=${VERSION}\"" README.md
+require "kubusan//deploy/kubernetes[?]ref=${VERSION}\"" README.md
+grep -ohP 'kubusan//deploy/(?:openshift|kubernetes)\?ref=\K[^"[:space:]]+' README.md \
+    | require_current "$VERSION" 'README quick-start refs'
+
+# Current-version prose and YAML in the docs: the README banner and
+# quick-start note, the backticked release *tag*, the operand image
+# references and the CSV names.  Historical "since v..." sentences
+# carry no prefix these patterns match and stay untouched.
+sed -i -E "s/^> \*\*v[0-9][^*]*\*\*/> **${VERSION}**/" README.md
+require "\*\*${VERSION}\*\*" README.md
+sed -i -E "s/\`v[0-9][0-9A-Za-z.+-]*\` tag/\`${VERSION}\` tag/g" \
+    README.md docs/1-getting-started.md
+grep -ohP '`\Kv[0-9][0-9A-Za-z.+-]*(?=` tag)' README.md docs/1-getting-started.md \
+    | require_current "$VERSION" 'README/docs release-tag references'
+sed -i "s|ghcr\.io/kubusan-csi/kubusan:v[^\`\"' ()<]*|ghcr.io/kubusan-csi/kubusan:${VERSION}|g" \
+    README.md docs/1-getting-started.md docs/5-operator.md
+grep -ohP 'ghcr\.io/kubusan-csi/kubusan:\Kv[^`"[:space:])<]+' \
+    README.md docs/1-getting-started.md docs/5-operator.md \
+    | require_current "$VERSION" 'operand image references'
+sed -i "s|kubusan-operator\.v[^\`\"' ()<]*|kubusan-operator.${VERSION}|g" \
+    README.md docs/5-operator.md
+grep -ohP 'kubusan-operator\.\Kv[^`"[:space:])<]+' README.md docs/5-operator.md \
+    | require_current "$VERSION" 'CSV name references'
 
 # The operator bundle must carry the same version: pin BUNDLE_VERSION
-# in the Makefile (it wants the bare X.Y.Z) and regenerate bundle/ and
-# deploy/operator/extras/ from the just-pinned manifests.  Pushing the
-# built bundle image to quay.io stays a manual step (see the flow
-# header).
+# in the Makefile (it wants the bare X.Y.Z) and regenerate from the
+# just-pinned manifests.  Pushing the built bundle image to quay.io
+# stays a manual step (see the flow header).
 NUMERIC_VERSION=${VERSION#v}
 sed -i "s/^BUNDLE_VERSION ?= .*/BUNDLE_VERSION ?= ${NUMERIC_VERSION}/" Makefile
 require "^BUNDLE_VERSION ?[?]= ${NUMERIC_VERSION}$" Makefile
 
-printf '%b\n' "${GREEN}Regenerating the operator bundle for ${VERSION}${RESET}"
+# Regenerate from markers/RBAC first (CRDs under deploy/kubernetes/crd,
+# roles under deploy/kubernetes/rbac, zz_generated.deepcopy.go), then
+# the bundle, the extras and the embedded operand manifests from the
+# regenerated + pinned manifests.  Without make generate a marker that
+# landed after the last generate run would ship one release late, and
+# without these steps the CI "Bundle, extras and embedded operands in
+# sync" job fails on the release merge.
+printf '%b\n' "${GREEN}Regenerating derived files and the operator bundle for ${VERSION}${RESET}"
+make generate
 make bundle
 
 # The CSV is named for the version; a bundle that did not pick up the
@@ -97,15 +209,28 @@ make bundle
 require "name: kubusan-operator.${VERSION}" \
     bundle/manifests/kubusan-operator.clusterserviceversion.yaml
 
+if test "$DRY_RUN" = 1; then
+    printf '%b\n' "${GREEN}Dry run passed: every edit landed, every check matched, generators ran clean.${RESET}"
+    git status --short
+    exit 0
+fi
+
 git add internal/common/config/config.go \
     deploy/kubernetes/kustomization.yaml \
-    docs/1-getting-started.md \
+    deploy/kubernetes/preflight/kustomization.yaml \
+    README.md docs/1-getting-started.md docs/5-operator.md \
     Makefile \
-    bundle/ \
-    deploy/operator/extras/
+    api/ deploy/kubernetes/crd/ deploy/kubernetes/rbac/ \
+    bundle/ deploy/operator/extras/ \
+    internal/operator/operands/manifests.yaml
 git commit -s -m "release: ${VERSION}"
 
 printf '%b\n' "${GREEN}Release commit prepared.${RESET}"
 echo "Next: PR this branch, merge it, then on main:"
 echo "  git tag ${VERSION} && git push <github-remote> ${VERSION}"
 echo "and push the operator bundle image for ${VERSION} (see the flow header)."
+printf '%b\n' "${YELLOW}Manual review in the release PR:${RESET}"
+echo "  - README banner: the wording around **${VERSION}** (pre-release phrasing) must fit this release."
+echo "  - OLM upgrade path: for the community-operators submission after the first,"
+echo "    set spec.replaces: kubusan-operator.${PREV_VERSION} (or a skipRange) in that"
+echo "    repository's CSV before opening the PR (docs/6-public-migration.md Step 4)."

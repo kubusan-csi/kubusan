@@ -92,6 +92,15 @@ $ make bundle-build      # build the bundle image locally
 `make bundle-validate` downloads operator-sdk (pinned version,
 checksum-verified) into `bin/` automatically.
 
+CI re-runs `make bundle` in the *Bundle, extras and embedded operands
+in sync* job (pinned `kubectl`, `BUNDLE_CREATED_AT` taken from the
+committed CSV) and fails when `bundle/`, `deploy/operator/extras/` or
+the operator's embedded operand manifests
+(`internal/operator/operands/manifests.yaml`) drifted from their
+sources — if you touch `deploy/kubernetes/`, `config/operator/` or
+`hack/generate_bundle.py`, regenerate and commit the output in the
+same pull request.
+
 ## End-to-end tests
 
 The e2e suite lives in [tests/](tests/README.md) and runs against a
@@ -125,8 +134,10 @@ Signed-off-by: Jane Doe <jane@example.com>
 The name and e-mail in the trailer must match the commit author, and
 signing declares that you have the right to submit the change under
 the project's Apache 2.0 license.  CI enforces this with a `dco` job
-on every pull request.  Forgot to sign a commit?  Fix it with
-`git commit --amend -s` or `git rebase --signoff <base>`.
+on every pull request; it compares the trailer's name and e-mail
+against the commit author (case-insensitively).  Forgot to sign a
+commit?  Fix it with `git commit --amend -s` or
+`git rebase --signoff <base>`.
 
 ## Commit message style
 
@@ -136,7 +147,7 @@ the change touches, for example:
 ```
 csi: keep clone/restore UUID regeneration robust
 manager: stop announcing Frozen for freezes that never happened
-docs: application-consistent snapshots are real now
+docs: quiesced snapshots bring file-system consistency
 ```
 
 Conventional-commit style scopes (`feat(node):`, `fix(cluster):`) also
@@ -151,7 +162,8 @@ the codebase changed.  Explain the *why* in the body.
 3. Open a pull request against `main`.  Describe what changed and
    why; link related issues.
 4. All CI jobs must pass before merge: build/lint/unit tests, the
-   container image build, and the `dco` check.
+   bundle/extras/embedded-operand drift check, the container image
+   build, the `release.sh` dry-run guard, and the `dco` check.
 5. Maintainers merge pull requests with a **merge commit** — do not
    squash or rebase a branch after review feedback has been given;
    address comments in new commits instead.
