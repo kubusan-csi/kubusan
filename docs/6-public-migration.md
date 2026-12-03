@@ -100,9 +100,9 @@ $ for ref in v0.17.0-beta sha256:343c2aa4ade7492699fa9437eb828f6346bba696104b4bf
    repository is public; it cannot be set via the API.
 6. **Branch protection** — protect `main`: required status checks
    *DCO sign-off*, *Build, lint and unit tests*, *Bundle, extras and
-   embedded operands in sync* and *Container image builds*; allow
-   merge commits only (disable squash and rebase merges, per the
-   merge-commit policy in CONTRIBUTING.md).
+   embedded operands in sync*, *Container image builds* and
+   *release.sh dry-run*; allow merge commits only (disable squash and
+   rebase merges, per the merge-commit policy in CONTRIBUTING.md).
 7. **Delete stale branches** — every already-merged feature/release
    branch, so the public branch list is clean.
 8. **OperatorHub** — continue with Steps 3 and 4 (Quay bundle image,
