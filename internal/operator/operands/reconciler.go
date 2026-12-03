@@ -261,7 +261,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 			}
 			if !ready {
 				logger.Info("deferring the node DaemonSet until the lock-manager DaemonSet covers the nodes "+
-					"(finding N2 migration order: the lock stack first, then the pod form that drops it)",
+					"(migration order: the lock stack first, then the pod form that drops it)",
 					"operand", nodeDaemonSetName)
 				errs = append(errs, fmt.Errorf("%s not ready yet: deferring %s", lockdDaemonSetName, nodeDaemonSetName))
 				continue
