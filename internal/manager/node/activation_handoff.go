@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/nbd"
 	"kubusan.io/kubusan/internal/manager/common/util"
 )
 
@@ -150,6 +151,20 @@ func drainDeadlinePassed(export *v1alpha1.NBDExport) bool {
 		return false
 	}
 	return time.Since(cond.LastTransitionTime.Time) > ActivationHandoffTimeout
+}
+
+// drainHandshakeDue reports whether the activation-drain handshake must run
+// for this export on the owner's cleanup pass: normally on the first
+// teardown turn, while spec.path still points at this host and the export is
+// healthy; and - past the drain deadline - once more while clients are
+// registered, because that re-entry is what lets the deadline prune drop
+// clients whose nodes became unreachable after the first pass (the export's
+// spec.path has by then been cleared by the very loop that re-enters).
+func drainHandshakeDue(export *v1alpha1.NBDExport) bool {
+	if export.Spec.Path != "" && !nbd.ExportDegraded(export) {
+		return true
+	}
+	return drainRequested(export) && drainDeadlinePassed(export) && len(export.Spec.Clients) > 0
 }
 
 // drainRequeueAfter is the time left until the drain deadline, clamped into

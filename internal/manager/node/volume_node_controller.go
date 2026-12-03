@@ -530,7 +530,13 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 			// deactivate the backing LV.  A teardown that already started the
 			// old abrupt way (spec.path cleared, or a degraded export whose
 			// clients are being kicked regardless) keeps its old behavior.
-			if nbdExport.Spec.Path != "" && !nbd.ExportDegraded(nbdExport) {
+			//
+			// N7 exception: past the drain deadline the handshake must run
+			// again even though this very loop has already cleared spec.path
+			// (drainHandshakeDue); its K11 prune is the only thing that drops
+			// clients whose nodes die AFTER the first deadline pass, and
+			// awaitClientDetach arms its wake exactly back into this code.
+			if drainHandshakeDue(nbdExport) {
 				if err := awaitActivationDrain(ctx, r.Client, r.APIReader, nbdExport, volume, r.recorder); err != nil {
 					return err
 				}

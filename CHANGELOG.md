@@ -283,6 +283,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   administrative).  The snapshot CRD schema carried the same stale
   claim through the API doc comment.  Text corrected at all three
   sources; bundle regenerated (byte-stable, createdAt pinned).
+- **The K11 dead-client re-check runs again after the export was already
+  stopped.**  `awaitClientDetach` promises that past the
+  drain deadline the wait is re-armed so a later pass re-checks the
+  remaining clients — a node that died only after the first deadline
+  pass is then pruned.  That re-check was dead: it lives inside the
+  drain handshake, which the export-host loop gated on `spec.path != ""`,
+  and the very deadline pass that proceeds with the abrupt teardown
+  clears `spec.path`.  A client whose node became NotReady afterwards
+  was never pruned, and the export (plus the backing LV and the
+  activation handoff riding on it) waited forever — the exact
+  forever-wait K11 was introduced to end.  The deadline-pass handshake
+  now re-runs whenever a drain was requested, its deadline passed and
+  clients remain, independent of `spec.path`.  Pin:
+  `TestHandoffClientDiesAfterPathClearedIsPrunedOnRecheck` (healthy
+  client at the deadline, dead one pass later, export released on the
+  re-armed wake).
+
 - **The frozen-superblock ("Q8") auto-recovery on detach was removed as
   dead code and hazard — the detach path now reports honestly.**  `RemoveForDetach` used to answer remove-EBUSY with a
   temporary mount → FITHAW → umount cycle whenever the device was

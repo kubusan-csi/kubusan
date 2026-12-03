@@ -945,6 +945,79 @@ func TestHandoffHealthyClientNeverPrunedAfterDeadline(t *testing.T) {
 	}
 }
 
+// TestHandoffClientWaitStaysBoundedAfterDeadline pins the other half of
+// K11 (N7): after the deadline pass cleared spec.path and the healthy
+// client kept its registration, awaitClientDetach's deadline re-arm must
+// actually RE-CHECK the remaining clients.  A client whose node only
+// dies after the first prune round must be dropped by a later pass -
+// the old code gated the drain on spec.path, which the first deadline
+// pass had already cleared, so the promised re-check never ran and the
+// wait was infinite again.
+func TestHandoffClientDiesAfterPathClearedIsPrunedOnRecheck(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.Add("lvm", 0, "")
+
+	rec := record.NewFakeRecorder(32)
+	exportName := hNodeA + "-thin-vol11-late"
+	c := handoffClient(
+		newHandoffVolume("vol11-late", exportName, []string{hNodeB}, []string{hNodeA, hNodeB}),
+		newHandoffPool("vol11-late", hNodeA),
+		newHandoffExport(exportName, "vol11-late", hNodeA, []string{hNodeD}),
+		handoffNode(hNodeD, corev1.ConditionTrue), // alive when the deadline fires...
+	)
+
+	// Pass 1: drain requested.
+	if err := reconcileVolumeNode(t, c, rec, "vol11-late"); err != nil {
+		t.Fatalf("reconcile pass 1: %v", err)
+	}
+	expectEvent(t, rec, "ActivationDrainStarted")
+
+	// Pass 2 (deadline passed): abrupt teardown proceeds; the then-Ready
+	// client is kept (correctly) and spec.path is cleared.
+	fabricateDrainAge(t, c, exportName)
+	if err := reconcileVolumeNode(t, c, rec, "vol11-late"); err != nil {
+		t.Fatalf("reconcile pass 2: %v", err)
+	}
+	got := getHandoffExport(t, c, exportName)
+	if got.Spec.Path != "" {
+		t.Errorf("spec.path = %q, want the deadline pass to have cleared it", got.Spec.Path)
+	}
+	if !slices.Contains(got.Spec.Clients, hNodeD) {
+		t.Fatalf("clients = %v, want the then-Ready %s kept until it proves dead", got.Spec.Clients, hNodeD)
+	}
+	drainEvents(rec)
+
+	// node-d goes down WITHOUT ever acking the drain.  (Delete+recreate:
+	// the controller-runtime fake client does not persist status changes
+	// through Update for these fixtures.)
+	dying := handoffNode(hNodeD, corev1.ConditionTrue)
+	if err := c.Get(context.Background(), types.NamespacedName{Name: hNodeD}, dying); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(context.Background(), dying); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(context.Background(), handoffNode(hNodeD, corev1.ConditionFalse)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass 3 (the wake awaitClientDetach armed): the re-check must prune
+	// the now-dead client and release the export.
+	if err := reconcileVolumeNode(t, c, rec, "vol11-late"); err != nil {
+		t.Fatalf("reconcile pass 3: %v", err)
+	}
+	expectEvent(t, rec, "Warning ActivationDrainPrunedClients")
+	if err := c.Get(context.Background(),
+		types.NamespacedName{Name: exportName, Namespace: config.Namespace}, &v1alpha1.NBDExport{}); !apierrors.IsNotFound(err) {
+		t.Errorf("export must be released after the late death of its only client is noticed, got err %v", err)
+	}
+	if v := getHandoffVolume(t, c, "vol11-late"); v.Status.NBDExport != "" {
+		t.Errorf("status.NBDExport = %q, want cleared", v.Status.NBDExport)
+	}
+}
+
 // TestHandoffPrunesOnlyUnhealthyClients pins the granularity of the K11
 // prune: one dead node must not take a healthy co-client down with it.
 func TestHandoffPrunesOnlyUnhealthyClients(t *testing.T) {
