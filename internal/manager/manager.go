@@ -70,6 +70,12 @@ func RunClusterControllers() error {
 		LeaderElectionReleaseOnCancel: true,
 	}
 
+	// No host access here, deliberately (docs/5-operator.md, self-service
+	// install): every controller below is pure Kubernetes API, so this
+	// process runs without privileged/hostPID in the CSV and in an
+	// unlabeled namespace.  Host work belongs to the node manager; the
+	// ThinPoolLv pool LV create/remove moved to
+	// node.ThinPoolLvNodeReconciler for exactly that reason.
 	return runManager(ctrlOpts, []func(ctrl.Manager) error{
 		// Creates and maintains the operands an OLM subscription cannot
 		// install (node DaemonSets, CSIDriver, VolumeSnapshotClass, view
@@ -77,7 +83,6 @@ func RunClusterControllers() error {
 		// internal/operator/operands and docs/5-operator.md.
 		operands.SetUpOperandReconciler,
 		clustercontrollers.SetUpSnapshotReconciler,
-		clustercontrollers.SetUpThinPoolLvReconciler,
 		clustercontrollers.SetUpVolumeReconciler,
 	})
 }
@@ -91,6 +96,17 @@ func RunNodeControllers() error {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	// KubuSAN VGs use their own LVM profile to avoid interfering with the
+	// system-wide lvm.conf config. This profile is hardcoded here and is
+	// put in place before creating LVs that get their config from the
+	// profile.  Node-only: this manager is the only process that runs LVM
+	// commands on the host (cluster controllers are pure Kubernetes API,
+	// see RunClusterControllers), and writing the profile onto the host
+	// requires the privileged/hostPID pod this DaemonSet runs in.
+	if err := commands.LvmCreateProfile(config.LvmProfileName, config.LvmProfile); err != nil {
+		return err
+	}
 
 	ctrlOpts := ctrl.Options{
 		Scheme: config.Scheme,
@@ -112,13 +128,9 @@ func RunNodeControllers() error {
 }
 
 func runManager(ctrlOpts ctrl.Options, controllerSetUpFuncs []func(ctrl.Manager) error) error {
-	// KubuSAN VGs use their own LVM profile to avoid interfering with the system-wide lvm.conf config. This profile
-	// is hardcoded here and is put in place before creating LVs that get their config from the profile.
-	err := commands.LvmCreateProfile(config.LvmProfileName, config.LvmProfile)
-	if err != nil {
-		return err
-	}
-
+	// No host preparation here: it belongs to whichever Run* entry point
+	// is allowed host access (see RunNodeControllers).  A cluster-scoped
+	// manager must reach the API server and nothing else.
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrlOpts)
 	if err != nil {
 		return err

@@ -219,7 +219,7 @@ func joinCalls(fake *fakeexec.Fake, name string) string {
 
 // --- ThinPoolLv node reconciler ----------------------------------------
 
-func TestPoolNodeSkipsUntilAvailable(t *testing.T) {
+func TestPoolNodeCreatesUntilAvailable(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("lvm", 0, "")
 	fake.Add("dmsetup", 0, "")
@@ -233,8 +233,18 @@ func TestPoolNodeSkipsUntilAvailable(t *testing.T) {
 	if err := reconcilePool(t, "pool-wait"); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if got := joinCalls(fake, "lvm") + joinCalls(fake, "dmsetup"); got != "" {
-		t.Errorf("no host commands expected before the pool is Available, got:\n%s", got)
+	// The pool LV create is node work now (the cluster manager has no
+	// host access); activation probes (dmsetup) stay behind the Available
+	// condition of this very pass.
+	got := joinCalls(fake, "lvm")
+	if !strings.Contains(got, "lvcreate") || !strings.Contains(got, "--type thin-pool") {
+		t.Errorf("expected pool lvcreate on a pool without the Available condition, got:\n%s", got)
+	}
+	if probe := joinCalls(fake, "dmsetup"); probe != "" {
+		t.Errorf("no activation probes expected on the create pass, got:\n%s", probe)
+	}
+	if got := getPool(t, "pool-wait"); !meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ThinPoolLvConditionAvailable) {
+		t.Errorf("pool not Available after the create pass: %+v", got.Status.Conditions)
 	}
 }
 

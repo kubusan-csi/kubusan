@@ -4,8 +4,6 @@ package cluster_test
 
 import (
 	"context"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,10 +22,12 @@ import (
 	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
-// Reconciler tests for the other two cluster controllers. The
-// SnapshotReconciler works on pure CRD logic (thin snapshots are spec
-// entries that the node manager realizes); the ThinPoolLvReconciler
-// talks LVM directly, so the fakeexec PATH stubs stand in for it.
+// Reconciler tests for the SnapshotReconciler: pure CRD logic (thin
+// snapshots are spec entries that the node manager realizes), plus the
+// quiesce/freeze paths that shell out — the fakeexec PATH stubs stand
+// in for those.  The ThinPoolLv controller does not exist here anymore:
+// its host LVM work moved to the node manager (self-service install,
+// docs/5-operator.md), and its tests moved to the node package.
 
 func reconcileWith(t *testing.T, r interface {
 	Reconcile(context.Context, ctrl.Request) (ctrl.Result, error)
@@ -377,126 +377,5 @@ func TestSnapshotDeletion(t *testing.T) {
 	}
 	if pool = getThinPoolLv(t, "vol-snapdel"); pool.DeletionTimestamp != nil {
 		t.Error("pool of a live source volume must not be marked for deletion")
-	}
-}
-
-// --- ThinPoolLvReconciler (LVM via fakeexec) --------------------------
-
-func TestThinPoolLvReconcilerCreatesPool(t *testing.T) {
-	fake := fakeexec.New(t)
-	fake.Add("lvm", 0, "")
-
-	pool := &v1alpha1.ThinPoolLv{
-		ObjectMeta: metav1.ObjectMeta{Name: "pool1", Namespace: config.Namespace},
-		Spec:       v1alpha1.ThinPoolLvSpec{VgName: testVg, SizeBytes: 1024 * mib},
-	}
-	mustCreate(t, pool)
-	r := &cluster.ThinPoolLvReconciler{Client: apiClient, Scheme: config.Scheme}
-
-	if err := reconcileWith(t, r, pool); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
-
-	calls := fake.Calls("lvm")
-	if len(calls) != 1 {
-		t.Fatalf("lvm calls = %d, want exactly 1 lvcreate: %v", len(calls), calls)
-	}
-	joined := strings.Join(calls[0], " ")
-	for _, want := range []string{"lvcreate", "--type thin-pool", "--name pool1", "--size 1073741824b"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("lvm invocation %q missing %q", joined, want)
-		}
-	}
-
-	got := getThinPoolLv(t, "pool1")
-	if !meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ThinPoolLvConditionAvailable) {
-		t.Errorf("pool not Available: %+v", got.Status.Conditions)
-	}
-	if !controllerutil.ContainsFinalizer(got, config.Finalizer) {
-		t.Error("ThinPoolLv finalizer missing")
-	}
-
-	// Second reconcile must not repeat the LVM work.
-	if err := reconcileWith(t, r, got); err != nil {
-		t.Fatal(err)
-	}
-	if calls := fake.Calls("lvm"); len(calls) != 1 {
-		t.Errorf("lvm re-invoked while Available: %v", calls)
-	}
-}
-
-func TestThinPoolLvReconcilerWaitsBeforeRemovingPool(t *testing.T) {
-	fake := fakeexec.New(t)
-	fake.Add("lvm", 0, "")
-
-	pool := &v1alpha1.ThinPoolLv{
-		ObjectMeta: metav1.ObjectMeta{Name: "pool2", Namespace: config.Namespace},
-		Spec:       v1alpha1.ThinPoolLvSpec{VgName: testVg, SizeBytes: 1024 * mib},
-	}
-	mustCreate(t, pool)
-	r := &cluster.ThinPoolLvReconciler{Client: apiClient, Scheme: config.Scheme}
-	if err := reconcileWith(t, r, pool); err != nil {
-		t.Fatal(err)
-	}
-
-	// While the node reports the pool Active, deletion must wait.
-	pool = getThinPoolLv(t, "pool2")
-	meta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{
-		Type: v1alpha1.ThinPoolLvConditionActive, Status: metav1.ConditionTrue, Reason: "Test",
-	})
-	if err := apiClient.Status().Update(context.Background(), pool); err != nil {
-		t.Fatal(err)
-	}
-	if err := apiClient.Delete(context.Background(), pool); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcileWith(t, r, getThinPoolLv(t, "pool2")); err != nil {
-		t.Fatal(err)
-	}
-	if !controllerutil.ContainsFinalizer(getThinPoolLv(t, "pool2"), config.Finalizer) {
-		t.Fatal("pool finalizer removed while still Active")
-	}
-
-	// Active, but thin LVs lingering in status: still wait.
-	pool = getThinPoolLv(t, "pool2")
-	meta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{
-		Type: v1alpha1.ThinPoolLvConditionActive, Status: metav1.ConditionFalse, Reason: "Test",
-	})
-	pool.Status.ThinLvs = []v1alpha1.ThinLvStatus{
-		thinLvStatus("thin-x", mib, v1alpha1.ThinLvStatusStateNameInactive),
-	}
-	if err := apiClient.Status().Update(context.Background(), pool); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcileWith(t, r, getThinPoolLv(t, "pool2")); err != nil {
-		t.Fatal(err)
-	}
-	if !controllerutil.ContainsFinalizer(getThinPoolLv(t, "pool2"), config.Finalizer) {
-		t.Fatal("pool finalizer removed while ThinLvs remain in status")
-	}
-
-	// Inactive and empty: lvremove and release.
-	pool = getThinPoolLv(t, "pool2")
-	pool.Status.ThinLvs = nil
-	if err := apiClient.Status().Update(context.Background(), pool); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcileWith(t, r, getThinPoolLv(t, "pool2")); err != nil {
-		t.Fatalf("final reconcile: %v", err)
-	}
-
-	var removed bool
-	for _, args := range fake.Calls("lvm") {
-		if slices.Contains(args, "lvremove") {
-			removed = true
-		}
-	}
-	if !removed {
-		t.Error("lvremove not invoked once pool is empty and inactive")
-	}
-	err := apiClient.Get(context.Background(),
-		types.NamespacedName{Name: "pool2", Namespace: config.Namespace}, &v1alpha1.ThinPoolLv{})
-	if !errors.IsNotFound(err) {
-		t.Errorf("pool still present after removal flow (err=%v)", err)
 	}
 }
