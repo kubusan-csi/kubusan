@@ -149,7 +149,7 @@ patches them in its first pass; needs `kubectl` ≥ 1.27 for the kustomize
 `labels` fields, any recent one qualifies):
 
 ```console
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.0-beta
+$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.0-beta"
 ```
 
 On OpenShift there is no operator involved here, so OLM's SCC
@@ -168,7 +168,7 @@ $ kubectl label namespace openshift-storage \
     pod-security.kubernetes.io/enforce=privileged \
     pod-security.kubernetes.io/audit=privileged \
     pod-security.kubernetes.io/warn=privileged
-$ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.0-beta
+$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.0-beta"
 ```
 
 (If you insist on a different namespace with the plain
