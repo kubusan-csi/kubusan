@@ -102,16 +102,20 @@ One-time manual steps, then the operator does everything else:
    spec:
      channel: stable
      name: kubusan-csi
-     source: kubusan-beta-catalog          # your CatalogSource; redhat-operators once listed
-     sourceNamespace: kubusan-catalog      # namespace serving that catalog
+     source: kubusan-catalog               # name of your CatalogSource; redhat-operators once listed
+     sourceNamespace: openshift-marketplace  # OLM resolves catalogs here
      startingCSV: kubusan-operator.v0.17.0-beta
      installPlanApproval: Automatic
    ```
 
    Honest status: the operator is **not yet listed on OperatorHub** —
-   until the listing is live, `source`/`sourceNamespace` must point at
-   a catalog serving the bundle yourself (the verified offline recipe
-   is in [docs/5-operator.md](docs/5-operator.md)). Once listed, use
+   until the listing is live, you serve the catalog yourself: build an
+   index around the bundle and create the `CatalogSource` **in the
+   `openshift-marketplace` namespace** (OLM only resolves a catalog
+   from there or from the Subscription's own namespace; a catalog in
+   any other namespace reads READY yet never resolves — verified on
+   OpenShift 2026-12-03). The verified recipes are in
+   [docs/5-operator.md](docs/5-operator.md). Once listed, use
    `redhat-operators` / `openshift-marketplace`.
 
 3. That was the installation. Within about a minute the operator

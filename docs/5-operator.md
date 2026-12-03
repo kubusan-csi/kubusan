@@ -141,9 +141,36 @@ The operator is **not yet listed on OperatorHub** (remaining steps at
 the bottom); `source`/`sourceNamespace` in the Subscription must point
 at a catalog you serve yourself until it is. Build the bundle
 (`make bundle`, then `podman build -f bundle.Dockerfile` + push) and
-wrap it in a `CatalogSource` — the verified offline recipe, including
-the single-bundle configMap catalog layout, is in "Full OLM install
-from a catalog" below. Once the listing is live, use
+serve it through a `CatalogSource` **created in the
+`openshift-marketplace` namespace** — OLM resolves a catalog only from
+there or from the Subscription's own namespace; a catalog anywhere
+else reads READY while every Subscription against it reports
+`targeted catalogsource … missing` (verified on OpenShift 2026-12-03).
+The verified offline configMap recipe is in "Full OLM install from a
+catalog" below; for OpenShift prefer the image-based index:
+
+```console
+$ opm index add --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<bundle-digest> \
+    --generate                                  # writes index.Dockerfile
+$ sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
+$ podman build -t <registry>/kubusan-catalog-index:v0.17.0-beta -f index.Dockerfile .
+$ podman push <registry>/kubusan-catalog-index:v0.17.0-beta
+```
+
+```yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: kubusan-catalog
+  namespace: openshift-marketplace
+spec:
+  displayName: KubuSAN (beta)
+  publisher: kubusan-csi
+  sourceType: grpc
+  image: <registry>/kubusan-catalog-index:v0.17.0-beta
+```
+
+Once the OperatorHub listing is live, use
 `source: redhat-operators` / `sourceNamespace: openshift-marketplace`.
 
 **Prerequisite 2 — the target namespace, with the privileged PSA
@@ -190,8 +217,8 @@ metadata:
 spec:
   channel: stable
   name: kubusan-csi
-  source: kubusan-beta-catalog          # your CatalogSource; redhat-operators once listed
-  sourceNamespace: kubusan-catalog      # namespace serving that catalog
+  source: kubusan-catalog               # name of your CatalogSource; redhat-operators once listed
+  sourceNamespace: openshift-marketplace  # OLM resolves catalogs here
   startingCSV: kubusan-operator.v0.17.0-beta
   installPlanApproval: Automatic
 ```
@@ -250,6 +277,12 @@ is in [docs/1-getting-started.md](1-getting-started.md).
   to every v0.x upgrade.
 
 ## Troubleshooting the operand reconciler
+
+When scripting against Subscriptions with `oc patch`, spell the
+resource as `subscription.operators.coreos.com`: on clusters with ACM
+installed, a bare `subscription` resolves to the ACM kind and the
+patch silently targets the wrong object.
+
 
 The reconciler runs inside the `cluster-controller-manager` Deployment
 under the logger name `operand-reconciler`:
