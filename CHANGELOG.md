@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- docs/5-operator.md has an **Uninstall** section (finding N15): the
+  operands carry no ownerReferences by design (cluster-scoped objects
+  and per-node workloads a namespaced CSV cannot own), so removing the
+  Subscription leaves privileged DaemonSets running.  The section
+  gives the exact order — user workloads and driver CRs, Subscription
+  + CSV, operand DaemonSets by the `kubusan.io/managed=true` label,
+  SCC grant revocation, cluster-scoped operands, CRDs last — with
+  every name and label verified against the code.
+
 - docs/12 storage-modes reference: a single consolidated page for the
   Thin vs. Linear volume modes — feature matrix with code-grounded
   verdicts, per-mode trade-offs, and VM-workload guidance

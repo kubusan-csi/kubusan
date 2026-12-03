@@ -343,6 +343,90 @@ is in [docs/1-getting-started.md](1-getting-started.md).
   warning in [docs/1-getting-started.md](1-getting-started.md) applies
   to every v0.x upgrade.
 
+## Uninstall
+
+The operands deliberately carry **no ownerReferences**: some of them
+are cluster-scoped (CSIDriver, PriorityClass, the view role) and a
+namespaced CSV cannot own cluster-scoped objects; the node DaemonSets
+live in the target namespace but were never created by OLM (install
+strategies support Deployments only). Consequence: **deleting the
+Subscription does not tear the privileged node workloads down** —
+they keep running until an administrator removes them. The order:
+
+1. **User workloads and driver objects first.** Delete the Pods using
+   KubuSAN PVCs, then the PVCs, and wait until the `Volume` and
+   `Snapshot` CRs in the driver namespace have finalized — with the
+   controllers still up, their `kubusan.io/finalizer` owners release
+   the LVM volumes cleanly; doing this after step 2 is the documented
+   wall (see the gotchas further down).
+
+   ```console
+   $ kubectl -n kubusan-system get volumes,snapshots   # must end up empty
+   ```
+
+2. **Subscription and CSV away.** OLM owns the two controller
+   Deployments and everything its `permissions`/`clusterPermissions`
+   derived (ServiceAccounts, Roles, ClusterRoles, bindings) and
+   removes them with the CSV:
+
+   ```console
+   $ kubectl -n kubusan-system delete subscription.operators.coreos.com kubusan-csi
+   $ kubectl -n kubusan-system get csv                    # delete it by name if the cascade left it
+   ```
+
+   The operand reconciler dies with the operator pod — from here on,
+   everything that runs stays running.
+
+3. **Operand DaemonSets away, by label.** Everything the reconciler
+   created carries the marker `kubusan.io/managed=true`:
+
+   ```console
+   $ kubectl -n kubusan-system delete daemonsets -l kubusan.io/managed=true
+   ```
+
+   This includes the `node-controller-manager` pod whose sidecar runs
+   the node's `sanlock`/`lvmlockd`: the lock daemons go down with it,
+   which is fine when the VG is no longer in use here and is a
+   coordination point with your storage administration when other
+   hosts still share the VG. A kustomize install has no marked
+   objects — delete its DaemonSets from `deploy/kubernetes` (or the
+   `daemonsets.yaml` copy in `deploy/operator/extras/`).
+
+4. **Revoke the privileged SCC grants** (OpenShift). The reconciler
+   added the two node service accounts to the `privileged` SCC's user
+   list; take them out again and verify:
+
+   ```console
+   $ oc adm policy remove-scc-from-user privileged -z node-controller-manager -n kubusan-system
+   $ oc adm policy remove-scc-from-user privileged -z csi-node-plugin -n kubusan-system
+   $ kubectl get scc privileged -o jsonpath='{.users}' | tr ',' '\n' | grep kubusan   # must print nothing
+   ```
+
+   The belt half — the `use` rule on the ClusterRole
+   `kubusan-privileged-scc` — left with the CSV in step 2 (kustomize
+   users: it is part of `deploy/kubernetes/rbac/`).
+
+5. **Cluster-scoped operands, then the CRDs — CRDs last.**
+
+   ```console
+   $ kubectl delete volumesnapshotclass kubusan.io
+   $ kubectl delete csidriver kubusan.io
+   $ kubectl delete priorityclass kubusan-node-critical
+   $ kubectl delete clusterrole aggregate-kubusan-view
+   $ kubectl delete crd volumes.kubusan.io snapshots.kubusan.io \
+       thinpoollvs.kubusan.io nbdexports.kubusan.io
+   ```
+
+   Deleting a CRD deletes every remaining CR of that kind
+   immediately — that is the point of doing it last: until this
+   moment the finalizers still had their controllers. The same
+   objects ship as plain YAML in `deploy/operator/extras/` for a
+   one-shot `kubectl delete -f` of steps 3 and 5 (README there).
+
+Finally the namespace (`kubectl delete namespace kubusan-system`) if
+it holds nothing else; if it hangs on `kubusan.io/finalizer`, step 1
+was incomplete — the gotchas section below names the recovery.
+
 ## Troubleshooting the operand reconciler
 
 When scripting against Subscriptions with `oc patch`, spell the
