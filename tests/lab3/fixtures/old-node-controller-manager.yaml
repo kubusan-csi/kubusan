@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# FROZEN copy of the pre-migration node-controller-manager DaemonSet
+# (the sidecar form of release v0.17.0-beta, base commit 840bdedb) -
+# the fixture lockd-takeover.sh applies to put a live cluster back
+# into the OLD form, then migrates forward through the real takeover
+# path.  Do not update this file: it is history, not a template.
+# Image placeholders (image: kubusan) are replaced at runtime:
+# manager/daemon containers get the tested image, the lvmlockd
+# container gets the pre-migration image (its supervisor code is
+# the point of the exercise: an OLD sidecar stands by behind a live
+# daemon; a same-version one would fight the takeover).
+# SPDX-License-Identifier: Apache-2.0
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-controller-manager
+  namespace: kubusan-system
+spec:
+  selector:
+    # As DEPLOYED by the old release's kustomize render (commonLabels
+    # with includeSelectors injected the name label into the selector);
+    # applying this fixture onto a current cluster must not hit the
+    # immutable-selector guard, and this is the truth of what ran.
+    matchLabels: &labels
+      app.kubernetes.io/component: node-controller-manager
+      app.kubernetes.io/name: kubusan
+  template:
+    metadata:
+      labels: *labels
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+    spec:
+      serviceAccountName: node-controller-manager
+      # See deploy/kubernetes/priorityclass.yaml: the lock-manager
+      # sidecar of this pod holds the shared-VG leases, so the whole
+      # pod outranks general node workloads under pressure.
+      priorityClassName: kubusan-node-critical
+      terminationGracePeriodSeconds: 10
+      hostPID: true
+      containers:
+        - name: manager
+          image: kubusan
+          args:
+            - node-controller-manager
+          env:
+            - name: KUBUSAN_GROUP
+              value: kubusan.io
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: WATCH_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          # TODO(user): Configure the resources accordingly based on the project requirements.
+          # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+          resources:
+            limits:
+              cpu: 500m
+              memory: 512Mi
+            requests:
+              cpu: 10m
+              memory: 64Mi
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - mountPath: /run/qsd
+              name: qsd-sock-dir
+        # Runs the cluster's lock managers on every node, as the LVM handbook
+        # requires ("lvmlockd must run on every host that uses shared volume
+        # groups"): sanlock, the SAN lock engine, supervised by lvmlockd. The
+        # "lvmlockd" flavour of the kubusan binary supervises both processes
+        # and exits when either of them dies so that kubelet restarts the
+        # container. On nodes where an administrator already runs lvmlockd
+        # natively the container takes no action and waits; it takes over
+        # when the host's daemon goes away.
+        #
+        # The container must not see the host's /etc/lvm: with the default
+        # (empty) system.devices filter the lvm commands that lvmlockd runs
+        # itself would not find the lockspace devices, so it gets its own
+        # tiny /etc/lvm. The daemons only serve the host's lvm clients over
+        # the /run/lvm socket, and those clients supply device and host_id
+        # information. The whole host /run is mounted rather than just its
+        # lvm/sanlock subdirectories because the HOST's lvm client checks
+        # the daemon's liveness through the pid file at LVMLOCKD_PIDFILE,
+        # which Fedora builds as /run/lvmlockd.pid - not below /run/lvm
+        # (verified against Fedora 44's /usr/sbin/lvm; the socket, by
+        # contrast, is /run/lvm/lvmlockd.socket). /dev is mounted because
+        # sanlock opens the (unused, -w 0) /dev/watchdog. The host's kernel
+        # modules (nbd, dm-thin-pool) are loaded by the node controller
+        # before its lock daemons are needed, see
+        # internal/manager/node/hostsetup.go.
+        - name: lvmlockd
+          image: kubusan
+          args:
+            - lvmlockd
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: host-run
+              mountPath: /run
+            - name: dev
+              mountPath: /dev
+          # No probes here — deliberately (finding N14).  The removed
+          # startupProbe ran `lvmlockctl --info`, which can only ever
+          # answer for a daemon THIS container can reach: AF_UNIX
+          # connections are bound to the network namespace that
+          # created the listening socket, and this container (no
+          # hostNetwork) lives in the pod netns.  On the standby path
+          # of the supervisor (internal/lockd/lockd.go: a host-managed
+          # lvmlockd already answers on /run/lvm/lvmlockd.socket) the
+          # client therefore never reaches the daemon, the probe fails
+          # forever and kubelet crash-loops a container that is doing
+          # exactly the right thing — and a client-side check cannot
+          # tell "foreign daemon alive in another netns" from "no
+          # daemon".  liveness/readiness add nothing else: the
+          # supervisor IS the liveness signal (it exits when either
+          # daemon dies, so kubelet restarts the container with a
+          # consistent pair), and no in-pod consumer gates on this
+          # container being "ready" — the node controller waits on the
+          # socket itself before starting lockspaces.
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              # Generous on purpose (finding N11): sanlock and
+              # lvmlockd are small C daemons (single-digit MiB RSS
+              # each), but an OOM-kill of THIS container takes the
+              # node's lock managers down and every volume operation
+              # on the node follows — the headroom over normal usage
+              # is the point, not the tightness.  512Mi is ~50x the
+              # observed footprint; sites with unusual lease counts
+              # should tune it up rather than down.
+              memory: 512Mi
+      initContainers:
+        - name: qemu-storage-daemon
+          image: kubusan
+          restartPolicy: Always
+          command:
+            - /usr/bin/qemu-storage-daemon
+            - --chardev
+            - socket,id=qmp-sock,path=/run/qsd/qmp.sock,server=on,wait=off
+            - --monitor
+            - chardev=qmp-sock
+            - --nbd-server
+            - addr.type=inet,addr.host=0.0.0.0,addr.port=10809,max-connections=0
+          securityContext:
+            privileged: true
+          ports:
+            - containerPort: &port 10809
+          readinessProbe:
+            tcpSocket:
+              port: *port
+            initialDelaySeconds: 1
+            periodSeconds: 1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              # qemu-storage-daemon holds per-export state, not data
+              # (NBD streams through the kernel page cache), so it is
+              # a small process.  The limit is headroom, not an
+              # expected footprint — raise it with the connection
+              # counts on NBD-heavy sites (finding N11: every node
+              # container carries requests+limits now; tune per
+              # cluster, see docs/5-operator.md).
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: qsd-sock-dir
+              mountPath: /run/qsd
+            - name: dev
+              mountPath: /dev
+      volumes:
+        - name: qsd-sock-dir
+          emptyDir:
+            medium: Memory
+        - name: dev
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: host-run
+          hostPath:
+            path: /run
