@@ -119,10 +119,17 @@ type Env struct {
 // NewEnv returns the production Env: bounded host commands through the
 // driver's own RunOnHost (nsenter) idiome, no privilege beyond what the
 // node pods already carry (hostPID + privileged, see commands.go).
+// lvm invocations get the driver's settings injected directly after the
+// verb (commands.WithLvmConfig), the same --config every command the
+// driver itself runs carries (commands.Lvm): without use_lvmlockd = 1
+// a shared VG answers "requires lvmlockd" and the preflight cannot
+// check the very VGs docs/1 shows it checking (ocp4bm acceptance run,
+// finding F-3).
 func NewEnv() Env {
 	return Env{
 		Run: func(command ...string) (commands.Output, error) {
-			return commands.RunOnHostWithTimeout(cmdBound, command...)
+			return commands.RunOnHostWithTimeout(cmdBound,
+				commands.WithLvmConfig(command...)...)
 		},
 		FileExists: commands.PathExistsOnHost,
 		NodeName:   detectNodeName(),
