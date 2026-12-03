@@ -145,6 +145,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Freeze/quiescing claims made honest across the docs.**  Quiescing
+  is labelled beta wherever it is offered (README feature list,
+  docs/1, the operator bundle text); the CHANGELOG claim "bounded
+  unconditionally" is now "bounded on every path the driver runs",
+  with the documented outsider exception named; and the
+  "recovered automatically" promise for a detached device carrying
+  an outsider's freeze is gone - recovering that state is a
+  deliberate act, whoever performs it.
+- **docs/6 discloses what the purged pod logs actually contained.**
+  An external review disproved the recorded "zero credential
+  patterns": the logs held kubeconfig remnants including
+  service-account tokens and internal addresses - all of them from
+  our own, never-public test clusters.  The entry now states that,
+  why acceptance still holds (repository private from the first
+  commit, exposure limited to GitHub-internal systems, every
+  affected cluster ours to rotate or retire at will), and that a
+  second local rewrite cannot remove GitHub's `refs/pull/*` refs -
+  that would need GitHub support.  Its flip order is fixed too:
+  private vulnerability reporting is only offered on public
+  repositories, so it now runs immediately *after* the visibility
+  flip, not before.
+- **Public-content neutrality and stale-reference sweep.**  The
+  reference cluster's name is replaced by "the reference OpenShift
+  test cluster" in docs/5 and the Containerfile; internal review
+  bookkeeping (round/review IDs) is gone from CHANGELOG, docs and
+  deploy comments; docs/1 no longer offers VolumeSnapshot/restore
+  across the v0.14 rename boundary (snapshot content cannot be
+  ingested by the renamed driver - raw copy is the honest route),
+  its preflight prose left the code fence, and the dangling
+  "upstream issue #65" citation is gone; docs/10 declares itself a
+  v0.16-era snapshot and its quiescing section is titled for what
+  it validates (file-system, not application, consistency);
+  CONTRIBUTING and docs/3 name the bundle drift job and the new
+  release.sh dry-run guard; the `dco` CI job now compares the
+  trailer's name with the commit author as well as the e-mail,
+  making the documented rule the enforced one.
+
 - **Self-service install: an OLM subscription needs no pre-prepared
   namespace anymore.**  Both pods the CSV deploys —
   `cluster-controller-manager` and `csi-controller-plugin` — run
@@ -216,6 +253,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   compared only among the nodes that see the VG, and same-wwid devices
   are checked for conflicting sizes (`tests/preflight/quorum_test.sh`
   drives the collector offline against a stub kubectl).
+- **`release.sh` was red on main, missed version pins, and had no
+  safety rehearsal.**  Its install-URL checks still targeted docs/1
+  (the quick starts live in the README now), so a run aborted
+  mid-way leaving a modified tree; the preflight kustomization's
+  image pin, the current-version references in README/docs/5
+  (banner, quick-start tag, operand image, CSV names) and the
+  generated files were not part of the bump; and a bump that
+  silently did nothing passed the prefix greps (v0.17.0 matches
+  inside v0.17.0-beta).  Now every doc version reference is bumped
+  and verified token-exact, `make generate` runs before
+  `make bundle`, everything the CI drift job diffs is staged with
+  the release commit, `--dry-run` executes the whole flow and
+  restores the tree via trap (exit 1 on any finding), and the run
+  ends with the manual OLM follow-up reminder
+  (spec.replaces/skipRange in the community-operators CSV).  A new
+  CI job, *release.sh dry-run*, runs the rehearsal on every push/PR
+  against the version the beta line rolls into - no push, no tag,
+  no registry access.  The README quick-start URLs are quoted in
+  their console fences (an unquoted `?` is a zsh glob).
+- **The operator bundle described pre-v0.17 reality.**  The CSV
+  said filesystem snapshots are captured "without a file system
+  freeze" - the driver has offered a beta quiescing window since
+  v0.16 and is the only freeze agent on the file systems it mounts
+  - and its Prerequisites still demanded host lvmlockd/sanlock
+  setup, kernel-module loading and a pre-created shared VG, which
+  since the v0.17 automation wave the driver containers perform
+  themselves (LUN presentation and one `vgcreate --shared` remain
+  administrative).  The snapshot CRD schema carried the same stale
+  claim through the API doc comment.  Text corrected at all three
+  sources; bundle regenerated (byte-stable, createdAt pinned).
 
 - **`preflight-storage` now checks shared (lvmlockd) volume groups end
   to end (two gaps the acceptance run on the reference OpenShift test
