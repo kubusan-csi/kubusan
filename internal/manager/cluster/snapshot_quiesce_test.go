@@ -17,6 +17,7 @@ import (
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/manager/cluster"
+	"kubusan.io/kubusan/internal/manager/common/util"
 )
 
 // Cluster-side orchestration of quiesced snapshot creates (issue #97).
@@ -307,7 +308,10 @@ func TestQuiesceNodeErrorAborts(t *testing.T) {
 }
 
 // An expired request owned by another (crashed or replaced) snapshot is
-// garbage: the next create clears it quietly and installs its own.
+// dead: the next create runs the SAME honest abort path an owner
+// timeout uses (N5) - KubusanFreezeTimeout event, freeze-failure
+// backoff, withdrawal of the foreign capture - instead of clearing the
+// window quietly and sailing into a fresh freeze unimpeded.
 func TestQuiesceClearsForeignExpiredRequest(t *testing.T) {
 	provisionVolume(t, newFsThinVolume("vol-qfor"))
 	attachVolume(t, "vol-qfor", quiesceNodeA)
@@ -326,20 +330,40 @@ func TestQuiesceClearsForeignExpiredRequest(t *testing.T) {
 	rec := record.NewFakeRecorder(32)
 	r := quiesceReconciler(rec)
 
-	if err := reconcileWith(t, r, getSnapshot(t, "snap-qfor1")); err != nil {
-		t.Fatalf("clearing reconcile: %v", err)
+	// The takeover attempt ABORTS with a plain error (external-
+	// snapshotter sees the failure and its CreateSnapshot retry rides
+	// the backoff ladder), the dead window is cleared, and the volume
+	// gets its KubusanFreezeTimeout event.
+	err := reconcileWith(t, r, getSnapshot(t, "snap-qfor1"))
+	if err == nil {
+		t.Fatal("an expired foreign window must abort via the same path as an owner timeout, not be taken over quietly")
+	}
+	if _, pending := err.(*util.WatchPending); pending {
+		t.Fatalf("the takeover must be a plain abort error, got WatchPending: %v", err)
+	}
+	if !strings.Contains(err.Error(), "snap-ghost") {
+		t.Errorf("the abort must name the dead foreign window: %v", err)
 	}
 	if volume := getVolume(t, "vol-qfor"); volume.Status.Freeze != nil {
 		t.Fatalf("expired foreign request must be cleared: %+v", volume.Status.Freeze)
 	}
-	expectNoEvent(t, drainEvents(t, rec), "KubusanFreezeTimeout")
+	expectEvent(t, drainEvents(t, rec), "KubusanFreezeTimeout")
 
+	// The failure ladder now paces the retry: no silent re-freeze.
+	if err := reconcileWith(t, r, getSnapshot(t, "snap-qfor1")); err != nil {
+		t.Fatalf("backoff reconcile: %v", err)
+	}
+	if volume := getVolume(t, "vol-qfor"); volume.Status.Freeze != nil {
+		t.Errorf("the backoff gate must park the next window: %+v", volume.Status.Freeze)
+	}
+
+	cluster.ResetQuiesceBackoff("vol-qfor")
 	if err := reconcileWith(t, r, getSnapshot(t, "snap-qfor1")); err != nil {
 		t.Fatalf("install reconcile: %v", err)
 	}
 	if volume := getVolume(t, "vol-qfor"); volume.Status.Freeze == nil ||
 		volume.Status.Freeze.RequestedBy != "snap-qfor1" {
-		t.Fatalf("own request must be installed after the garbage was cleared: %+v", volume.Status.Freeze)
+		t.Fatalf("own request must be installed after the dead window was aborted and the backoff passed: %+v", volume.Status.Freeze)
 	}
 }
 

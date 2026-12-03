@@ -283,6 +283,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   administrative).  The snapshot CRD schema carried the same stale
   claim through the API doc comment.  Text corrected at all three
   sources; bundle regenerated (byte-stable, createdAt pinned).
+- **A second snapshot taking over an expired freeze window now aborts
+  like an owner timeout instead of clearing it quietly.**
+  `Volume.status.freeze` owned by another snapshot whose deadline had
+  passed was garbage-collected silently by the next snapshot's create:
+  no `KubusanFreezeTimeout` event, no freeze-failure backoff and —
+  worst — no withdrawal of the capture that the dead window may already
+  have ordered into the ThinPoolLv, which then leaked or poisoned a
+  later window.  The takeover now runs the same abort path as the
+  owner's own expired window: warning event on the volume, one rung on
+  the per-volume failure ladder, and `RemoveBlob` withdrawal of the
+  foreign capture with its draining marker so the foreign snapshot's
+  next window finishes the teardown before re-freezing.  Pins:
+  `TestQuiesceForeignExpiredWindowAbortsLikeOwnerTimeout` (pure
+  decision; the scripted BlobManager asserts the foreign withdrawal and
+  the marker) and the reworked `TestQuiesceClearsForeignExpiredRequest`
+  (event plus backoff park, no silent re-freeze).
 
 - **`preflight-storage` now checks shared (lvmlockd) volume groups end
   to end (two gaps the acceptance run on the reference OpenShift test
