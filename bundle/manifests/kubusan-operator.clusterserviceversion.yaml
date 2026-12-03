@@ -389,6 +389,15 @@ spec:
           - create
           - update
           - patch
+        - apiGroups:
+          - ''
+          resources:
+          - pods
+          verbs:
+          - get
+          - list
+          - watch
+          - delete
         - &id003
           apiGroups:
           - coordination.k8s.io
