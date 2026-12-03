@@ -255,6 +255,12 @@ node:
 ```console
 $ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
 $ tests/preflight/preflight.sh collect
+
+On OpenShift the preflight pods run with the namespace's `default`
+service account and need its admission grant before they create:
+`oc adm policy add-scc-to-user privileged -z default -n <namespace>`
+(run it once before `apply -k`; remove it afterwards with
+`remove-scc-from-user`).
 ```
 
 Per node, the pod (`kubusan preflight-storage --vg my-vg`) prints one
