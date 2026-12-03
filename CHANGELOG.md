@@ -338,6 +338,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   the marker) and the reworked `TestQuiesceClearsForeignExpiredRequest`
   (event plus backoff park, no silent re-freeze).
 
+- **Duplicate-node verification during NBD export replay queries the
+  real node list (finding N3).**  `qemu-storage-daemon` keeps no block
+  backends, so `query-block` answers an empty list even while
+  `blockdev-add` nodes are live.  The duplicate-node check the export
+  path relies on asked `query-block` anyway and expected a fabricated
+  reply shape, so every idempotent export replay after a manager
+  restart was rejected forever with "query-block does not list the
+  node" and the startup rebuild adopted nothing from a surviving
+  daemon.  The check now queries `query-named-block-nodes` and parses
+  the real `BlockDeviceInfo` shape (top-level `node-name` and `file`,
+  `image.filename` as documented fallback) captured live from
+  qemu-storage-daemon 10.2.2; the QMP fakes in the tests only speak
+  captured real replies from here on.  Pins:
+  `TestStartExportReplayAfterManagerRestart`,
+  `TestBlockdevAddDuplicateSameFileAccepted`,
+  `TestSyncBlockdevStateRebuildsFromDaemon`, `TestSyncServerStateStartup`,
+  `TestQueryNamedBlockNodesRealShape`.
+
+- **The `kubusan.io/force-activate` takeover annotation is now consumed
+  on the volume node path too (finding N4).**  The annotation exempts
+  the named node from `NodeStageVolume`'s cross-node RWO guard — the
+  stage error even tells the operator to set it — but only the
+  ThinPoolLv node controller ever consumed the one-shot command.
+  Linear/volume-mode volumes have no ThinPoolLv, so after a completed
+  takeover the annotation named the node forever and silently disabled
+  the guard for every later conflict on that volume.
+  `NodeStageVolume` now removes it after a successful stage on the
+  named node (fresh read, no-op when gone or aimed elsewhere, best
+  effort — a failed cleanup only defers to a later stage).  Pin:
+  `TestNodeStageVolumeForceTakeoverConsumedOnVolumePath`.
+
 - **`preflight-storage` now checks shared (lvmlockd) volume groups end
   to end (two gaps the acceptance run on the reference OpenShift test
   cluster found back to back).**  First gap: The
