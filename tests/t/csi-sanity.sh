@@ -19,6 +19,17 @@ if [[ $mode == linear ]]; then
 '
 fi
 
+# The controller plugin's gRPC socket is pod-private (emptyDir): the CSV
+# pods carry no hostPath so they pass restricted admission
+# (docs/5-operator.md).  This privileged helper pod reaches it the way
+# kubelet does — through the pod's emptyDir directory on the host.
+ctrl_pod=$(kubectl get pod --namespace kubusan-system \
+    --selector app.kubernetes.io/component==csi-controller-plugin \
+    --output jsonpath='{.items[0].metadata.name}')
+ctrl_uid=$(kubectl get pod --namespace kubusan-system "$ctrl_pod" \
+    --output jsonpath='{.metadata.uid}')
+controller_socket_dir=/var/lib/kubelet/pods/${ctrl_uid}/volumes/kubernetes.io~empty-dir/socket-dir
+
 kubectl create -f - <<EOF
 ---
 apiVersion: v1
@@ -37,16 +48,15 @@ spec:
   hostPID: true
   # Must run on a node with csi-controller-plugin, but does not care
   # if that pod won or lost any of the leader elections.
-  nodeName: $(kubectl get pod --namespace kubusan-system \
-        --selector app.kubernetes.io/component==csi-controller-plugin \
-        --output custom-columns=NODENAME:.spec.nodeName --no-headers | head -n1)
+  nodeName: $(kubectl get pod --namespace kubusan-system "$ctrl_pod" \
+        --output jsonpath='{.spec.nodeName}')
   containers:
     - name: container
       image: $TEST_IMAGE
       command:
         - ./csi-sanity
         - --csi.controllerendpoint
-        - /var/lib/kubelet/plugins/kubusan-controller/socket
+        - /csi-controller/socket
         - --csi.endpoint
         - /var/lib/kubelet/plugins/kubusan-node/socket
         - --csi.mountdir
@@ -67,6 +77,8 @@ ${skips}
       volumeMounts:
         - name: drivers
           mountPath: /var/lib/kubelet/plugins
+        - name: controller-socket
+          mountPath: /csi-controller
         - name: csi-parameters
           mountPath: /etc/csi-parameters
         # Mount /dev so that symlinks to block devices resolve
@@ -79,6 +91,10 @@ ${skips}
       hostPath:
         path: /var/lib/kubelet/plugins/
         type: DirectoryOrCreate
+    - name: controller-socket
+      hostPath:
+        path: ${controller_socket_dir}
+        type: Directory
     - name: csi-parameters
       configMap:
         name: csi-parameters

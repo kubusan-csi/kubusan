@@ -70,8 +70,18 @@ spec:
           volumeMounts:
             - name: socket-dir
               mountPath: /run/csi
-            - name: dev
-              mountPath: /dev
+          # No /dev mount: the controller server (internal/csi/controller)
+          # is pure Kubernetes API — device work belongs to the node
+          # plugin.  No privileged, no hostPID: the pod must pass
+          # restricted admission (self-service install, docs/5-operator.md).
+          securityContext:
+            # restricted-compatible, and deliberately no runAsNonRoot:
+            # see deploy/kubernetes/manager/cluster.yaml for why.
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
           # TODO(user): Configure the resources accordingly based on the project requirements.
           # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
           resources:
@@ -220,10 +230,10 @@ spec:
               memory: 64Mi
       volumes:
         - name: socket-dir
-          hostPath:
-            path: /var/lib/kubelet/plugins/kubusan-controller
-            type: DirectoryOrCreate
-        - name: dev
-          hostPath:
-            path: /dev
-            type: Directory
+          # emptyDir, not a hostPath: the controller plugin's gRPC socket
+          # is a pod-private detail (the sidecars share this pod), and a
+          # hostPath would bar the pod from restricted admission — the
+          # whole point of the self-service install (docs/5-operator.md).
+          # tests/t/csi-sanity.sh reaches the socket through the pod's
+          # emptyDir path on the node instead.
+          emptyDir: {}

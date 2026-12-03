@@ -91,11 +91,20 @@ COPY --from=nbd /bin/nbd-client /usr/sbin/
 # internal/common/commands.
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# Root is required, not legacy: the driver's whole function is host
-# storage work (LVM, device-mapper, NBD) via nsenter into the host, and
-# its pods run privileged with the host's /dev anyway - a nonroot USER
-# here would change nothing about the security boundary.  The old TODO
-# promised a knob that cannot be turned for these workloads.
+# No USER line: the node workloads of this image (node manager, CSI node
+# plugin) are privileged host-storage agents (LVM, device-mapper, NBD via
+# nsenter) and need root; an explicit nonroot USER would not change
+# their security boundary, but it WOULD break them (runtimes drop ambient
+# capabilities for non-root processes, privileged or not).
+#
+# The cluster-side pods (cluster-controller-manager, csi-controller-
+# plugin) run this same image without a USER on purpose too: they have no
+# host access at all (self-service install, docs/5-operator.md), so they
+# pass restricted admission - OpenShift's restricted-v2 SCC assigns them
+# a non-root UID, and on plain Kubernetes they run as root in a namespace
+# the operator labels privileged for the node pods anyway.  Setting
+# runAsNonRoot in their deployments would demand a nonroot image USER and
+# break the node pods; this asymmetry is intentional and documented.
 # USER 65532:65532 - intentionally not set
 
 ENTRYPOINT [ "/kubusan/bin/kubusan" ]

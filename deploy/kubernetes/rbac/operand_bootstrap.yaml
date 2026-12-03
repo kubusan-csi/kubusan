@@ -44,12 +44,16 @@ rules:
   # securitycontextconstraints (OpenShift only; inert elsewhere): the
   # explicit user-list grant on the privileged SCC, i.e. what
   # `oc adm policy add-scc-to-user privileged` does.  The grant guard
-  # ("you may only add users to an SCC you can use yourself") is
-  # satisfied by the kubusan-privileged-scc binding below.
+  # ("you may only add users to an SCC you can use yourself") used to be
+  # satisfied by the operator's own use of the privileged SCC; since the
+  # self-service install the operator pod is restricted and must NOT be
+  # able to use it (else OLM would admit it under the privileged SCC and
+  # the restricted-boot proof would be hollow), so the guard rides on
+  # `escalate` for this one named SCC instead.
   - apiGroups: [security.openshift.io]
     resources: [securitycontextconstraints]
     resourceNames: [privileged]
-    verbs: [get, update, patch]
+    verbs: [get, update, patch, escalate]
 
 ---
 kind: ClusterRoleBinding
@@ -66,14 +70,20 @@ subjects:
     namespace: kubusan-system
 
 ---
-# The privileged SCC for the four driver service accounts, expressed as
-# an RBAC `use` rule instead of (or in addition to) the SCC's own user
-# list.  This is the bootstrap fix for the ocp4bm UAT finding "grant the
-# privileged SCC to the driver SAs before the CSV becomes Ready": under
-# OLM the CSV derives its clusterPermissions from this file, so OLM
-# binds them *before* it creates the operator's own Deployment - which
-# is itself privileged and would otherwise sit in SCC denial (the
-# operator could never grant its way out from a pod that cannot start).
+# The privileged SCC for the two NODE driver service accounts, expressed
+# as an RBAC `use` rule instead of (or in addition to) the SCC's own user
+# list: the DaemonSet pods are privileged and SCC admission happens at
+# pod creation.  This is the primary mechanism on the kustomize-on-OCP
+# path (where the DaemonSets are applied directly, not by the operand
+# reconciler) and the belt-and-braces on the OLM path.
+#
+# The two CSV service accounts (cluster-controller-manager,
+# csi-controller-plugin) are deliberately NOT subjects: since the
+# self-service install their pods are restricted and must be admitted by
+# restricted-v2.  SCC admission picks the most privileged SCC a service
+# account can use, so even an unused `use` grant here would silently
+# re-privilege the operator pod; granting the SCC user list is done via
+# `escalate` (see the operand-bootstrap ClusterRole above).
 # The rule lists both group spellings: `security.openshift.io` is the
 # documented one (OpenShift "Managing security context constraints"),
 # `securitycontextconstraints.openshift.io` is the legacy spelling older
@@ -102,13 +112,7 @@ roleRef:
   name: kubusan-privileged-scc
 subjects:
   - kind: ServiceAccount
-    name: cluster-controller-manager
-    namespace: kubusan-system
-  - kind: ServiceAccount
     name: node-controller-manager
-    namespace: kubusan-system
-  - kind: ServiceAccount
-    name: csi-controller-plugin
     namespace: kubusan-system
   - kind: ServiceAccount
     name: csi-node-plugin
