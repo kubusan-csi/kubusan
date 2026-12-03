@@ -3,12 +3,29 @@
 #
 # Cross-node wrapper around deploy/kubernetes/preflight: apply the
 # preflight DaemonSet, wait for one completed pass per node, collect the
-# per-node JSON reports from the pod logs and print the QUORUM table —
-# one row per shared-LUN WWID and per requested VG, one column per
-# node, naming explicitly every node that does NOT see what the others
-# see.  That asymmetric-visibility failure class is exactly what would
-# otherwise surface much later, painfully, on the first volume that
-# lands on the blind node.
+# per-node JSON reports from the pod logs and print the QUORUM TABLE.
+#
+# The quorum baseline is the DaemonSet's PLANNED nodes, not the ones that
+# happen to report: a planned node that never produces a report is a
+# FAIL naming it (an unchecked node never passes by silence), and nodes
+# the DaemonSet cannot plan onto at all (taints, NotReady) surface as a
+# desiredNumberScheduled gap.  The table has one column per planned node;
+# its rows carry per-row expectations:
+#
+#   vg NAME / vg-visible NAME     expected on EVERY planned node (docs/1
+#                                 requires the requested shared VG on all
+#                                 of them; nowhere-visible is the error)
+#   pv VG wwid ID / lv VG POOL    expected consistently on the nodes that
+#                                 SEE that VG - a shared VG's views must
+#                                 agree exactly among its seeing nodes
+#   wwid ID                       shown everywhere, never failed for
+#                                 absence: a node-local disk is a fact,
+#                                 not a quorum failure; same-id devices
+#                                 ARE compared for conflicting sizes
+#
+# That asymmetric-visibility-of-SHARED-resources failure class is what
+# would otherwise surface much later, painfully, on the first volume
+# that lands on the blind node.
 #
 # Usage:
 #   tests/preflight/preflight.sh [all|apply|collect]
@@ -29,6 +46,9 @@
 #
 # Needs python3 and (kubectl access of the human running this; the
 # preflight pods themselves get no API access at all).
+#
+# The verdict semantics of 'collect' are unit-tested offline against a
+# stub kubectl: tests/preflight/quorum_test.sh.
 
 set -o errexit -o pipefail -o nounset
 
@@ -74,6 +94,8 @@ import time
 ns, wait_secs, outdir = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 kubectl = sys.argv[4:]
 
+COMPONENT = "storage-preflight"
+
 
 def kubectl_run(*args):
     return subprocess.run(
@@ -83,14 +105,43 @@ def kubectl_run(*args):
 
 def select_pods():
     out = kubectl_run("get", "pods", "-l",
-                      "app.kubernetes.io/component=storage-preflight",
+                      "app.kubernetes.io/component=" + COMPONENT,
                       "-o", "json")
     if out.returncode != 0:
         sys.exit(f"FATAL: kubectl get pods failed: {out.stderr.strip()}")
-    items = json.loads(out.stdout)["items"]
-    if not items:
-        sys.exit("FATAL: no storage-preflight pods; run 'apply' first")
-    return items
+    return json.loads(out.stdout)["items"]
+
+
+def daemonset_plan():
+    """(names, desired) of the storage-preflight DaemonSet(s).
+
+    The DaemonSet - not the pods that happen to answer - defines the
+    PLANNED node set the quorum is computed over; the pods are matched
+    to it through the selector the manifest declares.  desired is None
+    when the DaemonSet exists but its status has not been filled in.
+    """
+    out = kubectl_run("get", "daemonsets", "-o", "json")
+    if out.returncode != 0:
+        sys.exit(f"FATAL: kubectl get daemonsets failed: "
+                 f"{out.stderr.strip()}")
+    names, total, known = [], 0, False
+    for item in json.loads(out.stdout)["items"]:
+        match = item.get("spec", {}).get("selector", {}) \
+                    .get("matchLabels", {})
+        if match.get("app.kubernetes.io/component") != COMPONENT:
+            continue
+        names.append(item["metadata"]["name"])
+        value = item.get("status", {}).get("desiredNumberScheduled")
+        if value is not None:
+            total += value
+            known = True
+    if not names:
+        return [], None
+    return names, (total if known else None)
+
+
+def node_of(pod):
+    return (pod.get("spec") or {}).get("nodeName")
 
 
 def finished(pod):
@@ -98,32 +149,40 @@ def finished(pod):
     (DaemonSet pods must run with restartPolicy: Always, so even exit 0
     comes back as a restart; the completed run's report stays readable
     via --previous.)"""
-    status = pod["status"]
+    status = pod.get("status", {})
     for cs in status.get("containerStatuses", []):
         if cs["state"].get("terminated") or cs["restartCount"] > 0:
             return True
     return False
 
 
+ds_names, desired = daemonset_plan()
+
 deadline = time.time() + wait_secs
 done = {}
+pending = []
 while True:
-    pending = []
-    for pod in select_pods():
-        if finished(pod):
-            done[pod["spec"]["nodeName"]] = pod
+    pods = select_pods()
+    done, pending = {}, []
+    for pod in pods:
+        node = node_of(pod)
+        if node and finished(pod):
+            done[node] = pod
         else:
             pending.append(pod)
-    if not pending or time.time() >= deadline:
+    if time.time() >= deadline:
+        break
+    if not pending and (pods or not desired):
+        # pods still being created for a DaemonSet that desires them is
+        # worth waiting for; nothing planned means nothing to wait for.
         break
     time.sleep(3)
-for pod in pending:
-    node = pod["spec"]["nodeName"]
-    print(f"WARN: node {node}: no completed pass within {wait_secs}s "
-          f"(pod {pod['metadata']['name']} phase "
-          f"{pod['status']['phase']})")
 
 reports = {}
+# Why a planned node produced no usable report (node -> reason).
+silent = {}
+# Pods the scheduler never placed on any node (no spec.nodeName).
+unscheduled = []
 for node, pod in sorted(done.items()):
     args = ["logs", pod["metadata"]["name"], "-c", "preflight"]
     # The newest completed pass lives in the CURRENT log whenever the
@@ -137,8 +196,8 @@ for node, pod in sorted(done.items()):
     out = kubectl_run(*args)
     text = out.stdout.strip()
     if not text:
-        print(f"WARN: node {node}: empty preflight log "
-              f"({out.stderr.strip()[:120]})")
+        silent[node] = ("completed pass has an empty log (pod "
+                        + pod["metadata"]["name"] + ")")
         continue
     with open(f"{outdir}/{node}.json", "w") as handle:
         handle.write(text + "\n")
@@ -156,49 +215,125 @@ for node, pod in sorted(done.items()):
         if report is not None:
             break
     if report is None:
-        print(f"WARN: node {node}: log is not a JSON report")
+        silent[node] = ("completed pass logged no JSON report (pod "
+                        + pod["metadata"]["name"] + ")")
         continue
     reports[node] = report
 
-nodes = sorted(reports)
-if not nodes:
-    sys.exit("FATAL: no node produced a report")
+for pod in pending:
+    node = node_of(pod)
+    name = pod["metadata"]["name"]
+    phase = pod.get("status", {}).get("phase", "Unknown")
+    if node:
+        silent[node] = (f"no completed pass within {wait_secs}s "
+                        f"(pod {name} phase {phase})")
+    else:
+        unscheduled.append(f"{name} (phase {phase})")
+# A node may hold one finished and one not-yet-finished pod (rollout);
+# its report wins.
+silent = {n: why for n, why in silent.items() if n not in reports}
 
-# --- quorum rows: every canonical LUN id (lsblk WWN or LVM sys_wwid)
-# and every requested VG, joined across nodes by the normalized id.
-rows = {}
-for node, report in reports.items():
-    for dev in report.get("devices", []):
-        if dev.get("canonical"):
-            rows.setdefault(f"wwid {dev['canonical']}",
-                            set()).add(node)
-    for vg in report.get("volumeGroups", []):
-        rows.setdefault(f"vg {vg['name']}", set()).add(node)
-        if vg.get("visible"):
-            rows[f"vg-visible {vg['name']}"] = rows.get(
-                f"vg-visible {vg['name']}", set()) | {node}
-            for pv in vg.get("pvs", []):
-                if pv.get("canonical"):
-                    rows.setdefault(f"wwid {pv['canonical']}",
-                                    set()).add(node)
-
-width = max(len(row) for row in rows) if rows else 20
-header = "resource".ljust(width) + "".join(n.rjust(12) for n in nodes)
-print("\nPREFLIGHT QUORUM TABLE   (namespace %s, reports in %s)"
-      % (ns, outdir))
-print(header)
-for row in sorted(rows):
-    seen = rows[row]
-    cells = "".join(
-        ("yes".rjust(12) if n in seen else "no".rjust(12))
-        for n in nodes)
-    print(row.ljust(width) + cells)
+# --- the quorum baseline: the DaemonSet's planned nodes ---------------------
+scheduled = set(done) | {n for n in map(node_of, pending) if n}
+planned = scheduled | set(reports)
+nodes = sorted(planned)
 
 failures = []
+if not ds_names:
+    failures.append(
+        f"no {COMPONENT} DaemonSet found in namespace {ns}: the "
+        "planned node set the quorum must be computed over is unknown")
+elif desired is None:
+    print(f"WARN: daemonset(s) {', '.join(ds_names)} report no "
+          "desiredNumberScheduled yet; the quorum is checked against "
+          f"the {len(planned)} node(s) the preflight pods run on")
+elif desired != len(scheduled):
+    listed = ", ".join(sorted(scheduled)) if scheduled else "none"
+    failures.append(
+        f"daemonset(s) {', '.join(ds_names)} desire {desired} pod(s), "
+        f"but only {len(scheduled)} node(s) hold preflight pods ({listed})"
+        ": nodes the DaemonSet never plans onto (taints, NotReady) "
+        "must not pass the quorum by silence")
+if desired == 0 and not planned:
+    failures.append(
+        f"daemonset(s) {', '.join(ds_names)} desire 0 pod(s): no node "
+        "is planned to run the preflight at all; quorum cannot be "
+        "established")
+for name in unscheduled:
+    failures.append(f"preflight pod {name} was never scheduled onto a "
+                    "node")
+for node in sorted(silent):
+    failures.append(
+        f"planned node {node} produced no report: {silent[node]}")
+if not reports and not failures:
+    failures.append("no node produced a preflight report")
+
+# --- quorum rows, each with its own expectation -----------------------------
+#   "planned"    expected on every planned node
+#   a VG name    expected on the nodes that SEE that VG
+#   None         informational (block devices: nodes legitimately hold
+#                local disks the others cannot see)
+rows = {}
+expect = {}
+vg_seen = {}
+# Stable facts of rows shared across nodes, for conflict checks.
+facts = {}
+
+
+def add_row(row, node, want):
+    rows.setdefault(row, set()).add(node)
+    expect.setdefault(row, want)
+
+
+for node, report in reports.items():
+    for dev in report.get("devices", []):
+        if not dev.get("canonical"):
+            continue
+        row = f"wwid {dev['canonical']}"
+        add_row(row, node, None)
+        facts.setdefault(row, {})[node] = dev.get("sizeBytes")
+    for vg in report.get("volumeGroups", []):
+        add_row(f"vg {vg['name']}", node, "planned")
+        if not vg.get("visible"):
+            continue
+        add_row(f"vg-visible {vg['name']}", node, "planned")
+        vg_seen.setdefault(vg["name"], set()).add(node)
+        facts.setdefault(f"vg {vg['name']}", {})[node] = \
+            vg.get("sizeBytes")
+        for pv in vg.get("pvs", []):
+            if pv.get("canonical"):
+                add_row(f"pv {vg['name']} wwid {pv['canonical']}",
+                        node, vg["name"])
+        for pool in vg.get("thinPools", []):
+            add_row(f"lv {vg['name']} {pool}", node, vg["name"])
+
+if rows:
+    width = max(len(row) for row in rows)
+    header = "resource".ljust(width) + "".join(n.rjust(12) for n in nodes)
+    print("\nPREFLIGHT QUORUM TABLE   (namespace %s, reports in %s)"
+          % (ns, outdir))
+    print(header)
+    for row in sorted(rows):
+        seen = rows[row]
+        cells = "".join(
+            ("yes".rjust(12) if n in seen else "no".rjust(12))
+            for n in nodes)
+        print(row.ljust(width) + cells)
+
 for row, seen in sorted(rows.items()):
-    for node in nodes:
-        if node not in seen:
-            failures.append(f"node {node} does NOT see {row}")
+    want = expect[row]
+    if want is None:
+        continue
+    expected = planned if want == "planned" else vg_seen.get(want, set())
+    for node in sorted(expected - seen):
+        failures.append(f"node {node} does NOT see {row}")
+for row, per_node in sorted(facts.items()):
+    sizes = {n: v for n, v in per_node.items() if v is not None}
+    if len(set(sizes.values())) > 1:
+        detail = ", ".join(f"{n}={sizes[n]}" for n in sorted(sizes))
+        failures.append(
+            f"{row} reports conflicting sizes on the nodes that see "
+            f"it: {detail}")
 for node, report in sorted(reports.items()):
     for problem in report.get("problems", []):
         failures.append(f"node {node}: {problem}")
@@ -208,7 +343,9 @@ for line in failures:
 if failures:
     print(f"\nPREFLIGHT FAILED ({len(failures)} finding(s))")
     sys.exit(1)
-print("\nPREFLIGHT PASSED: every node sees every shared resource")
+print("\nPREFLIGHT PASSED: every planned node reported, every requested "
+      "VG is visible everywhere, and shared views agree on the nodes "
+      "that share them")
 PYTHON
 }
 

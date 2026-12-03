@@ -206,6 +206,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The storage preflight's cross-node quorum now fails in both
+  directions.**  The planned node set of the
+  `storage-preflight` DaemonSet — not the nodes that happen to report —
+  is the quorum baseline: a planned node that never reports fails by
+  name, a `desiredNumberScheduled` gap (taints, NotReady nodes the
+  DaemonSet cannot plan onto) fails, and node-local disks no longer
+  fail every other node — a shared VG's PV and thin-pool views are
+  compared only among the nodes that see the VG, and same-wwid devices
+  are checked for conflicting sizes (`tests/preflight/quorum_test.sh`
+  drives the collector offline against a stub kubectl).
+
 - **`preflight-storage` now checks shared (lvmlockd) volume groups end
   to end (finding F-3 and its follow-up F-4 of the ocp4bm acceptance
   run; this F-4 is the second preflight gap found while fixing F-3,
