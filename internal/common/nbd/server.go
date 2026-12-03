@@ -30,8 +30,8 @@ const (
 	// duplicateNodeGuard is the substring QEMU reports when a
 	// blockdev-add collides with an already-existing node name.  K2:
 	// this is no longer silently treated as success; BlockdevAdd
-	// verifies through query-block that the existing node points at
-	// the intended backing file.
+	// verifies through query-named-block-nodes that the existing node
+	// points at the intended backing file.
 	duplicateNodeGuard = "Duplicate nodes with node-name"
 
 	// qmpNodeNamePrefix and qmpNodeHashLen fix the QMP node name
@@ -129,17 +129,21 @@ func (q *qemuStorageDaemonMonitor) BlockdevAdd(ctx context.Context, nodeName str
 	// outlives the manager (or vice versa), a fresh counter-based
 	// name can collide with a stale node backing a different LV, and
 	// BlockExportAdd below would then serve that wrong device.
-	// Verify through query-block that the existing node points at
-	// exactly the file we intended to add: match means this is our
-	// own idempotent re-add; anything else is a hard error and the
-	// export is NOT started.
-	nodes, queryErr := q.QueryBlock(ctx)
+	// Verify through query-named-block-nodes that the existing node
+	// points at exactly the file we intended to add: match means this
+	// is our own idempotent re-add; anything else is a hard error and
+	// the export is NOT started.  (N3: this used to ask query-block,
+	// but qemu-storage-daemon has no block backends at all, so
+	// query-block returns [] even with live blockdev-add nodes and
+	// every idempotent replay failed forever.  Verified on q-s-d
+	// 10.2.2: the node only shows up in query-named-block-nodes.)
+	nodes, queryErr := q.QueryNamedBlockNodes(ctx)
 	if queryErr != nil {
-		return fmt.Errorf("blockdev-add for node %q hit the duplicate guard and its backing file could not be verified via query-block: %w", nodeName, queryErr)
+		return fmt.Errorf("blockdev-add for node %q hit the duplicate guard and its backing file could not be verified via query-named-block-nodes: %w", nodeName, queryErr)
 	}
 	filename, present := nodes[nodeName]
 	if !present {
-		return fmt.Errorf("blockdev-add for node %q hit the duplicate guard but query-block does not list the node; refusing to export an unverifiable device %q", nodeName, devicePathOnHost)
+		return fmt.Errorf("blockdev-add for node %q hit the duplicate guard but query-named-block-nodes does not list the node; refusing to export an unverifiable device %q", nodeName, devicePathOnHost)
 	}
 	if filename != devicePathOnHost {
 		return fmt.Errorf("blockdev-add for node %q hit the duplicate guard: the live node points at %q, not the intended %q; refusing to export a stale device over it", nodeName, filename, devicePathOnHost)
@@ -216,21 +220,44 @@ func (q *qemuStorageDaemonMonitor) QueryBlockExports(ctx context.Context) ([]blo
 	return response.Return, nil
 }
 
-// The part of a query-block response entry that identifies a backend
-// node: its name and the filename of the inserted device.
+// The part of a query-named-block-nodes response entry that identifies
+// a backend node: its name and the filename of the file it backs.
+//
+// Real shape, captured verbatim from qemu-storage-daemon 10.2.2 (the
+// fixture in server_test.go): "node-name" and "file" are TOP-LEVEL
+// fields of the BlockDeviceInfo entry; the older code expected
+// "inserted.filename", a query-block shape (BlockInfo.inserted) that
+// q-s-d never sends.  Fallback order for the backing file: the
+// top-level "file" field (QAPI BlockDeviceInfo.file, the contract)
+// first, then the nested ImageInfo "image.filename", which q-s-d also
+// emits for protocol nodes and which is populated identically.
 type blockNodeInfo struct {
 	NodeName string `json:"node-name"`
-	Inserted struct {
+	File     string `json:"file"`
+	Image    struct {
 		Filename string `json:"filename"`
-	} `json:"inserted"`
+	} `json:"image"`
 }
 
-// QueryBlock returns the backing filename of every block backend node
-// currently defined in q-s-d, keyed by node name.  Nodes without an
-// inserted image report an empty filename.
-func (q *qemuStorageDaemonMonitor) QueryBlock(ctx context.Context) (map[string]string, error) {
+// backingFile returns the file a node entry points at, honouring the
+// documented fallback order: BlockDeviceInfo.file, then
+// ImageInfo.filename.  Empty for nodes without a backing file (e.g.
+// format nodes without an image).
+func (n blockNodeInfo) backingFile() string {
+	if n.File != "" {
+		return n.File
+	}
+	return n.Image.Filename
+}
+
+// QueryNamedBlockNodes returns the backing filename of every named
+// block node currently defined in q-s-d, keyed by node name.  This is
+// the ONLY query that lists blockdev-add nodes in qemu-storage-daemon;
+// query-block answers [] there because the daemon has no block
+// backends.  Nodes without a backing file report an empty filename.
+func (q *qemuStorageDaemonMonitor) QueryNamedBlockNodes(ctx context.Context) (map[string]string, error) {
 	log := log.FromContext(ctx)
-	cmd := `{"execute": "query-block"}`
+	cmd := `{"execute": "query-named-block-nodes"}`
 	log.Info("sending QMP to q-s-d", "command", cmd)
 	raw, err := q.monitor.Run([]byte(cmd))
 	if err != nil {
@@ -248,7 +275,7 @@ func (q *qemuStorageDaemonMonitor) QueryBlock(ctx context.Context) (map[string]s
 	nodes := make(map[string]string, len(response.Return))
 	for _, n := range response.Return {
 		if n.NodeName != "" {
-			nodes[n.NodeName] = n.Inserted.Filename
+			nodes[n.NodeName] = n.backingFile()
 		}
 	}
 	return nodes, nil
@@ -293,23 +320,23 @@ func blockExportId(export string) string {
 // stateQuerier is the read side of the QMP monitor, so the startup
 // rebuild can be tested against a fake daemon.
 type stateQuerier interface {
-	QueryBlock(ctx context.Context) (map[string]string, error)
+	QueryNamedBlockNodes(ctx context.Context) (map[string]string, error)
 	QueryBlockExports(ctx context.Context) ([]blockExportInfo, error)
 }
 
 // syncBlockdevState rebuilds the in-memory export -> node mapping from
 // the daemon's actual state: every serving block export whose id has
-// our "export-" prefix and whose node exists in query-block is adopted
-// (the filename was verified, or will be on the next BlockdevAdd).
-// Existing entries are only added to, never dropped, so exports this
-// process started while the daemon lost nothing are still tracked for
-// the shutdown handshake.
+// our "export-" prefix and whose node exists in query-named-block-nodes
+// is adopted (the filename was verified, or will be on the next
+// BlockdevAdd).  Existing entries are only added to, never dropped, so
+// exports this process started while the daemon lost nothing are still
+// tracked for the shutdown handshake.
 func syncBlockdevState(ctx context.Context, q stateQuerier) error {
 	exports, err := q.QueryBlockExports(ctx)
 	if err != nil {
 		return err
 	}
-	nodes, err := q.QueryBlock(ctx)
+	nodes, err := q.QueryNamedBlockNodes(ctx)
 	if err != nil {
 		return err
 	}
