@@ -19,7 +19,11 @@ spec:
     spec:
       serviceAccountName: cluster-controller-manager
       terminationGracePeriodSeconds: 10
-      hostPID: true
+      # No hostPID, no privileged: this manager is pure Kubernetes API
+      # (self-service install, docs/5-operator.md).  It must pass
+      # restricted admission so it can start in an unlabeled namespace and
+      # patch that namespace's privileged PSA labels for the node
+      # DaemonSets it bootstraps.
       topologySpreadConstraints:
         - maxSkew: 1
           minDomains: 2
@@ -73,4 +77,13 @@ spec:
               cpu: 10m
               memory: 64Mi
           securityContext:
-            privileged: true
+            # restricted-compatible, and deliberately no runAsNonRoot:
+            # the image has no USER (the node workloads in it need root),
+            # so on OpenShift the restricted-v2 SCC assigns the UID and on
+            # plain Kubernetes this pod runs as root in a namespace the
+            # operator labels privileged anyway (docs/5-operator.md).
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault

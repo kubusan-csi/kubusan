@@ -33,12 +33,15 @@ const (
 	// reconciler to update an existing object.
 	ManagedValue = "true"
 
-	// privilegedSCC is the OpenShift SecurityContextConstraint the driver
-	// pods need (privileged + hostPID).  The reconciler grants it to the
-	// driver service accounts before creating the workloads: pods without
-	// it would sit in CreateContainerConfigError (ocp4bm UAT finding),
-	// and SCC admission is checked at pod creation, so a grant racing the
-	// DaemonSets from the same pass is too late.
+	// privilegedSCC is the OpenShift SecurityContextConstraint the node
+	// driver pods need (privileged + hostPID).  The reconciler grants it
+	// to them before creating the workloads: pods without it would sit in
+	// CreateContainerConfigError (ocp4bm UAT finding), and SCC admission
+	// is checked at pod creation, so a grant racing the DaemonSets from
+	// the same pass is too late.  The two CSV deployments (the operator
+	// itself, the CSI controller plugin) are restricted since the
+	// self-service install and are deliberately NOT granted: they must
+	// be admitted by restricted-v2.
 	privilegedSCC = "privileged"
 
 	// sccAPIGroupVersion is where the SCC API lives.  The RBAC `use`
@@ -65,14 +68,15 @@ const (
 	RetryInterval     = 10 * time.Second
 )
 
-// DriverServiceAccounts are the service accounts of the four driver
-// workloads; the privileged SCC is granted to them on OpenShift.  The
-// names match deploy/kubernetes (and the CSV permissions OLM derives from
-// it, which already carry the RBAC `use` rule as the primary mechanism).
+// DriverServiceAccounts are the service accounts of the two privileged
+// node workloads; the privileged SCC is granted to them on OpenShift.
+// The names match deploy/kubernetes (and the CSV permissions OLM derives
+// from it, which carry the RBAC `use` rule for the same accounts).  The
+// operator's own service accounts are not on the list: their pods are
+// restricted since the self-service install, and a `use` grant would
+// make SCC admission prefer the privileged SCC for them.
 var DriverServiceAccounts = []string{
-	"cluster-controller-manager",
 	"node-controller-manager",
-	"csi-controller-plugin",
 	"csi-node-plugin",
 }
 
@@ -180,8 +184,8 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 
 	var errs []error
 	if err := r.ensureNamespace(ctx); err != nil {
-		// Without the privileged PSA labels every driver pod - the
-		// operand pods included - is rejected at admission, so the rest
+		// Without the privileged PSA labels the privileged node pods -
+		// the operand DaemonSets - are rejected at admission, so the rest
 		// of the pass cannot succeed; report and retry.
 		return fmt.Errorf("ensuring namespace %q PSA labels: %w", r.Namespace, err)
 	}
@@ -242,12 +246,18 @@ func rank(kind string) int {
 }
 
 // ensureNamespace patches the privileged pod-security labels onto the
-// driver namespace.  It only ever adds labels (a merge patch), so
-// administrators' additional namespace labels survive.  Note that on a
-// cold OCP cluster the namespace must already carry them for the operator
-// itself to run (a pod cannot lift its own admission gate) - documented
-// in docs/5-operator.md; this patch covers namespaces created
-// unlabeled-but-privilegeable, label loss and reinstall flows.
+// driver namespace before any privileged operand exists.  This is the
+// self-service install mechanism: the reconciler runs inside the
+// operator's own RESTRICTED pod (which needs no labels to be admitted),
+// so the namespace only has to exist — created however you like — and
+// not carry anything in advance (docs/5-operator.md, Prerequisite 2).
+// The patch only ever adds labels (merge patch), so administrators'
+// additional namespace labels survive.  After patching it reads the
+// labels back: a cluster-policy webhook that strips or vetoes them is
+// reported as such, with an early retry, instead of surfacing later as
+// admission-denied DaemonSet pods.  Such a cluster does need an
+// administrator's hand (or an audit-only exception) — that is cluster
+// policy, not something the operator may overrule.
 func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 	ns := &unstructured.Unstructured{}
 	ns.SetGroupVersionKind(coreNamespaceGVK())
@@ -274,17 +284,34 @@ func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 	if err := r.Client.Patch(ctx, ns, patch); err != nil {
 		return err
 	}
+	fresh := &unstructured.Unstructured{}
+	fresh.SetGroupVersionKind(coreNamespaceGVK())
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: r.Namespace}, fresh); err != nil {
+		return err
+	}
+	applied := fresh.GetLabels()
+	for _, mode := range []string{"enforce", "audit", "warn"} {
+		key := "pod-security.kubernetes.io/" + mode
+		if applied[key] != privilegedPSALabelValue {
+			return fmt.Errorf("namespace %q did not accept label %s=%s: a cluster policy must be vetoing Pod security labels; "+
+				"until an administrator allows privileged Pods in this namespace, the privileged operand pods will be rejected at admission",
+				r.Namespace, key, privilegedPSALabelValue)
+		}
+	}
 	log.FromContext(ctx).Info("added privileged PSA labels", "namespace", r.Namespace)
 	return nil
 }
 
-// grantPrivilegedSCC adds the driver service accounts to the users of the
-// privileged SCC - the explicit grant that `oc adm policy
+// grantPrivilegedSCC adds the node driver service accounts to the users
+// of the privileged SCC - the explicit grant that `oc adm policy
 // add-scc-to-user privileged -z ... -n <ns>` performs, so admins see the
-// principals where they expect them.  The RBAC `use` rules the CSV derives
-// from deploy/kubernetes/rbac/operand_bootstrap.yaml are the primary
-// mechanism (they also cover the operator's own privileged pods); this is
-// the belt.  Skipped quietly on clusters without the SCC API.
+// principals where they expect them.  The RBAC `use` rules the CSV
+// derives from deploy/kubernetes/rbac/operand_bootstrap.yaml are the
+// primary mechanism for those same accounts; this is the belt.  The
+// operator grants the SCC without using it itself: the operand-bootstrap
+// rules carry `escalate` for this one named SCC (see that file for why
+// the operator's own service accounts must not be able to `use` it).
+// Skipped quietly on clusters without the SCC API.
 func (r *Reconciler) grantPrivilegedSCC(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
 	present, err := resourcePresent(r.APIPresence, sccAPIGroupVersion, sccResource)

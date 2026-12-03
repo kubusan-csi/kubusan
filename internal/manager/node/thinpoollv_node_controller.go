@@ -20,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
@@ -95,7 +96,25 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// only run after the cluster controller has created the thin-pool
+	// Pool provisioning and teardown — the LVM work that used to run in
+	// the cluster controller and moved here so the cluster manager needs
+	// no host access at all (self-service install, docs/5-operator.md).
+	// Any node may run these idempotent commands: lvmlockd serializes
+	// shared-VG metadata changes, and the idempotent wrappers treat
+	// "already exists"/"failed to find" as success, so N nodes racing
+	// toward the same CR converges by construction.
+	if thinPoolLv.DeletionTimestamp == nil {
+		if !meta.IsStatusConditionTrue(thinPoolLv.Status.Conditions, v1alpha1.ThinPoolLvConditionAvailable) {
+			return ctrl.Result{}, r.ensurePoolLvCreated(ctx, thinPoolLv)
+		}
+	} else {
+		if err := r.removePoolLvIfUnused(ctx, thinPoolLv); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	// only run after the pool LV exists; for a pool that never existed
+	// (or is already removed) there is no per-node work left.
 
 	if !meta.IsStatusConditionTrue(thinPoolLv.Status.Conditions, v1alpha1.ThinPoolLvConditionAvailable) {
 		return ctrl.Result{}, nil
@@ -214,6 +233,97 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// ensurePoolLvCreated realizes a ThinPoolLv in the shared VG: finalizer
+// first (so a deletion racing the create is still intercepted), then the
+// idempotent lvcreate --activate n, then the Available condition on a
+// fresh copy of the object.  This is the create half of the former
+// cluster ThinPoolLv controller; it runs here, on every node, because
+// the cluster manager no longer has host access.  Concurrent nodes
+// converge: lvmlockd serializes the metadata update, the loser's "already
+// exists" is idempotent success, and the condition write re-reads before
+// stamping so a faster node's Available is not overwritten from a stale
+// snapshot (issue #60 lesson).
+func (r *ThinPoolLvNodeReconciler) ensurePoolLvCreated(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	if controllerutil.AddFinalizer(thinPoolLv, config.Finalizer) {
+		if err := r.Update(ctx, thinPoolLv); err != nil {
+			return err
+		}
+	}
+
+	log.Info("creating thin pool LV", "pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
+	if _, err := commands.LvmLvCreateIdempotent(
+		"",
+		"--devicesfile", thinPoolLv.Spec.VgName,
+		"--activate", "n",
+		"--type", "thin-pool",
+		"--metadataprofile", config.LvmProfileName,
+		"--name", thinPoolLv.Name,
+		"--size", fmt.Sprintf("%db", thinPoolLv.Spec.SizeBytes),
+		thinPoolLv.Spec.VgName,
+	); err != nil {
+		return err
+	}
+
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &v1alpha1.ThinPoolLv{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(thinPoolLv), fresh); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if meta.IsStatusConditionTrue(fresh.Status.Conditions, v1alpha1.ThinPoolLvConditionAvailable) {
+			return nil
+		}
+		meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
+			Type:    v1alpha1.ThinPoolLvConditionAvailable,
+			Status:  metav1.ConditionTrue,
+			Reason:  "Created",
+			Message: "thin pool logical volume created",
+		})
+		fresh.Status.ObservedGeneration = fresh.Generation
+		return r.Status().Update(ctx, fresh)
+	})
+}
+
+// removePoolLvIfUnused deletes the pool LV once every node has
+// deactivated the pool and no thin LVs remain in status — the exact
+// gates the former cluster reconciler applied before its lvremove.  All
+// nodes evaluate the gates and race the same idempotent lvremove; the
+// "failed to find" branch makes every loser a no-op and the finalizer
+// removal converges on conflict retry.
+func (r *ThinPoolLvNodeReconciler) removePoolLvIfUnused(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	// wait for node controller to deactivate thin-pool so there are no races
+	if meta.IsStatusConditionTrue(thinPoolLv.Status.Conditions, v1alpha1.ThinPoolLvConditionActive) {
+		return nil
+	}
+
+	// wait for all ThinLvs to be removed
+	if len(thinPoolLv.Status.ThinLvs) > 0 {
+		return nil
+	}
+
+	log.Info("removing thin pool LV", "pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
+	if _, err := commands.LvmLvRemoveIdempotent(
+		"--devicesfile", thinPoolLv.Spec.VgName,
+		fmt.Sprintf("%s/%s", thinPoolLv.Spec.VgName, thinPoolLv.Name),
+	); err != nil {
+		return err
+	}
+
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &v1alpha1.ThinPoolLv{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(thinPoolLv), fresh); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if !controllerutil.RemoveFinalizer(fresh, config.Finalizer) {
+			return nil
+		}
+		return r.Update(ctx, fresh)
+	})
 }
 
 // poolShouldBeActiveHere reports whether the thin pool must be active on

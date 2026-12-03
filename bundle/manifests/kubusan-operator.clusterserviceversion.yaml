@@ -146,8 +146,12 @@ spec:
                     cpu: 10m
                     memory: 64Mi
                 securityContext:
-                  privileged: true
-              hostPID: true
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                    - ALL
+                  seccompProfile:
+                    type: RuntimeDefault
               serviceAccountName: cluster-controller-manager
               terminationGracePeriodSeconds: 10
               topologySpreadConstraints:
@@ -218,11 +222,16 @@ spec:
                   requests:
                     cpu: 10m
                     memory: 64Mi
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                    - ALL
+                  seccompProfile:
+                    type: RuntimeDefault
                 volumeMounts:
                 - mountPath: /run/csi
                   name: socket-dir
-                - mountPath: /dev
-                  name: dev
               - args:
                 - --extra-create-metadata
                 - --default-fstype=ext4
@@ -359,14 +368,8 @@ spec:
                 topologyKey: kubernetes.io/hostname
                 whenUnsatisfiable: DoNotSchedule
               volumes:
-              - hostPath:
-                  path: /var/lib/kubelet/plugins/kubusan-controller
-                  type: DirectoryOrCreate
+              - emptyDir: {}
                 name: socket-dir
-              - hostPath:
-                  path: /dev
-                  type: Directory
-                name: dev
         label: *id002
       permissions:
       - serviceAccountName: cluster-controller-manager
@@ -426,7 +429,6 @@ spec:
           resources:
           - nbdexports/finalizers
           - snapshots/finalizers
-          - thinpoollvs/finalizers
           - volumes/finalizers
           verbs:
           - update
@@ -563,16 +565,7 @@ spec:
           - get
           - update
           - patch
-        - &id009
-          apiGroups:
-          - security.openshift.io
-          - securitycontextconstraints.openshift.io
-          resourceNames:
-          - privileged
-          resources:
-          - securitycontextconstraints
-          verbs:
-          - use
+          - escalate
         - &id010
           apiGroups:
           - ''
@@ -775,10 +768,18 @@ spec:
           verbs:
           - update
           - patch
-        - *id009
       - serviceAccountName: csi-node-plugin
         rules:
-        - *id009
+        - &id009
+          apiGroups:
+          - security.openshift.io
+          - securitycontextconstraints.openshift.io
+          resourceNames:
+          - privileged
+          resources:
+          - securitycontextconstraints
+          verbs:
+          - use
       - serviceAccountName: node-controller-manager
         rules:
         - *id009

@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   log until the external-snapshotter CRDs arrive), the
   `aggregate-kubusan-view` ClusterRole, the privileged PSA labels on the
   driver namespace and, on OpenShift, the privileged SCC grants for the
-  four driver service accounts.  The manifest set is generated from
+  two node service accounts.  The manifest set is generated from
   `deploy/kubernetes` into an embedded `manifests.yaml`
   (`hack/generate-operands.sh`, wired into `make bundle`; the new CI
   `bundle` job fails on drift), so `deploy/kubernetes` stays the single
@@ -35,8 +35,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   (`deploy/kubernetes/rbac/operand_bootstrap.yaml`): the
   `kubusan-operand-bootstrap` role for the reconciler and
   `kubusan-privileged-scc` binding the `use` verb on the privileged SCC
-  to all four driver SAs — the CSV derives it, so OLM binds it before
-  creating the (privileged) workloads.  `deploy/operator/extras/` stays
+  to the two node SAs — the CSV derives it, so OLM binds it before
+  creating the workloads (the operator's own SAs receive `escalate` on
+  the named `privileged` SCC instead; see the self-service install
+  entry under Changed).  `deploy/operator/extras/` stays
   generated as reference and uninstall aid; applying it is no longer
   part of the install flow.
 
@@ -143,9 +145,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Self-service install: an OLM subscription needs no pre-prepared
+  namespace anymore.**  Both pods the CSV deploys —
+  `cluster-controller-manager` and `csi-controller-plugin` — run
+  restricted: no `privileged`, no `hostPID`, no hostPath volume, an
+  explicit `allowPrivilegeEscalation: false` / `drop ALL` /
+  `RuntimeDefault` securityContext, and on OpenShift they are admitted
+  by the `restricted-v2` SCC (asserted against the generated bundle by
+  the new `internal/operator/csvpolicy` test).  For this, the last
+  host-touching work in the cluster controllers — pool-LV
+  `lvcreate`/`lvremove` of the `ThinPoolLv` controller — moved into the
+  node DaemonSet's `ThinPoolLvNodeReconciler` (idempotent for all nodes,
+  serialized by lvmlockd, conflict-safe status writes), the LVM profile
+  is now written only by the node manager, and the CSI controller
+  plugin's gRPC socket moved from a hostPath to an emptyDir (its `/dev`
+  mount was dead code).  The operand reconciler now ensures the install
+  namespace's privileged PSA labels — verifying they stuck — *before*
+  the first privileged object is created, and reports cluster policies
+  that veto the labels instead of creating admission-doomed pods
+  (docs/5-operator.md, "Prerequisite 2": plain namespace, created
+  however you like, labels NOT needed; only clusters that enforce
+  restricted even on unlabeled namespaces keep needing an admin's hand,
+  which is cluster policy, not an operator gap).  Least privilege
+  followed: privileged-SCC grants and `use` bindings now cover only the
+  two node service accounts, and the operator grants the SCC via
+  `escalate` on the named `privileged` SCC (a `use` grant for its own
+  SAs would make SCC admission re-privilege the operator pod).
+  `deploy/namespace/namespace.yaml` lost its PSA labels accordingly;
+  `tests/t/csi-sanity.sh` reaches the controller socket through the
+  pod's kubelet emptyDir path.
+
 - **Documentation overhaul for the automation wave (PRs #140/#141).**
   The README gained two quick starts: "install with the operator
-  (OpenShift/OLM)" — namespace with privileged PSA labels, then
+  (OpenShift/OLM)" — namespace (labels not needed since the self-service
+  install above), then
   OperatorGroup + Subscription, nothing else, with the expectations and
   verification commands — and "install without an operator
   (kustomize)" — the verified `kubectl apply -k` against

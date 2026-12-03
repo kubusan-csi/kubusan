@@ -22,8 +22,8 @@ Kubernetes-managed volumes:
                               └──────────────────────────────┬───────────────┘
                                                              │ ThinPoolLv.Spec.ActiveOnNode
                               ┌──────────────────────────────┴─────────────────────────────┐
-                              │ node controller (on the active node): lvchange/lvcreate,   │
-                              │ thin pool management, NBDExport lifecycle via QMP          │
+                              │ node controller (on the active node): pool lvcreate/       │
+                              │ lvremove, lvchange, thin LV work, NBDExport via QMP        │
                               └────────────────────────────────────────────────────────────┘
 
    shared LUN ──► LVM VG (lvmlockd + sanlock) ──► thin pool ──► thin LVs
@@ -36,8 +36,8 @@ first command-line argument (`cmd/main.go`):
 |---|---|---|
 | `csi-controller-plugin` | Deployment, with external-provisioner/attacher/snapshotter/resizer sidecars | Implements the CSI controller service; translates CSI calls into `Volume`/`Snapshot` CR create/update and waits for status |
 | `csi-node-plugin` | DaemonSet, with node-driver-registrar | Implements CSI stage/publish; resolves a volume to a local device (or NBD connection), formats and mounts filesystems |
-| `cluster-controller-manager` | Deployment | Reconciles `Volume`, `Snapshot`, and `ThinPoolLv` specs against cluster intent (`internal/manager/cluster`) |
-| `node-controller-manager` | DaemonSet, with a `qemu-storage-daemon` sidecar | Does the actual LVM work on its node, keeps `ThinPoolLv.Status` current, serves `NBDExport` objects via QMP (`internal/manager/node`) |
+| `cluster-controller-manager` | Deployment | Reconciles `Volume` and `Snapshot` specs against cluster intent and bootstraps the OLM operands; runs restricted, with no host access at all (`internal/manager/cluster`) |
+| `node-controller-manager` | DaemonSet, with a `qemu-storage-daemon` sidecar | Does the actual LVM work on its node — pool LV create/remove included (`ThinPoolLv` reconcile) — keeps `ThinPoolLv.Status` current, serves `NBDExport` objects via QMP (`internal/manager/node`) |
 
 ## Volume modes and the blob abstraction
 
