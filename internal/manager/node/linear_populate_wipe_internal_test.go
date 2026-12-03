@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Round-2 review K8: the Linear clone/restore copy runs with dd
+// The Linear clone/restore copy runs with dd
 // conv=sparse, which skips zero blocks in the source.  Without zeroing
 // the target first, the target LV keeps its previous tenant's bytes
 // exactly where the source had zeros - inside the copied range, behind

@@ -17,7 +17,7 @@ import (
 	"kubusan.io/kubusan/internal/common/config"
 )
 
-// Round-2 review Q2, the event-honesty half: "captured while the file
+// The event-honesty half: "captured while the file
 // system was frozen" may only be claimed while the freeze window is
 // provably still active.  A completion that trickles in after the
 // nodes' auto-thaw gets the thaw notification only - under-claiming at

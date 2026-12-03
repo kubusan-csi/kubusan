@@ -313,7 +313,7 @@ func TestInterestedNodes(t *testing.T) {
 	})
 }
 
-// F5 (v0.17.0-beta ocp4bm UAT): CreationOrExtensionPending is the
+// CreationOrExtensionPending is the
 // node-facing half of thinPoolLvNeedsActivation. It must be true exactly
 // for the work reconcileThinLvCreation can only do against an active
 // pool (creation, extension) and false for everything the guarded

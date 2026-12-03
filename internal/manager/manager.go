@@ -21,8 +21,8 @@ var (
 	setupLog = ctrl.Log.WithName("setup")
 )
 
-// newZapOptions builds the logger options for the shipped driver
-// (round-2 review D5a): zap production defaults - stack traces only at
+// newZapOptions builds the logger options for the shipped driver: zap
+// production defaults - stack traces only at
 // error level, DPanic disabled, info level.  The controller-runtime
 // flags keep working (--zap-devel restores the old behavior), and
 // KUBUSAN_DEV_LOGS=true does the same without editing deployment args.

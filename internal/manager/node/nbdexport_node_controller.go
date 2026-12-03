@@ -246,7 +246,7 @@ func (r *NBDExportNodeReconciler) reconcileDeleting(ctx context.Context, export 
 		}
 	}
 
-	// Round-2 review K11: this wait has no deadline of its own, and a
+	// This wait has no deadline of its own, and a
 	// client whose node is gone or NotReady can never send the
 	// DisconnectClient that would release it (the same reasoning that
 	// bounds the drain handshake in awaitActivationDrain).  Prune the

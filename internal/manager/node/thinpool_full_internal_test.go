@@ -30,7 +30,7 @@ import (
 // pre-fix order hard-errored before autoextend.Check was reached, so the
 // pool that needed growing never grew and snapshot creation livelocked.
 //
-// F5 (v0.17.0-beta ocp4bm UAT) adds the third leg: the assigned node must
+// The v0.17.0-beta ocp4bm UAT adds the third leg: the assigned node must
 // ACTIVATE the pool for pending creation work, because the usage probe
 // and lvextend only work against an active pool. These tests start with
 // the pool inactive on the node, so the recorded call sequence now opens
@@ -301,7 +301,7 @@ func joinInternal(fake *fakeexec.Fake) string {
 	return sb.String()
 }
 
-// F5 (v0.17.0-beta ocp4bm UAT, deterministic OCP repro): a volume was
+// Deterministic OCP repro from the v0.17.0-beta UAT: a volume was
 // filled past the autoextend threshold while its writer pod ran; the pod
 // left, the node controller deactivated the thin LV and the pool; then a
 // snapshot was requested. Pre-fix, the snapshot lvcreate fired against

@@ -166,7 +166,7 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// stack and kubelet never re-binds them, so a remove can never
 	// deliver a new size — only the in-place table reload below can.
 	//
-	// Round-2 review K5 adds the third window: this node has claimed the
+	// The activation hand-off adds a third window: this node has claimed the
 	// activation (nodes[0]) while the thin pool controller has not
 	// recorded the LV active here yet, i.e. the issue #60 hand-off onto
 	// this node is still running.  The stack was just suspended and its
@@ -588,8 +588,8 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 }
 
 // awaitClientDetach is the wait for the last NBD clients to leave a drained
-// export before it is deleted.  Round-2 review K11: this is the wait that a
-// dead client used to make infinite.  awaitActivationDrain has already
+// export before it is deleted.  This is the wait that a dead client used
+// to make infinite.  awaitActivationDrain has already
 // pruned every client whose node is provably unhealthy; whatever is left is
 // a client on a node that still looked healthy when the deadline fired (or
 // a Node the API could not answer for).  Past the deadline the wait is
@@ -658,7 +658,7 @@ func isThinLvActiveOnLocalNode(thinPoolLv *v1alpha1.ThinPoolLv, name string) boo
 
 // ensureThinLvSize compares the actual size of the thin LV backing a
 // volume against the size its CRs demand and grows the LV when reality
-// lags behind the recorded state (finding NF-11). An unclean reboot in
+// lags behind the recorded state. An unclean reboot in
 // the middle of an online expansion can leave the thin LV at the old
 // size while Volume.Status already reports the new one; loading a linear
 // table bigger than the backing LV fails with EINVAL, so the node
@@ -769,7 +769,7 @@ type ddWork struct {
 	sourcePathOnHost string
 
 	// preWipeBytes is the size of the target device to zero out before
-	// copying, or 0 to copy without wiping (round-2 review K8).  Linear
+	// copying, or 0 to copy without wiping.  Linear
 	// targets pass their full size; see wipeTarget.
 	preWipeBytes int64
 }
@@ -780,7 +780,7 @@ type ddWork struct {
 // Without a pre-wipe, the target LV keeps whatever bytes it held from a
 // previous tenant exactly where the source had zeros - inside the copied
 // range, which the [sourceSize, targetSize) tail wipe of
-// reconcileLinearPopulating never covers (round-2 review K8).
+// reconcileLinearPopulating never covers.
 //
 // blkdiscard --zeroout is the fast path, matching the flags of the tail
 // wipe: it guarantees zeros on readback (a bare discard could leave stale
@@ -1264,7 +1264,7 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Quiesce (issue #97): make this node's mount match the freeze
 	// request on its status - freeze while a live request lists us,
 	// revert otherwise.  This runs on EVERY pass, whatever the device
-	// flow above decided (round-2 review Q3): the expired-request thaw,
+	// flow above decided: the expired-request thaw,
 	// the released-request thaw and the deadline wake-up are what make
 	// the freeze window bounded, and a broken or pending device path
 	// must not postpone them.  Only starting a NEW freeze is gated on

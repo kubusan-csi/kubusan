@@ -385,8 +385,7 @@ func decideQuiesce(in quiesceInput) (quiesceAction, string) {
 // the revert half of the promise (expired-request thaws, released-
 // request thaws, the startup sweep, the deadline wake-up) must never
 // wait for the device path - that is what makes the bound real even
-// when reconcileThin keeps failing or parks on WatchPending (round-2
-// review Q3).
+// when reconcileThin keeps failing or parks on WatchPending.
 func (r *VolumeNodeReconciler) ensureQuiesceState(
 	ctx context.Context,
 	volume *v1alpha1.Volume,
@@ -425,9 +424,9 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 		freezeRequests.Store(volume.Name, mem)
 	}
 	// A vanished request does NOT forget the owner here: the released-
-	// request ensure-thaw below must stay retryable (round-2 review
-	// Q5 - forgetting made a failed release-thaw un-retryable in this
-	// process), so the entry is deleted only once that thaw succeeded.
+	// request ensure-thaw below must stay retryable (forgetting made a
+	// failed release-thaw un-retryable in this process), so the entry is
+	// deleted only once that thaw succeeded.
 
 	action, reason := decideQuiesce(quiesceInput{
 		Deleting:    volume.DeletionTimestamp != nil,
@@ -444,7 +443,7 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 	switch action {
 	case actionFreeze:
 		if !allowFreeze {
-			// Round-2 review Q3: the device flow is broken or pending,
+			// The device flow is broken or pending,
 			// so do not START a new freeze - but fall through, because
 			// the deadline wake below must stay armed whatever the
 			// device path does.
@@ -519,8 +518,7 @@ func (r *VolumeNodeReconciler) ensureQuiesceState(
 			return freezeRetry
 		}
 		// The released owner memory is consumed only now: a failed
-		// thaw above keeps HadOwner set so the 5 s retry re-issues it
-		// (round-2 review Q5).
+		// thaw above keeps HadOwner set so the 5 s retry re-issues it.
 		if freeze == nil {
 			freezeRequests.Delete(volume.Name)
 		}

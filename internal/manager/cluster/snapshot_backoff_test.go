@@ -170,7 +170,7 @@ func TestQuiesceBackoffBlocksAndLadders(t *testing.T) {
 
 	// 3rd attempt: this time the node confirms and the window succeeds
 	// (AllFrozen).  Reaching AllFrozen alone must NOT reset the ladder
-	// (round-2 review Q4 - a capture that cannot land reaches it every
+	// (a capture that cannot land reaches it every
 	// window); only the release after a landed capture may.
 	backoffInstall(t, r, c, snapshot)
 	volume := backoffVolume(t, c)
@@ -206,7 +206,7 @@ func TestQuiesceBackoffBlocksAndLadders(t *testing.T) {
 	backoffInstall(t, r, c, snapshot)
 }
 
-// Round-2 review Q4, the duty-cycle view: a capture that can never
+// The duty-cycle view: a capture that can never
 // land (pool at its threshold) re-opens a freeze window on every CSI
 // retry once the gate expires.  With the ladder reset moved to CAPTURE
 // success, consecutive aborted windows must keep CLIMBING (10 s, 20 s,

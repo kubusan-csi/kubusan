@@ -520,7 +520,7 @@ func TestHandoffFinalTeardownNotGatedByDrain(t *testing.T) {
 // teardown forever; it proceeds (spec.path cleared) with a Warning event,
 // matching the pre-#60 behavior.
 // TestHandoffOwnerTeardownProceedsAfterTimeout pins the deadline fallback of
-// issue #60 together with the round-2 review K11 bound: past the deadline the
+// issue #60 together with the bounded drain: past the deadline the
 // teardown proceeds despite the deaf client, loudly, and because that
 // client's node is gone from the cluster it is pruned from spec.clients --
 // otherwise the export (and the activation migration, and any expansion
@@ -946,7 +946,8 @@ func TestHandoffHealthyClientNeverPrunedAfterDeadline(t *testing.T) {
 }
 
 // TestHandoffClientWaitStaysBoundedAfterDeadline pins the other half of
-// K11 (N7): after the deadline pass cleared spec.path and the healthy
+// The bounded-wait contract: after the deadline pass cleared spec.path
+// and the healthy
 // client kept its registration, awaitClientDetach's deadline re-arm must
 // actually RE-CHECK the remaining clients.  A client whose node only
 // dies after the first prune round must be dropped by a later pass -

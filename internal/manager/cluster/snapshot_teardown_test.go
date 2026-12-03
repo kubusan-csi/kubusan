@@ -19,7 +19,7 @@ import (
 	"kubusan.io/kubusan/internal/manager/common/util"
 )
 
-// Round-2 review Q2, the mid-teardown variant: when the node HAD
+// The mid-teardown variant: when the node HAD
 // reported the leaked snapshot LV, withdrawing the order parks on the
 // removal (and needs the node-side LVM reality check, so this is
 // driven with a fake BlobManager rather than through envtest).  Until

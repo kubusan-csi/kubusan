@@ -31,7 +31,7 @@ import (
 	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 )
 
-// Stale attachToNodes reclamation (issue #44, finding family NF-16).
+// Stale attachToNodes reclamation (issue #44).
 //
 // spec.attachToNodes is written ONLY by CSI staging: NodeStageVolume appends
 // config.LocalNodeName, NodeUnstageVolume removes it.  When a pod is

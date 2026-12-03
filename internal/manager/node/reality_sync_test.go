@@ -114,7 +114,7 @@ func TestDecideLowerSync(t *testing.T) {
 			want: actionProceed,
 		},
 		{
-			// Round-2 review K5: the node took over the activation and the
+			// The node took over the activation and the
 			// thin pool controller has not activated the LV here yet.  The
 			// zero table is the issue #60 drain handshake's own transition
 			// and the local consumer has the device open with its I/O
@@ -422,7 +422,7 @@ func TestRealitySyncLowerBusyRemoveFallsBackToInPlaceReload(t *testing.T) {
 	}
 }
 
-// Round-2 review K5: "dmsetup remove --force" does not politely refuse an
+// "dmsetup remove --force" does not politely refuse an
 // open device -- it takes the mapped device away from its holders, who then
 // face an error target and start seeing EIO until a resume reloads a real
 // table (measured ~13 s of Buffer I/O errors for a live O_DIRECT writer in
@@ -475,7 +475,7 @@ func TestRealitySyncLowerUnreadableOpenCountKeepsDevice(t *testing.T) {
 	}
 }
 
-// Round-2 review K5: while this node has claimed the activation but the LV
+// While this node has claimed the activation but the LV
 // is not active here yet (the issue #60 hand-off is still running), the
 // transitional zero table is the driver's own doing and the local consumer
 // has it open.  AUTO-REPAIR must not even consult the local LVM -- the LV

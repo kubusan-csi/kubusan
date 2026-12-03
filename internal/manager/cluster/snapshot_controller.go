@@ -106,7 +106,7 @@ func (r *SnapshotReconciler) mapVolumeToSnapshots(ctx context.Context, obj clien
 func (r *SnapshotReconciler) reconcileDeleting(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
-	// Round-2 review Q6: this snapshot is gone as far as the cluster is
+	// This snapshot is gone as far as the cluster is
 	// concerned, so it must not leave a freeze request naming itself on
 	// the source volume.  The node watchdogs thaw their mounts at the
 	// deadline whatever happens, but the request record itself would
@@ -291,8 +291,8 @@ type freezeBackoff struct {
 
 // quiesceBackoffs tracks freezeBackoff per volume name.  Entries are
 // tiny and self-expiring by timestamp; a capture that provably landed
-// clears them (releaseQuiesce - reaching AllFrozen alone does NOT, see
-// round-2 review Q4), and so does the volume's disappearance: Volume
+// clears them (releaseQuiesce - reaching AllFrozen alone does NOT),
+// and so does the volume's disappearance: Volume
 // CR names are never reused, so a reconcile that finds a source Volume
 // gone evicts its gate (reconcileNotDeleting), and so does the last
 // snapshot referencing a volume when it enters deletion
@@ -401,7 +401,7 @@ func (r *SnapshotReconciler) removeAbandonedCapture(ctx context.Context, blobMgr
 // not started lvcreate never creates the LV, and one mid-lvcreate or
 // already done creates it, reports it, and this teardown deletes it
 // again - in neither case is a post-thaw capture handed out or
-// announced (round-2 review Q2).  A still-pending removal is fine:
+// announced.  A still-pending removal is fine:
 // the marker makes later pass(es) finish it before any new freeze.
 func (r *SnapshotReconciler) withdrawAbortedCapture(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) {
 	err := r.removeAbandonedCapture(ctx, blobMgr, snapshot.Name, snapshot)
@@ -503,7 +503,7 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 			r.withdrawAbortedCapture(ctx, blobMgr, snapshot)
 			return false, freezeErr
 		case expired:
-			// Honest reason (round-2 review Q2): with every node
+			// Honest reason: with every node
 			// confirmed this window died on the capture, not on the
 			// freeze - say which.
 			var pending []string
@@ -530,7 +530,7 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 		case freeze.AllFrozen():
 			// Every mounting node has stopped writers on this volume's
 			// file system and the deadline has not passed: capture now.
-			// The failure ladder is NOT reset here (round-2 review Q4):
+			// The failure ladder is NOT reset here:
 			// reaching this branch only proves the nodes freeze again -
 			// a capture that can never land (pool at its threshold)
 			// hits it in every window and would permanently re-arm the
@@ -577,7 +577,7 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 	}
 
 	// A leaked capture of THIS snapshot (an aborted window had ordered
-	// the snapshot LV into the ThinPoolLv, round-2 review Q2) must be
+	// the snapshot LV into the ThinPoolLv) must be
 	// fully withdrawn before a new window opens: otherwise the new
 	// window's SnapshotBlob collects the dying entry - a file system
 	// frozen for nothing and an LV that vanishes under the "Available"
@@ -622,8 +622,8 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 // AND that was confirmed (all nodes stamped): the fast path for a never-
 // mounted volume never installs one, and must not claim a freeze it did
 // not perform (PR #98 live validation finding).  The KubusanFrozen
-// claim additionally requires the window to still be ACTIVE at release
-// (round-2 review Q2): "captured while frozen" may only be stated while
+// claim additionally requires the window to still be ACTIVE at release:
+// "captured while frozen" may only be stated while
 // the frozen seconds are provably still running, never for a completion
 // that trickled in after the nodes' auto-thaw.  Under-claiming at the
 // deadline boundary is acceptable; over-claiming is not.
@@ -631,7 +631,7 @@ func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alp
 	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
 
 	// Completing a capture is the ONLY event that resets the volume's
-	// freeze-failure ladder (round-2 review Q4, see reconcileQuiesce).
+	// freeze-failure ladder (see reconcileQuiesce).
 	// This also covers the fast path for a volume attached to no node
 	// (no request was ever installed): a stale gate must never park a
 	// healthy follow-up create.
@@ -675,7 +675,7 @@ func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alp
 
 // releaseFreezeOfDeletingSnapshot clears the freeze request of a
 // snapshot that is on its way out, so the request never outlives the
-// CR that installed it (round-2 review Q6).  Only OUR request is
+// CR that installed it.  Only OUR request is
 // touched; everything else is somebody else's window.  All failures
 // are log-only: teardown must not wait on this - the nodes auto-thaw
 // at the deadline anyway.
@@ -799,7 +799,7 @@ func (r *SnapshotReconciler) reclaimStrandedSnapshot(ctx context.Context, snapsh
 		"snapshot create reconciler: AUTO-REPAIR removing orphaned Snapshot CR",
 		"sourceVolume", snapshot.Spec.SourceVolume)
 
-	// Round-2 review Q6: this CR is removed without ever releasing its
+	// This CR is removed without ever releasing its
 	// hold, so it must not leave a freeze request naming itself on a
 	// source volume that still exists (the vanishing-source reclaim
 	// runs while the volume is only being deleted - its mounts are

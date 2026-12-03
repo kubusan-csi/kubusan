@@ -83,7 +83,7 @@ import (
 //     node that failed to participate in the handshake matches a node
 //     crash and is likewise acceptable.
 //
-//     4b. DEAD CLIENTS (round-2 review K11). Proceeding past the deadline
+//     4b. DEAD CLIENTS. Proceeding past the deadline
 //     is not enough on its own: the export teardown (and the online
 //     expansion that recreates the export) waits for spec.clients to go
 //     EMPTY, and a client whose node died can never send its
@@ -97,7 +97,7 @@ import (
 //     client may still be live).  Pruning is loud: a Warning event
 //     ActivationDrainPrunedClients on the Volume names every pruned
 //     client.  Nothing here touches Volume.spec.attachToNodes -- that
-//     list is the cross-node RWO guard of round-2 review K1 and only the
+//     list is the cross-node RWO guard and only the
 //     forced-takeover runbook may change it.
 //
 //  5. CANCELLATION. If the reason to stop the export disappears (e.g. the
@@ -120,7 +120,7 @@ const (
 
 	// ReasonActivationDrainPruned is the Warning event naming the clients
 	// that were dropped from NbdExport.spec.clients after the drain
-	// deadline because their node is not healthy (round-2 review K11).
+	// deadline because their node is not healthy.
 	ReasonActivationDrainPruned = "ActivationDrainPrunedClients"
 
 	// Reason values of the NBDExport "Draining" condition.  Transitions
@@ -325,7 +325,7 @@ func pruneUnhealthyClients(
 //     left (they were asked and they acked), or the drain deadline has
 //     passed (a Warning event ActivationHandoffTimeout was recorded, and
 //     clients whose node is not healthy were pruned from spec.clients with
-//     a Warning event ActivationDrainPrunedClients, round-2 review K11);
+//     a Warning event ActivationDrainPrunedClients);
 //   - a util.WatchPending armed with a deadline requeue while clients are
 //     still being asked to quiesce and disconnect;
 //   - any other error from the API.
@@ -392,7 +392,7 @@ func awaitActivationDrain(ctx context.Context, c client.Client, direct client.Re
 			handoffEvent(recorder, volume, corev1.EventTypeWarning, ReasonActivationHandoffTimeout,
 				"NBD clients did not drain within the activation handoff timeout; proceeding with the abrupt teardown")
 		}
-		// Round-2 review K11: "proceed" must also mean "finish".  The
+		// "Proceed" must also mean "finish".  The
 		// export teardown waits for spec.clients to empty, and a client on
 		// a dead node can never send its DisconnectClient, so without this
 		// the handoff (and the expansion riding on the same export) stalls
