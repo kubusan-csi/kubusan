@@ -83,9 +83,11 @@ CRD_DESCRIPTIONS = {
         "A Snapshot is an LVM thin snapshot of one Volume, created on "
         "demand by the CSI external-snapshotter. Both block-mode and "
         "filesystem-mode volumes can be snapshotted; filesystem "
-        "snapshots are crash-consistent (captured at the volume layer, "
-        "without a file system freeze). A snapshot can be referenced "
-        "as the contents source of a new Volume of the same mode."
+        "captures are crash-consistent by default, and a "
+        "VolumeSnapshotClass with the parameter kubusan.io/quiesce "
+        "\"true\" adds a bounded file-system freeze window around the "
+        "capture (beta). A snapshot can be referenced as the contents "
+        "source of a new Volume of the same mode."
     ),
     "thinpoollvs.kubusan.io": (
         "A ThinPoolLv describes one LVM thin pool on a shared VG: its "
@@ -171,9 +173,11 @@ Kubernetes-managed volumes using LVM.
 
 * Thin provisioning with snapshots and fast clones (LVM thin pools),
   or plain linear volumes mountable ReadWriteMany from every node
-* Snapshots of both block and filesystem volumes; filesystem snapshots
-  are crash-consistent (captured at the volume layer, without a file
-  system freeze) and restore into the same volume mode
+* Snapshots of both block and filesystem volumes; filesystem captures
+  are crash-consistent by default and restore into the same volume
+  mode; an opt-in VolumeSnapshotClass parameter
+  (`kubusan.io/quiesce: "true"`, beta) freezes the file system inside
+  the capture window for file-system consistency
 * Volumes expandable online (thin) and offline (linear), for block and
   filesystem modes
 * Multi-node access to thin volumes over NBD, coordinated through the
@@ -181,9 +185,13 @@ Kubernetes-managed volumes using LVM.
 
 **Prerequisites** (see the [getting started guide](https://github.com/kubusan-csi/kubusan/blob/main/docs/1-getting-started.md))
 
-* `lvmlockd` + `sanlock` installed and configured on every node, with a
-  shared VG already created from the LUN
-* kernel modules `nbd` (kernel >= 5.14) and `dm-thin-pool` loaded
+* the shared block device (SAN LUN) presented to every node that will
+  serve storage
+* one shared LVM volume group created from it (`vgcreate --shared`)
+  after the driver is deployed — no host `lvmlockd`/`sanlock`
+  installation, no kernel-module or per-node LVM-identity handwork:
+  since v0.17 the driver containers run the lock stack and prepare
+  the hosts themselves
 * the external-snapshotter CRDs installed for snapshot support
 
 **After installing this operator** nothing else is required for the
