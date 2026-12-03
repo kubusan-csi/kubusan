@@ -2,10 +2,12 @@
 
 # RBAC for the operand reconciler (internal/operator/operands): the
 # cluster-controller-manager creates and maintains the objects an OLM
-# subscription cannot install from a bundle - the node DaemonSets, the
-# CSIDriver, the default VolumeSnapshotClass, the aggregated view role,
-# the privileged PSA labels on the driver namespace - and grants the
-# privileged SCC to the driver service accounts on OpenShift.
+# subscription cannot install from a bundle - the node DaemonSets (via
+# the namespaced role in operand_daemonsets.yaml), the node
+# PriorityClass, the CSIDriver, the default VolumeSnapshotClass, the
+# aggregated view role, the privileged PSA labels on the driver
+# namespace - and grants the privileged SCC to the driver service
+# accounts on OpenShift.
 #
 # See docs/5-operator.md ("Operand bootstrap").
 
@@ -15,23 +17,67 @@ apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: kubusan-operand-bootstrap
 rules:
-  - apiGroups: [apps]
-    resources: [daemonsets]
-    verbs: [get, list, watch, create, update, patch]
+  # daemonsets: deliberately NOT here.  The reconciler creates and
+  # maintains the node DaemonSets of its own installation namespace
+  # only (apply() assigns r.Namespace to every namespaced operand,
+  # see internal/operator/operands/kinds.go), so a namespaced Role
+  # suffices — see operand_daemonsets.yaml; on the OLM path
+  # hack/generate_bundle.py folds it into the CSV's install.spec
+  # .permissions, bounding it to the install namespace there too.
   - apiGroups: [storage.k8s.io]
     resources: [csidrivers]
     verbs: [get, list, watch, create, update, patch]
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshotclasses]
     verbs: [get, list, watch, create, update, patch]
-  # clusterroles: maintain aggregate-kubusan-view.  `escalate` is
-  # required because that role grants kubusan.io reads cluster-wide,
-  # more than the reconciler's own ClusterRole holds (RBAC escalation
-  # protection).  The reconciler never creates or edits any other
-  # RBAC object.
+  # priorityclasses: the kubusan-node-critical class the node DaemonSet
+  # pod templates reference (deploy/kubernetes/priorityclass.yaml).
+  # Created before the DaemonSets (applyOrder); preemption-relevant,
+  # deliberately not namespaced.
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: [get, list, watch, create, update, patch]
+  # clusterroles: maintain the ONE ClusterRole the operand reconciler
+  # owns, aggregate-kubusan-view.  Name-scoping is the whole point:
+  # whoever can edit an aggregated role — or create a new one bearing
+  # aggregation labels — reaches every principal the aggregation
+  # controller merges it into, so a stolen operator token must not
+  # hold that.  Verified against the code: internal/operator/operands
+  # reads, creates and updates this single object by name (apply()
+  # derives keys from the embedded manifest set); nothing in the
+  # operator lists or watches ClusterRoles, and the reconciler
+  # creates or edits no other RBAC object.
+  #
+  # RBAC cannot name-restrict create: a create is a collection request
+  # whose resource name is unknown at authorization time, so a rule
+  # carrying resourceNames never matches one.  The unrestricted create
+  # rule below is still least-privilege because the API server's
+  # escalation protection applies to role create AND update: a
+  # mutation is allowed only when every rule of the new object lies
+  # within the actor's own permission set, or the actor holds
+  # `escalate`.  This ClusterRole deliberately grants NO escalate
+  # (envtest 1.29 proof, internal/operator/operands/
+  # rbac_envtest_test.go: the check really fires on create, and a
+  # name-pinned escalate cannot match a create request — so escalate
+  # could not carry the fresh install anyway): the kubusan.io read
+  # rule below is exactly aggregate-kubusan-view's own content, so
+  # the reconciler passes the subset check on its own, while a stolen
+  # token can only ever create or edit roles that stay within the
+  # operator's own read-mostly permission set.  Binding is not
+  # granted at all.
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles]
-    verbs: [get, list, watch, create, update, patch, escalate]
+    verbs: [create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [aggregate-kubusan-view]
+    verbs: [get, update, patch]
+  # The aggregate role's own rules, held here so creating and updating
+  # it stays a subset of the reconciler's permissions — the
+  # precondition for the escalate-free design above.  Read-only.
+  - apiGroups: [kubusan.io]
+    resources: [volumes, snapshots, thinpoollvs, nbdexports]
+    verbs: [get, list, watch]
   # namespaces: add the privileged pod-security labels to the driver
   # namespace (merge patch, labels only).
   - apiGroups: [""]

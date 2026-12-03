@@ -19,6 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	"k8s.io/client-go/util/retry"
+
 	"kubusan.io/kubusan/internal/common/config"
 )
 
@@ -55,6 +57,7 @@ const (
 	snapshotClassResource   = "volumesnapshotclasses"
 	volumeSnapshotClassKind = "VolumeSnapshotClass"
 	clusterRoleKind         = "ClusterRole"
+	priorityClassKind       = "PriorityClass"
 	daemonSetKind           = "DaemonSet"
 	csiDriverKind           = "CSIDriver"
 	privilegedPSALabelValue = "privileged"
@@ -80,11 +83,14 @@ var DriverServiceAccounts = []string{
 	"csi-node-plugin",
 }
 
-// applyOrder fixes what is created before what: the view role and the
-// CSIDriver are cheap prerequisites, the DaemonSets must only come after
-// the SCC grants (enforced in Reconcile before this loop), the snapshot
-// class last because it depends on externally installed CRDs.
-var applyOrder = []string{clusterRoleKind, csiDriverKind, daemonSetKind, volumeSnapshotClassKind}
+// applyOrder fixes what is created before what: the PriorityClass
+// first because the DaemonSet pod templates reference it and pod
+// creation fails while it is missing; the view role and the CSIDriver
+// are cheap prerequisites; the DaemonSets must only come after the SCC
+// grants (enforced in Reconcile before this loop); the snapshot class
+// last because it depends on externally installed CRDs.
+var applyOrder = []string{priorityClassKind, clusterRoleKind, csiDriverKind,
+	daemonSetKind, volumeSnapshotClassKind}
 
 // APIPresence answers which resources a (group, version) serves.  The
 // production implementation is discovery.NewForConfig; tests inject stubs.
@@ -312,6 +318,15 @@ func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 // rules carry `escalate` for this one named SCC (see that file for why
 // the operator's own service accounts must not be able to `use` it).
 // Skipped quietly on clusters without the SCC API.
+//
+// The users list is a SHARED resource: cluster administrators (and
+// other automation) edit it concurrently.  A plain merge patch applies
+// unconditionally, so a read-modify-write that raced an administrator's
+// change would silently drop the users they added in the gap.  The fix
+// is the upstream optimistic-concurrency idiom: patch with a
+// resourceVersion precondition (MergeFromWithOptimisticLock) and retry
+// the whole Get→merge→Patch on Conflict, so every attempt merges into
+// the freshly read list (finding N15).
 func (r *Reconciler) grantPrivilegedSCC(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
 	present, err := resourcePresent(r.APIPresence, sccAPIGroupVersion, sccResource)
@@ -324,41 +339,50 @@ func (r *Reconciler) grantPrivilegedSCC(ctx context.Context) error {
 	}
 
 	logger = logger.WithValues("scc", privilegedSCC)
-	obj := newSCC()
 	key := client.ObjectKey{Name: privilegedSCC}
-	if err := r.Client.Get(ctx, key, obj); err != nil {
-		if apierrors.IsNotFound(err) {
-			logger.Info("SCC API is present but the privileged SCC does not exist; skipping grants")
+	var added int
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj := newSCC()
+		if err := r.Client.Get(ctx, key, obj); err != nil {
+			return err
+		}
+		users, _, err := unstructured.NestedStringSlice(obj.Object, "users")
+		if err != nil {
+			return fmt.Errorf("reading SCC users: %w", err)
+		}
+		desired := append([]string(nil), users...)
+		for _, sa := range DriverServiceAccounts {
+			principal := fmt.Sprintf("system:serviceaccount:%s:%s", r.Namespace, sa)
+			if !slices.Contains(desired, principal) {
+				desired = append(desired, principal)
+			}
+		}
+		if slices.Equal(users, desired) {
+			added = 0
 			return nil
 		}
-		return err
-	}
-
-	users, _, err := unstructured.NestedStringSlice(obj.Object, "users")
-	if err != nil {
-		return fmt.Errorf("reading SCC users: %w", err)
-	}
-	desired := append([]string(nil), users...)
-	for _, sa := range DriverServiceAccounts {
-		principal := fmt.Sprintf("system:serviceaccount:%s:%s", r.Namespace, sa)
-		if !slices.Contains(desired, principal) {
-			desired = append(desired, principal)
+		patch := client.MergeFromWithOptions(obj.DeepCopy(),
+			client.MergeFromWithOptimisticLock{})
+		if err := unstructured.SetNestedStringSlice(obj.Object, desired, "users"); err != nil {
+			return err
 		}
-	}
-	if slices.Equal(users, desired) {
+		if err := r.Client.Patch(ctx, obj, patch); err != nil {
+			return err
+		}
+		added = len(desired) - len(users)
+		return nil
+	})
+	if apierrors.IsNotFound(err) {
+		logger.Info("SCC API is present but the privileged SCC does not exist; skipping grants")
 		return nil
 	}
-	patch := client.MergeFrom(obj.DeepCopy())
-	if err := unstructured.SetNestedStringSlice(obj.Object, desired, "users"); err != nil {
+	if err != nil {
 		return err
 	}
-	if err := r.Client.Patch(ctx, obj, patch); err != nil {
-		// A conflict here just means another writer touched the SCC; the
-		// next (early) pass re-reads it.
-		return err
+	if added > 0 {
+		logger.Info("granted the privileged SCC to the driver service accounts",
+			"namespace", r.Namespace, "added", added)
 	}
-	logger.Info("granted the privileged SCC to the driver service accounts",
-		"namespace", r.Namespace, "added", len(desired)-len(users))
 	return nil
 }
 

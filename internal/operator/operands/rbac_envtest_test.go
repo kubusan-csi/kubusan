@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Least-privilege proof for the operand bootstrap RBAC (finding N1):
+// the reconciler must complete a full create+update pass with NOTHING
+// but the roles deploy/kubernetes/rbac ships for it, and each role
+// must refuse exactly the escalation attempts a stolen operator token
+// would attempt.  envtest runs the real kube-apiserver with
+// --authorization-mode=RBAC (controller-runtime's control-plane
+// defaults), so these requests are authorized by production code, not
+// a mock: the ClusterRole/Role YAMLs are applied verbatim and the
+// reconciler runs against a client authenticated as the operand
+// service account (envtest signs a client certificate for the user;
+// the RBAC authorizer matches the ServiceAccount principal and its
+// groups exactly like a real token would).
+//
+// What envtest cannot cover: the OpenShift SCC API and the CSV form
+// of the same rules (no OLM here).  The SCC grant is already
+// name-scoped; the CSV shape is pinned by the YAML policy test in
+// internal/operator/csvpolicy (rbacpolicy_test.go).
+
+package operands_test
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
+
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/operator/operands"
+)
+
+// operandRBACFiles are the role definitions an operand reconciler
+// relies on, applied verbatim from the repository.
+var operandRBACFiles = []string{
+	"../../../deploy/kubernetes/rbac/operand_bootstrap.yaml",
+	"../../../deploy/kubernetes/rbac/operand_daemonsets.yaml",
+}
+
+func applyRBACFiles(t *testing.T, ctx context.Context, paths []string) {
+	t.Helper()
+	for _, path := range paths {
+		data, err := os.ReadFile(path) //nolint:gosec // fixed fixture paths from the repo tree
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		for _, doc := range strings.Split(string(data), "\n---") {
+			if strings.TrimSpace(doc) == "" {
+				continue
+			}
+			obj := &unstructured.Unstructured{}
+			if err := yaml.Unmarshal([]byte(doc), obj); err != nil {
+				t.Fatalf("parsing %s: %v", path, err)
+			}
+			if obj.GetKind() == "" {
+				continue
+			}
+			if err := apiClient.Create(ctx, obj); err != nil {
+				t.Fatalf("applying %s/%s from %s: %v",
+					obj.GetKind(), obj.GetName(), path, err)
+			}
+			t.Cleanup(func() {
+				_ = apiClient.Delete(context.Background(), obj)
+			})
+		}
+	}
+}
+
+func corev1PodTemplate(name string) corev1.PodTemplateSpec {
+	return corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"a": "b"}},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: name, Image: "example.com/nope:v1"}},
+		},
+	}
+}
+
+func TestOperandBootstrapLeastPrivilege(t *testing.T) {
+	ctx := context.Background()
+	applyRBACFiles(t, ctx, operandRBACFiles)
+
+	au, err := testEnv.AddUser(envtest.User{
+		Name: "system:serviceaccount:" + testNamespace + ":cluster-controller-manager",
+		Groups: []string{
+			"system:serviceaccounts",
+			"system:serviceaccounts:" + testNamespace,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("AddUser: %v", err)
+	}
+	restricted, err := client.New(au.Config(), client.Options{Scheme: config.Scheme})
+	if err != nil {
+		t.Fatalf("client as the operand service account: %v", err)
+	}
+
+	// Wipe the operands earlier tests created, so this pass runs the
+	// CREATE path (and the second pass the UPDATE path with `escalate`)
+	// under the restricted identity.
+	for _, o := range []client.Object{
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "aggregate-kubusan-view"}},
+		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "csi-node-plugin"}},
+		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "node-controller-manager"}},
+	} {
+		if err := apiClient.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) {
+			t.Fatalf("clearing %s: %v", o.GetName(), err)
+		}
+	}
+
+	r := &operands.Reconciler{Client: restricted, APIPresence: apiPresence, Namespace: testNamespace}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("operand pass with the shipped (narrowed) roles: %v", err)
+	}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("second operand pass (update path, named escalate): %v", err)
+	}
+
+	cr := &rbacv1.ClusterRole{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Name: "aggregate-kubusan-view"}, cr); err != nil {
+		t.Errorf("aggregate ClusterRole after the restricted pass: %v", err)
+	}
+	ds := &appsv1.DaemonSet{}
+	if err := apiClient.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "node-controller-manager"}, ds); err != nil {
+		t.Errorf("DaemonSet after the restricted pass: %v", err)
+	}
+
+	// --- what the SAME identity must NOT be able to do ---------------
+
+	// 1. Create an aggregated wildcard ClusterRole.  RBAC cannot name-
+	//    restrict create, so the create rule is unrestricted — the API
+	//    server's escalation protection is what makes that safe, and
+	//    `escalate` is name-pinned.  If this create succeeded, the
+	//    narrowed roles would NOT contain the hole N1 reported.
+	evil := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "evil-aggregator",
+			Labels: map[string]string{
+				"rbac.authorization.k8s.io/aggregate-to-admin": "true",
+			},
+		},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"*"},
+		}},
+	}
+	if err := restricted.Create(ctx, evil); !apierrors.IsForbidden(err) {
+		t.Errorf("creating an aggregated wildcard ClusterRole: got %v, want Forbidden", err)
+	}
+	t.Cleanup(func() {
+		_ = apiClient.Delete(context.Background(), evil)
+	})
+
+	// 2. Read or edit any ClusterRole the reconciler does not own.
+	victim := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "victim-role"},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{""}, Resources: []string{"secrets"},
+			Verbs: []string{"get", "list"},
+		}},
+	}
+	if err := apiClient.Create(ctx, victim); err != nil {
+		t.Fatalf("creating the fixture role: %v", err)
+	}
+	t.Cleanup(func() { _ = apiClient.Delete(context.Background(), victim) })
+	if err := restricted.Get(ctx, client.ObjectKey{Name: "victim-role"}, &rbacv1.ClusterRole{}); !apierrors.IsForbidden(err) {
+		t.Errorf("reading an unowned ClusterRole: got %v, want Forbidden", err)
+	}
+	victimCopy := victim.DeepCopy()
+	victimCopy.Rules[0].Verbs = []string{"get", "list", "watch", "delete"}
+	if err := restricted.Update(ctx, victimCopy); !apierrors.IsForbidden(err) {
+		t.Errorf("editing an unowned ClusterRole: got %v, want Forbidden", err)
+	}
+
+	// 2b. Even the OWNED role may not be edited beyond the operator's
+	//     permission set: with no `escalate` granted, the escalation
+	//     protection caps every write to the subset — the aggregate
+	//     label cannot be turned into a ladder.
+	agg := &rbacv1.ClusterRole{}
+	if err := restricted.Get(ctx, client.ObjectKey{Name: "aggregate-kubusan-view"}, agg); err != nil {
+		t.Fatalf("reading the owned role must work: %v", err)
+	}
+	ladder := agg.DeepCopy()
+	ladder.Rules = append(ladder.Rules, rbacv1.PolicyRule{
+		APIGroups: []string{"*"}, Resources: []string{"secrets"}, Verbs: []string{"get"},
+	})
+	if err := restricted.Update(ctx, ladder); !apierrors.IsForbidden(err) {
+		t.Errorf("adding out-of-set rules to the owned aggregated role: got %v, want Forbidden", err)
+	}
+
+	// 3. Plant workloads in namespaces other than the install namespace
+	//    (the daemonsets grant is the namespaced Role from
+	//    operand_daemonsets.yaml).
+	if err := restricted.Create(ctx, &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "squatter"},
+		Spec: appsv1.DaemonSetSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}},
+			Template: corev1PodTemplate("squatter"),
+		},
+	}); !apierrors.IsForbidden(err) {
+		t.Errorf("creating a DaemonSet in another namespace: got %v, want Forbidden", err)
+	}
+
+	// 4. Bind anything (no rolebindings/clusterrolebindings rights).
+	if err := restricted.Create(ctx, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "evil-binding"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "victim-role"},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "squatter", Namespace: "default"}},
+	}); !apierrors.IsForbidden(err) {
+		t.Errorf("creating a ClusterRoleBinding: got %v, want Forbidden", err)
+	}
+
+	// Positive control inside the install namespace: the namespaced
+	// Role really does grant the reconciler's daemonset traffic.
+	if err := restricted.List(ctx,
+		&appsv1.DaemonSetList{}, client.InNamespace(testNamespace)); err != nil {
+		t.Errorf("listing DaemonSets in the install namespace must work: %v", err)
+	}
+}

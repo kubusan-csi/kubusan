@@ -31,6 +31,18 @@
 // instead of failing to bind, and exits (→ restart → takeover) only if
 // that foreign daemon goes away.
 //
+// Caveat measured while fixing finding N14: AF_UNIX connections are
+// scoped to the network namespace that created the listening socket,
+// and this container (no hostNetwork) lives in the pod netns.  The
+// standby detection above is therefore blind to a live host-netns
+// daemon — the connect is refused, the supervisor sees "no daemon"
+// and attempts the takeover instead of standing by.  The same
+// blindness is why the node DaemonSet carries no liveness/startup
+// probe against lvmlockctl (see deploy/kubernetes/manager/node.yaml):
+// from this netns a healthy foreign daemon is indistinguishable from
+// a dead one.  A namespace-aware standby check (or a hostNetwork
+// lockd DaemonSet) is wave-H work.
+//
 // Watchdog honesty: sanlock's strongest failure mode protection -
 // firing the hardware watchdog when lease renewal stalls - needs
 // /dev/watchdog via wdmd and a real fencing story.  docs/1 itself runs

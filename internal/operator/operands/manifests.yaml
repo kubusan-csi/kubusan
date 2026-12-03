@@ -138,6 +138,7 @@ spec:
         volumeMounts:
         - mountPath: /run/csi
           name: socket-dir
+      priorityClassName: kubusan-node-critical
       serviceAccountName: csi-node-plugin
       volumes:
       - hostPath:
@@ -232,20 +233,12 @@ spec:
         name: lvmlockd
         resources:
           limits:
-            memory: 128Mi
+            memory: 512Mi
           requests:
             cpu: 25m
             memory: 32Mi
         securityContext:
           privileged: true
-        startupProbe:
-          exec:
-            command:
-            - /usr/sbin/lvmlockctl
-            - --info
-          failureThreshold: 24
-          periodSeconds: 5
-          timeoutSeconds: 10
         volumeMounts:
         - mountPath: /run
           name: host-run
@@ -270,6 +263,13 @@ spec:
           periodSeconds: 1
           tcpSocket:
             port: 10809
+        resources:
+          limits:
+            cpu: 500m
+            memory: 256Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
         restartPolicy: Always
         securityContext:
           privileged: true
@@ -278,6 +278,7 @@ spec:
           name: qsd-sock-dir
         - mountPath: /dev
           name: dev
+      priorityClassName: kubusan-node-critical
       serviceAccountName: node-controller-manager
       terminationGracePeriodSeconds: 10
       volumes:
@@ -291,6 +292,21 @@ spec:
       - hostPath:
           path: /run
         name: host-run
+---
+apiVersion: scheduling.k8s.io/v1
+description: KubuSAN privileged node components (lock-manager sidecar, node controller,
+  CSI node plugin). Losing these pods stalls every volume operation on the node;
+  they must outrank general workloads under preemption and eviction pressure,
+  but stay below the kube-system critical pods.
+globalDefault: false
+kind: PriorityClass
+metadata:
+  labels:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/version: v0.17.0-beta
+  name: kubusan-node-critical
+preemptionPolicy: PreemptLowerPriority
+value: 900000000
 ---
 apiVersion: snapshot.storage.k8s.io/v1
 deletionPolicy: Delete

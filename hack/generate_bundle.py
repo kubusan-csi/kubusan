@@ -9,11 +9,12 @@
 #   deploy/operator/extras/
 #                       cluster-scoped objects OLM cannot install from a
 #                       bundle (Namespace, CSIDriver, VolumeSnapshotClass,
-#                       the aggregated view ClusterRole) plus the node
-#                       DaemonSets.  The operator's operand reconciler
-#                       (internal/operator/operands) creates and maintains
-#                       these itself starting with 0.18; the directory
-#                       remains the plain-YAML reference and uninstall aid.
+#                       PriorityClass, the aggregated view ClusterRole)
+#                       plus the node DaemonSets.  The operator's operand
+#                       reconciler (internal/operator/operands) creates
+#                       and maintains these itself starting with 0.18;
+#                       the directory remains the plain-YAML reference
+#                       and uninstall aid.
 #
 # Design notes (also in docs/5-operator.md):
 #
@@ -309,7 +310,13 @@ def split_objects(docs):
             out["clusterrolebindings"].append(doc)
         elif kind == "ServiceAccount":
             out["serviceaccounts"].append(name)
-        elif kind in ("Namespace", "CSIDriver", "VolumeSnapshotClass"):
+        elif kind in ("Namespace", "CSIDriver", "VolumeSnapshotClass",
+                      "PriorityClass"):
+            # PriorityClass: cluster-scoped, not on the bundle
+            # allow-list, and no CSV mechanism can express it — the
+            # operand reconciler creates it (before the DaemonSets,
+            # see internal/operator/operands applyOrder), the extras
+            # directory carries it for kustomize users and uninstall.
             out["extras"].append(doc)
         else:
             sys.exit(f"ERROR: rendered object {kind}/{name} is unknown to the "
@@ -427,10 +434,21 @@ def build_csv(args, split, permissions, cluster_permissions):
             "version": args.version,
             "minKubeVersion": args.min_kube_version,
             "installModes": [
+                # KubuSAN installs per namespace (docs/5-operator.md):
+                # one OperatorGroup-targeted namespace runs the whole
+                # driver.  AllNamespaces=true would be a lie AND a
+                # hazard: OLM turns the CSV's namespaced `permissions`
+                # (including the operand bootstrap's node-DaemonSet
+                # Role) into CLUSTER-WIDE grants under an
+                # AllNamespaces install, silently undoing the
+                # least-privilege scoping of the operand RBAC
+                # (finding N15b).  operator-sdk bundle validate checks
+                # that the declared modes match what the install
+                # strategy can serve, not that every mode is on.
                 {"supported": True, "type": "OwnNamespace"},
                 {"supported": True, "type": "SingleNamespace"},
                 {"supported": False, "type": "MultiNamespace"},
-                {"supported": True, "type": "AllNamespaces"},
+                {"supported": False, "type": "AllNamespaces"},
             ],
             "deploymentStrategy": "deployment",
             "install": {
@@ -571,6 +589,7 @@ def main():
         "Namespace": lambda o: "namespace.yaml",
         "CSIDriver": lambda o: "csidriver.yaml",
         "VolumeSnapshotClass": lambda o: "volume-snapshot-class.yaml",
+        "PriorityClass": lambda o: f"{o['metadata']['name']}.priorityclass.yaml",
         "ClusterRole": lambda o: f"{o['metadata']['name']}.clusterrole.yaml",
     }
     others = [o for o in extras if o["kind"] != "DaemonSet"]

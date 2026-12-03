@@ -86,7 +86,7 @@ spec:
     type: SingleNamespace
   - supported: false
     type: MultiNamespace
-  - supported: true
+  - supported: false
     type: AllNamespaces
   deploymentStrategy: deployment
   install:
@@ -378,6 +378,17 @@ spec:
       permissions:
       - serviceAccountName: cluster-controller-manager
         rules:
+        - apiGroups:
+          - apps
+          resources:
+          - daemonsets
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
         - &id003
           apiGroups:
           - coordination.k8s.io
@@ -502,17 +513,6 @@ spec:
       - serviceAccountName: cluster-controller-manager
         rules:
         - apiGroups:
-          - apps
-          resources:
-          - daemonsets
-          verbs:
-          - get
-          - list
-          - watch
-          - create
-          - update
-          - patch
-        - apiGroups:
           - storage.k8s.io
           resources:
           - csidrivers
@@ -535,9 +535,9 @@ spec:
           - update
           - patch
         - apiGroups:
-          - rbac.authorization.k8s.io
+          - scheduling.k8s.io
           resources:
-          - clusterroles
+          - priorityclasses
           verbs:
           - get
           - list
@@ -545,7 +545,33 @@ spec:
           - create
           - update
           - patch
-          - escalate
+        - apiGroups:
+          - rbac.authorization.k8s.io
+          resources:
+          - clusterroles
+          verbs:
+          - create
+        - apiGroups:
+          - rbac.authorization.k8s.io
+          resourceNames:
+          - aggregate-kubusan-view
+          resources:
+          - clusterroles
+          verbs:
+          - get
+          - update
+          - patch
+        - apiGroups:
+          - kubusan.io
+          resources:
+          - volumes
+          - snapshots
+          - thinpoollvs
+          - nbdexports
+          verbs:
+          - get
+          - list
+          - watch
         - apiGroups:
           - ''
           resources:

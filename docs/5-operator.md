@@ -59,8 +59,29 @@ carry:
 * **Env-var plumbing keeps it namespace-agnostic**: all workloads read
   `WATCH_NAMESPACE` from `metadata.namespace`, so they run in whichever
   namespace the OperatorGroup/Subscription targets.
-* `deploymentStrategy: deployment`; install modes OwnNamespace +
-  SingleNamespace + AllNamespaces (MultiNamespace false).
+* **The operand-bootstrap RBAC is least-privilege by scope**
+  (`deploy/kubernetes/rbac/operand_bootstrap.yaml` +
+  `operand_daemonsets.yaml`): the node DaemonSets are granted by a
+  Role in the install namespace only (the reconciler creates them
+  nowhere else; the CSV carries the grant as `permissions`, so OLM
+  materializes it in the targeted namespace), and the aggregated
+  `view` ClusterRole is held strictly by name — the reconciler owns
+  exactly the rules that role aggregates, so no `escalate` verb
+  appears anywhere near roles/clusterroles and neither a stolen
+  operator token nor an aggregation label can widen the grant.
+  `internal/operator/operands/rbac_envtest_test.go` proves against
+  the real RBAC authorizer that a full reconcile pass succeeds with
+  nothing but these roles and that the escalation attempts it must
+  refuse are refused; `internal/operator/csvpolicy/rbacpolicy_test.go`
+  pins the same shape statically (whitelist) and with it the CSV
+  half, which envtest cannot exercise.
+* `deploymentStrategy: deployment`; install modes **OwnNamespace +
+  SingleNamespace** only (MultiNamespace and AllNamespaces false). An
+  AllNamespaces install would make OLM widen the CSV's namespaced
+  `permissions` — the operand bootstrap's node-DaemonSet Role among
+  them — to cluster-wide grants, undoing the least-privilege scoping;
+  the driver is a per-namespace install anyway (one OperatorGroup,
+  one target namespace).
 * Owned CRDs: `Volume`, `Snapshot`, `ThinPoolLv`, `NBDExport`
   (group `kubusan.io`, v1alpha1), with `alm-examples` and
   short descriptions for the OperatorHub CRD table.
@@ -89,6 +110,7 @@ CI `bundle` job fails on drift).
 | `CSIDriver` `kubusan.io` | cluster | |
 | `VolumeSnapshotClass` `kubusan.io` | cluster | created only while the external-snapshotter CRDs exist; otherwise deferred with a log line and retried — it appears within one pass (≤ 60 s) after the CRDs arrive |
 | ClusterRole `aggregate-kubusan-view` | cluster | aggregated `view`-aggregator storage view role |
+| PriorityClass `kubusan-node-critical` | cluster | the node workloads' pod templates reference it and kubelet/cluster-autoscaler take it seriously: below the 1e9 user ceiling, above every default workload class (system-node-critical is reserved for kube-system, so it cannot be used). Applied **before** the DaemonSets — pods referencing a missing class are rejected |
 | privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive |
 | privileged **SCC grants** (OpenShift only) | cluster | the two **node** service accounts (`node-controller-manager`, `csi-node-plugin`) are added to the `privileged` SCC's users — the same change `oc adm policy add-scc-to-user privileged -z <sa>` makes, so the principals show up where admins expect them. The two CSV service accounts are deliberately *not* granted: their pods are restricted and must be admitted by restricted-v2 |
 
@@ -100,12 +122,13 @@ The semantics:
   restarting anything.
 * **Order is deliberate** (acceptance-run lessons from the reference
   OpenShift test cluster): PSA labels → SCC
-  grants → ClusterRole → CSIDriver → **DaemonSets** →
+  grants → PriorityClass → ClusterRole → CSIDriver → **DaemonSets** →
   VolumeSnapshotClass. SCC admission is checked at pod creation, so a
   grant racing the DaemonSets from the same pass is too late — pods
-  without it sit in `CreateContainerConfigError`/CrashLoop. If the SCC
-  step fails, the pass aborts and retries early rather than creating
-  doomed pods.
+  without it sit in `CreateContainerConfigError`/CrashLoop; the same
+  reasoning covers the PriorityClass the node pods reference. If the
+  SCC step fails, the pass aborts and retries early rather than
+  creating doomed pods.
 * **Marker-based ownership.** Every object the operator creates carries
   the label `kubusan.io/managed=true`. That label is the adoption
   switch:
@@ -148,12 +171,33 @@ Kubernetes — a plain namespace suffices.
 uninstall aid (its README says so); applying it manually is no longer
 part of the install flow.
 
+**Resource sizing.** Every container in `deploy/kubernetes` (and
+therefore the CSV deployments and the operand DaemonSets) carries
+requests and limits. The numbers are deliberately coarse, not tuned
+benchmarks: requests are small so scheduling never fails on paper,
+limits are generous headroom over what the processes measurably use
+(the Go controllers, the small C lock daemons, qemu-storage-daemon
+which holds per-export state rather than data). Two places where
+tightness would be a **fault mechanism**, called out where they live:
+the `lvmlockd` sidecar's memory limit (an OOM-kill there drops the
+node's lock managers and every volume operation follows — see the
+comment in `deploy/kubernetes/manager/node.yaml`) and the node pods'
+PriorityClass (`kubusan-node-critical`, since `system-node-critical`
+is reserved for kube-system). Real clusters should tune the numbers
+for their node sizes via a GitOps overlay over
+`deploy/kubernetes` (operator installs: the specs are regenerated
+truth, live edits get reverted — see Upgrading).
+
 ## Install from a subscription
 
 This is the intended OLM flow (identical to
 [README quick start A](../README.md#quick-start-a-install-with-the-operator-openshift--olm));
 nothing else is applied by hand. It works on OpenShift (built-in OLM)
-and on vanilla Kubernetes with OLM installed.
+and on vanilla Kubernetes with OLM installed. The install is **per
+namespace**: the OperatorGroup's single target namespace is where the
+operator, the node DaemonSets and the `WATCH_NAMESPACE`-scoped
+workloads live (install modes OwnNamespace/SingleNamespace only — see
+"How it works" for why AllNamespaces would contradict the RBAC).
 
 **Prerequisite 1 — a catalog that serves the package `kubusan-csi`.**
 The operator is **not yet listed on OperatorHub** (remaining steps at
@@ -298,6 +342,90 @@ is in [docs/1-getting-started.md](1-getting-started.md).
   behavior seen in the mini-lab, below). The alpha-compatibility
   warning in [docs/1-getting-started.md](1-getting-started.md) applies
   to every v0.x upgrade.
+
+## Uninstall
+
+The operands deliberately carry **no ownerReferences**: some of them
+are cluster-scoped (CSIDriver, PriorityClass, the view role) and a
+namespaced CSV cannot own cluster-scoped objects; the node DaemonSets
+live in the target namespace but were never created by OLM (install
+strategies support Deployments only). Consequence: **deleting the
+Subscription does not tear the privileged node workloads down** —
+they keep running until an administrator removes them. The order:
+
+1. **User workloads and driver objects first.** Delete the Pods using
+   KubuSAN PVCs, then the PVCs, and wait until the `Volume` and
+   `Snapshot` CRs in the driver namespace have finalized — with the
+   controllers still up, their `kubusan.io/finalizer` owners release
+   the LVM volumes cleanly; doing this after step 2 is the documented
+   wall (see the gotchas further down).
+
+   ```console
+   $ kubectl -n kubusan-system get volumes,snapshots   # must end up empty
+   ```
+
+2. **Subscription and CSV away.** OLM owns the two controller
+   Deployments and everything its `permissions`/`clusterPermissions`
+   derived (ServiceAccounts, Roles, ClusterRoles, bindings) and
+   removes them with the CSV:
+
+   ```console
+   $ kubectl -n kubusan-system delete subscription.operators.coreos.com kubusan-csi
+   $ kubectl -n kubusan-system get csv                    # delete it by name if the cascade left it
+   ```
+
+   The operand reconciler dies with the operator pod — from here on,
+   everything that runs stays running.
+
+3. **Operand DaemonSets away, by label.** Everything the reconciler
+   created carries the marker `kubusan.io/managed=true`:
+
+   ```console
+   $ kubectl -n kubusan-system delete daemonsets -l kubusan.io/managed=true
+   ```
+
+   This includes the `node-controller-manager` pod whose sidecar runs
+   the node's `sanlock`/`lvmlockd`: the lock daemons go down with it,
+   which is fine when the VG is no longer in use here and is a
+   coordination point with your storage administration when other
+   hosts still share the VG. A kustomize install has no marked
+   objects — delete its DaemonSets from `deploy/kubernetes` (or the
+   `daemonsets.yaml` copy in `deploy/operator/extras/`).
+
+4. **Revoke the privileged SCC grants** (OpenShift). The reconciler
+   added the two node service accounts to the `privileged` SCC's user
+   list; take them out again and verify:
+
+   ```console
+   $ oc adm policy remove-scc-from-user privileged -z node-controller-manager -n kubusan-system
+   $ oc adm policy remove-scc-from-user privileged -z csi-node-plugin -n kubusan-system
+   $ kubectl get scc privileged -o jsonpath='{.users}' | tr ',' '\n' | grep kubusan   # must print nothing
+   ```
+
+   The belt half — the `use` rule on the ClusterRole
+   `kubusan-privileged-scc` — left with the CSV in step 2 (kustomize
+   users: it is part of `deploy/kubernetes/rbac/`).
+
+5. **Cluster-scoped operands, then the CRDs — CRDs last.**
+
+   ```console
+   $ kubectl delete volumesnapshotclass kubusan.io
+   $ kubectl delete csidriver kubusan.io
+   $ kubectl delete priorityclass kubusan-node-critical
+   $ kubectl delete clusterrole aggregate-kubusan-view
+   $ kubectl delete crd volumes.kubusan.io snapshots.kubusan.io \
+       thinpoollvs.kubusan.io nbdexports.kubusan.io
+   ```
+
+   Deleting a CRD deletes every remaining CR of that kind
+   immediately — that is the point of doing it last: until this
+   moment the finalizers still had their controllers. The same
+   objects ship as plain YAML in `deploy/operator/extras/` for a
+   one-shot `kubectl delete -f` of steps 3 and 5 (README there).
+
+Finally the namespace (`kubectl delete namespace kubusan-system`) if
+it holds nothing else; if it hangs on `kubusan.io/finalizer`, step 1
+was incomplete — the gotchas section below names the recovery.
 
 ## Troubleshooting the operand reconciler
 

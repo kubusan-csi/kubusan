@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- docs/5-operator.md has an **Uninstall** section (finding N15): the
+  operands carry no ownerReferences by design (cluster-scoped objects
+  and per-node workloads a namespaced CSV cannot own), so removing the
+  Subscription leaves privileged DaemonSets running.  The section
+  gives the exact order — user workloads and driver CRs, Subscription
+  + CSV, operand DaemonSets by the `kubusan.io/managed=true` label,
+  SCC grant revocation, cluster-scoped operands, CRDs last — with
+  every name and label verified against the code.
+
 - docs/12 storage-modes reference: a single consolidated page for the
   Thin vs. Linear volume modes — feature matrix with code-grounded
   verdicts, per-mode trade-offs, and VM-workload guidance
@@ -145,6 +154,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Every container in `deploy/kubernetes` — and with it the CSV
+  deployments and the operand DaemonSets — now carries requests and
+  limits, and the node workloads run under a dedicated PriorityClass
+  (finding N11).**  The `qemu-storage-daemon` sidecar previously had
+  none; the lock-manager sidecar's 128 Mi memory cap was a fault
+  mechanism (an OOM-kill there drops `sanlock`/`lvmlockd` and every
+  volume operation on the node follows) and is now 512 Mi with the
+  rationale documented where it lives.  The new cluster-scoped
+  PriorityClass `kubusan-node-critical` (value 900000000 — under the
+  1e9 user-defined ceiling, above every default workload class,
+  because `system-node-critical` is reserved for kube-system) is
+  created by the operand reconciler **before** the DaemonSets
+  (pods referencing a missing class are rejected), ships in
+  `deploy/kubernetes` + `deploy/operator/extras` and is pinned by the
+  operand sanity/ordering tests.  All numbers are deliberately coarse
+  documented starting points — docs/5-operator.md "Resource sizing"
+  says where and how to tune.
+
+- **The operator's install modes are now OwnNamespace +
+  SingleNamespace; AllNamespaces is off (finding N15b).**  KubuSAN
+  installs per namespace (OperatorGroup + `WATCH_NAMESPACE`
+  plumbing), and an AllNamespaces install would make OLM materialize
+  the CSV's namespaced `permissions` — including the operand
+  bootstrap's node-DaemonSet Role — as cluster-wide grants, silently
+  undoing the least-privilege scoping of the operand RBAC.
+  `TestCSVInstallModes` pins the CSV shape; docs/5-operator.md states
+  the per-namespace install contract.
+
 - **Freeze/quiescing claims made honest across the docs.**  Quiescing
   is labelled beta wherever it is offered (README feature list,
   docs/1, the operator bundle text); the CHANGELOG claim "bounded
@@ -242,6 +279,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 
 ### Fixed
+
+- **The lock-manager sidecar no longer crash-loops hosts it must
+  stand by for (finding N14).**  Its startupProbe ran
+  `lvmlockctl --info`, but AF_UNIX connections only answer inside the
+  network namespace that created the listening socket — a
+  host-managed `lvmlockd` (the documented adoption path) is
+  unreachable from the pod netns, so the probe failed forever and
+  kubelet killed a container that was behaving correctly.  A
+  client-side probe cannot tell "foreign daemon alive in another
+  netns" from "no daemon", so the probe is gone rather than made
+  mode-dependent: the supervisor's self-exiting design *is* the
+  liveness signal, and the node controller waits on the socket itself
+  before starting lockspaces.  The standby-detection blindness itself
+  is documented in `internal/lockd/lockd.go` and queued for wave H.
+
+- **The privileged SCC grant no longer drops concurrent writers
+  (finding N15).**  The operand reconciler read the SCC `users` list,
+  appended the node service accounts and merged the result back — a
+  plain merge patch applies unconditionally, so anything a cluster
+  administrator added to the same SCC in the read-modify-write gap was
+  silently lost.  The grant now carries a resourceVersion precondition
+  and retries the whole read→merge→patch on Conflict (the upstream
+  optimistic-concurrency idiom), so every attempt merges into the
+  freshly read list; `TestSCCGrantConflictRetry` plants an
+  administrator-style concurrent write and pins both the retry and the
+  precondition.
 
 - **The storage preflight's cross-node quorum now fails in both
   directions.**  The planned node set of the
@@ -499,6 +562,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   helper now also advances the reconcile copy's resourceVersion so a
   follow-up status update in the same pass no longer conflicts with
   the claim itself.
+
+### Security
+
+- **The operand reconciler's RBAC can no longer be traded for
+  cluster-admin (finding N1).**  The `kubusan-operand-bootstrap`
+  ClusterRole used to hold `get/list/watch/create/update/patch/escalate`
+  on *all* ClusterRoles: one stolen operator token could edit (or
+  create, with aggregation labels) any role in the cluster.  The grant
+  is now pinned to the single role the reconciler owns,
+  `aggregate-kubusan-view` (name-scoped `get/update/patch`, plus a
+  `create` the API server's escalation protection caps at the
+  operator's own permission set — and the reconciler now holds exactly
+  that role's aggregated reads itself, so `escalate` is gone from
+  roles/clusterroles entirely).  The node DaemonSet grant moved from
+  cluster-wide to a Role in the install namespace
+  (`operand_daemonsets.yaml`; on the OLM path it arrives as CSV
+  `permissions` and OLM scopes it to the targeted namespace).  New
+  proofs: `internal/operator/operands/rbac_envtest_test.go` (full
+  reconcile pass as the operand service account against the real
+  RBAC authorizer, plus the forbidden escalation attempts) and
+  `internal/operator/csvpolicy/rbacpolicy_test.go` (whitelist over the
+  YAML and the CSV shape).
 
 ## v0.17.0-beta — 2026-11-30
 

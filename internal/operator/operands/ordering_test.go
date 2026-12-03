@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,6 +55,42 @@ func TestOrderPSALabelsBeforeDaemonSets(t *testing.T) {
 					if got.Labels["pod-security.kubernetes.io/enforce"] != "privileged" {
 						return fmt.Errorf("DaemonSet %q created before the namespace carried the privileged PSA labels", obj.GetName())
 					}
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
+
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	if daemonSetsSeen == 0 {
+		t.Fatal("no DaemonSet create was intercepted; the test proved nothing")
+	}
+}
+
+// TestOrderPriorityClassBeforeDaemonSets pins the PriorityClass half
+// of the apply order (finding N11): the node DaemonSet pod templates
+// reference kubusan-node-critical, and pods rejected for a missing
+// priority class would leave the node without storage until a later
+// pass — so the class must be applied before any DaemonSet is.
+func TestOrderPriorityClassBeforeDaemonSets(t *testing.T) {
+	ctx := context.Background()
+	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace}}
+	daemonSetsSeen := 0
+	cl := fake.NewClientBuilder().
+		WithScheme(sccScheme(t)).
+		WithObjects(&ns, sccObject()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if hasKind(obj, "DaemonSet") {
+					pc := &schedulingv1.PriorityClass{}
+					if err := c.Get(ctx, client.ObjectKey{Name: "kubusan-node-critical"}, pc); err != nil {
+						return fmt.Errorf("DaemonSet %q created before the PriorityClass existed: %w",
+							obj.GetName(), err)
+					}
+					daemonSetsSeen++
 				}
 				return c.Create(ctx, obj, opts...)
 			},

@@ -24,6 +24,10 @@ spec:
         kubectl.kubernetes.io/default-container: csi-plugin
     spec:
       serviceAccountName: csi-node-plugin
+      # The kubelet mounts what this pod serves; keep it ahead of
+      # general workloads under preemption/eviction (see
+      # deploy/kubernetes/priorityclass.yaml).
+      priorityClassName: kubusan-node-critical
       containers:
         - name: csi-plugin
           image: kubusan
