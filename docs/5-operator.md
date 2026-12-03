@@ -105,7 +105,8 @@ CI `bundle` job fails on drift).
 
 | Object | Scope | Notes |
 |---|---|---|
-| DaemonSet `node-controller-manager` | install namespace | includes the `lvmlockd` sidecar container: containerized `sanlock` + `lvmlockd`, so nodes need no lock-daemon packages |
+| DaemonSet `node-controller-manager` | install namespace | the node's LVM/CSI controller pods; no lock daemons inside (they live in `kubusan-lockd`) |
+| DaemonSet `kubusan-lockd` | install namespace | containerized `sanlock` + `lvmlockd`, so nodes need no lock-daemon packages. Update strategy `OnDelete` on purpose — an accidental template edit must not silently restart a node's lock stack — and the reconciler performs the planned rollout itself, deleting one old-template pod per pass (see Upgrading) |
 | DaemonSet `csi-node-plugin` | install namespace | CSI node plugin + registrar + liveness probe |
 | `CSIDriver` `kubusan.io` | cluster | |
 | `VolumeSnapshotClass` `kubusan.io` | cluster | created only while the external-snapshotter CRDs exist; otherwise deferred with a log line and retried — it appears within one pass (≤ 60 s) after the CRDs arrive |
@@ -179,9 +180,12 @@ limits are generous headroom over what the processes measurably use
 (the Go controllers, the small C lock daemons, qemu-storage-daemon
 which holds per-export state rather than data). Two places where
 tightness would be a **fault mechanism**, called out where they live:
-the `lvmlockd` sidecar's memory limit (an OOM-kill there drops the
-node's lock managers and every volume operation follows — see the
-comment in `deploy/kubernetes/manager/node.yaml`) and the node pods'
+the lock stack has resource *requests* but deliberately **no memory
+limits** — an OOM-kill of `kubusan-lockd` drops the node's lock
+managers and every volume operation follows (the replacement pod
+re-takes the leases, but a limit turns memory pressure into a
+cluster-wide event; see the comment in
+`deploy/kubernetes/manager/lockd.yaml`) — and the node pods'
 PriorityClass (`kubusan-node-critical`, since `system-node-critical`
 is reserved for kube-system). Real clusters should tune the numbers
 for their node sizes via a GitOps overlay over
@@ -328,6 +332,20 @@ is in [docs/1-getting-started.md](1-getting-started.md).
   immutable field; an administrator must delete the object to let the
   operator recreate it`; delete the object, the next pass recreates
   it.
+* **The lock stack rolls itself, slowly.** `kubusan-lockd` is
+  `OnDelete`, so the new pod template lands on the DaemonSet but no
+  pod restarts by itself. The operand reconciler stamps the wanted
+  template with `kubusan.io/lockd-template-hash` and then deletes one
+  old-stamp pod per pass (60 s apart, paused while more than one lock
+  pod is unavailable); the replacement comes up, re-takes that node's
+  leases, and carries the new stamp. An image bump therefore rolls
+  the whole fleet without an operator action — one node's lock stack
+  down at a time. A kustomize install has no reconciler doing this:
+  after `kubectl apply -k`, delete the lock pods yourself, **one at a
+  time**, waiting for each to return to Ready —
+  `kubectl -n kubusan-system get pods -l app.kubernetes.io/component=lockd`
+  then `kubectl -n kubusan-system delete pod kubusan-lockd-<suffix>`,
+  one pod per command.
 * **From a kustomize install**: your objects carry no
   `kubusan.io/managed` marker, so the operator leaves them alone and
   only fills gaps (adoption matrix). To move under the operator,
@@ -384,8 +402,8 @@ they keep running until an administrator removes them. The order:
    $ kubectl -n kubusan-system delete daemonsets -l kubusan.io/managed=true
    ```
 
-   This includes the `node-controller-manager` pod whose sidecar runs
-   the node's `sanlock`/`lvmlockd`: the lock daemons go down with it,
+   This includes `kubusan-lockd`, whose containers are the node's
+   `sanlock`/`lvmlockd`: the lock daemons go down with it,
    which is fine when the VG is no longer in use here and is a
    coordination point with your storage administration when other
    hosts still share the VG. A kustomize install has no marked
@@ -650,8 +668,8 @@ is in [6-public-migration.md](6-public-migration.md).
 * KubuSAN node agents require kernel ≥ 5.14 and the
   external-snapshotter CRDs on the cluster regardless of install
   method; the lock daemons (`lvmlockd` + `sanlock`) need nothing on
-  the hosts because the node DaemonSet ships them as a sidecar (see
+  the hosts because the `kubusan-lockd` DaemonSet ships them (see
   `docs/1-getting-started.md`).  The DaemonSets in
-  `deploy/operator/extras/daemonsets.yaml` already contain the
-  sidecar.  The CSV's `minKubeVersion`
+  `deploy/operator/extras/daemonsets.yaml` already contain it.  The
+  CSV's `minKubeVersion`
   is 1.31 (sidecar/CSI feature baseline).

@@ -154,6 +154,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **The lock stack moved out of the node pods into a dedicated
+  `kubusan-lockd` DaemonSet (finding N2).**  Running `sanlock` +
+  `lvmlockd` as a sidecar of `node-controller-manager` tied the lock
+  daemons' lifecycle to the driver's: every node-pod restart (crash,
+  image bump, eviction) took the node's leases down with it, and any
+  node-side fix had to be smuggled through a container whose real job
+  is LVM work.  Each node now runs one `kubusan-lockd` pod (same
+  `lockd` supervisor binary, `hostNetwork` + `hostPID`, publishing the
+  sockets at the same host paths `/run/lvm/lvmlockd.socket` and
+  `/run/sanlock/sanlock.sock`), and the supervisor gained what the
+  sidecar could not have: after (re)start it *re-takes the node's
+  leases* — lockspace lock-start plus exclusive-activation lock re-take
+  (`lvchange --activate ey`, the only upstream form that re-locks an
+  already-active LV) for every
+  ACTIVE logical volume — so a killed lock pod closes its lease gap in
+  seconds instead of leaving activated volumes lockless until some
+  other component retried a lock operation.  The operator sequences
+  the migration: the node DaemonSet is only updated toward its
+  sidecar-free form once the lock DaemonSet reports node coverage
+  (fresh installs exempt), `kubusan-lockd` is `OnDelete` with a
+  reconciler-driven rollout (template-hash stamp, one old pod deleted
+  per pass, paused while >1 lock pod is unavailable), and the operand
+  Role gained `pods: get/list/watch/delete` for exactly that walk.
+  Host-provided lvmlockd is still honored (standby, validated via
+  `lvmlockctl --info`), the takeover only ever kills daemons matching
+  KubuSAN's own spawn signature, and the lock pod carries resource
+  requests but no memory limits.  docs/1, docs/2 and docs/5 describe
+  the new form, the re-take, and the manual (kustomize) rollout
+  recipe.
+
 - **Every container in `deploy/kubernetes` — and with it the CSV
   deployments and the operand DaemonSets — now carries requests and
   limits, and the node workloads run under a dedicated PriorityClass
