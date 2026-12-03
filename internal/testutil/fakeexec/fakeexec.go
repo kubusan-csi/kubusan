@@ -64,10 +64,18 @@ if [ -f "$` + envDir + `/$name.out" ]; then cat "$` + envDir + `/$name.out"; fi
 exit "$code"
 `
 
-	// Fake nsenter: strips the flags that commands.RunOnHost*/nbdClient
-	// pass ("--target 1", "--all", "--net") and execs the wrapped
-	// command, so the inner fake receives the interesting arguments.
+	// Fake nsenter: records the invocation (so tests can prove a command
+	// did or did not travel through the host-namespace wrapper), strips
+	// the flags that commands.RunOnHost*/nbdClient pass ("--target 1",
+	// "--all", "--net") and execs the wrapped command, so the inner fake
+	// receives the interesting arguments.
 	nsenterTemplate = `#!/bin/bash
+{
+    printf 'CALL'
+    printf '\x1f%s' "$0"
+    for a in "$@"; do printf '\x1f%s' "$a"; done
+    printf '\n'
+} >> "$` + envLog + `"
 args=()
 skip=0
 for a in "$@"; do

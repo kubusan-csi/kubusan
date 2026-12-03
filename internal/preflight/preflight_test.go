@@ -15,13 +15,19 @@ import (
 )
 
 // fakeHost scripts host command outputs by exact argv and stats fake
-// files; unscripted commands fail like a missing binary would.
+// files; unscripted commands fail like a missing binary would.  The
+// lock-daemon probe runs through RunLocal (the preflight's own
+// container), recorded separately so tests can tell the two runners
+// apart; both consult the same scripted outputs map.
 type fakeHost struct {
 	outputs map[string]commands.Output
 	files   map[string]bool
 	// errFiles makes FileExists fail (permission-denied shape).
 	errFiles map[string]bool
 	calls    []string
+	// localCalls records the commands that ran in the preflight's own
+	// container (the lvmlockctl probe), never through nsenter.
+	localCalls []string
 }
 
 func okOut(text string) commands.Output {
@@ -48,6 +54,18 @@ func lvsDfKey(vg string) string {
 func (f *fakeHost) run(command ...string) (commands.Output, error) {
 	key := strings.Join(command, " ")
 	f.calls = append(f.calls, key)
+	return f.script(key)
+}
+
+// runLocal answers from the same scripted map but records the call as
+// container-local (the lock-daemon probe's runner, no nsenter).
+func (f *fakeHost) runLocal(command ...string) (commands.Output, error) {
+	key := strings.Join(command, " ")
+	f.localCalls = append(f.localCalls, key)
+	return f.script(key)
+}
+
+func (f *fakeHost) script(key string) (commands.Output, error) {
 	out, ok := f.outputs[key]
 	if !ok {
 		return commands.Output{
@@ -72,12 +90,63 @@ func (f *fakeHost) exists(path string) (bool, error) {
 }
 
 func (f *fakeHost) env() Env {
-	return Env{Run: f.run, FileExists: f.exists, NodeName: "testnode"}
+	return Env{Run: f.run, RunLocal: f.runLocal,
+		FileExists: f.exists, NodeName: "testnode"}
 }
 
 const vgRow = "kubusan|wz--n--|||21470642176|21470642176|1044480|0"
 
 const sharedVGRow = "my-vg|wz--n-a|shared|sanlock|100000|90000|67108864|0"
+
+// withProcRoot points the lock-daemon lookup at a fixture directory for
+// the duration of the test (deterministic regardless of whether the
+// test machine happens to run lvmlockd).
+func withProcRoot(t *testing.T, dir string) {
+	t.Helper()
+	old := procRoot
+	procRoot = dir
+	t.Cleanup(func() { procRoot = old })
+}
+
+// emptyProc is a /proc fixture without any lvmlockd: the probe falls
+// back to a plain lvmlockctl invocation.
+func emptyProc(t *testing.T) string {
+	t.Helper()
+	return t.TempDir()
+}
+
+// procFixtureWithLockd is a /proc fixture holding one lvmlockd with the
+// given pid (plus noise entries a real /proc has).
+func procFixtureWithLockd(t *testing.T, pid string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, comm := range map[string]string{
+		pid:       "lvmlockd\n",
+		"42":      "kubusan\n",
+		"notapid": "lvmlockd\n",
+		"1":       "systemd\n",
+	} {
+		if err := os.MkdirAll(dir+"/"+name, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+"/"+name+"/comm", []byte(comm), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestLockDaemonPID(t *testing.T) {
+	dir := procFixtureWithLockd(t, "4321")
+	withProcRoot(t, dir)
+	if got := lockDaemonPID(); got != "4321" {
+		t.Fatalf("lockDaemonPID() = %q, want 4321", got)
+	}
+	withProcRoot(t, emptyProc(t))
+	if got := lockDaemonPID(); got != "" {
+		t.Fatalf("lockDaemonPID() = %q, want empty", got)
+	}
+}
 
 // healthyHost mirrors the lab3 node facts as measured live: plain
 // (non-lvmlockd) VG "kubusan", one PV with sys_wwid naa.6001405f30000001,
@@ -193,7 +262,19 @@ func TestCheckHostFSNotReadable(t *testing.T) {
 	}
 }
 
+// Real `lvmlockctl --info` samples from lab3 (lvm2 2.03.43, probe run
+// inside the image's container against the sidecar's /run/lvm socket).
+// A started lockspace is a VG stanza plus its LS line; a daemon without
+// this node's lockspace answers without one (exit 0); a daemon nobody
+// runs answers "Cannot connect to lvmlockd." (exit 255).
+const lockInfoStarted = "VG my-vg lock_type=sanlock 1dYKCB-DWZc-d5Sp-5A8m-VYBp-pjW0-yXIKdH\n" +
+	"LS sanlock lvm_my-vg\n" +
+	"LK VG un ver 0\n" +
+	"LK GL un ver 0\n"
+
 func TestCheckSharedVGLockSpace(t *testing.T) {
+	// Deterministic probe argv regardless of the test machine.
+	withProcRoot(t, emptyProc(t))
 	host := healthyHost()
 	host.outputs[vgsDfKey("my-vg")] = okOut(sharedVGRow + "\n")
 	host.outputs[pvsDfKey("my-vg")] = okOut(
@@ -202,8 +283,7 @@ func TestCheckSharedVGLockSpace(t *testing.T) {
 	host.files["/etc/lvm/devices/my-vg.devices"] = true
 
 	t.Run("started", func(t *testing.T) {
-		host.outputs["lvmlockctl --info"] = okOut(
-			"VG my-vg lockspace lock_start sanlock\n")
+		host.outputs["lvmlockctl --info"] = okOut(lockInfoStarted)
 		report := host.env().Check([]string{"my-vg"})
 		if !report.OK {
 			t.Fatalf("shared VG with started lockspace must pass: %v",
@@ -216,10 +296,54 @@ func TestCheckSharedVGLockSpace(t *testing.T) {
 		if len(vg.ThinPools) != 1 || vg.ThinPools[0] != "[my-vg-tpool]" {
 			t.Fatalf("thin pool not listed: %+v", vg.ThinPools)
 		}
+		// The probe ran in this pod, not on the host (no nsenter): the
+		// host's runner never saw lvmlockctl.
+		for _, c := range host.calls {
+			if strings.HasPrefix(c, "lvmlockctl") {
+				t.Fatalf("lvmlockctl must not run on the host: %v",
+					host.calls)
+			}
+		}
+		if len(host.localCalls) == 0 ||
+			host.localCalls[len(host.localCalls)-1] != "lvmlockctl --info" {
+			t.Fatalf("probe must run through the local runner: %v",
+				host.localCalls)
+		}
 	})
 
-	t.Run("not started", func(t *testing.T) {
-		host.outputs["lvmlockctl --info"] = okOut("no lockspaces\n")
+	t.Run("started, older single-line spelling", func(t *testing.T) {
+		host.outputs["lvmlockctl --info"] = okOut(
+			"VG my-vg lockspace lock_start sanlock\n")
+		report := host.env().Check([]string{"my-vg"})
+		if !report.OK {
+			t.Fatalf("legacy lock_start spelling must stay accepted: %v",
+				report.Problems)
+		}
+	})
+
+	// The dump of lvmlockctl --info travels over an ABSTRACT unix
+	// socket (netns-scoped), so with a lock daemon visible in our
+	// (host) PID namespace the probe must join that daemon's netns.
+	t.Run("probe joins the lock daemon's netns", func(t *testing.T) {
+		withProcRoot(t, procFixtureWithLockd(t, "4321"))
+		probe := "nsenter --target 4321 --net lvmlockctl --info"
+		host.outputs[probe] = okOut(lockInfoStarted)
+		report := host.env().Check([]string{"my-vg"})
+		if !report.OK {
+			t.Fatalf("probe through the daemon's netns must pass: %v",
+				report.Problems)
+		}
+		last := host.localCalls[len(host.localCalls)-1]
+		if last != probe {
+			t.Fatalf("probe argv = %q, want %q", last, probe)
+		}
+		delete(host.outputs, probe)
+	})
+
+	t.Run("daemon up, lockspace not started", func(t *testing.T) {
+		// measured: the daemon lists only the lockspaces THIS node
+		// started, so an unstarted VG is simply absent (exit 0)...
+		host.outputs["lvmlockctl --info"] = okOut("")
 		report := host.env().Check([]string{"my-vg"})
 		if report.OK {
 			t.Fatal("shared VG without lockspace must fail")
@@ -228,10 +352,26 @@ func TestCheckSharedVGLockSpace(t *testing.T) {
 			"vg-lockspace-not-started:my-vg") {
 			t.Fatalf("want not-started reason, got %v", report.Problems)
 		}
+		// ...the same when the daemon knows OTHER lockspaces: only a
+		// LS line inside THIS VG's stanza may count as started.
+		host.outputs["lvmlockctl --info"] = okOut(
+			"VG other-vg lock_type=sanlock uuid2\nLS sanlock lvm_other-vg\n")
+		report = host.env().Check([]string{"my-vg"})
+		if report.OK || !strings.Contains(strings.Join(report.Problems, "\n"),
+			"vg-lockspace-not-started:my-vg") {
+			t.Fatalf("another VG's lockspace must not count: %v",
+				report.Problems)
+		}
 	})
 
 	t.Run("lvmlockd-down", func(t *testing.T) {
-		delete(host.outputs, "lvmlockctl --info")
+		// measured error shape: no socket on this node (the driver
+		// ships its lockd as the node sidecar; if that pod is not up,
+		// the preflight names the operational cause).
+		host.outputs["lvmlockctl --info"] = commands.Output{
+			ExitCode: 255,
+			Stderr:   []byte("Cannot connect to lvmlockd.\n"),
+		}
 		report := host.env().Check([]string{"my-vg"})
 		if report.OK {
 			t.Fatal("shared VG with unreachable lvmlockd must fail")
@@ -239,6 +379,11 @@ func TestCheckSharedVGLockSpace(t *testing.T) {
 		if !strings.Contains(strings.Join(report.Problems, "\n"),
 			"lvmlockd-unavailable:my-vg") {
 			t.Fatalf("want lvmlockd-unavailable problem, got %v",
+				report.Problems)
+		}
+		if !strings.Contains(strings.Join(report.Problems, "\n"),
+			"no lock daemon answering on this node") {
+			t.Fatalf("want the actionable wording, got %v",
 				report.Problems)
 		}
 	})

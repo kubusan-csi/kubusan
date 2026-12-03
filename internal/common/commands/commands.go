@@ -453,16 +453,33 @@ func Lvm(args ...string) (Output, error) {
 	log.Info("LVM command", "args", args)
 	// Use the host's lvm, with the driver's config injected right after
 	// the verb.
-	lvmArgs := make([]string, 0, len(args)+3)
-	lvmArgs = append(lvmArgs, "lvm")
-	if len(args) > 0 {
-		lvmArgs = append(lvmArgs, args[0])
+	return RunOnHost(WithLvmConfig(append([]string{"lvm"}, args...)...)...)
+}
+
+// WithLvmConfig injects the driver's settings (config.LvmLockdConfig)
+// into an argv that invokes the host's lvm, directly after the verb and
+// in exactly the shape Lvm() uses.  Callers that run LVM through their
+// own runner - the preflight, which bounds every query with its own
+// timeout instead of the driver default (see internal/preflight) - use
+// it so NO lvm invocation on the host runs without use_lvmlockd: a
+// shared VG answers such commands with "requires lvmlockd", which made
+// preflight-storage blind to the very VGs docs/1 shows it checking
+// (ocp4bm acceptance run, finding F-3).  Injecting into plain-VG and
+// read-only commands too is deliberate, mirroring Lvm(): upstream keeps
+// plain VGs fully usable under use_lvmlockd = 1 (config.go documents
+// why each setting is safe), and the preflight cannot know whether a VG
+// is shared before querying it.  An argv that does not invoke lvm
+// (lsblk, lvmlockctl, ...) is returned unchanged.  As with Lvm(), the
+// argv must not carry its own --config (LVM global switches are
+// last-wins).
+func WithLvmConfig(argv ...string) []string {
+	if len(argv) < 2 || argv[0] != "lvm" {
+		return argv
 	}
-	lvmArgs = append(lvmArgs, "--config", config.LvmLockdConfig)
-	if len(args) > 1 {
-		lvmArgs = append(lvmArgs, args[1:]...)
-	}
-	return RunOnHost(lvmArgs...)
+	out := make([]string, 0, len(argv)+2)
+	out = append(out, argv[0], argv[1])
+	out = append(out, "--config", config.LvmLockdConfig)
+	return append(out, argv[2:]...)
 }
 
 // Munge a string into bytes suitable for lvchange --addtag.

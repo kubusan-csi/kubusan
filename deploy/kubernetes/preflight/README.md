@@ -28,7 +28,14 @@ The DaemonSet uses exactly the driver node pods' privileges (privileged
 + `hostPID`, needed to inspect the host through `nsenter` — see
 `internal/common/commands`) and no Kubernetes access at all (no service
 account token).  All cluster-side reading (`kubectl logs`, and the
-DaemonSet itself) is done with *your* kubectl credentials.
+DaemonSet itself) is done with *your* kubectl credentials.  The pod
+also mounts the host's `/run`: the lock-daemon check runs the
+`lvmlockctl` shipped in the preflight image against the driver
+sidecar's `/run/lvm/lvmlockd.socket`, joining the daemon's network
+namespace for the reply (an abstract socket) through the shared host
+PID namespace — because since issue #138 hosts carry no lock tooling
+of their own (a node without a running lock daemon is reported as
+`lvmlockd-unavailable`, never as a mount or binary failure).
 
 ## Reading the result
 
