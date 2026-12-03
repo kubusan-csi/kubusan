@@ -82,7 +82,7 @@ GitHub package visibility is **not** inherited from the repository
 ```console
 $ TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubusan:pull" \
     | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-$ for ref in v0.17.0-beta sha256:e297f0154a64252437712ca60cb5056556620bb0862e11e434709b790b079f09; do
+$ for ref in v0.17.0-beta sha256:1cc9a1a291a81acd6466b0231c3fb396e746c660ace7f105a87c5009035af3d8; do
     curl -s -o /dev/null -w "%{http_code}  ${ref}\n" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
@@ -144,6 +144,25 @@ $ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.0-beta
   first bundle pushed on 2026-12-02 predates the automation wave and
   lacks the operand-bootstrap RBAC and the sidecar-linked
   permissions; re-pushing the same tag replaces it on Quay.
+* **Anti-stale gate after any bundle push** — verify what the tag
+  actually serves, from outside, before believing the push:
+
+```console
+$ TOKEN=$(curl -s "https://quay.io/v2/auth?scope=repository:\
+    kubusan-csi/kubusan-operator-bundle:pull&service=quay.io" \
+    | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+$ curl -sI -H "Authorization: Bearer ${TOKEN}" \
+    -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+    "https://quay.io/v2/kubusan-csi/kubusan-operator-bundle/manifests/v0.17.0-beta" \
+    | grep -i docker-content-digest
+# then pull that digest, extract /manifests (podman create + cp; the
+# bundle image is scratch, no shell), and check BOTH:
+#   grep -c escalate  <csv>   # >= 1: operand-bootstrap RBAC present
+#   grep createdAt    <csv>   # matches the date of the bundle build
+```
+
+  (A same-name push of an old local image silently passes `podman
+  push` and leaves the tag stale — caught this way on 2026-12-03.)
 
 ## Step 4 — community-operators pull requests
 
