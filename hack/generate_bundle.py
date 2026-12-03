@@ -427,10 +427,21 @@ def build_csv(args, split, permissions, cluster_permissions):
             "version": args.version,
             "minKubeVersion": args.min_kube_version,
             "installModes": [
+                # KubuSAN installs per namespace (docs/5-operator.md):
+                # one OperatorGroup-targeted namespace runs the whole
+                # driver.  AllNamespaces=true would be a lie AND a
+                # hazard: OLM turns the CSV's namespaced `permissions`
+                # (including the operand bootstrap's node-DaemonSet
+                # Role) into CLUSTER-WIDE grants under an
+                # AllNamespaces install, silently undoing the
+                # least-privilege scoping of the operand RBAC
+                # (finding N15b).  operator-sdk bundle validate checks
+                # that the declared modes match what the install
+                # strategy can serve, not that every mode is on.
                 {"supported": True, "type": "OwnNamespace"},
                 {"supported": True, "type": "SingleNamespace"},
                 {"supported": False, "type": "MultiNamespace"},
-                {"supported": True, "type": "AllNamespaces"},
+                {"supported": False, "type": "AllNamespaces"},
             ],
             "deploymentStrategy": "deployment",
             "install": {

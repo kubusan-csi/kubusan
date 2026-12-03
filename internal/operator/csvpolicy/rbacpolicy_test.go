@@ -179,3 +179,43 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 		t.Errorf("unexpected subjects: %v", binding.Subjects)
 	}
 }
+
+// TestCSVInstallModes pins finding N15b: a KubuSAN subscription serves
+// ONE namespace.  AllNamespaces would make OLM turn the namespaced
+// permissions (including the operand daemonsets Role) into
+// cluster-wide grants, which contradicts both the OperatorGroup
+// documented install and the narrowed RBAC.
+func TestCSVInstallModes(t *testing.T) {
+	data, err := os.ReadFile(csvPath)
+	if err != nil {
+		t.Fatalf("reading the committed bundle CSV: %v", err)
+	}
+	var csv map[string]any
+	if err := yaml.Unmarshal(data, &csv); err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := csv["spec"].(map[string]any)
+	raw, _ := spec["installModes"].([]any)
+	if len(raw) == 0 {
+		t.Fatal("CSV carries no installModes; the test proved nothing")
+	}
+	supported := map[string]bool{}
+	for _, m := range raw {
+		mm, _ := m.(map[string]any)
+		s, _ := mm["type"].(string)
+		ok, _ := mm["supported"].(bool)
+		supported[s] = ok
+	}
+	if !supported["OwnNamespace"] || !supported["SingleNamespace"] {
+		t.Errorf("OwnNamespace and SingleNamespace must stay supported: %v", supported)
+	}
+	if supported["AllNamespaces"] {
+		t.Error("AllNamespaces must be false: an AllNamespaces install widens the " +
+			"namespaced permissions cluster-wide (finding N15b) while the operand " +
+			"RBAC is scoped to the install namespace on purpose " +
+			"(docs/5-operator.md: installation is per namespace)")
+	}
+	if supported["MultiNamespace"] {
+		t.Error("MultiNamespace must stay false")
+	}
+}

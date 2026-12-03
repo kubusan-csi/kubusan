@@ -145,6 +145,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **The operator's install modes are now OwnNamespace +
+  SingleNamespace; AllNamespaces is off (finding N15b).**  KubuSAN
+  installs per namespace (OperatorGroup + `WATCH_NAMESPACE`
+  plumbing), and an AllNamespaces install would make OLM materialize
+  the CSV's namespaced `permissions` — including the operand
+  bootstrap's node-DaemonSet Role — as cluster-wide grants, silently
+  undoing the least-privilege scoping of the operand RBAC.
+  `TestCSVInstallModes` pins the CSV shape; docs/5-operator.md states
+  the per-namespace install contract.
+
 - **Freeze/quiescing claims made honest across the docs.**  Quiescing
   is labelled beta wherever it is offered (README feature list,
   docs/1, the operator bundle text); the CHANGELOG claim "bounded
