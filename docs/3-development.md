@@ -19,7 +19,7 @@ gRPC* layer (which knows neither LVM nor NBD).  The split now lives in:
 | `cmd/main.go` | one binary for everything; the first argument selects the mode (`csi-controller-plugin`, `csi-node-plugin`, `cluster-controller-manager`, `node-controller-manager`) |
 | `api/v1alpha1` | CRD types: `Volume`, `Snapshot`, `ThinPoolLv`, `NbdExport` |
 | `internal/csi` | CSI identity/controller/node gRPC services |
-| `internal/manager/cluster` | cluster-scoped reconcilers (Volume/Snapshot/ThinPoolLv intent) |
+| `internal/manager/cluster` | cluster-scoped reconcilers (Volume/Snapshot intent, operand bootstrap); no host access |
 | `internal/manager/node` | node-scoped reconcilers (the actual LVM/NBD work, QMP `NbdExport` serving) |
 | `internal/manager/common/blobs` | `BlobManager` interface plus the thin- and linear-mode implementations |
 | `internal/common` | shared helpers: `dm`, `nbd`, `commands`, `config`, ... |

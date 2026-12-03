@@ -64,22 +64,17 @@ reproducibility.
 
 One-time manual steps, then the operator does everything else:
 
-1. Create the install namespace **with the privileged PSA labels** —
-   OLM installs the operator into it, the operator's own pods are
-   privileged, and a pod cannot lift its own admission gate:
+1. Create the install namespace — any way you like, **no labels
+   needed** (`oc new-project kubusan-system`, or the plain object
+   below). The operator's own pods pass restricted admission, and its
+   first reconcile pass patches the privileged PSA labels onto the
+   namespace *before* it creates any privileged workload:
 
    ```yaml
    apiVersion: v1
    kind: Namespace
    metadata:
      name: kubusan-system
-     labels:
-       pod-security.kubernetes.io/enforce: privileged
-       pod-security.kubernetes.io/enforce-version: latest
-       pod-security.kubernetes.io/audit: privileged
-       pod-security.kubernetes.io/audit-version: latest
-       pod-security.kubernetes.io/warn: privileged
-       pod-security.kubernetes.io/warn-version: latest
    ```
 
 2. Subscribe (channel `stable`, package `kubusan-csi`):
@@ -125,7 +120,11 @@ One-time manual steps, then the operator does everything else:
    `kubusan.io`, the `VolumeSnapshotClass` `kubusan.io` (as soon as the
    external-snapshotter CRDs exist), the `aggregate-kubusan-view`
    ClusterRole, the namespace's privileged PSA labels, and on OpenShift
-   the privileged SCC grants for the four driver service accounts.
+   the privileged SCC grants for the two node service accounts. (On a
+   cluster whose Pod-security policy enforces restricted even for
+   unlabeled namespaces, that policy must be loosened for this
+   namespace first — see [docs/5-operator.md](docs/5-operator.md),
+   "Prerequisite 2".)
 
 Verify:
 
@@ -144,8 +143,9 @@ operand log — are in [docs/5-operator.md](docs/5-operator.md).
 ### Quick start B: install without an operator (kustomize)
 
 For plain Kubernetes — `kubectl apply -k` against the release
-kustomization (creates its own `kubusan-system` namespace with the
-privileged PSA labels; needs `kubectl` ≥ 1.27 for the kustomize
+kustomization (creates its own plain `kubusan-system` namespace — no
+PSA labels needed, the cluster-controller-manager of the same apply
+patches them in its first pass; needs `kubectl` ≥ 1.27 for the kustomize
 `labels` fields, any recent one qualifies):
 
 ```console
@@ -157,8 +157,10 @@ automation is not either — but you do not need `oc adm policy` either:
 the dedicated overlay ships its own `kubusan`
 SecurityContextConstraint with grants for the four driver service
 accounts baked in. It installs into the `openshift-storage` namespace
-(so the usual LVMS-era namespace is reused), which must exist with
-privileged PSA labels before applying:
+(so the usual LVMS-era namespace is reused); the operator patches PSA
+labels in its first pass, but since this path applies the privileged
+DaemonSets in the same `kubectl apply`, pre-labeling the namespace
+avoids a short admission-rejection window for them:
 
 ```console
 $ kubectl create namespace openshift-storage   # skip if it already exists
@@ -170,11 +172,12 @@ $ kubectl apply -k https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=
 ```
 
 (If you insist on a different namespace with the plain
-`deploy/kubernetes` overlay, grant SCCs yourself — `oc adm policy
-add-scc-to-user privileged -z cluster-controller-manager
--z node-controller-manager -z csi-controller-plugin -z csi-node-plugin
--n <namespace>` — and make sure the namespace carries the privileged
-PSA labels.)
+`deploy/kubernetes` overlay, grant the privileged SCC yourself —
+`oc adm policy add-scc-to-user privileged -z node-controller-manager
+-z csi-node-plugin -n <namespace>`; since the self-service install the
+controller pods do not need it — the namespace's privileged PSA labels
+the operator patches itself, but pre-labeling avoids the same short
+rejection window described above.)
 
 Verify:
 

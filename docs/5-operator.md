@@ -90,7 +90,7 @@ CI `bundle` job fails on drift).
 | `VolumeSnapshotClass` `kubusan.io` | cluster | created only while the external-snapshotter CRDs exist; otherwise deferred with a log line and retried — it appears within one pass (≤ 60 s) after the CRDs arrive |
 | ClusterRole `aggregate-kubusan-view` | cluster | aggregated `view`-aggregator storage view role |
 | privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive |
-| privileged **SCC grants** (OpenShift only) | cluster | the four driver service accounts are added to the `privileged` SCC's users — the same change `oc adm policy add-scc-to-user privileged -z <sa>` makes, so the principals show up where admins expect them |
+| privileged **SCC grants** (OpenShift only) | cluster | the two **node** service accounts (`node-controller-manager`, `csi-node-plugin`) are added to the `privileged` SCC's users — the same change `oc adm policy add-scc-to-user privileged -z <sa>` makes, so the principals show up where admins expect them. The two CSV service accounts are deliberately *not* granted: their pods are restricted and must be admitted by restricted-v2 |
 
 The semantics:
 
@@ -115,16 +115,34 @@ The semantics:
 | marked `kubusan.io/managed=true` | earlier operator version | updated toward the embedded spec of the running release; admin-added labels/annotations survive, the spec is the generated truth |
 | present, unmarked | kustomize install, or a manual `kubectl apply` of `deploy/operator/extras/` | left untouched — the installer stays owner; the operator only fills what is missing. Delete the object to hand it over (it is recreated, marked, within one pass) |
 
-Two bootstrap limits no operator-side automation can remove on a cold
-OpenShift cluster: the install **namespace must carry the privileged
-PSA labels before the operator pod itself runs** (a pod cannot lift its
-own admission gate), and the operator's own privileged Deployment must
-pass SCC admission. The latter is solved in the CSV: the RBAC `use` rule
-on the privileged SCC (`kubusan-privileged-scc` in
-`deploy/kubernetes/rbac/operand_bootstrap.yaml`) flows into the CSV
-clusterPermissions for all four driver service accounts, which OLM binds
-*before* it creates the workloads — the explicit SCC-users grant by the
-reconciler is the belt, the RBAC rule the braces.
+The CSV's own pods — the operator and the CSI controller plugin — carry
+no privileged container, no host PID namespace and no hostPath
+(`internal/operator/csvpolicy/csvpolicy_test.go` pins this against the
+generated bundle), so they **pass restricted admission in an unlabeled
+namespace**. That is the precondition of the self-service install: the
+operator starts in a plain namespace, patches its privileged PSA labels
+as the first step of every reconcile pass, and only then creates the
+privileged node workloads (the ordering itself is enforced — see the
+next section). The two node service accounts reach the privileged SCC
+through the RBAC `use` rule (`kubusan-privileged-scc` in
+`deploy/kubernetes/rbac/operand_bootstrap.yaml`) that flows into the CSV
+clusterPermissions and that OLM binds *before* it creates the
+workloads; the reconciler's explicit SCC-users grant is the belt. The
+operator's own service accounts are deliberately **not** granted `use`:
+SCC admission picks the most privileged SCC a service account can use,
+so even an unused grant would silently re-privilege the operator pod;
+instead the operand-bootstrap rules carry `escalate` for the named
+`privileged` SCC, which is what lets a restricted operator keep
+granting it.
+
+The one limit no operator-side automation can remove: clusters whose
+Pod-security admission enforces baseline/restricted **by default** even
+on unlabeled namespaces (a strictly configured cluster-wide policy)
+reject even the operator's own restricted pod — there, an administrator
+must label the namespace privileged or grant the exception their policy
+offers. That is cluster policy doing exactly what it was configured to
+do, not an operator failure; everywhere else — stock OpenShift, stock
+Kubernetes — a plain namespace suffices.
 `deploy/operator/extras/` remains generated as the plain reference and
 uninstall aid (its README says so); applying it manually is no longer
 part of the install flow.
@@ -173,27 +191,29 @@ spec:
 Once the OperatorHub listing is live, use
 `source: redhat-operators` / `sourceNamespace: openshift-marketplace`.
 
-**Prerequisite 2 — the target namespace, with the privileged PSA
-labels already on it.** OLM installs the operator *into* the namespace
-you choose, and the operator's own pods are privileged. A pod cannot
-lift its own admission gate, so the namespace must carry the labels
-**before** the Subscription exists. The operator re-patches them
-level-triggered afterwards (covering label loss and reinstalls), but
-not for the very first start.
+**Prerequisite 2 — the target namespace exists. That is all.** Create
+it any way you like (`oc new-project kubusan-system`, `kubectl create
+namespace kubusan-system`, or the plain object below) — **no labels are
+needed on it**. The operator's own pods pass restricted admission, and
+its first reconcile pass patches the privileged PSA labels onto the
+namespace *before* it creates any privileged workload (SCC grants next,
+then the DaemonSets; an operand pass that cannot get the labels applied
+aborts early with a log line rather than creating doomed pods):
 
 ```yaml
 apiVersion: v1
 kind: Namespace
 metadata:
   name: kubusan-system
-  labels:
-    pod-security.kubernetes.io/enforce: privileged
-    pod-security.kubernetes.io/enforce-version: latest
-    pod-security.kubernetes.io/audit: privileged
-    pod-security.kubernetes.io/audit-version: latest
-    pod-security.kubernetes.io/warn: privileged
-    pod-security.kubernetes.io/warn-version: latest
 ```
+
+The only cluster where the namespace needs an administrator's hand is
+one whose Pod-security policy enforces baseline/restricted by default
+even on unlabeled namespaces — such a policy rejects the operator's own
+pod before it could label anything, and it is right to do so; label the
+namespace privileged (or use your policy's exception mechanism) and the
+install proceeds normally. The operator keeps the labels converged
+level-triggered afterwards (covering label loss and reinstalls).
 
 Then OperatorGroup + Subscription — after the operator pod is up, it
 does everything else by itself (see "What the operator creates for
@@ -236,13 +256,15 @@ $ kubectl get clusterrole aggregate-kubusan-view -o jsonpath='{.metadata.labels.
 true
 $ kubectl get volumesnapshotclass kubusan.io # present once the external-snapshotter CRDs exist
 $ kubectl get scc privileged -o jsonpath='{.users}' | tr ',' '\n' | grep kubusan
-system:serviceaccount:kubusan-system:cluster-controller-manager
 system:serviceaccount:kubusan-system:node-controller-manager
-system:serviceaccount:kubusan-system:csi-controller-plugin
 system:serviceaccount:kubusan-system:csi-node-plugin
 ```
 
-(The last command is OpenShift-only.) What the driver still needs from
+(The last command is OpenShift-only; clusters upgraded from a bundle
+older than the self-service install may still list the two CSV service
+accounts in the SCC users — stale grants from the privileged operator
+pods of that release, harmless to keep, safe for an administrator to
+remove.) What the driver still needs from
 the administrator — the shared volume group and the LUNs behind it —
 is in [docs/1-getting-started.md](1-getting-started.md).
 
@@ -297,15 +319,19 @@ $ kubectl -n kubusan-system logs deploy/cluster-controller-manager | grep operan
 | `operand exists without the kubusan.io/managed marker; leaving it to its installer (kustomize or manual apply) — delete it to have the operator adopt it` | The adoption matrix at work: an object of that name predates the operator (a kustomize install, or someone applied `deploy/operator/extras/` by hand). Nothing is broken — the operator will never touch it. Delete it if you *want* operator ownership (recreated, marked, within one pass) |
 | `external-snapshotter CRDs are not installed yet; deferring the VolumeSnapshotClass (retried next pass)` | Harmless while the cluster has no snapshot CRDs; install them (docs/1) and the class appears within 60 s |
 | `added privileged PSA labels` / `granted the privileged SCC to the driver service accounts` | The namespace/SCC bootstrap ran — expected on fresh clusters; a `granted` line reappearing means something removed the grants |
+| `ensuring namespace "…" PSA labels: namespace "…" did not accept label …: a cluster policy must be vetoing Pod security labels` | The label patch succeeded (or was silently stripped) but the labels do not stick — a cluster-policy webhook or default is overriding namespace Pod-security settings. The pass aborts before any privileged operand is created and retries every 10 s; an administrator must allow privileged Pods in this namespace (or exempt the operand pods) per their policy |
 | `operand pass incomplete, retrying early` | One or more steps failed; the wrapped errors name them. The next pass runs after 10 s — fix the cause and everything converges without a restart |
 | `operand drift touches an immutable field; ...` | Manual delete of that operand, see Upgrading |
 
 Symptoms that used to bite fresh OLM installs (ocp4bm UAT) and what
 automates them now: driver pods in `CreateContainerConfigError` or
 CrashLoop meant a missing privileged-SCC grant (now granted *before*
-the DaemonSets, with the CSV `use` rule covering the operator's own
-pods); pods rejected at admission meant an unlabeled namespace (the
-install prerequisite above); a missing `VolumeSnapshotClass` is almost
+the DaemonSets, with the CSV `use` rule covering the node pods — the
+operator pod itself needs neither, it is restricted); pods rejected at
+admission meant an unlabeled namespace (now patched by the operator
+before any privileged workload — if the operator pod itself is rejected,
+the cluster's Pod-security default is stricter than namespace labels
+can override, see Prerequisite 2); a missing `VolumeSnapshotClass` is almost
 always the snapshot CRDs being absent (the deferral log line).
 
 ## Image references

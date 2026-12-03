@@ -91,7 +91,7 @@ who owns and maintains the Kubernetes objects:
 
 | Path | Good fit for | What you apply |
 |---|---|---|
-| **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace with privileged PSA labels, then OperatorGroup + Subscription — nothing else; details in [README quick start A](../README.md#quick-start-a-install-with-the-operator-openshift--olm) and [docs/5-operator.md](5-operator.md) |
+| **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace (create it however — no labels needed, the operator patches the privileged PSA labels itself), then OperatorGroup + Subscription — nothing else; details in [README quick start A](../README.md#quick-start-a-install-with-the-operator-openshift--olm) and [docs/5-operator.md](5-operator.md) |
 | **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (or `deploy/openshift`, which adds the OpenShift SCC); details in [README quick start B](../README.md#quick-start-b-install-without-an-operator-kustomize) |
 
 **CAUTION: While KubuSAN is pre-1.0 (ie. a version string
@@ -359,10 +359,11 @@ unless noted; nothing here is a host configuration task any more.
 * **Operator path only:** the operand objects (`CSIDriver`,
   `VolumeSnapshotClass`, view ClusterRole, both node DaemonSets) are
   created and kept converged with the `kubusan.io/managed=true` marker,
-  the install namespace's privileged PSA labels are patched, and on
-  OpenShift the privileged SCC is granted to the four driver service
-  accounts *before* the workloads are created (adoption matrix and
-  ordering in [docs/5-operator.md](5-operator.md)).
+  the install namespace's privileged PSA labels are patched (before any
+  privileged workload is created — the namespace itself needs no labels
+  in advance), and on OpenShift the privileged SCC is granted to the two
+  node service accounts *before* the workloads are created (adoption
+  matrix and ordering in [docs/5-operator.md](5-operator.md)).
 
 ## What stays manual — the honest list
 
@@ -379,11 +380,15 @@ per path:
    action — an accidental `--shared` VG against the wrong disks is
    exactly what a driver must not be able to do by itself. A wizard is
    planned ([issue #131](https://github.com/kubusan-csi/kubusan/issues/131)).
-3. **Operator path: the install namespace with privileged PSA labels
-   must exist before the Subscription** — OLM installs the operator
-   into it, and a pod cannot lift its own admission gate. One small
-   YAML, shown in the quick starts; afterwards the operator re-patches
-   the labels itself.
+3. **Only on clusters that forbid privileged Pods cluster-wide:** if the
+   cluster's Pod-security admission is configured to enforce
+   baseline/restricted **by default** on unlabeled namespaces — strictly
+   enough to reject even the operator's own (restricted) pod — the
+   namespace must be labeled privileged before the Subscription, or the
+   operator can never start to patch it. That is a deliberate cluster
+   policy, and the operator will not (cannot) overrule it; everywhere
+   else — stock OpenShift, stock Kubernetes — a plain namespace is
+   enough (docs/5-operator.md, "Prerequisite 2").
 4. **Getting the bundle while the OperatorHub listing is pending:**
    serve it through your own CatalogSource (or wait for the listing;
    [docs/5-operator.md](5-operator.md)).
