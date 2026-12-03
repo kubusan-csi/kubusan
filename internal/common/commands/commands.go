@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -534,6 +535,105 @@ func LvmLockStart(vgName string) (Output, error) {
 	}
 
 	return output, err
+}
+
+// LvmLvLockStart (re-)acquires the lvmlockd lock of the LV vgName/lvName
+// on this host WITHOUT disturbing activation (finding N2: after a
+// lock-daemon restart the LV stays active in the kernel while its lease
+// is gone; nobody would take it back, so a later forced activation
+// elsewhere could produce two writers).  Upstream lvm2 has no lock-only
+// verb for LVs (--lockstart is a VG-level vgchange option), so this uses
+// the exclusive-activation request "--activate ey": for an LV that is
+// already active on this host the activation itself is a no-op that
+// leaves the device in place (verified on the lab3 nodes: same dm, no
+// reload, exit 0), while the locking layer (lockd_lv) acquires the
+// persistent exclusive lock and keeps it for the activation - exactly
+// the half that has to come back after a daemon restart.  Callers must
+// therefore only ever run it for LVs they just observed ACTIVE on this
+// node (see LvmActiveLVs); between the observation and this call a
+// legitimate deactivation could still happen, which is why a concurrent
+// driver deactivation always wins long-term (the next lockstep flow
+// removes what this pass re-activated at worst one lease early - the
+// window is a single 5 s keeper pass).
+func LvmLvLockStart(vgName, lvName string) (Output, error) {
+	output, err := Lvm(
+		"lvchange",
+		"--devicesfile", vgName,
+		"--activate", "ey",
+		vgName+"/"+lvName,
+	)
+
+	if err != nil && strings.Contains(string(output.Combined), "already") {
+		err = nil // idempotent: this host holds the lock
+	}
+
+	return output, err
+}
+
+// LvmActiveLVs lists the names of the LVs of vgName that are ACTIVE on
+// this node right now (kernel dm state; the lv_active report field).
+// This is the input the lease re-acquisition pass (finding N2) filters
+// on: only an active LV's lease is worth taking back.  Advisory lines
+// LVM mixes into stdout ("Reading VG ... without a lock") are skipped
+// by requiring the exact two-column shape.
+func LvmActiveLVs(vgName string) ([]string, error) {
+	output, err := Lvm(
+		"lvs",
+		"--devicesfile", vgName,
+		"--noheadings",
+		"--options", "lv_name,lv_active",
+		vgName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return parseActiveLVReport(output.Stdout), nil
+}
+
+// parseActiveLVReport extracts the LV names from an
+// "lvs --noheadings -o lv_name,lv_active" table.  Only exact
+// two-column lines whose state reads "active" count; advisory text LVM
+// mixes into stdout is skipped.
+func parseActiveLVReport(stdout []byte) []string {
+	var active []string
+	for _, line := range strings.Split(string(stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		if fields[1] == "active" {
+			active = append(active, fields[0])
+		}
+	}
+	return active
+}
+
+// LvmDevicesFiles lists the VG names that have a per-VG devices file on
+// the host (/etc/lvm/devices/<vg>, the files every "--devicesfile <vg>"
+// command of the driver requires; see LvmDevicesFilePresent for the
+// path and the sanity rules).  It is how a component that knows nothing
+// about the API server - the lockd supervisor - learns which VGs this
+// node is supposed to serve.  LVM's own system.devices file is not a
+// per-VG file and is not listed.
+func LvmDevicesFiles() ([]string, error) {
+	entries, err := os.ReadDir("/proc/1/root/etc/lvm/devices")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || name == "system.devices" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // Call lvcreate, and filter out errors if device already exists.
