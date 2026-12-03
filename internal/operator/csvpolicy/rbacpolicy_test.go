@@ -162,10 +162,18 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 		t.Fatalf("want one Role and one RoleBinding, got %d and %d", len(roles), len(bindings))
 	}
 	role, binding := roles[0], bindings[0]
-	want := []rbacv1.PolicyRule{{
-		APIGroups: []string{"apps"}, Resources: []string{"daemonsets"},
-		Verbs: []string{"get", "list", "watch", "create", "update", "patch"},
-	}}
+	want := []rbacv1.PolicyRule{
+		{
+			APIGroups: []string{"apps"}, Resources: []string{"daemonsets"},
+			Verbs: []string{"get", "list", "watch", "create", "update", "patch"},
+		},
+		// Finding N2: the OnDelete lockd rollout deletes one old-
+		// template pod per pass; no create/edit on pods.
+		{
+			APIGroups: []string{""}, Resources: []string{"pods"},
+			Verbs: []string{"get", "list", "watch", "delete"},
+		},
+	}
 	if !reflect.DeepEqual(role.Rules, want) {
 		t.Errorf("unexpected rules: %+v", role.Rules)
 	}

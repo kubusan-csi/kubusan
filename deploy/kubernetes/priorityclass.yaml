@@ -5,23 +5,20 @@
 # Why a dedicated class instead of system-node-critical: that built-in
 # is reserved for the kube-system namespace, and KubuSAN installs into
 # its own namespace (docs/5-operator.md).  Why the node workloads need
-# priority at all: the lvmlockd/sanlock sidecar of node-controller-
-# manager holds the leases that make the shared volume groups usable —
-# if that pod is preempted or evicted behind general workloads, every
-# volume operation on the node stalls with it, and the CSI node plugin
-# behind it turns the node unschedulable for storage pods.  A kubelet
-# under memory pressure evicts by priority class first, so the lock
-# stack must outrank the workloads competing for the node's memory.
+# priority at all: the kubusan-lockd DaemonSet (and, sharing this class,
+# the node controller and CSI node plugin pods) holds what makes the
+# shared volume groups usable — if those pods are preempted or evicted
+# behind general workloads, every volume operation on the node stalls
+# with them, and the CSI node plugin behind them turns the node
+# unschedulable for storage pods.  A kubelet under memory pressure
+# evicts by priority class first, so the lock stack must outrank the
+# workloads competing for the node's memory.
 #
 # The value stays below the 1e9 cap for user-defined priorities and
 # below the 2e9 system-critical classes (nothing here may preempt the
 # kube daemons themselves); it sits above every default workload class,
 # so within the node the order is: kube system pods > KubuSAN node
 # components > everything else.
-#
-# Wave-H note: the lvmlockd DaemonSet will be extracted from
-# node-controller-manager — it must inherit this class, the
-# kubusan.io labels below and the install-namespace scoping.
 ---
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
@@ -31,7 +28,7 @@ value: 900000000
 globalDefault: false
 preemptionPolicy: PreemptLowerPriority
 description: >-
-  KubuSAN privileged node components (lock-manager sidecar, node
+  KubuSAN privileged node components (lock-manager DaemonSet, node
   controller, CSI node plugin). Losing these pods stalls every volume
   operation on the node; they must outrank general workloads under
   preemption and eviction pressure, but stay below the kube-system

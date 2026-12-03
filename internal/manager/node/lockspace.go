@@ -232,6 +232,8 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 		// workflow - arrives without one.  vgimportdevices creates it
 		// and registers the VG's devices; cheap and idempotent, so it
 		// runs before anything else that touches the VG on this node.
+		// (The lockd pod's lease keeper reads exactly these files to
+		// discover the VGs of this node - keep creating them.)
 		present, err := devicesFilePresent(vg)
 		if err != nil {
 			logger.Error(err, "could not check the per-VG devices file; will retry", "vg", vg)
@@ -372,16 +374,16 @@ func lockspaceFailureHint(combined string) string {
 		return "the node controller writes local/host_id into /etc/lvm/lvmlocal.conf from the " + config.HostIDConfigMapName + " ConfigMap; look for a recent HostIDReservationFailed event"
 	case strings.Contains(combined, "lock manager sanlock is not running"),
 		strings.Contains(combined, "sanlock"):
-		return "sanlock should run in the lvmlockd container of this node's node-controller-manager pod (kubectl logs -c lvmlockd); host installs: systemctl enable --now sanlock"
+		return "sanlock should run in the lockd container of this node's kubusan-lockd pod (kubectl logs -n " + config.Namespace + " -l app.kubernetes.io/component=lockd); host installs: systemctl enable --now sanlock"
 	case strings.Contains(combined, "lvmlockd is not running"),
 		strings.Contains(combined, "lvmlockd not available"):
-		return "lvmlockd should run in the lvmlockd container of this node's node-controller-manager pod (kubectl logs -c lvmlockd); host installs: dnf install lvm2-lockd && systemctl enable --now lvmlockd"
+		return "lvmlockd should run in the lockd container of this node's kubusan-lockd pod (kubectl logs -n " + config.Namespace + " -l app.kubernetes.io/component=lockd); host installs: dnf install lvm2-lockd && systemctl enable --now lvmlockd"
 	case strings.Contains(combined, "Failed to find volume group"),
 		strings.Contains(combined, "No volume group found"),
 		strings.Contains(combined, "not found"):
 		return "the VG is not visible on this node: check the shared LUN and /etc/lvm/devices/<vg>"
 	default:
-		return "check the lvmlockd container of this node's node-controller-manager pod, and the " + config.HostIDConfigMapName + " host_id in /etc/lvm/lvmlocal.conf"
+		return "check the kubusan-lockd pod on this node (kubectl -n " + config.Namespace + " get pods -l app.kubernetes.io/component=lockd), and the " + config.HostIDConfigMapName + " host_id in /etc/lvm/lvmlocal.conf"
 	}
 }
 

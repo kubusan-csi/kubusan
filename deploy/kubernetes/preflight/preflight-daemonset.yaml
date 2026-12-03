@@ -55,16 +55,17 @@ spec:
           volumeMounts:
             # The lock-daemon probe (internal/preflight) runs the
             # lvmlockctl shipped in this image against the host's
-            # published /run/lvm/lvmlockd.socket — the driver's
-            # lvmlockd sidecar is the documented lock stack since
-            # issue #138, and hosts (RHCOS, the lab) carry no
-            # lvmlockctl of their own.  The probe joins the daemon's
-            # network namespace (found through the shared host PID
-            # namespace) because lvmlockctl --info transfers its answer
-            # over an abstract socket.  Mounting the whole host /run
-            # follows the node DaemonSet idiom (manager/node.yaml) and
-            # keeps the pod startable (reporting, not mount-failing)
-            # on nodes where no lock daemon ever ran.
+            # published /run/lvm/lvmlockd.socket — the kubusan-lockd
+            # DaemonSet is the documented lock stack since issue #138
+            # (its own pod since finding N2), and hosts (RHCOS, the
+            # lab) carry no lvmlockctl of their own.  lvmlockctl --info
+            # answers over an ABSTRACT socket (network-namespace
+            # scoped): the lockd pod runs hostNetwork, so joining the
+            # daemon's netns through the shared host PID namespace is
+            # a no-op there and still finds pre-N2 and native daemons
+            # (internal/preflight lockProbe).  Mounting the whole host
+            # /run keeps the pod startable (reporting, not
+            # mount-failing) on nodes where no lock daemon ever ran.
             - name: host-run
               mountPath: /run
           resources:

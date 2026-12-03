@@ -36,7 +36,8 @@ var namespaceObject = corev1.Namespace{
 // TestManifestSetSanity pins the embedded set on top of the generated
 // file: the kinds an OLM install needs must be in there, with the release
 // image and — the ocp4bm regression this whole wave guards against — the
-// lvmlockd sidecar in the node DaemonSet.
+// dedicated kubusan-lockd DaemonSet (finding N2: OnDelete, its own pod,
+// no sidecar left in node-controller-manager).
 func TestManifestSetSanity(t *testing.T) {
 	objs, err := operands.Manifests()
 	if err != nil {
@@ -51,7 +52,7 @@ func TestManifestSetSanity(t *testing.T) {
 		}
 	}
 	for kind, want := range map[string]int{
-		"DaemonSet":           2,
+		"DaemonSet":           3,
 		"CSIDriver":           1,
 		"VolumeSnapshotClass": 1,
 		"ClusterRole":         1,
@@ -70,7 +71,7 @@ func TestManifestSetSanity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: spec.template.spec: %v", o.GetName(), err)
 		}
-		// Both node workloads must ride the dedicated PriorityClass
+		// Every node workload must ride the dedicated PriorityClass
 		// (finding N11: system-node-critical is kube-system-only).
 		if pc, _, _ := unstructured.NestedString(podSpec, "priorityClassName"); pc != "kubusan-node-critical" {
 			t.Errorf("%s: priorityClassName = %q, want kubusan-node-critical",
@@ -88,9 +89,63 @@ func TestManifestSetSanity(t *testing.T) {
 		if !hasDriver {
 			t.Errorf("%s: no kubusan driver image in %v", o.GetName(), images)
 		}
-		if o.GetName() == "node-controller-manager" && !slices.Contains(names, "lvmlockd") {
-			t.Errorf("node-controller-manager lost its lvmlockd sidecar: containers %v", names)
+		switch o.GetName() {
+		case "node-controller-manager":
+			if slices.Contains(names, "lvmlockd") {
+				t.Errorf("node-controller-manager still carries the lvmlockd sidecar: containers %v", names)
+			}
+		case "kubusan-lockd":
+			if !slices.Contains(names, "lockd") {
+				t.Errorf("kubusan-lockd lost its lockd container: containers %v", names)
+			}
+			if strategy, _, _ := unstructured.NestedString(o.Object, "spec", "updateStrategy", "type"); strategy != "OnDelete" {
+				t.Errorf("kubusan-lockd updateStrategy = %q, want OnDelete (planned lock-stack restarts only)", strategy)
+			}
+			if hn, _, _ := unstructured.NestedBool(podSpec, "hostNetwork"); !hn {
+				t.Error("kubusan-lockd must run hostNetwork (finding N2: the lock daemon must live in the host's network namespace)")
+			}
+			if hp, _, _ := unstructured.NestedBool(podSpec, "hostPID"); !hp {
+				t.Error("kubusan-lockd must run hostPID (foreign-daemon classification, nsenter lease re-acquisition)")
+			}
+			// Finding N2: an OOM limit on the lock stack is a chain
+			// the node falls down - requests only, NO limits.
+			for _, c := range containers {
+				cm := c.(map[string]any)
+				if resources, ok := cm["resources"].(map[string]any); ok {
+					if _, hasLimits := resources["limits"]; hasLimits {
+						t.Errorf("kubusan-lockd container %v carries resource limits; the lock stack must not be OOM-killable by its own limit", cm["name"])
+					}
+				}
+			}
 		}
+	}
+}
+
+// markLockdCovered writes a healthy DaemonSet status onto the embedded
+// kubusan-lockd operand (envtest runs no DaemonSet controller, so
+// nobody else would): the migration gate and the rollout step read
+// exactly these fields. A no-op when the operand is not in the cluster
+// (the fresh-install path the gate deliberately exempts).
+func markLockdCovered(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	ds := &appsv1.DaemonSet{}
+	if err := apiClient.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "kubusan-lockd"}, ds); err != nil {
+		if apierrors.IsNotFound(err) {
+			return
+		}
+		t.Fatal(err)
+	}
+	ds.Status = appsv1.DaemonSetStatus{
+		ObservedGeneration:     ds.Generation,
+		DesiredNumberScheduled: 1,
+		NumberReady:            1,
+		NumberAvailable:        1,
+		UpdatedNumberScheduled: 1,
+	}
+	if err := apiClient.Status().Update(ctx, ds); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -129,16 +184,19 @@ func TestReconcileCreatesOperands(t *testing.T) {
 		t.Error("aggregate ClusterRole lacks the managed marker")
 	}
 
-	for _, name := range []string{"csi-node-plugin", "node-controller-manager"} {
+	for _, name := range []string{"csi-node-plugin", "kubusan-lockd", "node-controller-manager"} {
 		ds := &appsv1.DaemonSet{}
 		if err := apiClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, ds); err != nil {
 			t.Errorf("DaemonSet %s: %v", name, err)
-			continue
 		}
 		if ds.Labels[operands.ManagedLabel] != operands.ManagedValue {
 			t.Errorf("DaemonSet %s lacks the managed marker", name)
 		}
 	}
+	// Report the lockd DaemonSet covered (envtest has no DaemonSet
+	// controller), so the migration gate lets the node-side operands
+	// through in every later pass of every later test too.
+	markLockdCovered(t)
 
 	// envtest serves volumesnapshotclasses (testdata CRD), so the class
 	// must have been created for real.
@@ -162,6 +220,7 @@ func TestReconcileIdempotent(t *testing.T) {
 	if err := r.Reconcile(ctx); err != nil {
 		t.Fatalf("first pass: %v", err)
 	}
+	markLockdCovered(t)
 	dsBefore := &appsv1.DaemonSet{}
 	if err := apiClient.Get(ctx,
 		client.ObjectKey{Namespace: testNamespace, Name: "csi-node-plugin"}, dsBefore); err != nil {
@@ -200,6 +259,7 @@ func TestReconcileIdempotent(t *testing.T) {
 // keeps running untouched; the operator only fills what is missing.
 func TestSkipsUnmanagedExisting(t *testing.T) {
 	ctx := context.Background()
+	markLockdCovered(t)
 	// Tear down operands an earlier test may have created (shared envtest
 	// API server), then plant an unmanaged DaemonSet.
 	key := client.ObjectKey{Namespace: testNamespace, Name: "csi-node-plugin"}
@@ -257,6 +317,7 @@ func TestSkipsUnmanagedExisting(t *testing.T) {
 
 func TestVolumeSnapshotClassDeferred(t *testing.T) {
 	ctx := context.Background()
+	markLockdCovered(t)
 	vsc := &unstructured.Unstructured{}
 	vsc.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: "snapshot.storage.k8s.io", Version: "v1", Kind: "VolumeSnapshotClass",

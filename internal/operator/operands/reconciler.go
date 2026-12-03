@@ -4,6 +4,9 @@ package operands
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -61,6 +64,25 @@ const (
 	daemonSetKind           = "DaemonSet"
 	csiDriverKind           = "CSIDriver"
 	privilegedPSALabelValue = "privileged"
+
+	// lockdDaemonSetName and nodeDaemonSetName are the two operands
+	// whose apply ORDER finding N2 makes security-relevant: the
+	// dedicated lock-manager DaemonSet must cover a node BEFORE the
+	// node-controller-manager loses its lock-manager sidecar (the
+	// migration from the pre-N2 form), and the OnDelete rollout of the
+	// lockd DaemonSet is driven by rolloutLockdPods below.  The names
+	// match deploy/kubernetes/manager/lockd.yaml and node.yaml.
+	lockdDaemonSetName = "kubusan-lockd"
+	nodeDaemonSetName  = "node-controller-manager"
+
+	// lockdTemplateHashAnnotation carries the hash of the lockd pod
+	// template the OPERATOR of this version wants.  A DaemonSet's
+	// status reports no revisions, so this is what lets the planned
+	// rollout tell an old pod from a current one: the DaemonSet
+	// controller copies pod-template annotations onto every pod, so
+	// comparing a pod's annotation against the template's is exactly
+	// "was this pod built from the spec we manage?".
+	lockdTemplateHashAnnotation = "kubusan.io/lockd-template-hash"
 )
 
 // ReconcileInterval is the cadence of a successful pass; RetryInterval the
@@ -216,11 +238,267 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 				continue
 			}
 		}
+		if kind == daemonSetKind && desired.GetName() == lockdDaemonSetName {
+			// Stamp the wanted pod-template hash before applying
+			// (see lockdTemplateHashAnnotation): this is what the
+			// planned rollout compares pods against.
+			stampLockdTemplateHash(desired)
+		}
+		if kind == daemonSetKind && desired.GetName() == nodeDaemonSetName {
+			// Migration order (finding N2): updating the node
+			// DaemonSet toward its sidecar-free form kills the lock
+			// daemons that run inside the OLD pods.  Doing that while
+			// the dedicated kubusan-lockd DaemonSet does not cover the
+			// node yet opens a window in which activated shared-VG
+			// volumes hold no lease at all - the exact hazard the
+			// dedicated DaemonSet exists to close.  Fresh installs are
+			// exempt (lockdCoversNodes): nothing runs yet, so nothing
+			// can lose a lease.
+			ready, err := r.lockdCoversNodes(ctx)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("checking the %s coverage: %w", lockdDaemonSetName, err))
+				continue
+			}
+			if !ready {
+				logger.Info("deferring the node DaemonSet until the lock-manager DaemonSet covers the nodes "+
+					"(finding N2 migration order: the lock stack first, then the pod form that drops it)",
+					"operand", nodeDaemonSetName)
+				errs = append(errs, fmt.Errorf("%s not ready yet: deferring %s", lockdDaemonSetName, nodeDaemonSetName))
+				continue
+			}
+		}
 		if err := r.apply(ctx, desired); err != nil {
 			errs = append(errs, fmt.Errorf("%s %q: %w", kind, desired.GetName(), err))
 		}
 	}
+
+	// The kubusan-lockd DaemonSet updates OnDelete (an accidental
+	// template restart would drop a node's lease stack); the planned
+	// rollout is this reconciler's job - one old-revision pod per pass
+	// while the rest of the fleet stays covered.
+	if err := r.rolloutLockdPods(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("rolling out %s: %w", lockdDaemonSetName, err))
+	}
 	return errors.Join(errs...)
+}
+
+// lockdCoversNodes reports whether updating the node DaemonSet now is
+// safe from the lease point of view: the dedicated lock-manager
+// DaemonSet must be reported by the DaemonSet controller as covering
+// the nodes (at least one ready pod, at most one node uncovered -
+// the same availability budget the DaemonSet rollout itself uses), or
+// the node DaemonSet must not exist at all (fresh install: there is no
+// running workload that could lose a lease, and the node pods wait on
+// the lockd socket themselves through the HostProvisioner).
+//
+// The budget tolerates exactly one uncovered node on purpose: a dead
+// node never hosts a ready pod, and demanding numberReady == desired
+// would stall the migration (and every later node DaemonSet update)
+// forever on a single unreachable node.  Two or more dead nodes pause
+// the node-side update by design - an operator should look at that
+// cluster before the driver changes its own pod form underneath it.
+func (r *Reconciler) lockdCoversNodes(ctx context.Context) (bool, error) {
+	key := client.ObjectKey{Namespace: r.Namespace, Name: nodeDaemonSetName}
+	node := &unstructured.Unstructured{}
+	node.SetGroupVersionKind(daemonSetGVK())
+	if err := r.Client.Get(ctx, key, node); apierrors.IsNotFound(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+
+	lockd := &unstructured.Unstructured{}
+	lockd.SetGroupVersionKind(daemonSetGVK())
+	if err := r.Client.Get(ctx,
+		client.ObjectKey{Namespace: r.Namespace, Name: lockdDaemonSetName}, lockd); apierrors.IsNotFound(err) {
+		// Not applied yet; the same pass applies it before this check
+		// would be reached for the node DaemonSet (desired() orders
+		// kubusan-lockd alphabetically before node-controller-manager),
+		// so "absent" here means the apply failed - block and retry.
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+
+	observed, _, _ := unstructured.NestedInt64(lockd.Object, "status", "observedGeneration")
+	if observed < lockd.GetGeneration() {
+		// The DaemonSet controller has not processed the current spec
+		// (or does not exist in this test environment) - no trustworthy
+		// coverage report yet.
+		return false, nil
+	}
+	desired, _, _ := unstructured.NestedInt64(lockd.Object, "status", "desiredNumberScheduled")
+	if desired == 0 {
+		// No node wants the pod (empty cluster, or every node tainted
+		// away): there is nothing to cover.
+		return true, nil
+	}
+	ready, _, _ := unstructured.NestedInt64(lockd.Object, "status", "numberReady")
+	unavailable, _, _ := unstructured.NestedInt64(lockd.Object, "status", "numberUnavailable")
+	return ready >= 1 && unavailable <= 1, nil
+}
+
+// rolloutLockdPods advances the planned rollout of the OnDelete
+// kubusan-lockd DaemonSet by deleting AT MOST one old-revision pod per
+// pass.  The DaemonSet controller recreates it from the current
+// template immediately; the next pass (60 s later, or 10 s on a retry)
+// sees its readiness reflected in status and advances again - so an
+// image bump rolls node by node, never taking more than one node's
+// lock stack down at a time, and a stuck node halts the walk with at
+// most one uncovered node instead of cascading.
+func (r *Reconciler) rolloutLockdPods(ctx context.Context) error {
+	logger := log.FromContext(ctx).WithName("operand-reconciler")
+
+	lockd := &unstructured.Unstructured{}
+	lockd.SetGroupVersionKind(daemonSetGVK())
+	if err := r.Client.Get(ctx,
+		client.ObjectKey{Namespace: r.Namespace, Name: lockdDaemonSetName}, lockd); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+
+	wanted, found, err := unstructured.NestedString(lockd.Object,
+		"spec", "template", "metadata", "annotations", lockdTemplateHashAnnotation)
+	if err != nil {
+		return fmt.Errorf("reading the %s template stamp: %w", lockdDaemonSetName, err)
+	}
+	if !found || wanted == "" {
+		// Not operator-stamped (a kustomize install manages this
+		// DaemonSet): the rollout is the administrator's, as documented.
+		return nil
+	}
+	unavailable, _, _ := unstructured.NestedInt64(lockd.Object, "status", "numberUnavailable")
+	if unavailable > 1 {
+		// More than the budget is already down; wait for it to recover
+		// before deleting another pod (the retry interval revisits).
+		logger.Info("lockd rollout paused: too many pods unavailable",
+			"numberUnavailable", unavailable)
+		return nil
+	}
+
+	selector, err := metav1.LabelSelectorAsSelector(
+		&metav1.LabelSelector{MatchLabels: selectorMatchLabels(lockd)})
+	if err != nil {
+		return fmt.Errorf("could not read the %s selector: %w", lockdDaemonSetName, err)
+	}
+	pods := &unstructured.UnstructuredList{}
+	pods.SetGroupVersionKind(podListGVK())
+	if err := r.Client.List(ctx, pods,
+		client.InNamespace(r.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return err
+	}
+
+	var oldest string
+	var oldestObj client.Object
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.GetDeletionTimestamp() != nil {
+			continue
+		}
+		if pod.GetAnnotations()[lockdTemplateHashAnnotation] == wanted {
+			continue // built from the current template
+		}
+		// Deterministic order: one pass per node, names ascending.
+		if oldest == "" || pod.GetName() < oldest {
+			oldest = pod.GetName()
+			oldestObj = pod
+		}
+	}
+	if oldestObj == nil {
+		return nil // pods all current: an OnDelete rollout is done by DELETING them
+	}
+	if err := r.Client.Delete(ctx, oldestObj); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	logger.Info("deleted an old-template lock-manager pod for the planned rollout "+
+		"(one per pass; the replacement rejoins and its lease keeper re-takes this node's leases)",
+		"pod", oldest, "templateHash", wanted)
+	return nil
+}
+
+// stampLockdTemplateHash writes lockdTemplateHashAnnotation onto the
+// desired lockd pod template: a hash of the template WITHOUT the
+// annotation itself (so the value is stable across passes and derives
+// purely from what this operator release wants the pod to be).
+// DaemonSet controllers copy template annotations onto pods, which
+// turns the annotation into "which operator version built this pod".
+func stampLockdTemplateHash(desired *unstructured.Unstructured) {
+	template, found, err := unstructured.NestedMap(desired.Object, "spec", "template")
+	if err != nil || !found {
+		return
+	}
+	hash := templateHash(template)
+	annotations, found, err := unstructured.NestedStringMap(desired.Object,
+		"spec", "template", "metadata", "annotations")
+	if err != nil {
+		return
+	}
+	if !found || annotations == nil {
+		annotations = map[string]string{}
+	}
+	if annotations[lockdTemplateHashAnnotation] == hash {
+		return
+	}
+	annotations[lockdTemplateHashAnnotation] = hash
+	if err := unstructured.SetNestedStringMap(desired.Object, annotations,
+		"spec", "template", "metadata", "annotations"); err != nil {
+		return
+	}
+}
+
+// templateHash renders the pod template (minus the rollout annotation,
+// which is derived, not input) and hashes it.  encoding/json sorts map
+// keys, so the value is deterministic across processes and releases.
+func templateHash(template map[string]any) string {
+	clone := make(map[string]any, len(template))
+	for k, v := range template {
+		clone[k] = v
+	}
+	if meta, ok := clone["metadata"].(map[string]any); ok {
+		metaCopy := make(map[string]any, len(meta))
+		for k, v := range meta {
+			metaCopy[k] = v
+		}
+		if annotations, ok := metaCopy["annotations"].(map[string]any); ok {
+			annotationsCopy := make(map[string]any, len(annotations))
+			for k, v := range annotations {
+				if k == lockdTemplateHashAnnotation {
+					continue
+				}
+				annotationsCopy[k] = v
+			}
+			// Drop the key entirely when the stamp was its only entry:
+			// absent and empty-map encode differently in JSON, and the
+			// hash MUST be identical whether or not the stamp is already
+			// on the template - otherwise every other pass would re-
+			// write the DaemonSet spec (generation bump, coverage gate
+			// stuck behind it).
+			if len(annotationsCopy) > 0 {
+				metaCopy["annotations"] = annotationsCopy
+			} else {
+				delete(metaCopy, "annotations")
+			}
+		}
+		clone["metadata"] = metaCopy
+	}
+	data, err := json.Marshal(clone)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// selectorMatchLabels digs the DaemonSet's spec.selector.matchLabels
+// out (the only selector shape deploy/kubernetes generates).
+func selectorMatchLabels(ds *unstructured.Unstructured) map[string]string {
+	labels, found, err := unstructured.NestedStringMap(ds.Object, "spec", "selector", "matchLabels")
+	if err != nil || !found {
+		return nil
+	}
+	return labels
 }
 
 func (r *Reconciler) desired() []*unstructured.Unstructured {

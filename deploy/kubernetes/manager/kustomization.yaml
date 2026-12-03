@@ -2,4 +2,5 @@
 
 resources:
   - cluster.yaml
+  - lockd.yaml
   - node.yaml

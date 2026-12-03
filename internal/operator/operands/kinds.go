@@ -25,6 +25,16 @@ func coreNamespaceGVK() schema.GroupVersionKind {
 	return schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}
 }
 
+// daemonSetGVK and podListGVK back the lockd migration gate and the
+// planned-rollout step (reconciler.go) on unstructured clients.
+func daemonSetGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "DaemonSet"}
+}
+
+func podListGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{Version: "v1", Kind: "PodList"}
+}
+
 // isNamespacedKind decides which embedded operands land in the driver
 // namespace.  The generated set holds exactly one namespaced kind (the
 // node DaemonSets); cluster-scoped kinds (CSIDriver, ClusterRole,

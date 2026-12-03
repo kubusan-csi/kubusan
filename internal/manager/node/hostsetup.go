@@ -90,12 +90,16 @@ const (
 	EventReasonKernelModuleFailed = "KernelModuleLoadFailed"
 	EventReasonHostIDFailed       = "HostIDReservationFailed"
 	EventReasonLvmLocalConfFailed = "LvmLocalConfWriteFailed"
-	EventReasonLockdNotReady      = "LvmlockdSidecarNotReady"
+	// EventReasonLockdNotReady keeps its historical name (dashboards
+	// and runbooks grep for it); "Sidecar" in the reason predates the
+	// dedicated kubusan-lockd DaemonSet of finding N2.
+	EventReasonLockdNotReady = "LvmlockdSidecarNotReady"
 
-	// LvmlockdSocketPath is where the lvmlockd sidecar binds its control
-	// socket on the host (lvm's locking/lockd_socket default); a host
-	// lvm command reaching that socket is the proof the whole lockd
-	// stack is up.
+	// LvmlockdSocketPath is where the lock-manager DaemonSet binds its
+	// host socket (lvm's locking/lockd_socket default; the kubusan-lockd
+	// pod publishes it through its hostPath /run mount); a host lvm
+	// command reaching that socket is the proof the whole lockd stack
+	// is up.
 	LvmlockdSocketPath = "/run/lvm/lvmlockd.socket"
 
 	// defaultLockdSocketGracePasses bounds the socket wait: 10 passes at
@@ -322,7 +326,7 @@ func (p *HostProvisioner) passLockdSocket(logger logr.Logger) bool {
 	if p.socketPasses >= grace {
 		p.socketGaveUp = true
 		p.eventf(EventReasonLockdNotReady,
-			"no lvmlockd socket at %s on node %s after %d provisioning passes; proceeding anyway - shared VGs will report lockspace failures until the lvmlockd container of the node-controller-manager pod answers (plain VGs are unaffected)",
+			"no lvmlockd socket at %s on node %s after %d provisioning passes; proceeding anyway - shared VGs will report lockspace failures until the kubusan-lockd pod on this node answers (plain VGs are unaffected)",
 			LvmlockdSocketPath, config.LocalNodeName, p.socketPasses)
 		return true
 	}
