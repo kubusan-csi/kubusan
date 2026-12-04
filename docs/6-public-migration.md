@@ -104,7 +104,7 @@ GitHub package visibility is **not** inherited from the repository
 ```console
 $ TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubusan:pull" \
     | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-$ for ref in v0.17.0-beta sha256:c647a0aaa7925a14491d85a110d82fb3d626d257f4398a9a7f2b4ddeedc15ddd; do
+$ for ref in v0.17.0-beta sha256:c9f2f5d7d0fffd504e5a538ff729c7fa5a4258e4e097449bebbf8bcd0a40e481; do
     curl -s -o /dev/null -w "%{http_code}  ${ref}\n" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
