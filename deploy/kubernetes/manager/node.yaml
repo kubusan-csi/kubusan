@@ -20,7 +20,7 @@ spec:
       # See deploy/kubernetes/priorityclass.yaml: everything in this pod
       # serves the node's volumes; the lock-manager daemons it used to
       # carry as a sidecar now live in their own kubusan-lockd DaemonSet
-      # (deploy/kubernetes/manager/lockd.yaml, finding N2) so operator
+      # (deploy/kubernetes/manager/lockd.yaml) so operator
       # restarts of this pod no longer drop the node's leases.
       priorityClassName: kubusan-node-critical
       terminationGracePeriodSeconds: 10
@@ -115,7 +115,7 @@ spec:
               # (NBD streams through the kernel page cache), so it is
               # a small process.  The limit is headroom, not an
               # expected footprint — raise it with the connection
-              # counts on NBD-heavy sites (finding N11: every node
+              # counts on NBD-heavy sites (every node
               # container carries requests+limits now; tune per
               # cluster, see docs/5-operator.md).
               cpu: 500m

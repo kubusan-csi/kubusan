@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Regression test for F5 (v0.17.0-beta ocp4bm UAT, issue #92 family):
+# Regression test for the full-pool snapshot livelock (v0.17.0-beta
+# ocp4bm UAT, issue #92 family):
 # a snapshot requested against a FULL, DEACTIVATED per-PVC thin pool
 # must converge, not livelock.  Repro sequence (the deterministic OCP
 # finding): fill the volume past the autoextend threshold while the

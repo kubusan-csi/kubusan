@@ -29,8 +29,8 @@ rules:
   - apiGroups: [apps]
     resources: [daemonsets]
     verbs: [get, list, watch, create, update, patch]
-  # pods: the planned rollout of the OnDelete kubusan-lockd DaemonSet
-  # (finding N2) - list this namespace's lockd pods to find the next
+  # pods: the planned rollout of the OnDelete kubusan-lockd
+  # DaemonSet - list this namespace's lockd pods to find the next
   # old-revision one, delete exactly that one per pass.  NOT create/
   # edit: the reconciler never plants pods, and a token that could
   # would not need DaemonSets to abuse this namespace.

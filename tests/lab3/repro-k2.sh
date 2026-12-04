@@ -4,7 +4,7 @@
 # K2 canonical repro: manager-crash lockstep, deterministic QMP node
 # names, and correct-data re-export (v0.16.1 gate).
 #
-# Finding K2: the manager kept an in-memory counter that named each
+# The original finding: the manager kept an in-memory counter that
 # blockdev-add node "blockdev-N", while the swallowed "Duplicate nodes
 # with node-name" answer made a colliding add a silent SUCCESS.  A
 # manager restart that did NOT restart qemu-storage-daemon could thus

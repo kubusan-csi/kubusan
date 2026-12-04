@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The node-local lock-manager stack (sanlock supervised by lvmlockd) as
-# its OWN DaemonSet, one pod per node (finding N2; see internal/lockd).
+# its OWN DaemonSet, one pod per node (see internal/lockd).
 #
 # Why this is NOT a sidecar of the node-controller-manager pod: a
 # sidecar dies with every operator upgrade, rollout restart, OOM kill
@@ -32,7 +32,7 @@
 # mounted host /run and reach across namespaces either way, but
 # lvmlockctl --info answers over an ABSTRACT socket - namespace-scoped,
 # and the reason the old sidecar's standby detection and the
-# liveness probes were structurally blind (finding N14).  In the host
+# liveness probes were structurally blind.  In the host
 # namespace the supervisor's standby validation, the docs' lvmlockctl
 # diagnostics and host-provided daemons (docs/1 adoption mode) all
 # agree; the pod opens no TCP port (dnsPolicy Default, no Service).
@@ -55,13 +55,13 @@
 #
 # Scheduling: the pod is as un-evictable as Kubernetes allows -
 # kubusan-node-critical priority (deploy/kubernetes/priorityclass.yaml)
-# and NO memory limit (finding N2): sanlock and lvmlockd are small C
+# and NO memory limit: sanlock and lvmlockd are small C
 # daemons (single-digit MiB RSS each), but an OOM kill takes the node's
 # lock managers down and every volume operation on the node follows.
 # Requests keep the accounting honest; a site under memory pressure
 # must be able to lose the scheduler's tie-break here, not the leases.
 #
-# No probes - deliberately (finding N14, carried over): the supervisor
+# No probes - deliberately (carried over from the sidecar form): the supervisor
 # IS the liveness signal (it exits when either daemon dies, so kubelet
 # restarts the container with a consistent pair), and no in-pod
 # consumer gates on this container being "ready".  A standby container
@@ -114,7 +114,7 @@ spec:
             requests:
               cpu: 25m
               memory: 32Mi
-            # NO limits, on purpose (finding N2): see the header. An
+            # NO limits, on purpose: see the header. An
             # OOM-kill here costs this node every volume operation it
             # serves until the pod is back.
           volumeMounts:

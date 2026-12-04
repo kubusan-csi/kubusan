@@ -125,7 +125,7 @@ spec:
               mountPath: /run
             - name: dev
               mountPath: /dev
-          # No probes here — deliberately (finding N14).  The removed
+          # No probes here — deliberately.  The removed
           # startupProbe ran `lvmlockctl --info`, which can only ever
           # answer for a daemon THIS container can reach: AF_UNIX
           # connections are bound to the network namespace that
@@ -148,7 +148,7 @@ spec:
               cpu: 25m
               memory: 32Mi
             limits:
-              # Generous on purpose (finding N11): sanlock and
+              # Generous on purpose: sanlock and
               # lvmlockd are small C daemons (single-digit MiB RSS
               # each), but an OOM-kill of THIS container takes the
               # node's lock managers down and every volume operation
@@ -187,7 +187,7 @@ spec:
               # (NBD streams through the kernel page cache), so it is
               # a small process.  The limit is headroom, not an
               # expected footprint — raise it with the connection
-              # counts on NBD-heavy sites (finding N11: every node
+              # counts on NBD-heavy sites (every node
               # container carries requests+limits now; tune per
               # cluster, see docs/5-operator.md).
               cpu: 500m

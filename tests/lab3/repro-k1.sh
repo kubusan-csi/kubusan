@@ -3,7 +3,7 @@
 #
 # K1 canonical repro: RWO cross-node enforcement probe (v0.16.1 gate).
 #
-# Finding K1 (lab3, m0-2930586): a second pod carrying the SAME
+# The original finding (lab3, m0-2930586): a second pod carrying the SAME
 # ReadWriteOnce claim scheduled onto another node while the volume was
 # mounted rw there, and NodeStageVolume happily staged it - two rw
 # globalmounts of one ext4, concurrent writers, fsck "corrections"

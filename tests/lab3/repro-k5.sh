@@ -3,8 +3,8 @@
 #
 # K5 canonical repro: RWX activation hand-off with ZERO EIO (v0.16.1 gate).
 #
-# Finding K5 (lab3, m0-2930586, k5-1 evidence run): an RWX volume's LV
-# is active on exactly one node; the other nodes consume it through the
+# The original finding (lab3, m0-2930586, k5-1 evidence run): an RWX
+# volume's LV is active on exactly one node; the other nodes consume it through the
 # NBD export served there.  Deleting the owner pod migrates activation
 # to a surviving node - but the old sequence was a race, not a
 # handshake: claim flip -> deactivation -> the surviving consumer's dm

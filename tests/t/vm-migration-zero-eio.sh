@@ -4,7 +4,7 @@
 
 # VM consumer test: live migration of a VM whose root volume is a KubuSAN
 # RWX Block DataVolume must be a ZERO-EIO activation hand-off. This pins
-# the v0.16.1 activation-handoff fix (finding K5, issue #60, PRs #109 and
+# the v0.16.1 activation-handoff fix (issue #60, PRs #109 and
 # #111): the export host must not deactivate the backing device (or stop
 # serving) while another node still has a live mapped I/O path -- clients
 # suspend and disconnect FIRST.
