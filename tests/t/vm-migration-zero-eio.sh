@@ -65,33 +65,13 @@ samplers=()
 apm_log="${temp_dir}/zio-activeon-$( date +%s ).log"
 dm_logs=()
 
-# Usage: node_controller_manager_pod <node_name>
-# Pod of the per-node DaemonSet that carries the host dm/LVM access
-# (hostPID + privileged, default container "manager").
-node_controller_manager_pod() {
-    kubectl get pod --namespace kubusan-system \
-        --selector 'app.kubernetes.io/component=node-controller-manager' \
-        --field-selector "spec.nodeName=$1" \
-        -o jsonpath='{.items[0].metadata.name}' 2> /dev/null || true
-}
-
 # Usage: node_dm_lines <node_name>
-# Echo "<name> <open-count>" lines of the host device-mapper devices
-# belonging to this test's volume; empty output with exit status 0 means
-# no such device (clean), exit 1 means the probe itself failed. Uses the
-# host's dmsetup through nsenter --target 1 --all -- the identical path
-# the driver itself takes (internal/common/commands RunOnHost).
+# The volume's host device-mapper lines on a node — thin wrapper over the
+# shared ksan-node-dm-lines helper (tests/kubevirt/lib.sh), bound to this
+# test's volume: device-mapper renders LVM "-" as "--", so every dm device
+# of the volume contains ${dm_sub}.
 node_dm_lines() {
-    local pod out
-    pod="$( node_controller_manager_pod "$1" )"
-    [[ -n "${pod}" ]] || return 1
-    # -c is NOT cosmetic: dmsetup rejects -o FIELD without a report
-    # separator (rc=1 "Option not recognised" on device-mapper 1.02.207,
-    # measured on RHCOS).  With -c the fields come colon-separated
-    # ("name:open"), which dm_source_closed parses below.
-    out="$( kubectl exec --namespace kubusan-system "${pod}" -- \
-        nsenter --target 1 --all dmsetup info -c --noheadings -o name,open 2> /dev/null )" || return 1
-    printf '%s\n' "${out}" | grep -F "${dm_sub}" || true
+    ksan-node-dm-lines "$1" "${dm_sub}"
 }
 
 # Usage: volume_attached_nodes
@@ -184,7 +164,7 @@ dump_evidence() {
     local node pod
     for node in "${node_before:-}" "${node_after:-}"; do
         [[ -n "${node}" ]] || continue
-        pod="$( node_controller_manager_pod "${node}" )"
+        pod="$( ksan-node-controller-manager-pod "${node}" )"
         [[ -n "${pod}" ]] || continue
         echo "  [${node} ${pod}]"
         kubectl logs --namespace kubusan-system "${pod}" --all-containers --prefix --since=15m 2> /dev/null |

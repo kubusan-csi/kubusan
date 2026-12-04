@@ -88,6 +88,7 @@ nor the qemu-guest-agent.
 | `t/vm-clone.sh` | FS→FS clone via plain PVC `dataSource` (VolumeContentSource, no snapshot) → fresh VM boots with the data |
 | `t/vm-live-migration.sh` | RWX Block DV → LiveMigratable + StorageLiveMigratable asserted → `virtctl migrate` → node changed, marker intact, guest uptime proves no reboot. Uses the cluster's configured migration network (no NAD assumptions); needs ≥2 nodes |
 | `t/vm-migration-zero-eio.sh` | RWX Block DV + a continuous O_DIRECT writer **inside** the guest → `virtctl migrate` → **zero failed writes** (no ERR/EIO lines), gap-free write sequence through the whole window, exactly one `thinpoollv` activation handover old-node → new-node, no leftover NbdExport host/client and no open dm device on the source. Pins the zero-EIO activation hand-off incl. NBD live migration fixed in v0.16.1 (issue #60, PRs #109/#111); **expected FAIL on v0.16.0**. Thin mode, needs ≥2 nodes |
+| `t/vm-migration-trio-integrity.sh` | Three VMs on three nodes, each with its own RWX Block DV and a **hash-chained write ledger** writer running inside the guest → migration waves: rotate, **converge all three onto one node**, spread back → after **every wave**: in-guest scrub of the whole ledger (payload, chain hash, gap-free positions, Round-0 stale-read marker) plus the zero-eio hygiene set, then after a clean guest poweroff the **host-side `e2fsck -fn`** on each detached LV (the check the never-rebooting guest cannot do) and `vgck`/`vgcfgbackup` on the VG. Catches migration data corruption the guest would never notice; placement steering via VMI nodeSelector with a counted re-migrate fallback (mode + attempts reported). Thin mode, needs ≥3 nodes, ~20–25 min |
 | `t/vm-hotplug.sh` | blank Block DV hotplugged into a running VMI (`virtctl addvolume`, gate: visible ≤60s) → mkfs + mount + write/read |
 | `t/vm-failure-node-agent.sh` | VM running on a volume → kill the KubuSAN node DaemonSet pod **on the VM's node** → VMI stays Running, guest I/O keeps working → stop/start re-attaches cleanly through the restarted agent |
 | `t/vm-failure-controller.sh` | snapshot in flight → kill the csi-controller-plugin pods → rollout back → VolumeSnapshotContent reaches readyToUse (no wedge), restore DV still works |
@@ -104,6 +105,12 @@ nor the qemu-guest-agent.
   `virtctl console`); runs N commands, returns each exit code, `--out`
   prints just the last command's stdout. Exit codes: 0 ok, 1 a command
   failed (`--strict`/`--out`), 2 session failure.
+* `tests/t/lib/vm-trio-ledger.sh` (one directory up, test-local) — emits
+  the POSIX-sh chained-ledger writer/scrubber that
+  `t/vm-migration-trio-integrity.sh` runs inside the guests, and proves
+  the mechanism offline: `bash tests/t/lib/vm-trio-ledger.sh selftest`
+  (loop/raw ext4 image, bit-flip/replay/hole/zeroed-round-0 injections
+  must all be caught — under busybox ash when available).
 
 Each VM test owns the namespace lifecycle: `ksan-vm-prepare` at the
 start (idempotent, purges a previous failed run's leftovers) and
