@@ -92,7 +92,7 @@ func RemoveForDetach(ctx context.Context, name string) error {
 			"(check for a stray FIFREEZE - thaw via a temporary mount + FITHAW - or for holders in /sys/dev/block/%s/holders and lsof; this detach retries)",
 		err, GetDevicePath(name), majorMinor)
 	log.FromContext(ctx).Error(busyErr,
-		"detach blocked by an unmounted but still-open device; the automatic Q8 thaw recovery was removed as unsafe, manual recovery required",
+		"detach blocked by an unmounted but still-open device; the automatic thaw recovery was removed as unsafe, manual recovery required",
 		"device", GetDevicePath(name), "majorMinor", majorMinor)
 	return busyErr
 }
