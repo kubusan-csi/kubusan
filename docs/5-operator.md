@@ -361,6 +361,20 @@ is in [docs/1-getting-started.md](1-getting-started.md).
   warning in [docs/1-getting-started.md](1-getting-started.md) applies
   to every v0.x upgrade.
 
+## Removing the driver cleanly
+
+The driver's custom resources — `Volume`, `Snapshot`, `ThinPoolLv` —
+carry a `kubusan.io/finalizer` whose only owner is the driver itself,
+so removal is order-sensitive: **delete the driver's CRs first, the
+driver second, the CRDs last.** With the controllers still up, each
+deletion finalizes cleanly (LVM teardown, detach); if the CRDs or the
+controller Deployments go away first, every remaining CR hangs in
+`Terminating` with no process left to release its finalizer — and a
+driver namespace stuck deleting on those CRs never completes either.
+Recovering from that means bringing the driver back (or clearing the
+finalizers by hand, forfeiting the LVM cleanup) and starting over. The
+section below is the full ordered walkthrough.
+
 ## Uninstall
 
 The operands deliberately carry **no ownerReferences**: some of them
@@ -372,14 +386,15 @@ Subscription does not tear the privileged node workloads down** —
 they keep running until an administrator removes them. The order:
 
 1. **User workloads and driver objects first.** Delete the Pods using
-   KubuSAN PVCs, then the PVCs, and wait until the `Volume` and
-   `Snapshot` CRs in the driver namespace have finalized — with the
-   controllers still up, their `kubusan.io/finalizer` owners release
-   the LVM volumes cleanly; doing this after step 2 is the documented
-   wall (see the gotchas further down).
+   KubuSAN PVCs, then the PVCs, and wait until the `Volume`,
+   `Snapshot` and `ThinPoolLv` CRs in the driver namespace have
+   finalized — with the controllers still up, their
+   `kubusan.io/finalizer` owners release the LVM volumes cleanly; doing
+   this after step 2 is the documented wall (see the gotchas further
+   down).
 
    ```console
-   $ kubectl -n kubusan-system get volumes,snapshots   # must end up empty
+   $ kubectl -n kubusan-system get volumes,snapshots,thinpoollvs   # must end up empty
    ```
 
 2. **Subscription and CSV away.** OLM owns the two controller
