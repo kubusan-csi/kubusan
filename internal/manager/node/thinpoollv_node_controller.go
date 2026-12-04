@@ -93,6 +93,20 @@ func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 // +kubebuilder:rbac:groups=kubusan.io,resources=thinpoollvs/status,verbs=get;update;patch,namespace=kubusan-system
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch,namespace=kubusan-system
 
+// poolActivationDeferralRequeue is the paced retry for an activation pass
+// the pre-activation gates deferred WITHOUT an error: the VG lockspace
+// comes up on lockd's own clock (its starter retries independently of
+// this reconcile), and no external event will kick this node when it
+// does - the controller only watches ThinPoolLvs, and nothing about the
+// CR changes while the lockspace starts.  A deferral that returned plain
+// nil therefore stalled the first thin pool activation after a VG was
+// created until some unrelated event arrived; re-arming our own timer is
+// what makes the wait self-healing again.  The issue #65 takeover hold
+// requeues at the same pace: there the foreign owner's status update
+// normally events us, the timer only covers an owner that died before
+// releasing the claim.
+const poolActivationDeferralRequeue = 20 * time.Second
+
 func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
@@ -132,7 +146,7 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	log.Info("ThinPoolLv is available, proceeding with node reconcile()")
 
-	inCharge, err := r.reconcileThinPoolLvActivation(ctx, thinPoolLv)
+	inCharge, deferred, err := r.reconcileThinPoolLvActivation(ctx, thinPoolLv)
 	if watch, ok := err.(*util.WatchPending); ok {
 		// issue #60: waiting for NBD clients to drain before deactivating;
 		// the watch that releases us updates the export, but re-arm the
@@ -142,6 +156,19 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if deferred {
+		// The pass ended with pending activation work here and NO error
+		// (lockspace not up yet, or a foreign node still holds the claim):
+		// the lockspace comes up on lockd's own clock, and until it does
+		// no CR change - the only thing this controller's watches react to
+		// - will kick this node.  Without our own timer the first thin
+		// pool activation that races a lockd start stalls until some
+		// unrelated event arrives (the pre-gate behaviour was to fail the
+		// lvchange, which made the error backoff requeue it).
+		log.Info("pool activation deferred; requeueing to retry on this node's own clock",
+			"requeueAfter", poolActivationDeferralRequeue)
+		return ctrl.Result{RequeueAfter: poolActivationDeferralRequeue}, nil
 	}
 
 	// Only continue when this node is the active node and we're not undergoing deletion.
@@ -401,10 +428,13 @@ func takeoverGate(ctx context.Context, c client.Client, thinPoolLv *v1alpha1.Thi
 //     old one (see commands.LvmThinPoolMetadataValidate).
 //
 // It returns proceed=false with a nil error when the pass is merely
-// deferred (lockspace down - the lockspace starter retries on its own
-// clock), and proceed=false with an error when activation is refused:
-// then it has already raised the error state (loud log, Warning event,
-// Available=False with a ThinPool* reason) for the operator.
+// deferred (lockspace down): the lockspace comes up on lockd's own
+// clock, and no external event will kick this node when it does, so the
+// caller must requeue the deferred pass (poolActivationDeferralRequeue).
+// proceed=false with an error means activation is refused: it has then
+// already raised the error state (loud log, Warning event,
+// Available=False with a ThinPool* reason) for the operator, and the
+// error backoff is the paced retry - the caller must NOT requeue on top.
 func (r *ThinPoolLvNodeReconciler) gatePoolActivation(
 	ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv, log logr.Logger,
 ) (bool, error) {
@@ -471,13 +501,22 @@ func (r *ThinPoolLvNodeReconciler) metadataValidator() func(vgName, lvName strin
 	return commands.LvmThinPoolMetadataValidate
 }
 
-// Activate or deactive the pool on the current node, if necessary.
-// Returns true if the reconciler should handle ThinLvs as well.
-func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) (bool, error) {
+// reconcileThinPoolLvActivation activates or deactivates the pool on the
+// current node, if necessary.  inCharge says whether this node should
+// handle the pool's ThinLvs as well.  deferred reports a pass that ended
+// while activation work here is still pending but without an error -
+// the takeover hold on a foreign owner or the activation gate's
+// lockspace check: neither wait is tied to a CR change, so the caller
+// must requeue (see poolActivationDeferralRequeue).  Refusals are errors
+// on purpose: they raise their state and the error backoff is their
+// paced retry.
+func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(
+	ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv,
+) (inCharge bool, deferred bool, err error) {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 	thinPoolIsActive, err := dm.IsLvmActive(ctx, thinPoolLv.Spec.VgName, thinPoolLv.Name)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	// See poolShouldBeActiveHere: on-demand activation for pending work.
 	thinPoolLvShouldBeActive := poolShouldBeActiveHere(thinPoolLv)
@@ -490,15 +529,15 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// consumes it.
 		blocked, forced := takeoverGate(ctx, r.Client, thinPoolLv, log)
 		if blocked {
-			return false, nil
+			return false, true, nil
 		}
 		if !thinPoolIsActive {
 			proceed, guardErr := r.gatePoolActivation(ctx, thinPoolLv, log)
 			if guardErr != nil {
-				return false, guardErr
+				return false, false, guardErr
 			}
 			if !proceed {
-				return false, nil
+				return false, true, nil
 			}
 
 			// activate LVM thin pool LV
@@ -510,7 +549,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 				"--monitor", "y",
 				thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name,
 			); lvmErr != nil {
-				return true, lvmErr
+				return true, false, lvmErr
 			}
 		}
 
@@ -530,7 +569,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// not the copy this reconcile started from; see
 		// commitActivationClaim.
 		if err := r.commitActivationClaim(ctx, thinPoolLv, condition, forced); err != nil {
-			return true, err
+			return true, false, err
 		}
 	} else if thinPoolIsActive || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName {
 		// Issue #65 stand-down guard: the CRs say ANOTHER node owns
@@ -545,7 +584,9 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 			log.Info("activation belongs to another node (issue #65); standing down without deactivating or touching its status bookkeeping",
 				"activeOnNode", thinPoolLv.Status.ActiveOnNode, "specActiveOnNode", thinPoolLv.Spec.ActiveOnNode,
 				"locallyActive", thinPoolIsActive)
-			return false, nil
+			// Not a deferral: this node has no pending work here, and any
+			// ownership move is a CR change that events us.
+			return false, false, nil
 		}
 
 		// Issue #60 last-line guard: never deactivate this pool (and with
@@ -564,7 +605,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// out of the list; a Volume that is gone or being deleted does
 		// not hold (deletion must keep making progress).
 		if err := r.holdDeactivationGates(ctx, thinPoolLv); err != nil {
-			return false, err
+			return false, false, err
 		}
 
 		// Deactivate all LVM thin LVs. The `vgchange
@@ -575,7 +616,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		// Status.ThinLvs[] so fail noisily to aid debugging.
 
 		if err := deactivateThinLvLocally(thinPoolLv); err != nil {
-			return false, err
+			return false, false, err
 		}
 
 		// deactivate LVM thin pool LV
@@ -588,7 +629,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 		)
 		if err != nil {
 			if !strings.Contains(string(output.Combined), "ailed to find") {
-				return false, err
+				return false, false, err
 			}
 			// NF-13: the pool LV was removed from storage out-of-band
 			// (e.g. a manual lvremove). Nothing is left to deactivate;
@@ -658,14 +699,14 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 			}
 			return changed, nil
 		}); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 
-	inCharge := thinPoolLv.Spec.ActiveOnNode == config.LocalNodeName &&
+	inCharge = thinPoolLv.Spec.ActiveOnNode == config.LocalNodeName &&
 		(thinPoolLv.Status.ActiveOnNode == "" || thinPoolLv.Status.ActiveOnNode == config.LocalNodeName) &&
 		(thinPoolLv.DeletionTimestamp == nil || len(thinPoolLv.Spec.ThinLvs) > 0)
-	return inCharge, nil
+	return inCharge, false, nil
 }
 
 // deactivateThinLvLocally deactivates all of the pool's thin LVs on this

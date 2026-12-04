@@ -310,6 +310,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **A deferred thin-pool activation pass is now requeued instead of
+  waiting for an unrelated event.**  The pool-activation gates above
+  defer a pass whose VG lockspace is not up yet - but the lockspace
+  comes up on lockd's own clock, and nothing about the ThinPoolLv
+  changes in the meantime, so no watch event ever reached the waiting
+  node again: the first thin-pool provisioning that ran ahead of the
+  lockd start on a node hung until some external event kicked it.
+  (Before the gates existed the activation command itself failed in
+  that window, and the error backoff requeued it implicitly - the
+  deferral branch of the v0.17 activation gates lost that
+  self-healing.)  Every error-free deferral - the lockspace gate and
+  the takeover hold on a foreign activation owner - now re-arms its
+  own 20 s timer; deferrals stay error-free (no Warning events, no
+  error-state churn), and refused activations keep the workqueue's
+  error backoff as their only retry clock.
+
 - **Thin pools flagged `needs-check` are no longer silently
   re-activated into an empty-metadata state.**  A thin pool can close
   uncleanly when the lock-manager sidecar on the holder node of an

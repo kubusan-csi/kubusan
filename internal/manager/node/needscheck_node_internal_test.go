@@ -90,10 +90,17 @@ func TestNeedsCheckPoolRefusesActivation(t *testing.T) {
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
 	r.autoextend = autoextend.NewManager(autoextend.DefaultConfig(), lvmPoolOps{}, lvmPoolOps{}, r)
 
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
+	res, err := r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: "pool-nc", Namespace: config.Namespace},
-	}); err == nil {
+	})
+	if err == nil {
 		t.Fatal("a needs-check pool must fail the reconcile (retried), got nil")
+	}
+	// A refusal is an error, not a deferral: the workqueue's error
+	// backoff is its paced retry, and an additional fixed-interval
+	// requeue on top would retry the refusal off-book.
+	if res.RequeueAfter != 0 {
+		t.Fatalf("a refused activation must retry via error backoff only, got Result %+v", res)
 	}
 
 	if issued := lvchangeIssued(fake); len(issued) != 0 {
@@ -145,10 +152,18 @@ func TestNeedsCheckPoolWaitsForLockspace(t *testing.T) {
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: &capturingRecorder{}}
 	r.autoextend = autoextend.NewManager(autoextend.DefaultConfig(), lvmPoolOps{}, lvmPoolOps{}, r)
 
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
+	res, err := r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: "pool-nc2", Namespace: config.Namespace},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("deferral is not an error, got %v", err)
+	}
+	// The lockspace comes up on lockd's own clock and no CR change
+	// events this node when it does: the deferral must re-arm its own
+	// timer, or the first thin pool activation after a VG was created
+	// waits for an unrelated external event.
+	if res.RequeueAfter <= 0 {
+		t.Fatalf("a deferred activation pass must be requeued, got Result %+v", res)
 	}
 
 	if issued := lvchangeIssued(fake); len(issued) != 0 {
@@ -186,10 +201,15 @@ func TestUnreadableMetadataPoolRefusesActivation(t *testing.T) {
 		}}
 	r.autoextend = autoextend.NewManager(autoextend.DefaultConfig(), lvmPoolOps{}, lvmPoolOps{}, r)
 
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
+	res, err := r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: "pool-e4", Namespace: config.Namespace},
-	}); err == nil {
+	})
+	if err == nil {
 		t.Fatal("a pool with an unreadable metadata superblock must fail the reconcile (retried), got nil")
+	}
+	// Refusal (not deferral): error backoff alone paces the retry.
+	if res.RequeueAfter != 0 {
+		t.Fatalf("a refused activation must retry via error backoff only, got Result %+v", res)
 	}
 
 	if issued := lvchangeIssued(fake); len(issued) != 0 {

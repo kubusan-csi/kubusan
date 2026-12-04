@@ -19,12 +19,15 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/manager/common/util"
+	"kubusan.io/kubusan/internal/manager/node/autoextend"
 	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
@@ -187,7 +190,7 @@ func TestForceTakeoverPoolStampsOwnerAndEvents(t *testing.T) {
 	)
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
 
-	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take"))
+	inCharge, _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take"))
 	if err != nil {
 		t.Fatalf("forced activation: %v", err)
 	}
@@ -226,7 +229,7 @@ func TestForceTakeoverPoolStampsOwnerAndEvents(t *testing.T) {
 	// message (naming the dead former owner).  The latch releases only
 	// on local deactivation - "annotation gone" is the normal consumed
 	// state and must NOT clear the stand-down guard's evidence.
-	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take")); err != nil {
+	if _, _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-take")); err != nil {
 		t.Fatalf("steady-state post-consumption reconcile: %v", err)
 	}
 	expectTakeoverEvents(t, rec)
@@ -235,6 +238,39 @@ func TestForceTakeoverPoolStampsOwnerAndEvents(t *testing.T) {
 	}
 	if c2 := mustFindCond(t, got, v1alpha1.ThinPoolLvConditionForceActivated); c2.Status != metav1.ConditionTrue {
 		t.Errorf("ForceActivated must hold True while this node owns the pool, got %+v", c2)
+	}
+}
+
+// The takeover hold is a deferral too: activation work is pending here
+// while a foreign node still holds the claim, and no CR change frees us
+// if that owner dies before stamping its release.  The full reconcile of
+// a blocked pass must therefore carry a paced requeue (the same lesson
+// the lockspace gate deferral learned).
+func TestTakeoverBlockRequeuesActivation(t *testing.T) {
+	pinLocalNode(t)
+	newEmptyFakes(t)
+
+	rec := &capturingRecorder{}
+	pool := newHandoffPool("vol65-block", hNodeB) // status: the foreign node still owns
+	pool.Spec.ActiveOnNode = hNodeA               // the volume controller flipped the claim here
+	c := handoffClient(
+		newHandoffVolume("vol65-block", "", []string{hNodeA}, []string{hNodeA}),
+		pool,
+	)
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
+	r.autoextend = autoextend.NewManager(autoextend.DefaultConfig(), lvmPoolOps{}, lvmPoolOps{}, r)
+
+	res, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "vol65-block", Namespace: config.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("a takeover hold is a deferral, not an error, got %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Fatalf("a pass blocked by the takeover hold must be requeued, got Result %+v", res)
+	}
+	if got := getHandoffPool(t, c, "vol65-block"); got.Status.ActiveOnNode != hNodeB {
+		t.Errorf("the blocked pass must not touch the foreign owner's claim, got %q", got.Status.ActiveOnNode)
 	}
 }
 
@@ -258,7 +294,7 @@ func TestForceTakeoverConsumedIsInertAgainstLiveOwner(t *testing.T) {
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
 
 	// Takeover establishes and consumes.
-	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-inert")); err != nil {
+	if _, _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-inert")); err != nil {
 		t.Fatalf("forced activation: %v", err)
 	}
 	if anno := getHandoffVolume(t, c, "vol65-inert").GetAnnotations()[config.ForceActivateAnnotation]; anno != "" {
@@ -279,7 +315,7 @@ func TestForceTakeoverConsumedIsInertAgainstLiveOwner(t *testing.T) {
 	check := getHandoffPool(t, c, "vol65-inert")
 	t.Logf("state before inert reconcile: spec=%s status=%s", check.Spec.ActiveOnNode, check.Status.ActiveOnNode)
 
-	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), check)
+	inCharge, _, err := r.reconcileThinPoolLvActivation(context.Background(), check)
 	if err != nil {
 		t.Fatalf("inert reconcile: %v", err)
 	}
@@ -305,7 +341,7 @@ func TestForceTakeoverReArm(t *testing.T) {
 	c := handoffClient(volume, pool)
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
 
-	if _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rearm")); err != nil {
+	if _, _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rearm")); err != nil {
 		t.Fatalf("first takeover: %v", err)
 	}
 
@@ -334,7 +370,7 @@ func TestForceTakeoverReArm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rearm"))
+	inCharge, _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rearm"))
 	if err != nil {
 		t.Fatalf("re-armed takeover: %v", err)
 	}
@@ -439,7 +475,7 @@ func TestForceTakeoverForeignAnnotationIgnoredByPool(t *testing.T) {
 	)
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
 
-	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-quiet"))
+	inCharge, _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-quiet"))
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
@@ -495,7 +531,7 @@ func TestStaleOwnerStandsDownAfterTakeover(t *testing.T) {
 	)
 
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec}
-	inCharge, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rejoin"))
+	inCharge, _, err := r.reconcileThinPoolLvActivation(context.Background(), getHandoffPool(t, c, "vol65-rejoin"))
 	if err != nil {
 		t.Fatalf("rejoining reconcile: %v", err)
 	}
@@ -631,7 +667,7 @@ func TestHoldForLocalAttach(t *testing.T) {
 	fake := newEmptyFakes(t)
 	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: record.NewFakeRecorder(32)}
 
-	_, err := r.reconcileThinPoolLvActivation(ctx, getHandoffPool(t, c, "vol65-hold"))
+	_, _, err := r.reconcileThinPoolLvActivation(ctx, getHandoffPool(t, c, "vol65-hold"))
 	wp, pending := err.(*util.WatchPending)
 	if !pending {
 		t.Fatalf("held deactivation err = %v, want WatchPending", err)
@@ -649,7 +685,7 @@ func TestHoldForLocalAttach(t *testing.T) {
 	if err := c.Update(ctx, volume); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.reconcileThinPoolLvActivation(ctx, getHandoffPool(t, c, "vol65-hold")); err != nil {
+	if _, _, err := r.reconcileThinPoolLvActivation(ctx, getHandoffPool(t, c, "vol65-hold")); err != nil {
 		t.Fatalf("post-unstage deactivation: %v", err)
 	}
 	if calls := joinHandoffCalls(fake, "lvm"); !strings.Contains(calls, "lvchange --devicesfile vg0 --activate n vg0/vol65-hold") {
