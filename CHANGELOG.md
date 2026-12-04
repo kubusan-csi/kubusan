@@ -310,6 +310,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Thin pools flagged `needs-check` are no longer silently
+  re-activated into an empty-metadata state.**  A thin pool can close
+  uncleanly when the lock-manager sidecar on the holder node of an
+  RWX block volume restarts, and the kernel then flags the pool
+  `needs-check`.  Because the driver injected `thin_check_options =
+  ["-q", "--clear-needs-check-flag", "--skip-mappings"]` and
+  `validate_metadata = "none"` into every LVM call, the re-activation
+  path validated nothing: the kernel treated unreadable metadata as
+  fresh and committed an empty mapping table, so volumes read back as
+  zeroes while their data LV still held the payload (issue #165).
+  Pool activation is now gated: the node controller starts the
+  lockspace (`vgchange --lock-start`) before its first activation
+  attempt and refuses needs-check pools with
+  `Available=False/ThinPoolNeedsCheck`, a Warning event and paced
+  retries; the lease keeper refuses to re-lock needs-check or
+  unreadable pools at all.  The operator playbook (thin_check/
+  thin_repair with the tools shipped in the driver image) is in
+  `docs/5-operator.md`.
+
 - **The lock-manager sidecar no longer crash-loops hosts it must
   stand by for.**  Its startupProbe ran
   `lvmlockctl --info`, but AF_UNIX connections only answer inside the
