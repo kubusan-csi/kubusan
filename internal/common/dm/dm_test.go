@@ -182,7 +182,8 @@ func TestGetSizeIgnoresStderrNoise(t *testing.T) {
 	}
 }
 
-// F5 (v0.17.0-beta ocp4bm UAT): on a node hosting NO dm device at all -
+// Observed in the v0.17.0-beta ocp4bm UAT: on a node hosting NO dm
+// device at all -
 // the fully quiesced node - dmsetup answers every --select query with the
 // fallback sentence "No devices found" on stdout and exit 0.  The
 // selection probe must read that as inactive; taking it for a report row

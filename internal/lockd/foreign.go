@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Foreign-daemon inspection (finding N2): the supervisor must tell apart
+// Foreign-daemon inspection: the supervisor must tell apart
 //
 //   - a HOST-managed lvmlockd (docs/1 adoption mode) - honoured with the
 //     standby path, never touched,

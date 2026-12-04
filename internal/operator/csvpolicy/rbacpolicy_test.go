@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // rbacpolicy is the static least-privilege net for the operand
-// bootstrap RBAC (finding N1).  The behavioral proof lives in
+// bootstrap RBAC.  The behavioral proof lives in
 // internal/operator/operands/rbac_envtest_test.go (a restricted
 // reconciler pass against the real RBAC authorizer); this test is the
 // complementary whitelist check because envtest cannot cover the OLM
@@ -69,7 +69,7 @@ var mutationVerbs = []string{
 
 // escalationResources are the resources on which a verb IS a
 // privilege — they are how a grant turns into someone else's power,
-// which is exactly the N1 finding.  The reconciler's other
+// which is exactly the privilege-escalation risk.  The reconciler's other
 // cluster-scoped operands (CSIDriver, VolumeSnapshotClass, namespace
 // Pod-security labels, PriorityClass) are product configuration:
 // mutating them is what the operator is for, and none of them can
@@ -167,7 +167,7 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 			APIGroups: []string{"apps"}, Resources: []string{"daemonsets"},
 			Verbs: []string{"get", "list", "watch", "create", "update", "patch"},
 		},
-		// Finding N2: the OnDelete lockd rollout deletes one old-
+		// The OnDelete lockd rollout deletes one old-
 		// template pod per pass; no create/edit on pods.
 		{
 			APIGroups: []string{""}, Resources: []string{"pods"},
@@ -188,7 +188,7 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 	}
 }
 
-// TestCSVInstallModes pins finding N15b: a KubuSAN subscription serves
+// TestCSVInstallModes pins the install modes: a KubuSAN subscription serves
 // ONE namespace.  AllNamespaces would make OLM turn the namespaced
 // permissions (including the operand daemonsets Role) into
 // cluster-wide grants, which contradicts both the OperatorGroup
@@ -219,7 +219,7 @@ func TestCSVInstallModes(t *testing.T) {
 	}
 	if supported["AllNamespaces"] {
 		t.Error("AllNamespaces must be false: an AllNamespaces install widens the " +
-			"namespaced permissions cluster-wide (finding N15b) while the operand " +
+			"namespaced permissions cluster-wide while the operand " +
 			"RBAC is scoped to the install namespace on purpose " +
 			"(docs/5-operator.md: installation is per namespace)")
 	}

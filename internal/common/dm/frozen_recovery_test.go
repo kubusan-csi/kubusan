@@ -11,7 +11,7 @@ import (
 	"kubusan.io/kubusan/internal/common/commands"
 )
 
-// N6 (v0.17 review): the automatic Q8 recovery cycle is gone.  Its
+// The automatic frozen-umount recovery cycle is gone (v0.17 review).  Its
 // signature check read /sys/dev/block/MAJ:MIN/open - a file no kernel
 // provides - so it never fired; "fixing" the read would have put a
 // blind rw mount behind the FIRST transient opener of an unmounted

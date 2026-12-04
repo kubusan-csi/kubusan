@@ -32,7 +32,7 @@ import (
 //
 // This file used to recover automatically: on remove EBUSY it checked
 // "no mount + open count > 0" and then ran a temporary mount -> FITHAW
-// -> umount cycle.  Finding N6 (v0.17 review) removed that recovery,
+// -> umount cycle.  That recovery was removed in the v0.17 review,
 // not because the leak is gone, but because the code could never prove
 // it and the "fix as written" was a hazard:
 //

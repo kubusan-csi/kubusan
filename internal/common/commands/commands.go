@@ -538,7 +538,7 @@ func LvmLockStart(vgName string) (Output, error) {
 }
 
 // LvmLvLockStart (re-)acquires the lvmlockd lock of the LV vgName/lvName
-// on this host WITHOUT disturbing activation (finding N2: after a
+// on this host WITHOUT disturbing activation (after a
 // lock-daemon restart the LV stays active in the kernel while its lease
 // is gone; nobody would take it back, so a later forced activation
 // elsewhere could produce two writers).  Upstream lvm2 has no lock-only
@@ -572,7 +572,7 @@ func LvmLvLockStart(vgName, lvName string) (Output, error) {
 
 // LvmActiveLVs lists the names of the LVs of vgName that are ACTIVE on
 // this node right now (kernel dm state; the lv_active report field).
-// This is the input the lease re-acquisition pass (finding N2) filters
+// This is the input the lease re-acquisition pass filters
 // on: only an active LV's lease is worth taking back.  Advisory lines
 // LVM mixes into stdout ("Reading VG ... without a lock") are skipped
 // by requiring the exact two-column shape.

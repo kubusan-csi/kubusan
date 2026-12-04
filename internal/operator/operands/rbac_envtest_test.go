@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Least-privilege proof for the operand bootstrap RBAC (finding N1):
+// Least-privilege proof for the operand bootstrap RBAC:
 // the reconciler must complete a full create+update pass with NOTHING
 // but the roles deploy/kubernetes/rbac ships for it, and each role
 // must refuse exactly the escalation attempts a stolen operator token
@@ -123,7 +123,7 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 		t.Fatalf("operand pass with the shipped (narrowed) roles: %v", err)
 	}
 	// envtest runs no DaemonSet controller: report the freshly created
-	// lockd operand covered, or the finding-N2 migration gate would
+	// lockd operand covered, or the lockd migration gate would
 	// defer the second pass for the wrong reason.
 	markLockdCovered(t)
 	if err := r.Reconcile(ctx); err != nil {
@@ -231,7 +231,7 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 		t.Errorf("listing DaemonSets in the install namespace must work: %v", err)
 	}
 
-	// The finding-N2 rollout traffic: pods may be listed and deleted in
+	// The lockd rollout traffic: pods may be listed and deleted in
 	// the install namespace (and nowhere else), but never planted.
 	if err := restricted.List(ctx, &corev1.PodList{},
 		client.InNamespace(testNamespace)); err != nil {

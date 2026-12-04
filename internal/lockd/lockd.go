@@ -15,8 +15,8 @@
 // re-takes the leases of everything still active on this node and the
 // node controller's LockspaceStarter re-establishes the lockspaces.
 //
-// Why a DEDICATED DaemonSet instead of a sidecar of the node pod
-// (finding N2): a sidecar dies with every operator upgrade, rollout
+// Why a DEDICATED DaemonSet instead of a sidecar of the node pod:
+// a sidecar dies with every operator upgrade, rollout
 // restart, OOM and eviction of the node pod, and each such death
 // releases this node's LV leases while the activated volumes keep
 // running - an unguarded window until something takes the leases back.
@@ -41,7 +41,7 @@
 // across namespaces anyway, but lvmlockctl's dump answer travels over
 // an ABSTRACT socket, and only in the daemon's own namespace are the
 // standby validation, the docs' lvmlockctl diagnostics and a
-// host-provided daemon's dump view unambiguous (the finding-N14
+// host-provided daemon's dump view unambiguous (the structural probe
 // blindness this closes; see deploy/kubernetes/manager/lockd.yaml).
 //
 // Watchdog honesty: sanlock's strongest failure mode protection -
@@ -225,8 +225,8 @@ func (s *Supervisor) pidFilePath() string {
 // Run supervises sanlock and lvmlockd until the context is cancelled
 // (graceful shutdown via SIGTERM to both) or either daemon exits (the
 // error causes the container to restart, bringing up a consistent
-// pair).  A foreign lvmlockd on the host socket splits two ways
-// (finding N2): a HOST-managed daemon that passes the dump validation
+// pair).  A foreign lvmlockd on the host socket splits two ways:
+// a HOST-managed daemon that passes the dump validation
 // puts the supervisor in standby (it exits when that daemon dies, so
 // the restart takes over); a daemon carrying KubuSAN's own spawn
 // signature - a leftover from the sidecar form or a previous lockd
@@ -409,7 +409,7 @@ func (s *Supervisor) takeoverForeign(ctx context.Context, foreign foreignDaemon,
 // --info is a pure daemon query, so exit 0 means the request/response
 // loop works end to end.  This only makes sense in the daemon's own
 // network namespace (the dump answer travels over an abstract socket) -
-// which the lockd pod has been since finding N2, and which is exactly
+// which the lockd pod is in, and which is exactly
 // why the preflight needed its nsenter --net detour for the same query.
 func externalLockdAnswers() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), lockdDumpTimeout)

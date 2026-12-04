@@ -109,7 +109,7 @@ func TestNewEnvInjectsLvmConfigSharedVG(t *testing.T) {
 	for _, p := range report.Problems {
 		if strings.HasPrefix(p, "vg-query-failed:my-vg") {
 			t.Fatalf("the shared VG must answer the preflight's query, "+
-				"not %q (finding F-3 shape: missing --config)", p)
+				"a missing --config would look like this: %q", p)
 		}
 	}
 	if !vg.Visible || !vg.Shared || vg.LockSpace != lockSpaceStarted {

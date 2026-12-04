@@ -386,7 +386,7 @@ func IsLvmActive(ctx context.Context, vgName string, lvName string) (bool, error
 	// the lab3 guests; with at least one dm device present an unmatched
 	// selection prints nothing). That state is the fully quiesced node,
 	// not an active LV: mistaking the sentinel for a report row made every
-	// lookup report "active" exactly when nothing was (F5, v0.17.0-beta
+	// lookup report "active" exactly when nothing was (v0.17.0-beta
 	// ocp4bm UAT: the on-demand thin-pool activation for a snapshot create
 	// skipped its lvchange on the quiesced owner node, the pool stayed
 	// inactive under the stamped claim, and the create livelocked).
