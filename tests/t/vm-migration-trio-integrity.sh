@@ -265,10 +265,15 @@ scrub_wave() {
         upto=$(( seq - 2 ))
         # shellcheck disable=SC2016  # $HOME belongs to the guest shell
         scrub="$( ksan-trio-scrub-cmd '$HOME/ledger.bin' "${upto}" "${r0_of[$v]}" "${token_of[$v]}" sha256sum '$HOME/ledger.rmode' )"
-        # the "|| true" wrapper keeps a genuine SCRUB FAIL out of the
-        # console-session retry loop: one pass, verdict from the output.
+        # the scrubber command exceeds ~1 KiB -- console lines stop at
+        # that length -- so it is relayed as a file and run from there
+        # (the ledger mechanism itself is byte-identical).
+        # the "; true" keeps a genuine SCRUB FAIL out of the console-
+        # session retry loop: one pass, verdict from the output.
         # shellcheck disable=SC2016  # $HOME belongs to the guest shell
-        out="$( ksan-vm-guest-out "vm-trio-${v}" 300 "{ sh -c '${scrub}'; true; }" )"
+        ksan-vm-script-put "vm-trio-${v}" 180 "\$HOME/ksan-scrub.sh" "${scrub}"
+        # shellcheck disable=SC2016  # $HOME belongs to the guest shell
+        out="$( ksan-vm-guest-out "vm-trio-${v}" 300 "sh \$HOME/ksan-scrub.sh; true" )"
         [[ "${out}" == *"SCRUB seq=${upto} OK"* ]] || fail "SCRUB FAIL for vm-trio-${v} after ${label}: ${out}"
         echo "scrub ${label} vm-trio-${v}: OK through ${upto} (writer tip ${seq})"
         # per-wave stall (measured and tabulated, NOT asserted): largest
@@ -438,10 +443,17 @@ for v in "${letters[@]}"; do
     # shellcheck disable=SC2016  # $HOME belongs to the guest shell
     writer_cmd="$( ksan-trio-writer-cmd '$HOME/ledger.bin' '$HOME/ledger.wmode' '$HOME/ledger.rmode' '$HOME/writer.stop' "${r0_of[$v]}" sha256sum '$HOME/dd.err' "${trio_writer_interval}" )"
     # the pkill makes the launch idempotent against a console-session
-    # retry (a re-run would otherwise leave two loops appending)
+    # retry (a re-run would otherwise leave two loops appending).
+    # The launch line exceeds ~1 KiB and the serial console does not
+    # deliver single lines beyond that (sharply observed at ~1024 B on
+    # CNV 4.22), so it goes through the chunked file relay: uploaded in
+    # short base64 lines, sha256-verified IN THE GUEST, only then run.
     # shellcheck disable=SC2016  # $HOME belongs to the guest shell
-    ksan-vm-guest "vm-trio-${v}" 120 \
-        "pkill -f ledger.bin 2> /dev/null; nohup sh -c '${writer_cmd}' > \$HOME/writer.log 2>&1 & echo writer-launched"
+    launch_script="pkill -f ledger.bin 2> /dev/null; nohup sh -c '${writer_cmd}' > \$HOME/writer.log 2>&1 & echo writer-launched"
+    # shellcheck disable=SC2016  # $HOME belongs to the guest shell
+    ksan-vm-script-put "vm-trio-${v}" 180 "\$HOME/ksan-writer-launch.sh" "${launch_script}"
+    # shellcheck disable=SC2016  # $HOME belongs to the guest shell
+    ksan-vm-guest "vm-trio-${v}" 120 "sh \$HOME/ksan-writer-launch.sh" > /dev/null
 done
 trio_stopped=yes
 sleep 8
@@ -631,7 +643,11 @@ for v in "${letters[@]}"; do
     echo "vm-trio-${v} restarted on $( ksan-vm-node "vm-trio-${v}" )"
     upto="${last_seq_of[$v]}"
     scrub="$( ksan-trio-scrub-cmd '$HOME/ledger.bin' "${upto}" "${r0_of[$v]}" "${token_of[$v]}" sha256sum '$HOME/ledger.rmode' )"
-    out="$( ksan-vm-guest-out "vm-trio-${v}" 300 "{ sh -c '${scrub}'; true; }" )"
+    # relayed like the wave scrubs (line length, see scrub_wave)
+    # shellcheck disable=SC2016  # $HOME belongs to the guest shell
+    ksan-vm-script-put "vm-trio-${v}" 180 "\$HOME/ksan-scrub.sh" "${scrub}"
+    # shellcheck disable=SC2016  # $HOME belongs to the guest shell
+    out="$( ksan-vm-guest-out "vm-trio-${v}" 300 "sh \$HOME/ksan-scrub.sh; true" )"
     [[ "${out}" == *"SCRUB seq=${upto} OK"* ]] || fail "FINAL SCRUB FAIL for vm-trio-${v}: ${out}"
     stats="$( ksan-vm-guest-out "vm-trio-${v}" 180 \
         "echo W=\$( grep -c '^w[0-9]' \$HOME/writer.log || true ) ERR=\$( grep -c ' ERR ' \$HOME/writer.log || true ) R0ERR=\$( grep -c '^r0 ERR' \$HOME/writer.log || true ) FIRST=\$( grep ^w[0-9] \$HOME/writer.log | head -n 1 | cut -d' ' -f1 ) LAST=\$( grep ^w[0-9] \$HOME/writer.log | tail -n 1 | cut -d' ' -f1 )" )"

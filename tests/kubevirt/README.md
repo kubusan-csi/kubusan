@@ -100,7 +100,10 @@ nor the qemu-guest-agent.
   the `ksan-requires-kubevirt`/`ksan-requires-fs-snapshots` gates,
   namespace create/purge/teardown, DataVolume/VM/snapshot helpers, the
   console wrappers (`ksan-vm-guest`, `ksan-vm-guest-out`,
-  `ksan-vm-guest-sha256`) and the boot-budget enforcement.
+  `ksan-vm-guest-sha256`), the serial-console command relay
+  (`ksan-vm-script-put`, staging commands beyond the ~1 KiB serial-line
+  limit as sha256-verified files) and the boot-budget enforcement.
+  Offline proofs: `bash tests/kubevirt/lib.sh selftest-relay`.
 * `guest_console.py` — vendored serial-console harness (pexpect over
   `virtctl console`); runs N commands, returns each exit code, `--out`
   prints just the last command's stdout. Exit codes: 0 ok, 1 a command
