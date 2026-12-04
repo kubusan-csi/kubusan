@@ -608,6 +608,53 @@ func parseActiveLVReport(stdout []byte) []string {
 	return active
 }
 
+// LvmThinPoolNeedsCheck reports whether vgName/lvName is a thin pool
+// whose metadata carries the needs-check flag - the single warning
+// dm-thin leaves behind after an unclean pool teardown (lvs lv_attr
+// "C" slot).  Every code path that (re-)activates a pool must consult
+// it first: the driver's injected activation settings (see
+// config.LvmLockdConfig) deliberately skip metadata validation, so LVM
+// answers such an activation with exit 0 while the kernel is about to
+// treat unreadable metadata as a fresh pool - committed mappings gone
+// with the data blocks still physically in tdata (issue #165).  LVs
+// that are not thin pools are never flagged.
+func LvmThinPoolNeedsCheck(vgName, lvName string) (bool, error) {
+	output, err := Lvm(
+		"lvs",
+		"--devicesfile", vgName,
+		"--noheadings",
+		"--options", "lv_attr",
+		vgName+"/"+lvName,
+	)
+	if err != nil {
+		return false, err
+	}
+	return parseNeedsCheckReport(output.Stdout), nil
+}
+
+// parseNeedsCheckReport is the table reader of LvmThinPoolNeedsCheck:
+// it answers true for thin pools ("t" volume type) whose lv_attr shows
+// the needs-check "C".  LVM reports the flag in the second-to-last
+// character of the ten-character attr (older builds nine); advisory
+// lines LVM mixes into stdout ("Reading VG ... without a lock") are
+// skipped like everywhere else.
+func parseNeedsCheckReport(stdout []byte) bool {
+	for _, line := range strings.Split(string(stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 1 {
+			continue
+		}
+		attr := fields[0]
+		if len(attr) != 9 && len(attr) != 10 {
+			continue
+		}
+		if attr[0] == 't' && strings.Contains(attr[7:], "C") {
+			return true
+		}
+	}
+	return false
+}
+
 // LvmDevicesFiles lists the VG names that have a per-VG devices file on
 // the host (/etc/lvm/devices/<vg>, the files every "--devicesfile <vg>"
 // command of the driver requires; see LvmDevicesFilePresent for the

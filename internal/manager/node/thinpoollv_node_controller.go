@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -351,6 +352,78 @@ func poolShouldBeActiveHere(thinPoolLv *v1alpha1.ThinPoolLv) bool {
 	return thinpoollv.CreationOrExtensionPending(thinPoolLv)
 }
 
+// takeoverGate answers the issue #65 takeover question for one pass:
+// whether a foreign node still holds the activation claim (and this
+// node must wait) and whether the Volume's one-shot force annotation
+// overrides that hold.  It keeps the loud per-flip warning next to the
+// hold test it belongs to.
+func takeoverGate(ctx context.Context, c client.Client, thinPoolLv *v1alpha1.ThinPoolLv, log logr.Logger) (blocked bool, forced bool) {
+	forced = forcedTakeoverForPool(ctx, c, thinPoolLv.Name)
+	// If another node needs to deactivate first, wait for it —
+	// unless the operator asserts that node is powered off/fenced,
+	// which is exactly what the takeover annotation is for.
+	if activationHeldByForeignNode(thinPoolLv) {
+		if !forced {
+			return true, forced
+		}
+		// One loud warning per flip: on the next reconcile this
+		// node is the recorded owner and the hold is gone.
+		log.Error(nil, "WARNING: "+forcedTakeoverMessage(thinPoolLv.Status.ActiveOnNode))
+	}
+	return false, forced
+}
+
+// gatePoolActivation enforces the two activation preconditions of
+// issue #165 before ANY command may (re-)activate a thin pool here:
+//
+//  1. the VG's lockspace must be up - an lvchange that slips through
+//     the lockd-restart window runs without the sanlock guard the
+//     whole design rests on (vgchange --lock-start is idempotent, so
+//     this costs one command per activation pass);
+//  2. the pool's metadata must not carry the needs-check flag - the
+//     only warning dm-thin leaves after an unclean pool teardown.  The
+//     driver's activation settings (config.LvmLockdConfig) deliberately
+//     skip metadata validation, so such an "activates fine" at the LVM
+//     while the kernel comes back with an unvalidated pool: the
+//     incident's silent-mapping-loss shape (TransId reset, mappings
+//     gone, payload still physically in tdata).
+//
+// It returns proceed=false with a nil error when the pass is merely
+// deferred (lockspace down - the lockspace starter retries on its own
+// clock), and proceed=false with an error when activation is refused:
+// then it has already raised the error state (loud log, Warning event,
+// Available=False/ThinPoolNeedsCheck) for the operator.
+func (r *ThinPoolLvNodeReconciler) gatePoolActivation(
+	ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv, log logr.Logger,
+) (bool, error) {
+	if _, err := commands.LvmLockStart(thinPoolLv.Spec.VgName); err != nil {
+		log.Info("lockspace is not up; deferring pool activation on this pass",
+			"vg", thinPoolLv.Spec.VgName, "err", err.Error())
+		return false, nil
+	}
+	needsCheck, err := commands.LvmThinPoolNeedsCheck(thinPoolLv.Spec.VgName, thinPoolLv.Name)
+	if err != nil {
+		return false, fmt.Errorf("could not read the needs-check state of thin pool %s: %w", thinPoolLv.Name, err)
+	}
+	if !needsCheck {
+		return true, nil
+	}
+	msg := fmt.Sprintf("thin pool %s metadata is flagged needs-check; activation refused to protect its mappings - repair the metadata (thin_check/thin_repair) before this volume comes back", thinPoolLv.Name)
+	log.Error(nil, "REFUSING ACTIVATION: "+msg)
+	r.recorder.Event(thinPoolLv, corev1.EventTypeWarning, "ThinPoolNeedsCheck", msg)
+	meta.SetStatusCondition(&thinPoolLv.Status.Conditions, metav1.Condition{
+		Type:               v1alpha1.ThinPoolLvConditionAvailable,
+		Status:             metav1.ConditionFalse,
+		Reason:             "ThinPoolNeedsCheck",
+		Message:            msg,
+		ObservedGeneration: thinPoolLv.Generation,
+	})
+	if err := r.Status().Update(ctx, thinPoolLv); err != nil {
+		return false, err
+	}
+	return false, fmt.Errorf("%s", msg)
+}
+
 // Activate or deactive the pool on the current node, if necessary.
 // Returns true if the reconciler should handle ThinLvs as well.
 func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) (bool, error) {
@@ -363,35 +436,34 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 	thinPoolLvShouldBeActive := poolShouldBeActiveHere(thinPoolLv)
 
 	if thinPoolLvShouldBeActive {
-		// Issue #65: does the Volume command a forced takeover onto this
+		// See Issue #65: does the Volume command a forced takeover onto this
 		// node?  The annotation is one-shot but stays armed until the
 		// takeover establishes, so consult it on every pass, not only
 		// while the foreign claim blocks us; the successful commit below
 		// consumes it.
-		forced := forcedTakeoverForPool(ctx, r.Client, thinPoolLv.Name)
-		// If another node needs to deactivate first, wait for it —
-		// unless the operator asserts that node is powered off/fenced,
-		// which is exactly what the takeover annotation is for.
-		if activationHeldByForeignNode(thinPoolLv) {
-			if !forced {
-				return false, nil
-			}
-			// One loud warning per flip: on the next reconcile this
-			// node is the recorded owner and the hold is gone.
-			log.Error(nil, "WARNING: "+forcedTakeoverMessage(thinPoolLv.Status.ActiveOnNode))
+		blocked, forced := takeoverGate(ctx, r.Client, thinPoolLv, log)
+		if blocked {
+			return false, nil
 		}
 		if !thinPoolIsActive {
+			proceed, guardErr := r.gatePoolActivation(ctx, thinPoolLv, log)
+			if guardErr != nil {
+				return false, guardErr
+			}
+			if !proceed {
+				return false, nil
+			}
+
 			// activate LVM thin pool LV
 
-			_, err := commands.Lvm(
+			if _, lvmErr := commands.Lvm(
 				"lvchange",
 				"--devicesfile", thinPoolLv.Spec.VgName,
 				"--activate", "ey",
 				"--monitor", "y",
 				thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name,
-			)
-			if err != nil {
-				return true, err
+			); lvmErr != nil {
+				return true, lvmErr
 			}
 		}
 

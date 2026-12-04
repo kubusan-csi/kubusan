@@ -33,6 +33,8 @@ type keeperFixture struct {
 	activeErr   map[string]error
 	startVGErr  map[string]error
 	startLVErr  map[string]error // keyed "vg/lv"
+	needsCheck  map[string]bool  // keyed "vg/lv": pool flagged needs-check
+	needsErr    map[string]error // keyed "vg/lv": state unreadable
 	failFirst   int              // fail the first N calls of each mutating command
 	rec         keeperRecorder
 	callsLocked int
@@ -47,6 +49,8 @@ func newKeeperFixture() *keeperFixture {
 		activeErr:  map[string]error{},
 		startVGErr: map[string]error{},
 		startLVErr: map[string]error{},
+		needsCheck: map[string]bool{},
+		needsErr:   map[string]error{},
 	}
 }
 
@@ -92,6 +96,12 @@ func (f *keeperFixture) keeper() *leaseKeeper {
 				return commands.Output{}, err
 			}
 			return commands.Output{}, nil
+		},
+		lvNeedsCheck: func(vg, lv string) (bool, error) {
+			if err, ok := f.needsErr[vg+"/"+lv]; ok {
+				return false, err
+			}
+			return f.needsCheck[vg+"/"+lv], nil
 		},
 		interval:    time.Millisecond,
 		quietPasses: 2,
@@ -215,5 +225,49 @@ func TestKeeperStopsOnContext(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("run did not return on cancel")
+	}
+}
+
+// Issue #165: a thin pool whose metadata carries the needs-check flag
+// must never receive the keeper's "--activate ey" re-lock - with the
+// driver's validation-skipping settings that is the silent-mapping-loss
+// shape of the incident.  It stays pending (loud) instead; the other
+// LVs are re-locked normally.
+func TestKeeperRefusesNeedsCheckPool(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.shared = map[string]bool{"shared-vg": true}
+	f.active = map[string][]string{"shared-vg": {"pool0", "lv-1"}}
+	f.needsCheck = map[string]bool{"shared-vg/pool0": true}
+
+	pending := f.keeper().pass(quiet())
+	if pending == 0 {
+		t.Fatal("a needs-check pool must keep the walk alive")
+	}
+	for _, s := range f.rec.lockStarts {
+		if s == "shared-vg/pool0" {
+			t.Fatalf("needs-check pool must not be re-locked: %v", f.rec.lockStarts)
+		}
+	}
+	if len(f.rec.lockStarts) != 1 || f.rec.lockStarts[0] != "shared-vg/lv-1" {
+		t.Fatalf("the other LVs must still be re-locked: %v", f.rec.lockStarts)
+	}
+}
+
+// An unreadable needs-check state ("unknown", e.g. a lockspace still
+// settling) is treated like needs-check: never activate blind.
+func TestKeeperRetriesUnreadableNeedsCheck(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.shared = map[string]bool{"shared-vg": true}
+	f.active = map[string][]string{"shared-vg": {"pool0"}}
+	f.needsErr = map[string]error{"shared-vg/pool0": errors.New("lock start in progress")}
+
+	pending := f.keeper().pass(quiet())
+	if pending == 0 {
+		t.Fatal("an unreadable needs-check state must keep the walk alive")
+	}
+	if len(f.rec.lockStarts) != 0 {
+		t.Fatalf("no LV locks while the needs-check state is unreadable: %v", f.rec.lockStarts)
 	}
 }
