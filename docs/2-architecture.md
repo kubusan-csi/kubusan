@@ -184,7 +184,7 @@ activated). All other nodes access them via NBD:
   `commands.NBDClientConnect`). The URI is stored as the client device's
   `/sys/block/nbdX/backend` identifier so a later disconnect can verify
   it still belongs to the same export (TOCTTOU-guarded in
-  `commands.NBDClientDisconnect`, see upstream issue #88).
+  `commands.NBDClientDisconnect`.
 
 This data path is currently **unauthenticated**: the daemon listens on
 TCP 10809 of the node-controller-manager pod with no TLS and no auth,
@@ -201,7 +201,7 @@ currently activates it (`ThinPoolLv.Spec.ActiveOnNode`) while other nodes
 still consume the volume over NBD, activation must migrate. Deactivating
 the LV (`lvchange -an`) under live clients interrupts their in-flight
 reads with EIO, so the migration runs as a handshake instead of a race
-(upstream issue #60; `internal/manager/node/activation_handoff.go`):
+(`internal/manager/node/activation_handoff.go`):
 
 1. The side that wants the export to stop sets status condition
    `Draining` on the `NBDExport` (event `ActivationDrainStarted`). The
@@ -248,8 +248,7 @@ If the node that activates a volume (`ThinPoolLv.Spec.ActiveOnNode`)
 dies, the drain handshake has nothing to handshake with: the volume
 stays pinned to the dead node until it rejoins, and consumers cannot
 restart anywhere else in the meantime. The escape hatch is an explicit
-operator command (upstream issue #65;
-`internal/manager/node/force_takeover.go`): the annotation
+operator command (`internal/manager/node/force_takeover.go`): the annotation
 `kubusan.io/force-activate` on the `Volume` CR, with the
 takeover node's name as its value. The named node then, on its next
 reconcile of the volume:
@@ -345,7 +344,7 @@ roadmap item "Recovery after power failure"):
    (`recalcActiveOnNode` deliberately never steals an assigned node).
 2. **sanlock leases expire only by timeout.** Activation on another node
    blocks while a dead node's leases persist; there is no
-   `lvmlockctl --kill/--release` automation (upstream issue #83).
+   `lvmlockctl --kill/--release` automation.
 3. **Idempotency guards match expected messages only.** The wrappers in
    `internal/common/commands` suppress a fixed set of "already done"
    strings; a *partial* execution (LV created but tag not added, thin
