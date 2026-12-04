@@ -458,6 +458,91 @@ EOF
 }
 export -f ksan-vm-snapshot
 
+# Usage: ksan-node-controller-manager-pod <node-name>
+# Pod of the per-node DaemonSet that carries the host dm/LVM access
+# (hostPID + privileged, default container "manager") on the given node;
+# empty when there is none. The driver's own host access goes through
+# this pod (internal/common/commands RunOnHost), so host-side probes
+# based on nsenter --target 1 --all see exactly what the driver sees.
+ksan-node-controller-manager-pod() {
+    kubectl get pod --namespace kubusan-system \
+        --selector 'app.kubernetes.io/component=node-controller-manager' \
+        --field-selector "spec.nodeName=$1" \
+        -o jsonpath='{.items[0].metadata.name}' 2> /dev/null || true
+}
+export -f ksan-node-controller-manager-pod
+
+# Usage: ksan-node-dm-lines <node-name> <name-substring>
+# Echo "<name>:<open-count>" lines of the host device-mapper devices whose
+# name contains <name-substring>; empty output with exit status 0 means no
+# such device (clean), exit 1 means the probe itself failed. LVM renders
+# "-" as "--" in device-mapper names, so a volume/pv name becomes a
+# substring of its dm devices by doubling its hyphens.
+ksan-node-dm-lines() {
+    local pod out
+    pod="$( ksan-node-controller-manager-pod "$1" )"
+    [[ -n "${pod}" ]] || return 1
+    # -c is NOT cosmetic: dmsetup rejects -o FIELD without a report
+    # separator (rc=1 "Option not recognised" on device-mapper 1.02.207,
+    # measured on RHCOS). With -c the fields come colon-separated
+    # ("name:open").
+    out="$( kubectl exec --namespace kubusan-system "${pod}" -- \
+        nsenter --target 1 --all dmsetup info -c --noheadings -o name,open 2> /dev/null )" || return 1
+    printf '%s\n' "${out}" | grep -F "$2" || true
+}
+export -f ksan-node-dm-lines
+
+# Usage: ksan-vm-patch-node-selector <vm-name> <hostname>
+# Pin the VirtualMachine's placement (nodeSelector kubernetes.io/hostname)
+# to the given node; an empty second argument removes the selector again
+# and lets the scheduler choose. Applies to the VM template; KubeVirt's
+# scheduler honours it for the next placement (start or live-migration
+# target selection).
+ksan-vm-patch-node-selector() {
+    [[ $# == 2 ]] || { echo "usage: ${FUNCNAME[0]} vm-name hostname|\"\""; return 2; }
+
+    local name=$1 host=$2 sel='null'
+    [[ -n "${host}" ]] && sel="{\"kubernetes.io/hostname\":\"${host}\"}"
+    kubectl patch virtualmachine "${name}" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+        --type=merge -p "{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":${sel}}}}}" > /dev/null
+}
+export -f ksan-vm-patch-node-selector
+
+# Usage: ksan-vm-migrate-to <vm-name> <expected-node>
+# One virtctl migrate with the full bookkeeping: no VMIM may be left over,
+# the new VMIM must reach Succeeded (300 s budget), the VMI must stay
+# Running afterwards, and the guest must not have rebooted is NOT checked
+# here (callers keep their uptime assertions). Echoes the node the VMI
+# ended up on; exit 0 only if it is <expected-node>, exit 3 if the
+# migration itself succeeded but the scheduler chose another node (the
+# caller decides whether to retry or fail). Any other failure returns 1.
+ksan-vm-migrate-to() {
+    [[ $# == 2 ]] || { echo "usage: ${FUNCNAME[0]} vm-name expected-node"; return 2; }
+
+    local name=$1 target=$2 vmim node
+    kubectl delete virtualmachineinstancemigration --all \
+        --namespace "${KUBUSAN_VM_NAMESPACE}" --ignore-not-found --wait=true --timeout=60s
+    virtctl migrate "${name}" --namespace "${KUBUSAN_VM_NAMESPACE}"
+    vmim="$( kubectl get virtualmachineinstancemigration --namespace "${KUBUSAN_VM_NAMESPACE}" \
+        -o "jsonpath={.items[?(@.spec.vmiName==\"${name}\")].metadata.name}" | tr ' ' '\n' | tail -n 1 )"
+    [[ -n "${vmim}" ]] || { echo "no VMIM created for ${name}" >&2; return 1; }
+    echo "migration object: ${vmim}" >&2
+    if ! ksan-poll 2 151 \
+        "[[ \"\$( kubectl get virtualmachineinstancemigration \"${vmim}\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Succeeded ]]"; then
+        echo "migration ${vmim} did not reach Succeeded within 300s" >&2
+        return 1
+    fi
+    if ! ksan-poll 2 31 \
+        "[[ \"\$( kubectl get virtualmachineinstance \"${name}\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Running ]]"; then
+        echo "VMI ${name} left the Running phase after migration ${vmim}" >&2
+        return 1
+    fi
+    node="$( ksan-vm-node "${name}" )"
+    [[ "${node}" == "${target}" ]] || { echo "${node}"; return 3; }
+    echo "${node}"
+}
+export -f ksan-vm-migrate-to
+
 # Usage: ksan-vm-wait-node-agent-ready <node-name> <timeout_seconds> [<old-pod-name>]
 # Wait until the KubuSAN node plugin pod on the given node is Ready again
 # (optionally: as a pod other than the one just deleted).
