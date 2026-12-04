@@ -127,7 +127,7 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 	// with the on-demand pool activation -- before the usage probe
 	// (which needs an active pool to measure) and before the lvcreate.
 	if idx := activationCallIndexes(fake); len(idx) == 0 {
-		t.Fatalf("pool never activated although the create pinned it to this node (F5):\n%s", joinInternal(fake))
+		t.Fatalf("pool never activated although the create pinned it to this node:\n%s", joinInternal(fake))
 	}
 	// The activation established this node as the owner.
 	fresh := &v1alpha1.ThinPoolLv{}
@@ -405,7 +405,7 @@ func TestSnapshotOnDeactivatedPoolActivatesExtendsAndConverges(t *testing.T) {
 	// Order pin: activate -> probe/extend -> snapshot create.
 	act := activationCallIndexes(fake)
 	if len(act) == 0 {
-		t.Fatalf("pool never activated (F5):\n%s", joinInternal(fake))
+		t.Fatalf("pool never activated:\n%s", joinInternal(fake))
 	}
 	extend := callIndexes(fake, "lvextend")
 	if len(extend) == 0 {

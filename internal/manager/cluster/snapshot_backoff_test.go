@@ -183,7 +183,7 @@ func TestQuiesceBackoffBlocksAndLadders(t *testing.T) {
 		t.Fatalf("success pass: ready=%v err=%v, want capture", ready, err)
 	}
 	if _, armed := quiesceBackoffs.Load("vol-bk"); !armed {
-		t.Error("AllFrozen must not reset the failure backoff; only a landed capture does (Q4)")
+		t.Error("AllFrozen must not reset the failure backoff; only a landed capture does")
 	}
 	// The capture lands and the create releases the request: THAT
 	// resets the ladder.
