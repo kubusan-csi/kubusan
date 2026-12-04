@@ -88,7 +88,7 @@ type realitySyncOptions struct {
 
 	// HandoffPending is true while this node has claimed the activation
 	// but the backing LV is not recorded active here yet: the volume is
-	// mid activation hand-off onto this node (K5).
+	// mid activation hand-off onto this node.
 	HandoffPending bool
 
 	// ExpansionPending is true while the recorded blob size (thin LV

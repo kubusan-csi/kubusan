@@ -531,9 +531,9 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 			// old abrupt way (spec.path cleared, or a degraded export whose
 			// clients are being kicked regardless) keeps its old behavior.
 			//
-			// N7 exception: past the drain deadline the handshake must run
+			// Exception: past the drain deadline the handshake must run
 			// again even though this very loop has already cleared spec.path
-			// (drainHandshakeDue); its K11 prune is the only thing that drops
+			// (drainHandshakeDue); its dead-client prune is the only thing that drops
 			// clients whose nodes die AFTER the first deadline pass, and
 			// awaitClientDetach arms its wake exactly back into this code.
 			if drainHandshakeDue(nbdExport) {
@@ -901,7 +901,7 @@ func (r *VolumeNodeReconciler) reconcileSourcePopulating(ctx context.Context, vo
 // Populate a Thin volume from a snapshot source.
 func (r *VolumeNodeReconciler) reconcileThinPopulating(ctx context.Context, volume *v1alpha1.Volume) error {
 	// Empty volumes were done as no-op in cluster reconcile.
-	// No pre-wipe (K8): a thin target is a fresh thin LV and unprovisioned
+	// No pre-wipe: a thin target is a fresh thin LV and unprovisioned
 	// blocks read back as zeros (the dm-thin guarantee that pool
 	// provisioning rests on), so a skipped sparse block exposes nothing.
 	_, err := r.reconcileSourcePopulating(ctx, volume, devName(volume), 0)
@@ -953,7 +953,7 @@ func (r *VolumeNodeReconciler) reconcileLinearPopulating(ctx context.Context, vo
 	// Populate the data, but only if it has not yet been populated.
 	if volume.Spec.Contents.ContentsType != v1alpha1.VolumeContentsTypeEmpty && offset == 0 {
 		log.Info("populating linear volume from source")
-		// K8: the copy uses conv=sparse and skips zero blocks in the
+		// The copy uses conv=sparse and skips zero blocks in the
 		// source, which would otherwise leave the LV's previous tenant's
 		// bytes visible inside the copied range.  Hand the copy work a
 		// full zero-fill of the target first (ddWork.wipeTarget); the
@@ -984,7 +984,7 @@ func (r *VolumeNodeReconciler) reconcileLinearPopulating(ctx context.Context, vo
 	// Volume Group. Zero the LV to avoid security issues.  Filesystems,
 	// or an explicit UnsafeFast wipe policy, can skip this wipe.
 	// (Clones and restores from a source get an additional full-LV
-	// pre-wipe before dd - the K8 fix - so their copied range is covered
+	// pre-wipe before dd, so their copied range is covered
 	// whatever this tail pass skips.)
 	//
 	// We track how much of the image has been zeroed and then

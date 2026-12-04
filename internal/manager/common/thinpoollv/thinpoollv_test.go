@@ -276,7 +276,7 @@ func TestInterestedNodes(t *testing.T) {
 		}
 	})
 
-	// Regression (K3): callers pass the live volume.Spec.AttachToNodes
+	// Regression: callers pass the live volume.Spec.AttachToNodes
 	// slice.  The clone-source pin used to run slices.DeleteFunc on it
 	// directly, which shrank the caller's backing array in place: the
 	// source owner silently removed itself from its own Volume and got

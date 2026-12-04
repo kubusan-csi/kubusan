@@ -32,12 +32,12 @@ type NBDExportNodeReconciler struct {
 
 	// APIReader answers Node lookups straight from the API server: Nodes
 	// are cluster-scoped and outside the driver's cached namespace, and the
-	// K11 dead-client prune must judge them from reality.  Nil falls back
+	// The dead-client prune must judge them from reality.  Nil falls back
 	// to the cached client (unit tests).
 	APIReader client.Reader
 
 	// recorder emits the Warning ActivationDrainPrunedClients event when
-	// the K11 prune drops clients from an export that is going away.
+	// the dead-client prune drops clients from an export that is going away.
 	recorder record.EventRecorder
 }
 

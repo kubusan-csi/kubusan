@@ -609,7 +609,7 @@ func TestLinearVolumeOfflineResizeMarksUnavailable(t *testing.T) {
 	}
 }
 
-// --- temporary clone snapshot cleanup (K10) -----------------------------
+// --- temporary clone snapshot cleanup -------------------------------------
 
 // countingPoolListClient counts the ThinPoolLv lists a reconcile performs, so
 // the labeled fast path can be pinned not to go looking for pools at all.

@@ -309,7 +309,7 @@ func TestQuiesceNodeErrorAborts(t *testing.T) {
 
 // An expired request owned by another (crashed or replaced) snapshot is
 // dead: the next create runs the SAME honest abort path an owner
-// timeout uses (N5) - KubusanFreezeTimeout event, freeze-failure
+// timeout uses - KubusanFreezeTimeout event, freeze-failure
 // backoff, withdrawal of the foreign capture - instead of clearing the
 // window quietly and sailing into a fresh freeze unimpeded.
 func TestQuiesceClearsForeignExpiredRequest(t *testing.T) {
@@ -528,7 +528,7 @@ func TestQuiesceDeletingSnapshotReleasesItsRequest(t *testing.T) {
 	}
 }
 
-// The sibling entry point of Q6: a never-bound CR reclaimed by the
+// The sibling entry point: a never-bound CR reclaimed by the
 // source-is-vanishing path clears its request from the (still existing,
 // just Terminating) source volume too.
 func TestQuiesceReclaimedStrandedSnapshotReleasesItsRequest(t *testing.T) {

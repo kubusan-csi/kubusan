@@ -148,7 +148,7 @@ func TestQuiesceAbandonedCaptureTeardownGatesNewWindow(t *testing.T) {
 	}
 }
 
-// N5, the review repro: TWO snapshots on one volume; the first one's
+// The review repro: TWO snapshots on one volume; the first one's
 // window has expired (nodes confirmed, so its capture may already be
 // ordered).  The second snapshot's pass must NOT take the window over
 // quietly - that hid the possibly-ordered foreign capture from every

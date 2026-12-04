@@ -206,7 +206,7 @@ func exportStatusUpdate(ctx context.Context, c client.Client, export *v1alpha1.N
 
 // clientNodeUnhealthy reports whether the node an NBD client lives on can
 // no longer run its node controller manager, together with a
-// human-readable reason.  This is the K11 prune decision, and it is
+// human-readable reason.  This is the client-prune decision, and it is
 // deliberately the narrowest one that is still useful:
 //
 //   - the Node object is gone from the cluster (the machine was decommissioned,
@@ -251,7 +251,7 @@ func nodeReadyCondition(node *corev1.Node) *corev1.NodeCondition {
 	return nil
 }
 
-// pruneUnhealthyClients implements the K11 bounded-wait promise: after the
+// pruneUnhealthyClients implements the bounded-wait promise: after the
 // drain deadline has passed, clients whose node is provably not healthy
 // (see clientNodeUnhealthy) are dropped from the export's spec.clients so
 // that the export can be released and the activation hand-off -- or the
@@ -468,7 +468,7 @@ func watchPendingResult(watch *util.WatchPending) ctrl.Result {
 	return res
 }
 
-// The K11 client prune (pruneUnhealthyClients) reads the Node objects of
+// The client prune (pruneUnhealthyClients) reads the Node objects of
 // the export's clients to decide whether they can still acknowledge a
 // drain.  Nodes are cluster-scoped, so this needs a cluster-scoped nodes
 // get; the read goes through the manager's APIReader (no cache, no watch).

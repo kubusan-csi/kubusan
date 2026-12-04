@@ -890,7 +890,7 @@ func TestHandoffClaimFightStampKeepsForeignFields(t *testing.T) {
 }
 
 // TestHandoffHealthyClientNeverPrunedAfterDeadline pins the other half of
-// the K11 rule: the prune is about nodes that CANNOT answer, not about
+// the rule: the prune is about nodes that CANNOT answer, not about
 // clients we merely would like gone.  A client whose node is Ready stays on
 // the export past the drain deadline -- the deadline only authorizes the
 // abrupt teardown of the export, it does not evict a live consumer.
@@ -926,7 +926,7 @@ func TestHandoffHealthyClientNeverPrunedAfterDeadline(t *testing.T) {
 	if !slices.Contains(got.Spec.Clients, hNodeD) {
 		t.Errorf("clients = %v, want %s kept: a Ready node may still be serving I/O", got.Spec.Clients, hNodeD)
 	}
-	// The second half of the K11 contract: no prune event for a healthy node.
+	// The second half of the contract: no prune event for a healthy node.
 	if events := drainEvents(rec); strings.Contains(strings.Join(events, "\n"), "ActivationDrainPrunedClients") {
 		t.Errorf("no prune expected for a Ready client node, got %v", events)
 	}
@@ -1019,7 +1019,7 @@ func TestHandoffClientDiesAfterPathClearedIsPrunedOnRecheck(t *testing.T) {
 	}
 }
 
-// TestHandoffPrunesOnlyUnhealthyClients pins the granularity of the K11
+// TestHandoffPrunesOnlyUnhealthyClients pins the granularity of the
 // prune: one dead node must not take a healthy co-client down with it.
 func TestHandoffPrunesOnlyUnhealthyClients(t *testing.T) {
 	pinLocalNode(t)
@@ -1103,7 +1103,7 @@ func TestPruneUnhealthyClientsKeepsUnreadableNodes(t *testing.T) {
 }
 
 // TestHandoffClientWaitStaysBoundedAfterDeadline pins the guaranteed wake
-// behind the K11 bound: a client that still looked healthy when the drain
+// behind the bounded wait: a client that still looked healthy when the drain
 // deadline fired keeps the export release waiting, and that wait must be
 // re-armed with the deadline itself.  Without it the release sleeps until
 // some unrelated watch event arrives - and a node that only becomes

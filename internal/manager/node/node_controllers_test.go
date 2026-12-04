@@ -33,7 +33,7 @@ const (
 // --- helpers -----------------------------------------------------------
 
 // readyNode registers a cluster node with the given Ready condition, so the
-// K11 client prune has something realistic to judge.
+// The client prune has something realistic to judge.
 func readyNode(name string, ready corev1.ConditionStatus) *corev1.Node {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	n.Status.Conditions = []corev1.NodeCondition{

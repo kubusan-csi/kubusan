@@ -639,7 +639,7 @@ func TestQuiesceSnapshotGoneAndRestartedSweepThaws(t *testing.T) {
 		t.Fatal("window must have frozen the mount")
 	}
 
-	// The Q6 controller path clears the request; the node never gets a
+	// The controller path clears the request; the node never gets a
 	// pass before the manager restarts.
 	fresh := getVol(t, c, "vol-qorphan")
 	fresh.Status.Freeze = nil

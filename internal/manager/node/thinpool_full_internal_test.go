@@ -52,7 +52,7 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 	fake := fakeexec.New(t)
 	fake.Add("dmsetup", 0, "") // pool not active on this node at entry
 	results := []fakeexec.Result{
-		// F5: on-demand activation of the pool for the pinned creation.
+		// On-demand activation of the pool for the pinned creation.
 		{ExitCode: 0, Stdout: ""},
 		// autoextend usage probe (pass 1): data 100% >= threshold.
 		{ExitCode: 0, Stdout: `{"report":[{"lv":[{"lv_name":"pool-92","lv_size":"67108864","data_percent":"100.00","metadata_percent":""}]}]}`},
@@ -123,7 +123,7 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 	if !created {
 		t.Fatalf("lvcreate was never attempted; calls: %v", fakeCalls)
 	}
-	// F5: the node entered with an inactive pool, so the pass must begin
+	// The node entered with an inactive pool, so the pass must begin
 	// with the on-demand pool activation -- before the usage probe
 	// (which needs an active pool to measure) and before the lvcreate.
 	if idx := activationCallIndexes(fake); len(idx) == 0 {
@@ -316,7 +316,7 @@ func TestSnapshotOnDeactivatedPoolActivatesExtendsAndConverges(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("dmsetup", 0, "") // pool not active on this node at entry
 	fake.AddSequence("lvm",
-		// F5: on-demand activation of the pool for the pinned snapshot create.
+		// On-demand activation of the pool for the pinned snapshot create.
 		fakeexec.Result{ExitCode: 0, Stdout: ""},
 		// usage probe on the now-active pool: data at 100%.
 		fakeexec.Result{ExitCode: 0, Stdout: `{"report":[{"lv":[{"lv_name":"pool-f5","lv_size":"67108864","data_percent":"100.00","metadata_percent":""}]}]}`},

@@ -416,7 +416,7 @@ func (r *SnapshotReconciler) withdrawAbortedCapture(ctx context.Context, blobMgr
 }
 
 // withdrawForeignAbortedCapture withdraws the capture a FOREIGN
-// snapshot's aborted window may have ordered (N5).  The teardown and
+// snapshot's aborted window may have ordered.  The teardown and
 // the draining marker belong to the foreign snapshot: whoever clears
 // its expired window must run them, because after the clear that
 // snapshot's own passes no longer know the window ever existed.  A

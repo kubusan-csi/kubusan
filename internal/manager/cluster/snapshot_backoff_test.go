@@ -300,7 +300,7 @@ func TestQuiesceBackoffGrowsAcrossAbortedWindows(t *testing.T) {
 	confirm()
 	advance(1 * time.Second) // t=42
 	allFrozen()
-	// THE Q4 POINT: AllFrozen must leave the armed ladder alone.
+	// THE POINT: AllFrozen must leave the armed ladder alone.
 	raw, armed := quiesceBackoffs.Load("vol-q4")
 	g, _ = raw.(freezeBackoff)
 	quiesceCheck(t, armed && g.attempts == 1, "AllFrozen must not reset the ladder: armed=%v gate=%+v", armed, g)

@@ -16,7 +16,7 @@ import (
 // staleTestDev is the fake volume device behind the staging mounts below.
 const staleTestDev = "253:7"
 
-// TestStaleUnmountThawsBeforeUmount pins the Q8 rule on the host sweep:
+// TestStaleUnmountThawsBeforeUmount pins the frozen-umount rule on the host sweep:
 // every stale kubelet mount gets a blind FITHAW (through the host-root
 // view of the mount) strictly before its umount, because umounting a
 // frozen superblock on kernel 6.19 succeeds yet pins the dm device at
