@@ -445,6 +445,72 @@ Finally the namespace (`kubectl delete namespace kubusan-system`) if
 it holds nothing else; if it hangs on `kubusan.io/finalizer`, step 1
 was incomplete — the gotchas section below names the recovery.
 
+## When a pool reports ThinPoolNeedsCheck
+
+If the node controller finds a thin pool the kernel flagged
+`needs-check` (its marker for a pool that was not closed cleanly), the
+pool is **not** activated: the ThinPoolLv goes `Available=False` with
+reason `ThinPoolNeedsCheck`, a Warning event of the same name fires,
+and reconciliation retries with a paced backoff.  The lease keeper
+likewise refuses to re-lock such a pool (or one whose state it cannot
+read).  The controller also validates the metadata itself before
+activating an inactive pool - a dm-thin superblock that reads all zeros
+on top of written metadata must not pass (a brand-new pool whose
+metadata LV is entirely zero is legitimately unformatted and does), and
+a full `thin_check` over a read-only copy of the pool's `_tmeta`
+extents must pass - because a *torn* superblock carries no
+needs-check flag at all; damage found that way surfaces as reason
+`ThinPoolMetadataUnreadable` with the same event pattern and the same
+procedure as below.  That is deliberate: activating a damaged pool
+through the driver's fast, validation-skipping LVM configuration
+silently re-initialised its metadata — the volume came back empty
+while its data was still on disk (issue #165).  The pool stays down,
+per volume, until the flag is cleared.
+
+Check and repair it with LVM's thin tools:
+
+```sh
+# the pool's metadata LV stays readable while the pool is inactive
+lvs -a -o lv_name,lv_attr <vg> | grep _tmeta
+
+thin_dump  /dev/<vg>/<pool>_tmeta > /root/backup.dump   # back up first
+thin_check /dev/<vg>/<pool>_tmeta                       # read-only check
+thin_repair /dev/<vg>/<pool>_tmeta    # only if thin_check says repairable
+thin_check --clear-needs-check-flag /dev/<vg>/<pool>_tmeta
+```
+
+Once `thin_check` returns 0 and needs-check is gone, the controller's
+next retry activates the pool again — no restart of anything needed.
+
+Tool availability, honestly: the **driver image** ships `thin_check`,
+`thin_dump` and `thin_repair` next to `lvm` (under `/usr/sbin`), so
+running them from that image always works:
+
+```sh
+podman run --rm --privileged --net host -v /dev:/dev -v /root:/backup \
+  <kubusan-driver-image> thin_check /dev/<vg>/<pool>_tmeta
+```
+
+On the host it depends on the distro and packaging — Fedora/RHEL cloud
+images ship the standalone tools, minimal images may not, and note
+that distro LVM is commonly built `--with-thin=internal` (LVM itself
+uses a built-in implementation; the standalone binaries are a separate
+package).  Verify with `command -v thin_check` before planning around
+them.
+
+Limits you must know:
+
+- `thin_repair` saves what it can parse; mappings it cannot
+  reconstruct are **dropped**.  Expect data loss bounded to the
+  unparseable range — far less than the blank re-initialisation this
+  gate prevents, but not loss-free.  Keep the `thin_dump` backup
+  before running it.
+- `vgcfgrestore` restores LVM's *text* metadata (VG/LV structure) — it
+  does **not** restore thin-pool mappings.  Against lost mappings it
+  alone is no help.
+- If `thin_check` reports unrepairable damage, restore the volume from
+  backup; do not force activation.
+
 ## Troubleshooting the operand reconciler
 
 When scripting against Subscriptions with `oc patch`, spell the

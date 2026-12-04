@@ -52,6 +52,13 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 	fake := fakeexec.New(t)
 	fake.Add("dmsetup", 0, "") // pool not active on this node at entry
 	results := []fakeexec.Result{
+		// Issue #165 activation gates: lockspace up first, then the
+		// needs-check state of the pool (clean here), then the
+		// pre-activation metadata read (unverifiable tail answer ->
+		// proceed, matching these tests' focus).
+		{ExitCode: 0, Stdout: ""},
+		{ExitCode: 0, Stdout: "twi---tz--"},
+		{ExitCode: 0, Stdout: ""},
 		// On-demand activation of the pool for the pinned creation.
 		{ExitCode: 0, Stdout: ""},
 		// autoextend usage probe (pass 1): data 100% >= threshold.
@@ -316,6 +323,13 @@ func TestSnapshotOnDeactivatedPoolActivatesExtendsAndConverges(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("dmsetup", 0, "") // pool not active on this node at entry
 	fake.AddSequence("lvm",
+		// Issue #165 activation gates: lockspace must be up first, then
+		// the pool's metadata state is read (clean here), then the
+		// pre-activation metadata read (unverifiable tail answer ->
+		// proceed, matching this test's focus).
+		fakeexec.Result{ExitCode: 0, Stdout: ""},
+		fakeexec.Result{ExitCode: 0, Stdout: "twi---tz--"},
+		fakeexec.Result{ExitCode: 0, Stdout: ""},
 		// On-demand activation of the pool for the pinned snapshot create.
 		fakeexec.Result{ExitCode: 0, Stdout: ""},
 		// usage probe on the now-active pool: data at 100%.

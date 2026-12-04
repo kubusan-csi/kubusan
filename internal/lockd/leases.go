@@ -30,8 +30,11 @@ import (
 // (re)starts the daemons knows it just lost every lease the host had,
 // so it walks the node's shared VGs and re-takes the lock of every
 // active LV with "lvchange --activate ey" (see commands.LvmLvLockStart:
-// for an already-active LV the activation is a no-op while the locking
-// layer re-acquires the persistent lock - the half that must come back)
+// for an already-active, healthy LV the activation is a no-op while the
+// locking layer re-acquires the persistent lock - the half that must
+// come back).  For anything ELSE the same command is a real activation,
+// so the keeper never issues it for a pool whose metadata carries the
+// needs-check warning (see pass; issue #165).
 // The lockspace is started first
 // (the lock daemon grants per-LV locks only inside a started lockspace),
 // with the same idempotent vgchange --lock-start the node controller's
@@ -77,6 +80,16 @@ type leaseKeeper struct {
 	activeLVs func(vgName string) ([]string, error)
 	// lockStartLV idempotently takes the LV's lock (never activates).
 	lockStartLV func(vgName, lvName string) (commands.Output, error)
+	// lvNeedsCheck reports a thin pool whose metadata carries the
+	// needs-check flag; such pools never receive the keeper's
+	// "--activate ey" re-lock (see pass; issue #165).
+	lvNeedsCheck func(vgName, lvName string) (bool, error)
+	// lvSuperblockGone reports a thin pool whose dm-thin superblock
+	// reads all zeros - the damage shape lv_attr cannot show and a
+	// raced fresh activation would silently reformat (issue #165; see
+	// commands.LvmThinPoolSuperblockGone for why the full thin_check
+	// stays on the controller's activation path).
+	lvSuperblockGone func(vgName, lvName string) (bool, string, error)
 
 	// test seams
 	interval    time.Duration
@@ -86,11 +99,13 @@ type leaseKeeper struct {
 
 func newLeaseKeeper() *leaseKeeper {
 	return &leaseKeeper{
-		devicesFiles: commands.LvmDevicesFiles,
-		vgIsShared:   commands.LvmVGIsShared,
-		lockStartVG:  commands.LvmLockStart,
-		activeLVs:    commands.LvmActiveLVs,
-		lockStartLV:  commands.LvmLvLockStart,
+		devicesFiles:     commands.LvmDevicesFiles,
+		vgIsShared:       commands.LvmVGIsShared,
+		lockStartVG:      commands.LvmLockStart,
+		activeLVs:        commands.LvmActiveLVs,
+		lockStartLV:      commands.LvmLvLockStart,
+		lvNeedsCheck:     commands.LvmThinPoolNeedsCheck,
+		lvSuperblockGone: commands.LvmThinPoolSuperblockGone,
 	}
 }
 
@@ -159,6 +174,12 @@ func (k *leaseKeeper) pass(logger logr.Logger) int {
 	if k.lockStartLV == nil {
 		k.lockStartLV = commands.LvmLvLockStart
 	}
+	if k.lvNeedsCheck == nil {
+		k.lvNeedsCheck = commands.LvmThinPoolNeedsCheck
+	}
+	if k.lvSuperblockGone == nil {
+		k.lvSuperblockGone = commands.LvmThinPoolSuperblockGone
+	}
 
 	vgs, err := k.devicesFiles()
 	if err != nil {
@@ -200,6 +221,53 @@ func (k *leaseKeeper) pass(logger logr.Logger) int {
 			continue
 		}
 		for _, lv := range lvs {
+			// The re-take rides on "lvchange --activate ey".  For a thin
+			// pool that flag is not inert when its metadata carries the
+			// needs-check warning: the driver's activation settings skip
+			// validation and the kernel would come back with an
+			// unvalidated pool - the silent-mapping-loss shape of
+			// issue #165.  Refuse (loudly) until an operator repairs the
+			// metadata; an LV whose state cannot be read is treated the
+			// same way, because "unknown" is exactly what a lockspace
+			// still settling reports.
+			needsCheck, err := k.lvNeedsCheck(vg, lv)
+			if err != nil {
+				logger.Info("could not read the needs-check state of an active LV; will retry",
+					"vg", vg, "lv", lv, "err", err.Error())
+				pending++
+				continue
+			}
+			if needsCheck {
+				logger.Error(nil, "REFUSING to re-take the lock of a thin pool flagged needs-check: "+
+					"activating it without metadata validation can silently drop its mappings; "+
+					"run a full thin_check and repair the pool, then restart the lockd pod",
+					"vg", vg, "lv", lv)
+				pending++
+				continue
+			}
+			// The damage shape lv_attr cannot show: a dm-thin
+			// superblock that reads all zeros.  Should this LV have
+			// lost its activation between the listing and this
+			// re-take, "--activate ey" would reload it from that
+			// superblock - and the kernel would format a fresh empty
+			// metadata set over the old one (issue #165).  The cheap
+			// zero-guard is sound on active pools; the full thin_check
+			// belongs to the node controller's activation path.
+			gone, why, err := k.lvSuperblockGone(vg, lv)
+			if err != nil {
+				logger.Info("could not read the metadata superblock of an active LV; will retry",
+					"vg", vg, "lv", lv, "err", err.Error())
+				pending++
+				continue
+			}
+			if gone {
+				logger.Error(nil, "REFUSING to re-take the lock of a thin pool whose metadata superblock reads all zeros: "+
+					"a fresh activation from it would silently reformat the metadata and drop every mapping; "+
+					"run a full thin_check and repair the pool, then restart the lockd pod ("+why+")",
+					"vg", vg, "lv", lv)
+				pending++
+				continue
+			}
 			if output, err := k.lockStartLV(vg, lv); err != nil {
 				// A deactivate that raced the listing lands here ("not
 				// active"); it is gone by the next pass.  Anything else

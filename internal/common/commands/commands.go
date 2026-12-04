@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -19,6 +20,8 @@ import (
 
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"golang.org/x/sys/unix"
 
 	"kubusan.io/kubusan/internal/common/config"
 )
@@ -606,6 +609,646 @@ func parseActiveLVReport(stdout []byte) []string {
 		}
 	}
 	return active
+}
+
+// LvmThinPoolNeedsCheck reports whether vgName/lvName is a thin pool
+// whose metadata carries the needs-check flag - the single warning
+// dm-thin leaves behind after an unclean pool teardown (lvs lv_attr
+// "C" slot).  Every code path that (re-)activates a pool must consult
+// it first: the driver's injected activation settings (see
+// config.LvmLockdConfig) deliberately skip metadata validation, so LVM
+// answers such an activation with exit 0 while the kernel is about to
+// treat unreadable metadata as a fresh pool - committed mappings gone
+// with the data blocks still physically in tdata (issue #165).  LVs
+// that are not thin pools are never flagged.
+func LvmThinPoolNeedsCheck(vgName, lvName string) (bool, error) {
+	output, err := Lvm(
+		"lvs",
+		"--devicesfile", vgName,
+		"--noheadings",
+		"--options", "lv_attr",
+		vgName+"/"+lvName,
+	)
+	if err != nil {
+		return false, err
+	}
+	return parseNeedsCheckReport(output.Stdout), nil
+}
+
+// parseNeedsCheckReport is the table reader of LvmThinPoolNeedsCheck:
+// it answers true for thin pools ("t" volume type) whose lv_attr shows
+// the needs-check "C".  LVM reports the flag in the second-to-last
+// character of the ten-character attr (older builds nine); advisory
+// lines LVM mixes into stdout ("Reading VG ... without a lock") are
+// skipped like everywhere else.
+func parseNeedsCheckReport(stdout []byte) bool {
+	for _, line := range strings.Split(string(stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 1 {
+			continue
+		}
+		attr := fields[0]
+		if len(attr) != 9 && len(attr) != 10 {
+			continue
+		}
+		if attr[0] == 't' && strings.Contains(attr[7:], "C") {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- Pre-activation validation of thin pool metadata (issue #165) ----
+//
+// The driver's LVM settings (config.LvmLockdConfig) skip metadata
+// validation for speed, so NO activation path of LVM itself notices a
+// damaged dm-thin superblock - and that damage is invisible to lv_attr:
+// a pool whose superblock was torn by an interrupted metadata commit
+// reports clean attributes (only the needs-check "C" shows up there),
+// and activating it makes the kernel format a fresh empty metadata set
+// over the old one (pool TransId 1, every thin mapping gone, the tdata
+// payload still physically present - issue #165).  Three candidate
+// pre-activation mechanisms were probed on the lab3 stack (LVM 2.03.38,
+// kernel 6.19):
+//
+//   - the dm thin-pool "no_formatting" table feature: the kernel parses
+//     it ("<block size> <low water> <transaction id> no_formatting"
+//     loads), but it formatted a torn metadata device anyway, and LVM
+//     never emits the argument on activation (no lvm.conf knob injects
+//     it).  Not usable from a driver that activates through lvchange.
+//   - a constant superblock-magic check: the dm-thin superblock does NOT
+//     carry a fixed magic (its first word differs per pool - freshly
+//     created pools showed three different values), so there is no
+//     cheap universal positive test; the all-zero negative case stays
+//     as the cheap guard below, refined by the observation that LVM
+//     creates pools with "--activate n" and the kernel formats on the
+//     FIRST activation - a never-activated pool reads entirely zeros
+//     and must not be refused for it.
+//   - a real thin_check over a byte-identical copy of the metadata LV
+//     (implemented): possible with the thin tools shipped in the driver
+//     image (/usr/sbin/thin_check), sound for a quiescent pool because
+//     only the copy is read, and it catches everything thin_check
+//     catches.  It runs WITHOUT --clear-needs-check-flag and WITHOUT
+//     --skip-mappings - exactly the validation config.LvmLockdConfig
+//     disables on the hot path.
+//
+// Both guards read only; every refusal they produce is loud.
+
+// ThinPoolMetadataCheck is the verdict of LvmThinPoolMetadataValidate and
+// the informational outcome of LvmThinPoolSuperblockGone.
+type ThinPoolMetadataCheck int
+
+const (
+	// MetadataClean: a full thin_check passed (or the LV is not a thin
+	// pool at all - nothing to validate).
+	MetadataClean ThinPoolMetadataCheck = iota
+	// MetadataActiveHere: the pool is active on this node.  Its metadata
+	// was validated (or not) by whatever activated it last, and checking
+	// a live metadata region is unsound - thin_check itself refuses busy
+	// metadata devices for the same reason.
+	MetadataActiveHere
+	// MetadataUnchecked: a verdict is impossible here (non-linear
+	// metadata layout, oversized metadata LV, or no thin_check binary).
+	// Activation proceeds with the reason logged - an honest gap, not a
+	// silent pass: the zero-superblock guard still ran.
+	MetadataUnchecked
+	// MetadataZeroSuperblock: the superblock block of the metadata
+	// region is all zeros while the rest of the metadata LV is written
+	// - a formatted pool whose superblock was torn or zeroed.
+	MetadataZeroSuperblock
+	// MetadataFreshPool: the ENTIRE metadata LV reads all zeros.  LVM
+	// creates pools with "--activate n" and leaves the dm-thin
+	// formatting to the kernel's first activation, so an untouched
+	// pool's metadata is legitimately zero: it has nothing to lose and
+	// must proceed (only a written-then-torn superblock is damage).
+	MetadataFreshPool
+	// MetadataNeedsCheck: thin_check reports the needs-check flag.  The
+	// lv_attr gate normally catches this first; same refusal either way.
+	MetadataNeedsCheck
+	// MetadataDamaged: thin_check rejects the metadata image.
+	MetadataDamaged
+)
+
+// maxThinCheckImage bounds the deep check: metadata LVs above this size
+// are reported MetadataUnchecked rather than copied and checked in full.
+const maxThinCheckImage = 8 << 30
+
+// hostRootPrefix maps a host device path into this (privileged,
+// hostPID) container's mount namespace - the same /proc/1/root view
+// PathExistsOnHost uses.  Unprivileged unit tests override it to "".
+var hostRootPrefix = "/proc/1/root"
+
+// lookPathCommand resolves the thin_check binary of the driver image;
+// a var so unit tests can observe the no-tools fallback.
+var lookPathCommand = exec.LookPath
+
+// metaRegion is a byte range on a host PV that forms part of a thin
+// pool's metadata LV, in metadata-LV order.
+type metaRegion struct {
+	pvName string
+	// offset is bytes from the start of the PV device.
+	offset int64
+	// length is the size of the range in bytes.
+	length int64
+}
+
+// LvmThinPoolMetadataValidate reads a thin pool's metadata off the raw
+// PV extents (works while the pool is inactive, when no dev node
+// exists) and answers whether it may be activated.  Order matters: the
+// 4 KiB zero-guard costs one read and already catches the torn/zeroed
+// superblock shape; the full thin_check copy runs only for pools that
+// pass it.  The error return is reserved for infrastructure failures
+// (unreadable reports, unreadable PV); a damaged pool is a verdict, not
+// an error.
+//
+// Soundness: the copy is only consistent while nobody writes the
+// region.  Pools active on this node are skipped (MetadataActiveHere);
+// pools active on another node can only race a takeover this node is
+// not entitled to run (the foreign-claim gate keeps the controller
+// away), and the worst outcome of such a torn copy is a refusal that
+// the paced retry re-evaluates once the pool is genuinely quiescent -
+// a false alarm is safe here, the reverse is not.
+func LvmThinPoolMetadataValidate(vgName, lvName string) (ThinPoolMetadataCheck, string, error) {
+	attr, active, tmeta, found, err := lvmThinPoolMetaRow(vgName, lvName)
+	if err != nil {
+		return MetadataUnchecked, "", err
+	}
+	if !found || attr[0] != 't' {
+		return MetadataClean, "", nil
+	}
+	if active {
+		return MetadataActiveHere, "pool is active on this node", nil
+	}
+	if tmeta == "" {
+		return MetadataUnchecked, "pool reports no metadata LV", nil
+	}
+	regions, total, skip, err := lvmTmetaRegions(vgName, tmeta)
+	if err != nil {
+		return MetadataUnchecked, "", err
+	}
+	if skip != "" {
+		return MetadataUnchecked, skip, nil
+	}
+	zero, err := thinMetaStartsZero(regions)
+	if err != nil {
+		return MetadataUnchecked, "", err
+	}
+	if zero {
+		// A never-activated pool reads entirely zeros (LVM created it
+		// with "--activate n" and the kernel formats on first
+		// activation): that pool has no mappings to lose and must
+		// proceed.  Only a zero superblock ABOVE written metadata is
+		// the torn-superblock damage.  The scan stops at the first
+		// non-zero byte, and beyond the copy bound the question
+		// degrades to Unchecked rather than an unbounded read.
+		if total > maxThinCheckImage {
+			return MetadataUnchecked, "the superblock reads zeros and the metadata LV is larger than the copy bound: a fresh pool cannot be told from a torn superblock", nil
+		}
+		written, err := thinMetaHasWrittenBytes(regions)
+		if err != nil {
+			return MetadataUnchecked, "", err
+		}
+		if !written {
+			return MetadataFreshPool, "the metadata LV is entirely zeros: the pool was never activated and the kernel formats it on this activation", nil
+		}
+		return MetadataZeroSuperblock, "the metadata superblock block reads all zeros while the metadata beyond it is written", nil
+	}
+	if total > maxThinCheckImage {
+		return MetadataUnchecked, fmt.Sprintf("metadata LV is larger than %d bytes: full thin_check skipped", maxThinCheckImage), nil
+	}
+	thinCheck, err := lookPathCommand("thin_check")
+	if err != nil {
+		return MetadataUnchecked, "thin_check is not available in this image: only the zero-superblock guard ran", nil
+	}
+	image, err := os.CreateTemp("", "kubusan-thinmeta-")
+	if err != nil {
+		return MetadataUnchecked, "", err
+	}
+	defer func() { _ = os.Remove(image.Name()) }()
+	if err := writeThinMetaImage(regions, image); err != nil {
+		_ = image.Close()
+		return MetadataUnchecked, "", err
+	}
+	if err := image.Close(); err != nil {
+		return MetadataUnchecked, "", err
+	}
+	output, err := RunInContainer(thinCheck, image.Name())
+	if err == nil {
+		return MetadataClean, "", nil
+	}
+	check, detail := classifyThinCheckOutput(output)
+	return check, detail, nil
+}
+
+// LvmThinPoolSuperblockGone is the lease keeper's cheap guard: it answers
+// whether the metadata superblock of a thin pool active on this node
+// reads all zeros (a pool whose superblock is gone must never receive a
+// fresh "--activate ey" reload should it have lost its activation
+// between the listing and the re-lock).  Unlike
+// LvmThinPoolMetadataValidate it runs against active pools too, because
+// the read is a single 4 KiB pread and an active pool's superblock is
+// never legitimately all zeros mid-commit.  The full thin_check stays
+// on the controller's activation path: reading a live metadata region
+// whole is unsound.
+func LvmThinPoolSuperblockGone(vgName, lvName string) (bool, string, error) {
+	attr, _, tmeta, found, err := lvmThinPoolMetaRow(vgName, lvName)
+	if err != nil {
+		return false, "", err
+	}
+	if !found || attr[0] != 't' || tmeta == "" {
+		return false, "", nil
+	}
+	regions, _, skip, err := lvmTmetaRegions(vgName, tmeta)
+	if err != nil {
+		return false, "", err
+	}
+	if skip != "" {
+		return false, skip, nil
+	}
+	zero, err := thinMetaStartsZero(regions)
+	if err != nil {
+		return false, "", err
+	}
+	if zero {
+		return true, "the metadata superblock block reads all zeros", nil
+	}
+	return false, "", nil
+}
+
+// lvmThinPoolMetaRow reads the three fields the guards need from one
+// lvs pass: lv_attr (type, needs-check), lv_active and metadata_lv.
+// With "--separator ," LVM keeps empty fields as empty columns
+// (verified on 2.03.38: an inactive pool reports "twi---tz--,,[p_tmeta]"),
+// and the metadata LV of an internal pool is bracketed.
+func lvmThinPoolMetaRow(vgName, lvName string) (attr string, active bool, tmeta string, found bool, err error) {
+	output, err := Lvm(
+		"lvs",
+		"--devicesfile", vgName,
+		"--noheadings",
+		"--separator", ",",
+		"--options", "lv_attr,lv_active,metadata_lv",
+		vgName+"/"+lvName,
+	)
+	if err != nil {
+		return "", false, "", false, err
+	}
+	attr, active, tmeta, found = parsePoolMetaReport(output.Stdout)
+	return attr, active, tmeta, found, nil
+}
+
+// parsePoolMetaReport is the table reader of lvmThinPoolMetaRow: the
+// first well-formed row wins.  Advisory lines LVM mixes into stdout
+// ("Reading VG ... without a lock") never match the three-column shape
+// with a nine- or ten-character attr.
+func parsePoolMetaReport(stdout []byte) (attr string, active bool, tmeta string, found bool) {
+	for _, line := range strings.Split(string(stdout), "\n") {
+		fields := strings.Split(strings.TrimSpace(line), ",")
+		if len(fields) != 3 {
+			continue
+		}
+		if len(fields[0]) != 9 && len(fields[0]) != 10 {
+			continue
+		}
+		return fields[0], fields[1] == "active", strings.Trim(fields[2], "[]"), true
+	}
+	return "", false, "", false
+}
+
+// lvmTmetaRegions maps a metadata LV to byte ranges on the underlying
+// PVs: segment layout (only linear segments are copyable statically),
+// the VG's extent size and the PVs' data-start offsets.  The skip
+// return explains why no verdict is possible (non-linear layout);
+// malformed reports and command failures are errors.
+func lvmTmetaRegions(vgName, tmetaName string) ([]metaRegion, int64, string, error) {
+	segments, err := Lvm(
+		"lvs", "-a",
+		"--segments",
+		"--devicesfile", vgName,
+		"--noheadings",
+		"--separator", ",",
+		"--options", "segtype,devices",
+		vgName+"/"+tmetaName,
+	)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	extent, err := Lvm(
+		"vgs",
+		"--devicesfile", vgName,
+		"--noheadings",
+		"--nosuffix",
+		"--units", "b",
+		"--options", "vg_extent_size",
+		vgName,
+	)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	pvs, err := Lvm(
+		"pvs",
+		"--devicesfile", vgName,
+		"--noheadings",
+		"--nosuffix",
+		"--units", "b",
+		"--separator", ",",
+		"--options", "pv_name,pe_start",
+		// No VG positional: pvs selects PVs, not VGs ("pvs vg" is
+		// "Cannot use vg: device not found" on LVM 2.03); the
+		// per-VG devices file already confines the report.
+	)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return parseTmetaLayout(segments.Stdout, extent.Stdout, pvs.Stdout)
+}
+
+// parseTmetaLayout is the pure reader of lvmTmetaRegions.  A metadata
+// LV row looks like "linear,/dev/loop0(407)" or
+// "linear,/dev/sdb1(0-3)" - one device per linear segment, PE numbers
+// inclusive; LVM pads rows with leading blanks.
+func parseTmetaLayout(segments, extentSize, pvStarts []byte) ([]metaRegion, int64, string, error) {
+	extent, err := parseReportBytes(extentSize)
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("could not read the VG extent size: %w", err)
+	}
+	if extent <= 0 {
+		return nil, 0, "", fmt.Errorf("VG extent size reads %d", extent)
+	}
+	starts := map[string]int64{}
+	for _, line := range strings.Split(string(pvStarts), "\n") {
+		fields := strings.Split(strings.TrimSpace(line), ",")
+		if len(fields) != 2 {
+			continue
+		}
+		start, err := parseReportBytes([]byte(fields[1]))
+		if err != nil {
+			continue
+		}
+		starts[fields[0]] = start
+	}
+	segRows := strings.Split(string(segments), "\n")
+	regions := make([]metaRegion, 0, len(segRows))
+	var total int64
+	for _, line := range segRows {
+		fields := strings.Split(strings.TrimSpace(line), ",")
+		if len(fields) != 2 {
+			continue
+		}
+		if fields[0] != "linear" {
+			return nil, 0, fmt.Sprintf("metadata LV has %s segments: no static metadata image can be built", fields[0]), nil
+		}
+		devs := strings.Fields(fields[1])
+		if len(devs) != 1 {
+			return nil, 0, "metadata LV segment spans several devices: no static metadata image can be built", nil
+		}
+		m := metaDevicesPattern.FindStringSubmatch(devs[0])
+		if m == nil {
+			return nil, 0, "", fmt.Errorf("could not parse metadata segment device %q", devs[0])
+		}
+		peStart, err := strconv.ParseInt(m[2], 10, 64)
+		if err != nil {
+			return nil, 0, "", fmt.Errorf("could not parse PE range of %q: %w", devs[0], err)
+		}
+		peEnd := peStart
+		if m[3] != "" {
+			peEnd, err = strconv.ParseInt(m[3], 10, 64)
+			if err != nil {
+				return nil, 0, "", fmt.Errorf("could not parse PE range of %q: %w", devs[0], err)
+			}
+		}
+		start, known := starts[m[1]]
+		if !known {
+			return nil, 0, "", fmt.Errorf("metadata segment device %q is not a PV with a readable pe_start", m[1])
+		}
+		length := (peEnd - peStart + 1) * extent
+		regions = append(regions, metaRegion{pvName: m[1], offset: start + peStart*extent, length: length})
+		total += length
+	}
+	if len(regions) == 0 {
+		return nil, 0, "metadata LV reports no segments", nil
+	}
+	return regions, total, "", nil
+}
+
+// metaDevicesPattern matches the lvs "devices" spelling
+// "/dev/sdb1(0-3)" (single PE: "/dev/sdb1(4)").
+var metaDevicesPattern = regexp.MustCompile(`^(.+)\((\d+)(?:-(\d+))?\)$`)
+
+// parseReportBytes reads an "--nosuffix --units b" report number; LVM
+// may append fractional digits ("1048576.00").
+func parseReportBytes(field []byte) (int64, error) {
+	trimmed := strings.TrimSpace(string(field))
+	if i := strings.IndexByte(trimmed, '.'); i >= 0 {
+		trimmed = trimmed[:i]
+	}
+	return strconv.ParseInt(trimmed, 10, 64)
+}
+
+// hostDevicePath maps a host PV path into this (privileged, hostPID)
+// container's /proc/1/root view.  The path may be a symlink chain
+// (by-id, by-uuid) whose targets are host-absolute, so the stat
+// resolves them in the host view and the device is reopened through
+// the host's /dev/block nodes - the one location whose major:minor
+// naming cannot escape it.
+func hostDevicePath(pvName string) (string, error) {
+	full := hostRootPrefix + pvName
+	info, err := os.Stat(full)
+	if err != nil {
+		return "", err
+	}
+	if dev, ok := info.Sys().(*syscall.Stat_t); ok && (info.Mode()&os.ModeDevice) != 0 {
+		full = hostRootPrefix + fmt.Sprintf("/dev/block/%d:%d",
+			unixMajor(dev.Rdev), unixMinor(dev.Rdev))
+	}
+	return full, nil
+}
+
+// hostBlockReader reads a host PV through /proc/1/root, bypassing the
+// raw device's PAGE CACHE where the device allows it.  This matters:
+// dm targets submit their writes as bios straight to the underlying
+// device, and those never enter the page cache of that block device's
+// inode - a buffered reader of the PV can keep seeing the stale (often
+// still zero) pages that were cached when the LV was provisioned.
+// Every validation read below goes O_DIRECT for exactly that reason;
+// the callers read at extent-aligned offsets with extents-sized
+// lengths, so the only alignment the reader must add is a page-aligned
+// bounce buffer.  Files that reject O_DIRECT (tmpfs, and the plain
+// files the unit tests hand in) fall back to buffered reads.
+type hostBlockReader struct {
+	file   *os.File
+	direct bool
+}
+
+func openHostBlock(pvName string) (*hostBlockReader, error) {
+	full, err := hostDevicePath(pvName)
+	if err != nil {
+		return nil, err
+	}
+	// #nosec G304 -- read-only open of a device path the host's LVM
+	// reports, inside a privileged driver container by design.
+	if f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_DIRECT, 0); err == nil {
+		return &hostBlockReader{file: f, direct: true}, nil
+	}
+	// #nosec G304 -- as above.
+	f, err := os.Open(full)
+	if err != nil {
+		return nil, err
+	}
+	return &hostBlockReader{file: f}, nil
+}
+
+func (r *hostBlockReader) Close() error { return r.file.Close() }
+
+func (r *hostBlockReader) ReadAt(p []byte, off int64) (int, error) {
+	if !r.direct {
+		return r.file.ReadAt(p, off)
+	}
+	// The mmap is page-aligned by construction, which satisfies every
+	// O_DIRECT buffer alignment (devices are at most 4 KiB aligned).
+	buf, err := unix.Mmap(-1, 0, len(p), unix.PROT_READ|unix.PROT_WRITE,
+		unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = unix.Munmap(buf) }()
+	n, err := r.file.ReadAt(buf, off)
+	copy(p, buf[:n])
+	return n, err
+}
+
+// Linux device numbers (kdev_t) fit in 32 bits by construction: the
+// macros below mask every wider bit away.
+// #nosec G115 -- masked conversion, cannot overflow
+func unixMajor(rdev uint64) uint32 { return uint32(rdev>>8) & 0xfff }
+
+// #nosec G115 -- masked conversion, cannot overflow
+func unixMinor(rdev uint64) uint32 { return uint32(rdev&0xff) | uint32((rdev>>12)&0xfff00) }
+
+// thinMetaStartsZero answers whether the first superblock block of the
+// metadata image is all zeros - the shape a torn or zeroed dm-thin
+// superblock leaves behind (the healthy superblock's first word is not
+// a constant magic, so a positive test would be pool-specific; the
+// all-zero negative test is universal).
+func thinMetaStartsZero(regions []metaRegion) (bool, error) {
+	if len(regions) == 0 {
+		return false, errors.New("empty metadata image")
+	}
+	if regions[0].length < 4096 {
+		return false, errors.New("metadata LV is smaller than one superblock block")
+	}
+	file, err := openHostBlock(regions[0].pvName)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = file.Close() }()
+	block := make([]byte, 4096)
+	if _, err := file.ReadAt(block, regions[0].offset); err != nil {
+		return false, err
+	}
+	for _, b := range block {
+		if b != 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// thinMetaHasWrittenBytes answers whether any byte of the metadata
+// image is non-zero.  It streams the regions in chunks and returns at
+// the first non-zero byte, so a formatted pool costs one chunk read and
+// only the (rare) fully-zero question reads the metadata LV whole -
+// which its caller has already bounded.
+func thinMetaHasWrittenBytes(regions []metaRegion) (bool, error) {
+	const chunk = 256 << 10
+	buf := make([]byte, chunk)
+	for _, region := range regions {
+		file, err := openHostBlock(region.pvName)
+		if err != nil {
+			return false, err
+		}
+		for done := int64(0); done < region.length; {
+			n := int64(len(buf))
+			if region.length-done < n {
+				n = region.length - done
+			}
+			if _, err := file.ReadAt(buf[:n], region.offset+done); err != nil {
+				_ = file.Close()
+				return false, err
+			}
+			for _, b := range buf[:n] {
+				if b != 0 {
+					_ = file.Close()
+					return true, nil
+				}
+			}
+			done += n
+		}
+		_ = file.Close()
+	}
+	return false, nil
+}
+
+// writeThinMetaImage concatenates the metadata regions into dst in
+// metadata-LV order: the result is a byte-identical image thin_check
+// accepts.
+func writeThinMetaImage(regions []metaRegion, dst io.Writer) error {
+	const chunk = 256 << 10
+	buf := make([]byte, chunk)
+	for _, region := range regions {
+		file, err := openHostBlock(region.pvName)
+		if err != nil {
+			return err
+		}
+		var writtenErr error
+		for done := int64(0); done < region.length && writtenErr == nil; {
+			n := int64(len(buf))
+			if region.length-done < n {
+				n = region.length - done
+			}
+			if _, err := file.ReadAt(buf[:n], region.offset+done); err != nil {
+				writtenErr = err
+				break
+			}
+			if _, err := dst.Write(buf[:n]); err != nil {
+				writtenErr = err
+			}
+			done += n
+		}
+		closeErr := file.Close()
+		if writtenErr != nil {
+			return writtenErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+// classifyThinCheckOutput maps a thin_check run onto a verdict.  Exit
+// codes: 0 clean, 64 and friends "the image is what a check found" -
+// so anything non-zero is a refusal; only the wording tells the two
+// repair stories apart (needs-check vs damaged).
+func classifyThinCheckOutput(output Output) (ThinPoolMetadataCheck, string) {
+	lower := strings.ToLower(string(output.Combined))
+	needsCheck := strings.Contains(lower, "needs check") ||
+		strings.Contains(lower, "needs-check") ||
+		strings.Contains(lower, "check is needed")
+	if needsCheck {
+		return MetadataNeedsCheck, excerptOneLine(output.Combined)
+	}
+	return MetadataDamaged, excerptOneLine(output.Combined)
+}
+
+// excerptOneLine squeezes command output into one quoted-safe log/event
+// line of bounded length.
+func excerptOneLine(out []byte) string {
+	joined := strings.Join(strings.Fields(string(out)), " ")
+	const maxExcerptLen = 300
+	if len(joined) > maxExcerptLen {
+		return joined[:maxExcerptLen] + "..."
+	}
+	return joined
 }
 
 // LvmDevicesFiles lists the VG names that have a per-VG devices file on
