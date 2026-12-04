@@ -152,7 +152,7 @@ meant to start clean.
 
 Note on release refs: the kustomize quick starts pin the
 `v0.17.0-beta` tag, which since 2026-12-02 carries the automation wave
-(the sidecar DaemonSets and operand reconciler included); the pinned
+(the lock DaemonSets and operand reconciler included); the pinned
 *image* tag is `ghcr.io/kubusan-csi/kubusan:v0.17.0-beta` in all
 kustomizations. Beta builds replace the image under that tag, so pin a
 commit and the image digest if you need byte-exact reproducibility.
@@ -260,6 +260,12 @@ whose `pvresize` never ran) stays healthy-looking until the first
 volume lands on it.  One read-only command checks exactly that on every
 node:
 
+Run it **after** you have created a `StorageClass` on this VG and its
+first volume (see "Storage classes and claims" below): the per-node
+state it inspects — the VG's LVM device file, a started lockspace — is
+maintained by the driver only for VGs that its objects reference, so on
+a brand-new VG every node but the VG's creator legitimately fails.
+
 ```console
 $ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
 $ tests/preflight/preflight.sh collect
@@ -268,8 +274,10 @@ $ tests/preflight/preflight.sh collect
 On OpenShift the preflight pods run with the namespace's `default`
 service account and need its admission grant before they create:
 `oc adm policy add-scc-to-user privileged -z default -n <namespace>`
-(run it once before `apply -k`; remove it afterwards with
-`remove-scc-from-user`).
+(run it once before `apply -k`; when done, delete the preflight objects
+first and remove the grant afterwards with `remove-scc-from-user` —
+revoking it while the preflight DaemonSet still lives makes rescheduled
+pods CrashLoop noisily).
 
 Per node, the pod (`kubusan preflight-storage --vg my-vg`) prints one
 JSON report on stdout and a compact summary on stderr, using no more
@@ -372,7 +380,7 @@ unless noted; nothing here is a host configuration task any more.
 * **Devices file.** `vgimportdevices` for VGs created without one
   (see above).
 * **Operator path only:** the operand objects (`CSIDriver`,
-  `VolumeSnapshotClass`, view ClusterRole, both node DaemonSets) are
+  `VolumeSnapshotClass`, view ClusterRole, all node DaemonSets) are
   created and kept converged with the `kubusan.io/managed=true` marker,
   the install namespace's privileged PSA labels are patched (before any
   privileged workload is created — the namespace itself needs no labels

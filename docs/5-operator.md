@@ -297,7 +297,7 @@ reporting `Succeeded`):
 
 ```console
 $ kubectl -n kubusan-system get csv          # kubusan-operator.v0.17.0-beta  Succeeded
-$ kubectl -n kubusan-system get pods         # operator Deployments + both node DaemonSets Ready
+$ kubectl -n kubusan-system get pods         # operator Deployments + all node DaemonSets Ready
 $ kubectl -n kubusan-system get ds -l kubusan.io/managed=true
 $ kubectl get csidriver kubusan.io -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
 true
