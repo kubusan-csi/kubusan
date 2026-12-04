@@ -35,6 +35,8 @@ type keeperFixture struct {
 	startLVErr  map[string]error // keyed "vg/lv"
 	needsCheck  map[string]bool  // keyed "vg/lv": pool flagged needs-check
 	needsErr    map[string]error // keyed "vg/lv": state unreadable
+	superGone   map[string]bool  // keyed "vg/lv": metadata superblock reads zeros
+	superErr    map[string]error // keyed "vg/lv": superblock state unreadable
 	failFirst   int              // fail the first N calls of each mutating command
 	rec         keeperRecorder
 	callsLocked int
@@ -51,6 +53,8 @@ func newKeeperFixture() *keeperFixture {
 		startLVErr: map[string]error{},
 		needsCheck: map[string]bool{},
 		needsErr:   map[string]error{},
+		superGone:  map[string]bool{},
+		superErr:   map[string]error{},
 	}
 }
 
@@ -102,6 +106,12 @@ func (f *keeperFixture) keeper() *leaseKeeper {
 				return false, err
 			}
 			return f.needsCheck[vg+"/"+lv], nil
+		},
+		lvSuperblockGone: func(vg, lv string) (bool, string, error) {
+			if err, ok := f.superErr[vg+"/"+lv]; ok {
+				return false, "", err
+			}
+			return f.superGone[vg+"/"+lv], "", nil
 		},
 		interval:    time.Millisecond,
 		quietPasses: 2,
@@ -269,5 +279,49 @@ func TestKeeperRetriesUnreadableNeedsCheck(t *testing.T) {
 	}
 	if len(f.rec.lockStarts) != 0 {
 		t.Fatalf("no LV locks while the needs-check state is unreadable: %v", f.rec.lockStarts)
+	}
+}
+
+// Issue #165, the shape lv_attr cannot show: a thin pool whose dm-thin
+// superblock reads all zeros must never receive the keeper's
+// "--activate ey" re-lock (should it have lost its activation, the
+// reload would silently reformat the metadata).  It stays pending
+// (loud) while the other LVs are re-locked normally.
+func TestKeeperRefusesZeroSuperblockPool(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.shared = map[string]bool{"shared-vg": true}
+	f.active = map[string][]string{"shared-vg": {"pool0", "lv-1"}}
+	f.superGone = map[string]bool{"shared-vg/pool0": true}
+
+	pending := f.keeper().pass(quiet())
+	if pending == 0 {
+		t.Fatal("a pool with a zeroed metadata superblock must keep the walk alive")
+	}
+	for _, s := range f.rec.lockStarts {
+		if s == "shared-vg/pool0" {
+			t.Fatalf("zero-superblock pool must not be re-locked: %v", f.rec.lockStarts)
+		}
+	}
+	if len(f.rec.lockStarts) != 1 || f.rec.lockStarts[0] != "shared-vg/lv-1" {
+		t.Fatalf("the other LVs must still be re-locked: %v", f.rec.lockStarts)
+	}
+}
+
+// An unreadable superblock state is retried (pending), never re-locked
+// blind - same rule as the needs-check read.
+func TestKeeperRetriesUnreadableSuperblock(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.shared = map[string]bool{"shared-vg": true}
+	f.active = map[string][]string{"shared-vg": {"pool0"}}
+	f.superErr = map[string]error{"shared-vg/pool0": errors.New("cannot open the PV")}
+
+	pending := f.keeper().pass(quiet())
+	if pending == 0 {
+		t.Fatal("an unreadable superblock state must keep the walk alive")
+	}
+	if len(f.rec.lockStarts) != 0 {
+		t.Fatalf("no LV locks while the superblock state is unreadable: %v", f.rec.lockStarts)
 	}
 }

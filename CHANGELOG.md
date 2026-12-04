@@ -325,9 +325,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   attempt and refuses needs-check pools with
   `Available=False/ThinPoolNeedsCheck`, a Warning event and paced
   retries; the lease keeper refuses to re-lock needs-check or
-  unreadable pools at all.  The operator playbook (thin_check/
-  thin_repair with the tools shipped in the driver image) is in
-  `docs/5-operator.md`.
+  unreadable pools at all.  Additionally, because the needs-check flag
+  does not cover every damage shape - a torn dm-thin superblock reads
+  as clean `lv_attr`, and that is exactly the TransId-reset form the
+  incident showed - the controller now validates the metadata of an
+  inactive pool before every activation: a zeroed superblock block on
+  top of written metadata never passes (a pool whose metadata LV is
+  entirely zeros was never activated - the kernel formats it on first
+  activation - and does), and a full `thin_check` (without
+  `--clear-needs-check-flag`, over a read-only copy of the metadata
+  LV's extents, using the image's own tools) must pass; otherwise
+  activation is refused with
+  `Available=False/ThinPoolMetadataUnreadable` and the same
+  Warning-event pattern, and the lease keeper additionally refuses to
+  re-lock pools whose superblock reads zeros.  The operator playbook
+  (thin_check/thin_repair with the tools shipped in the driver image)
+  is in `docs/5-operator.md`.
 
 - **The lock-manager sidecar no longer crash-loops hosts it must
   stand by for.**  Its startupProbe ran

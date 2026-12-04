@@ -14,6 +14,7 @@ import (
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/manager/node/autoextend"
 	"kubusan.io/kubusan/internal/testutil/fakeexec"
@@ -152,5 +153,103 @@ func TestNeedsCheckPoolWaitsForLockspace(t *testing.T) {
 
 	if issued := lvchangeIssued(fake); len(issued) != 0 {
 		t.Fatalf("no lvchange while the lockspace is not up:\n%s", strings.Join(issued, "\n"))
+	}
+}
+
+// Issue #165's E4 shape at the controller: metadata whose dm-thin
+// superblock is unreadable (here injected as the validator's verdict -
+// the production reader needs raw PV access, so the command-level
+// behaviour is tested in the commands package) must be refused loudly
+// like needs-check: error the reconcile, Available=False/
+// ThinPoolMetadataUnreadable, Warning event, and no activating
+// lvchange - never the silent TransId-reset the incident produced.
+func TestUnreadableMetadataPoolRefusesActivation(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 0, Stdout: ""},           // lockspace up
+		fakeexec.Result{ExitCode: 0, Stdout: "twi---tz--"}, // needs-check not set
+		fakeexec.Result{ExitCode: 0, Stdout: ""},           // tail for read-only calls
+	)
+
+	pool := needsCheckPool("pool-e4", "vge4")
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(pool).
+		WithStatusSubresource(&v1alpha1.ThinPoolLv{}).
+		Build()
+
+	rec := &capturingRecorder{}
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: rec,
+		validatePoolMetadata: func(vg, lv string) (commands.ThinPoolMetadataCheck, string, error) {
+			return commands.MetadataZeroSuperblock, "the metadata superblock block reads all zeros", nil
+		}}
+	r.autoextend = autoextend.NewManager(autoextend.DefaultConfig(), lvmPoolOps{}, lvmPoolOps{}, r)
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "pool-e4", Namespace: config.Namespace},
+	}); err == nil {
+		t.Fatal("a pool with an unreadable metadata superblock must fail the reconcile (retried), got nil")
+	}
+
+	if issued := lvchangeIssued(fake); len(issued) != 0 {
+		t.Fatalf("unreadable metadata must never be activated:\n%s", strings.Join(issued, "\n"))
+	}
+
+	got := &v1alpha1.ThinPoolLv{}
+	if err := c.Get(context.Background(),
+		types.NamespacedName{Name: "pool-e4", Namespace: config.Namespace}, got); err != nil {
+		t.Fatal(err)
+	}
+	cond := apimeta.FindStatusCondition(got.Status.Conditions, v1alpha1.ThinPoolLvConditionAvailable)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "ThinPoolMetadataUnreadable" {
+		t.Fatalf("Available condition = %+v, want False/ThinPoolMetadataUnreadable", cond)
+	}
+
+	var evented bool
+	for _, e := range rec.events {
+		if strings.Contains(e, "pool-e4") && strings.Contains(e, "ThinPoolMetadataUnreadable") {
+			evented = true
+		}
+	}
+	if !evented {
+		t.Fatalf("the pool must be evented ThinPoolMetadataUnreadable, events: %v", rec.events)
+	}
+}
+
+// A validator that cannot reach a verdict (MetadataUnchecked) defers
+// nothing and refuses nothing: the activation proceeds with the reason
+// logged - the honest gap of the deep check (the zero-superblock guard
+// has still run inside the production validator).
+func TestUncheckedMetadataValidationStillActivates(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("dmsetup", 0, "")
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 0, Stdout: ""},
+		fakeexec.Result{ExitCode: 0, Stdout: "twi---tz--"},
+		fakeexec.Result{ExitCode: 0, Stdout: ""},
+	)
+
+	pool := needsCheckPool("pool-uc", "vguc")
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(pool).
+		WithStatusSubresource(&v1alpha1.ThinPoolLv{}).
+		Build()
+
+	r := &ThinPoolLvNodeReconciler{Client: c, Scheme: config.Scheme, recorder: &capturingRecorder{},
+		validatePoolMetadata: func(vg, lv string) (commands.ThinPoolMetadataCheck, string, error) {
+			return commands.MetadataUnchecked, "thin_check is not available in this image", nil
+		}}
+	r.autoextend = autoextend.NewManager(autoextend.DefaultConfig(), lvmPoolOps{}, lvmPoolOps{}, r)
+
+	// The reconcile may still fail later in the (unscripted) creation
+	// flow - what this test pins down is that the UNCHECKED verdict
+	// does not stop the activation itself.
+	_, _ = r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "pool-uc", Namespace: config.Namespace},
+	})
+	if issued := lvchangeIssued(fake); len(issued) == 0 {
+		t.Fatal("the pool activation must have run through")
 	}
 }

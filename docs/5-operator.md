@@ -453,11 +453,19 @@ pool is **not** activated: the ThinPoolLv goes `Available=False` with
 reason `ThinPoolNeedsCheck`, a Warning event of the same name fires,
 and reconciliation retries with a paced backoff.  The lease keeper
 likewise refuses to re-lock such a pool (or one whose state it cannot
-read).  That is deliberate: activating a damaged pool through the
-driver's fast, validation-skipping LVM configuration silently
-re-initialised its metadata — the volume came back empty while its
-data was still on disk (issue #165).  The pool stays down, per
-volume, until the flag is cleared.
+read).  The controller also validates the metadata itself before
+activating an inactive pool - a dm-thin superblock that reads all zeros
+on top of written metadata must not pass (a brand-new pool whose
+metadata LV is entirely zero is legitimately unformatted and does), and
+a full `thin_check` over a read-only copy of the pool's `_tmeta`
+extents must pass - because a *torn* superblock carries no
+needs-check flag at all; damage found that way surfaces as reason
+`ThinPoolMetadataUnreadable` with the same event pattern and the same
+procedure as below.  That is deliberate: activating a damaged pool
+through the driver's fast, validation-skipping LVM configuration
+silently re-initialised its metadata — the volume came back empty
+while its data was still on disk (issue #165).  The pool stays down,
+per volume, until the flag is cleared.
 
 Check and repair it with LVM's thin tools:
 

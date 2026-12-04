@@ -50,6 +50,13 @@ type ThinPoolLvNodeReconciler struct {
 	// VolumeNodeReconciler.reconcileLinearProbed).
 	pathExistsOnHost func(hostPath string) (bool, error)
 
+	// validatePoolMetadata answers gatePoolActivation's third
+	// precondition (pre-activation metadata validation, issue #165).
+	// Production uses commands.LvmThinPoolMetadataValidate; unit tests
+	// inject a verdict because the production reader needs raw PV
+	// access (see pathExistsOnHost for the same convention).
+	validatePoolMetadata func(vgName, lvName string) (commands.ThinPoolMetadataCheck, string, error)
+
 	// recorder emits events on ThinPoolLv objects for the autoextend
 	// manager (Warning ThinPoolFull / Normal ThinPoolExtended).
 	recorder record.EventRecorder
@@ -373,8 +380,8 @@ func takeoverGate(ctx context.Context, c client.Client, thinPoolLv *v1alpha1.Thi
 	return false, forced
 }
 
-// gatePoolActivation enforces the two activation preconditions of
-// issue #165 before ANY command may (re-)activate a thin pool here:
+// gatePoolActivation enforces the activation preconditions of issue #165
+// before ANY command may (re-)activate a thin pool here:
 //
 //  1. the VG's lockspace must be up - an lvchange that slips through
 //     the lockd-restart window runs without the sanlock guard the
@@ -387,12 +394,17 @@ func takeoverGate(ctx context.Context, c client.Client, thinPoolLv *v1alpha1.Thi
 //     while the kernel comes back with an unvalidated pool: the
 //     incident's silent-mapping-loss shape (TransId reset, mappings
 //     gone, payload still physically in tdata).
+//  3. the pool's metadata must survive the validation LVM skipped even
+//     for the needs-check-less damage shape: an unreadable (torn or
+//     zeroed) dm-thin superblock reports clean lv_attr, and activating
+//     it makes the kernel format a fresh empty metadata set over the
+//     old one (see commands.LvmThinPoolMetadataValidate).
 //
 // It returns proceed=false with a nil error when the pass is merely
 // deferred (lockspace down - the lockspace starter retries on its own
 // clock), and proceed=false with an error when activation is refused:
 // then it has already raised the error state (loud log, Warning event,
-// Available=False/ThinPoolNeedsCheck) for the operator.
+// Available=False with a ThinPool* reason) for the operator.
 func (r *ThinPoolLvNodeReconciler) gatePoolActivation(
 	ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv, log logr.Logger,
 ) (bool, error) {
@@ -405,23 +417,58 @@ func (r *ThinPoolLvNodeReconciler) gatePoolActivation(
 	if err != nil {
 		return false, fmt.Errorf("could not read the needs-check state of thin pool %s: %w", thinPoolLv.Name, err)
 	}
-	if !needsCheck {
-		return true, nil
+	if needsCheck {
+		return false, r.refusePoolActivation(ctx, thinPoolLv, "ThinPoolNeedsCheck",
+			fmt.Sprintf("thin pool %s metadata is flagged needs-check; activation refused to protect its mappings - repair the metadata (thin_check/thin_repair) before this volume comes back", thinPoolLv.Name), log)
 	}
-	msg := fmt.Sprintf("thin pool %s metadata is flagged needs-check; activation refused to protect its mappings - repair the metadata (thin_check/thin_repair) before this volume comes back", thinPoolLv.Name)
+	check, detail, err := r.metadataValidator()(thinPoolLv.Spec.VgName, thinPoolLv.Name)
+	if err != nil {
+		return false, fmt.Errorf("could not validate the metadata of thin pool %s before activation: %w", thinPoolLv.Name, err)
+	}
+	switch check {
+	case commands.MetadataZeroSuperblock, commands.MetadataDamaged:
+		return false, r.refusePoolActivation(ctx, thinPoolLv, "ThinPoolMetadataUnreadable",
+			fmt.Sprintf("thin pool %s metadata failed the pre-activation check (%s); activation refused to protect its mappings - repairing it (thin_check/thin_repair over the pool's _tmeta, see the ThinPoolNeedsCheck section of the operator guide) must come before this volume comes back", thinPoolLv.Name, detail), log)
+	case commands.MetadataNeedsCheck:
+		return false, r.refusePoolActivation(ctx, thinPoolLv, "ThinPoolNeedsCheck",
+			fmt.Sprintf("thin pool %s metadata is flagged needs-check (%s); activation refused to protect its mappings - repair the metadata (thin_check/thin_repair) before this volume comes back", thinPoolLv.Name, detail), log)
+	case commands.MetadataUnchecked, commands.MetadataActiveHere, commands.MetadataFreshPool:
+		log.Info("proceeding with pool activation without a deep metadata validation",
+			"pool", thinPoolLv.Name, "why", detail)
+	}
+	return true, nil
+}
+
+// refusePoolActivation raises the shared error state for a refused
+// activation: loud log line, Warning event and Available=False with
+// the given reason, then the reconcile error that drives the paced
+// retry.
+func (r *ThinPoolLvNodeReconciler) refusePoolActivation(
+	ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv, reason, msg string, log logr.Logger,
+) error {
 	log.Error(nil, "REFUSING ACTIVATION: "+msg)
-	r.recorder.Event(thinPoolLv, corev1.EventTypeWarning, "ThinPoolNeedsCheck", msg)
+	r.recorder.Event(thinPoolLv, corev1.EventTypeWarning, reason, msg)
 	meta.SetStatusCondition(&thinPoolLv.Status.Conditions, metav1.Condition{
 		Type:               v1alpha1.ThinPoolLvConditionAvailable,
 		Status:             metav1.ConditionFalse,
-		Reason:             "ThinPoolNeedsCheck",
+		Reason:             reason,
 		Message:            msg,
 		ObservedGeneration: thinPoolLv.Generation,
 	})
 	if err := r.Status().Update(ctx, thinPoolLv); err != nil {
-		return false, err
+		return err
 	}
-	return false, fmt.Errorf("%s", msg)
+	return fmt.Errorf("%s", msg)
+}
+
+// metadataValidator answers the gate's third precondition, overridable
+// in unprivileged unit tests (the production implementation reads raw
+// PV extents).
+func (r *ThinPoolLvNodeReconciler) metadataValidator() func(vgName, lvName string) (commands.ThinPoolMetadataCheck, string, error) {
+	if r.validatePoolMetadata != nil {
+		return r.validatePoolMetadata
+	}
+	return commands.LvmThinPoolMetadataValidate
 }
 
 // Activate or deactive the pool on the current node, if necessary.
