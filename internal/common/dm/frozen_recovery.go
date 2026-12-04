@@ -15,7 +15,7 @@ import (
 	"kubusan.io/kubusan/internal/common/commands"
 )
 
-// The Q8 leak and its HONEST reporting (lab3, kernel 6.19; evidence
+// The frozen-umount leak and its HONEST reporting (lab3, kernel 6.19;
 // /tmp/opencode/lab3-work/q8*.log).
 //
 // A file system frozen with FIFREEZE can be UNMOUNTED - the umount
@@ -57,7 +57,7 @@ import (
 // to the logs and - when the device is not mounted anywhere, i.e. not
 // in legitimate use - to the error, and returns the failure for the
 // reconcile to requeue.  It never mounts, thaws or otherwise touches
-// the device (N6).
+// the device.
 func RemoveForDetach(ctx context.Context, name string) error {
 	err := Remove(ctx, name)
 	if err == nil || !dmRemoveBusy(err) {
@@ -83,8 +83,8 @@ func RemoveForDetach(ctx context.Context, name string) error {
 	}
 
 	// Not mounted, yet the kernel keeps it open.  Without an open-count
-	// or holder interface there is no honest way to tell the Q8 frozen
-	// superblock apart from any other invisible reference from here, and
+	// or holder interface there is no honest way to tell the frozen
+	// superblock leak apart from any other invisible reference here, and
 	// no safe automatic fix; say so, loudly, and let the requeue keep
 	// trying (a holder that goes away makes the next remove succeed).
 	busyErr := fmt.Errorf(

@@ -89,7 +89,7 @@ done
 exec "${args[@]}"
 `
 
-	// Fake coreutils timeout (the K12 bounded-execution wrapper):
+	// Fake coreutils timeout (the bounded-execution wrapper):
 	// records the invocation - so tests can assert the wrapper's PRESENCE
 	// and POSITION relative to nsenter - then strips "-s <signal>
 	// <duration>" and execs the wrapped command unchanged.  Not honoring

@@ -26,13 +26,13 @@ const (
 
 	// HostCmdTimeoutEnvVar overrides DefaultHostCmdTimeout, in whole
 	// seconds.  "0" disables the default host-command timeout entirely
-	// (everything becomes unbounded, the pre-K12 behavior); an unparsable
+	// (everything becomes unbounded, the pre-timeout behavior); an unparsable
 	// or negative value falls back to the default.  Read per call through
 	// HostCmdTimeout so tests can tune it with t.Setenv.
 	HostCmdTimeoutEnvVar = "KUBUSAN_HOST_CMD_TIMEOUT"
 
 	// DefaultHostCmdTimeout bounds every host/container command run
-	// through internal/common/commands (issue K12: one hung `lvs` wedged
+	// through internal/common/commands (without it, one hung `lvs` wedged
 	// a volume's reconciles forever).  Audited long-running-by-design
 	// commands and their realistic worst cases on spinning storage:
 	// lvcreate of a thick LV (zeroing + activation) stays in the minutes;

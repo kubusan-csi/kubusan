@@ -20,7 +20,7 @@ import (
 )
 
 // orderSpyMounter reports its one fake staging path as a mount point and
-// records every call, so a test can pin the Q8 rule that the pre-unmount
+// records every call, so a test can pin the rule that the pre-unmount
 // thaw strictly precedes the unmount.
 type orderSpyMounter struct {
 	mount.Interface

@@ -60,7 +60,7 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 			return status.Error(codes.FailedPrecondition, "volume deletion is already in progress")
 		}
 
-		// Cross-node enforcement of single-node volumes (issue K1).
+		// Cross-node enforcement of single-node volumes.
 		// attachRequired=false keeps these volumes invisible to the
 		// attach-detach controller and the scheduler does not enforce
 		// RWO, so an unrelated pod binding the same PVC reaches
@@ -316,7 +316,7 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 			"stagingTargetPath", req.StagingTargetPath, "volumeId", req.VolumeId)
 	}
 	if sure {
-		// Never unmount a frozen superblock (kernel 6.19, Q8): the
+		// Never unmount a frozen superblock (kernel 6.19): the
 		// unmount itself succeeds but the kernel keeps the device
 		// pinned at open=1 forever, and any later mount comes back
 		// frozen.  Blind FITHAW first: EINVAL-tolerant, so it costs

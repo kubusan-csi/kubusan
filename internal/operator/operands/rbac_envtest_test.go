@@ -146,7 +146,7 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 	//    restrict create, so the create rule is unrestricted — the API
 	//    server's escalation protection is what makes that safe, and
 	//    `escalate` is name-pinned.  If this create succeeded, the
-	//    narrowed roles would NOT contain the hole N1 reported.
+	//    narrowed roles would NOT contain the reported escalation hole.
 	evil := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "evil-aggregator",

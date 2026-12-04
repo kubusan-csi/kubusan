@@ -128,8 +128,7 @@ type Env struct {
 // verb (commands.WithLvmConfig), the same --config every command the
 // driver itself runs carries (commands.Lvm): without use_lvmlockd = 1
 // a shared VG answers "requires lvmlockd" and the preflight cannot
-// check the very VGs docs/1 shows it checking (ocp4bm acceptance run,
-// finding F-3).
+// check the very VGs docs/1 shows it checking (ocp4bm acceptance run).
 func NewEnv() Env {
 	return Env{
 		Run: func(command ...string) (commands.Output, error) {

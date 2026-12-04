@@ -77,7 +77,7 @@ const (
 	// waitDelay bounds how long cmd.Wait() blocks on the command's pipes
 	// after the process died (or after the context killed it): a surviving
 	// grandchild inheriting stdout/stderr could otherwise block Wait
-	// forever (part of issue K12: "Run waits on pipes").
+	// forever (the "Run waits on pipes" failure mode).
 	waitDelay = 5 * time.Second
 
 	// deadlineMargin is subtracted from a caller context deadline when
@@ -90,7 +90,7 @@ const (
 // applyHostTimeout puts `timeout -s KILL <secs>` directly in front of
 // command, INSIDE whatever namespace wrapper (nsenter) the caller adds:
 // nsenter forks into the host namespaces, so killing nsenter from the
-// container leaves the real command running there (issue K12).  timeout
+// container leaves the real command running there.  timeout
 // runs with the target namespaces already joined and SIGKILLs the real
 // process at the right place.
 //
@@ -465,7 +465,7 @@ func Lvm(args ...string) (Output, error) {
 // it so NO lvm invocation on the host runs without use_lvmlockd: a
 // shared VG answers such commands with "requires lvmlockd", which made
 // preflight-storage blind to the very VGs docs/1 shows it checking
-// (ocp4bm acceptance run, finding F-3).  Injecting into plain-VG and
+// (ocp4bm acceptance run).  Injecting into plain-VG and
 // read-only commands too is deliberate, mirroring Lvm(): upstream keeps
 // plain VGs fully usable under use_lvmlockd = 1 (config.go documents
 // why each setting is safe), and the preflight cannot know whether a VG

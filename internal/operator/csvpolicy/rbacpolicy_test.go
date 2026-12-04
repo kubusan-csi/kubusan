@@ -97,7 +97,7 @@ func isCreateEscapeHatch(rule rbacv1.PolicyRule) bool {
 		len(rule.ResourceNames) == 0
 }
 
-// TestOperandBootstrapNoUnscopedEscalation is the N1 whitelist over
+// TestOperandBootstrapNoUnscopedEscalation is the whitelist over
 // every ClusterRole in operand_bootstrap.yaml.
 func TestOperandBootstrapNoUnscopedEscalation(t *testing.T) {
 	for _, obj := range splitDocs(t, rbacDir+"/operand_bootstrap.yaml") {
