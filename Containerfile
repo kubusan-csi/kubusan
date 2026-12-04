@@ -62,7 +62,7 @@ FROM target
 # blkid(8) and mkfs are required by k8s.io/mount-utils.
 #
 # lvm2, lvm2-lockd and sanlock also serve the "lvmlockd" flavour of the
-# kubusan binary (internal/lockd): the node DaemonSet runs it as a sidecar
+# kubusan binary (internal/lockd): the kubusan-lockd DaemonSet runs it,
 # so that no host needs any lock-daemon handwork.  Verified in the Fedora
 # 45 archives (probe container, 2026-12-02): lvm2-2.03.43 provides lvm and
 # the lvmlockd daemon binary, lvm2-lockd provides lvmlockd + lvmlockctl

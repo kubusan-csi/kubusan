@@ -115,8 +115,9 @@ One-time manual steps, then the operator does everything else:
 
 3. That was the installation. Within about a minute the operator
    creates and keeps converged — all labelled `kubusan.io/managed=true`
-   — the two node DaemonSets (with the `lvmlockd` sidecar: containerized
-   `sanlock` + `lvmlockd`, no host packages needed), the `CSIDriver`
+   — three node DaemonSets (CSI node plugin, node volume controller,
+   and the lock stack: containerized `sanlock` + `lvmlockd` in their own
+   `kubusan-lockd` DaemonSet, no host packages needed), the `CSIDriver`
    `kubusan.io`, the `VolumeSnapshotClass` `kubusan.io` (as soon as the
    external-snapshotter CRDs exist), the `aggregate-kubusan-view`
    ClusterRole, the namespace's privileged PSA labels, and on OpenShift
@@ -130,7 +131,7 @@ Verify:
 
 ```console
 $ kubectl -n kubusan-system get csv          # kubusan-operator.v0.17.0-beta  Succeeded
-$ kubectl -n kubusan-system get pods         # operator + both node DaemonSets Ready
+$ kubectl -n kubusan-system get pods         # operator + all node DaemonSets Ready
 $ kubectl -n kubusan-system get ds -l kubusan.io/managed=true
 $ kubectl get csidriver kubusan.io -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
 true
@@ -237,8 +238,9 @@ paste StorageClass YAMLs — is in
   device-mapper state is rebuilt from LVM reality at startup, stale
   attachments and orphaned logical volumes are reclaimed
 - Node hosts need nothing beyond `lvm2` (which RHCOS ships): the
-  shared-VG lock stack (`lvmlockd` + `sanlock`) runs as a sidecar,
-  kernel modules and per-node `host_id` are provisioned by the driver
+  shared-VG lock stack (`lvmlockd` + `sanlock`) runs in its own
+  `kubusan-lockd` DaemonSet; kernel modules and per-node `host_id`
+  are provisioned by the driver
 - Installation as plain manifests (kustomize) or as an OLM operator
   (subscription-only — the operator bootstraps every operand itself)
 
