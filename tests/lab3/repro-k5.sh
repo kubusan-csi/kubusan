@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# K5 canonical repro: RWX activation hand-off with ZERO EIO (v0.16.1 gate).
+# Canonical repro: RWX activation hand-off with ZERO EIO (v0.16.1 gate).
 #
 # The original finding (lab3, m0-2930586, k5-1 evidence run): an RWX
 # volume's LV is active on exactly one node; the other nodes consume it through the

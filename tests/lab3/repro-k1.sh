@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# K1 canonical repro: RWO cross-node enforcement probe (v0.16.1 gate).
+# Canonical repro: RWO cross-node enforcement probe (v0.16.1 gate).
 #
 # The original finding (lab3, m0-2930586): a second pod carrying the SAME
 # ReadWriteOnce claim scheduled onto another node while the volume was
@@ -102,7 +102,7 @@ else
 	fail "owner node missing from attachToNodes: ${attach}"
 fi
 
-# Evidence for the K1 premise: no VolumeAttachment -> the attach layer
+# Evidence for the premise: no VolumeAttachment -> the attach layer
 # gives the scheduler zero visibility.
 va=$(K "get volumeattachment -o name 2>/dev/null | grep ${pv} || true")
 [[ -z "${va}" ]] && ok "no VolumeAttachment for ${pv} (attachRequired=false - NodeStageVolume is the only gate)" ||

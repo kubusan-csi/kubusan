@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# K2 canonical repro: manager-crash lockstep, deterministic QMP node
+# Canonical repro: manager-crash lockstep, deterministic QMP node
 # names, and correct-data re-export (v0.16.1 gate).
 #
 # The original finding: the manager kept an in-memory counter that

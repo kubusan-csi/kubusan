@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# K3 canonical repro: clone / snapshot-restore from an IN-USE RWX source
+# Canonical repro: clone / snapshot-restore from an IN-USE RWX source
 # (v0.16.1 gate).
 #
 # The original sweep only snapshotted idle sources - that was the
