@@ -439,6 +439,154 @@ ksan-vm-guest-sha256() {
 }
 export -f ksan-vm-guest-sha256
 
+# ---------------------------------------------------------------------------
+# Serial-console command relay
+#
+# The virt-api serial console drops single input lines beyond ~1 KiB
+# (observed sharply on CNV 4.22: 1024 bytes through, 1150 bytes never
+# reach the guest on any client version, at any send pace, with the
+# guest in canonical mode or not). guest_console.py wraps every command
+# with its marker protocol, so anything approaching the limit from the
+# command side is unreachable: the session dies with "console lost".
+# Short lines always work, so long commands are relayed as FILES: the
+# payload is base64-folded into short chunks on the host, appended to a
+# scratch file in the guest one console line at a time, decoded and
+# verified against the expected sha256 INSIDE the guest, and only then
+# executed. A chunk cut off mid-line is therefore caught by the digest
+# check, never silently executed; the enclosing ksan-vm-guest session
+# retry starts over with rm, so the whole upload is idempotent.
+#
+# Usage: ksan-vm-relay-chunks [width]   (reads stdin)
+# Encode stdin to base64 and print it folded to <width> characters per
+# line (default 800 -- comfortably below the console line limit even
+# with the marker protocol and the append command around it). A pure
+# host-side filter; proven offline by ksan-vm-relay-selftest.
+ksan-vm-relay-chunks() {
+    local width=${1:-800}
+    base64 | tr -d '\n' | fold -w "${width}"
+}
+export -f ksan-vm-relay-chunks
+
+# Usage: ksan-vm-script-put <vmi-name> <overall-timeout> <guest-path> <content>
+# Stage <content> as a file at <guest-path> in the guest through the
+# console relay (chunked append, base64 decode, sha256 check against the
+# locally computed digest -- all inside ONE retried console session, so
+# a mid-upload console hiccup re-starts from the rm and cannot leave a
+# half file in place). The guest needs base64 and sha256sum (the cirros
+# containerdisk ships both; the vm tests already probe sha256sum). The
+# <guest-path> is typed into the guest shell verbatim, so quote host
+# side and escape what the guest must expand: "\$HOME/relay.sh".
+ksan-vm-script-put() {
+    [[ $# == 4 ]] || { echo "usage: ${FUNCNAME[0]} vmi-name timeout guest-path content"; return 2; }
+
+    local name=$1 timeout=$2 path=$3 content=$4
+    local want chunk
+    want="$( printf '%s\n' "${content}" | sha256sum | cut -d' ' -f1 )"
+    local -a cmds=( "rm -f ${path}.b64 ${path}" )
+    while IFS= read -r chunk; do
+        # base64's alphabet cannot contain a single quote, so the chunk
+        # is single-quoting-safe verbatim.
+        cmds+=( "printf '%s' '${chunk}' >> ${path}.b64" )
+    done < <( printf '%s\n' "${content}" | ksan-vm-relay-chunks )
+    # The digest check is part of the session: a wrong digest exits 1,
+    # the session retries from the rm until the timeout, and a persisting
+    # mismatch fails the call -- an unverified script is never executed.
+    cmds+=(
+        "base64 -d ${path}.b64 > ${path}"
+        "[ \"\$( sha256sum ${path} | cut -d' ' -f1 )\" = ${want} ]"
+    )
+    ksan-vm-guest "${name}" "${timeout}" "${cmds[@]}" > /dev/null
+}
+export -f ksan-vm-script-put
+
+# Usage: ksan-vm-relay-selftest [log-file]
+# Offline proof of the relay chunker (no cluster): a >3 KiB payload with
+# quote-heavy and non-ASCII content round-trips chunk-for-byte identical
+# with matching sha256, and BOTH damage shapes the console can inflict --
+# a middle chunk truncated by one byte and the final chunk cut at the
+# line limit -- are caught by the digest check. Logs to [log-file]
+# (default /tmp/opencode/c45-relay-selftest.log) and to stdout.
+ksan-vm-relay-selftest() {
+    local log=${1:-/tmp/opencode/c45-relay-selftest.log}
+    local work rc=0
+    work="$( mktemp -d )" || return 1
+    # Rebuild <chunks-file> from the folded base64 lines the way the
+    # guest does it, print its sha256.
+    _ksan_relay_digest() { tr -d '\n' < "$1" | base64 -d 2> /dev/null | sha256sum | cut -d' ' -f1; }
+    _ksan_relay_note() { printf '%s\n' "$*" | tee -a "${log}"; }
+
+    {
+        echo "=== relay chunker selftest $( date -Is ) on $( uname -sr )"
+        echo "payload: >3 KiB with quotes, backslashes, non-ASCII, long lines"
+    } >> "${log}"
+
+    # Payload with everything the relay must survive verbatim.
+    {
+        seq 1 400
+        printf "single'quote double\"quote back\\tick \$dollar (paren) {brace}\n"
+        printf 'utf8 äöü€ -> <- 1143-byte-writer-shape\n'
+        head -c 2048 /dev/zero | tr '\0' 'A'
+        printf '%s\n' "nohup sh -c 'while :; do sleep 1; done' > \$HOME/writer.log 2>&1 &"
+    } > "${work}/payload"
+    local size want
+    size=$( wc -c < "${work}/payload" )
+    (( size > 3072 )) || { _ksan_relay_note "FAIL payload is only ${size} bytes"; return 1; }
+    want="$( sha256sum < "${work}/payload" | cut -d' ' -f1 )"
+
+    ksan-vm-relay-chunks 700 < "${work}/payload" > "${work}/chunks"
+    local maxline count expected
+    maxline="$( awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }' "${work}/chunks" )"
+    count="$( awk 'END { print NR + 0 }' "${work}/chunks" )"
+    # exact fold count of the base64 stream: ceil(ceil(size/3)*4 / 700)
+    expected=$(( ( ( ( size + 2 ) / 3 ) * 4 + 699 ) / 700 ))
+    if (( maxline <= 700 )) && (( count == expected )); then
+        _ksan_relay_note "PASS chunking: ${count} chunks of at most ${maxline} chars (payload ${size} B, expected fold count ${expected})"
+    else
+        _ksan_relay_note "FAIL chunking: ${count} chunks (want ${expected}), longest ${maxline} (payload ${size} B)"
+        rc=1
+    fi
+
+    local got
+    got="$( _ksan_relay_digest "${work}/chunks" )"
+    if [[ "${got}" == "${want}" ]] && tr -d '\n' < "${work}/chunks" | base64 -d | cmp -s - "${work}/payload"; then
+        _ksan_relay_note "PASS round trip: reconstruction byte-identical, sha256 ${got}"
+    else
+        _ksan_relay_note "FAIL round trip: got ${got}, want ${want}"
+        rc=1
+    fi
+
+    # Damage shape 1: one byte missing mid-upload (a chunk line cut).
+    awk 'NR == 3 { $0 = substr($0, 1, length($0) - 1) } { print }' "${work}/chunks" > "${work}/cut-mid"
+    got="$( _ksan_relay_digest "${work}/cut-mid" )"
+    if [[ "${got}" != "${want}" ]]; then
+        _ksan_relay_note "PASS truncation (middle chunk -1 byte): digest ${got} != ${want} -> detected"
+    else
+        _ksan_relay_note "FAIL truncation (middle chunk -1 byte) went undetected"
+        rc=1
+    fi
+
+    # Damage shape 2: the console limit cuts the LAST chunk line (the
+    # observed shape: everything past the limit never arrives).
+    head -n 1 "${work}/chunks" > "${work}/cut-tail"
+    awk 'NR == 2 { print substr($0, 1, 120); exit }' "${work}/chunks" >> "${work}/cut-tail"
+    got="$( _ksan_relay_digest "${work}/cut-tail" )"
+    if [[ "${got}" != "${want}" ]]; then
+        _ksan_relay_note "PASS truncation (final line cut at console limit): digest ${got} != ${want} -> detected"
+    else
+        _ksan_relay_note "FAIL truncation (final line cut) went undetected"
+        rc=1
+    fi
+
+    if (( rc == 0 )); then
+        _ksan_relay_note "RELAY SELFTEST PASS ($( date -Is ))"
+    else
+        _ksan_relay_note "RELAY SELFTEST FAIL ($( date -Is ))"
+    fi
+    rm -rf "${work}"
+    return "${rc}"
+}
+export -f ksan-vm-relay-selftest
+
 # Usage: ksan-vm-snapshot <pvc-name> <volumesnapshot-name>
 # VolumeSnapshot with the KubuSAN VolumeSnapshotClass (same class the pod
 # tests use).
@@ -569,3 +717,13 @@ ksan-vm-wait-node-agent-ready() {
     done
 }
 export -f ksan-vm-wait-node-agent-ready
+
+# Direct invocation (sourcing above stays side-effect-free): offline
+# selftests for the pure helpers, mirroring the
+# `bash tests/t/lib/vm-trio-ledger.sh selftest` idiom.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    case "${1:-selftest-relay}" in
+    selftest-relay) ksan-vm-relay-selftest "${2:-}" ;;
+    *) echo "usage: $0 selftest-relay [log-file]" >&2; exit 2 ;;
+    esac
+fi
