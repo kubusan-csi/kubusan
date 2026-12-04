@@ -1,11 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# K3 canonical repro: clone / snapshot-restore from an IN-USE RWX source
+# Canonical repro: clone / snapshot-restore from an IN-USE RWX source
 # (v0.16.1 gate).
 #
-# The original K3 sweep only snapshotted idle sources - that was the
-# blind spot hiding finding K3: while a clone exists, the source pool
+# The original sweep only snapshotted idle sources - that was the
+# blind spot: while a clone exists, the source pool
 # carries an active "clone-" LV, and every source-Volume reconcile in
 # that window ran InterestedNodes over the source's (2-entry) attach
 # list and clobbered it (unit-proven [agent1 agent2] -> [agent2 ""];

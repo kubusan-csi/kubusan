@@ -423,7 +423,7 @@ func getVolumeAccessModes(capabilities []*csi.VolumeCapability) ([]v1alpha1.Volu
 // combination at creation with InvalidArgument and say so.
 //
 // Block volumes are deliberately unaffected: multi-node Block is the
-// supported RWX data path (NBD), and the issue K1 cross-node guard in
+// supported RWX data path (NBD), and the cross-node guard in
 // NodeStageVolume protects single-node semantics.
 func validateFilesystemMultiNode(volumeType *v1alpha1.VolumeType, accessModes []v1alpha1.VolumeAccessMode) string {
 	if volumeType.Filesystem == nil {

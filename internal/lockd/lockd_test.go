@@ -378,7 +378,7 @@ func TestStandbyRefusedWhenForeignDaemonDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// The migration case (finding N2): the socket answers and the pid file
+// The migration case: the socket answers and the pid file
 // resolves to a daemon carrying KubuSAN's spawn signature - the old
 // sidecar container (or a previous lockd pod).  The supervisor takes it
 // over: TERM to the foreign lvmlockd and its sanlock, then its own
@@ -502,7 +502,7 @@ func TestTakeoverGivesUpOnUnkillableForeignDaemon(t *testing.T) {
 	}
 }
 
-// With hostNetwork (since finding N2) the lockd pod is in the daemon's
+// With hostNetwork the lockd pod is in the daemon's
 // network namespace, so the standby validation is the plain client;
 // nothing here may need the preflight's nsenter --net detour: assert
 // the query shape.

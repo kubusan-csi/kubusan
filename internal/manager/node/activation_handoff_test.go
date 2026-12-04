@@ -520,7 +520,7 @@ func TestHandoffFinalTeardownNotGatedByDrain(t *testing.T) {
 // teardown forever; it proceeds (spec.path cleared) with a Warning event,
 // matching the pre-#60 behavior.
 // TestHandoffOwnerTeardownProceedsAfterTimeout pins the deadline fallback of
-// issue #60 together with the round-2 review K11 bound: past the deadline the
+// issue #60 together with the bounded drain: past the deadline the
 // teardown proceeds despite the deaf client, loudly, and because that
 // client's node is gone from the cluster it is pruned from spec.clients --
 // otherwise the export (and the activation migration, and any expansion
@@ -890,7 +890,7 @@ func TestHandoffClaimFightStampKeepsForeignFields(t *testing.T) {
 }
 
 // TestHandoffHealthyClientNeverPrunedAfterDeadline pins the other half of
-// the K11 rule: the prune is about nodes that CANNOT answer, not about
+// the rule: the prune is about nodes that CANNOT answer, not about
 // clients we merely would like gone.  A client whose node is Ready stays on
 // the export past the drain deadline -- the deadline only authorizes the
 // abrupt teardown of the export, it does not evict a live consumer.
@@ -926,7 +926,7 @@ func TestHandoffHealthyClientNeverPrunedAfterDeadline(t *testing.T) {
 	if !slices.Contains(got.Spec.Clients, hNodeD) {
 		t.Errorf("clients = %v, want %s kept: a Ready node may still be serving I/O", got.Spec.Clients, hNodeD)
 	}
-	// The second half of the K11 contract: no prune event for a healthy node.
+	// The second half of the contract: no prune event for a healthy node.
 	if events := drainEvents(rec); strings.Contains(strings.Join(events, "\n"), "ActivationDrainPrunedClients") {
 		t.Errorf("no prune expected for a Ready client node, got %v", events)
 	}
@@ -946,7 +946,8 @@ func TestHandoffHealthyClientNeverPrunedAfterDeadline(t *testing.T) {
 }
 
 // TestHandoffClientWaitStaysBoundedAfterDeadline pins the other half of
-// K11 (N7): after the deadline pass cleared spec.path and the healthy
+// The bounded-wait contract: after the deadline pass cleared spec.path
+// and the healthy
 // client kept its registration, awaitClientDetach's deadline re-arm must
 // actually RE-CHECK the remaining clients.  A client whose node only
 // dies after the first prune round must be dropped by a later pass -
@@ -1018,7 +1019,7 @@ func TestHandoffClientDiesAfterPathClearedIsPrunedOnRecheck(t *testing.T) {
 	}
 }
 
-// TestHandoffPrunesOnlyUnhealthyClients pins the granularity of the K11
+// TestHandoffPrunesOnlyUnhealthyClients pins the granularity of the
 // prune: one dead node must not take a healthy co-client down with it.
 func TestHandoffPrunesOnlyUnhealthyClients(t *testing.T) {
 	pinLocalNode(t)
@@ -1102,7 +1103,7 @@ func TestPruneUnhealthyClientsKeepsUnreadableNodes(t *testing.T) {
 }
 
 // TestHandoffClientWaitStaysBoundedAfterDeadline pins the guaranteed wake
-// behind the K11 bound: a client that still looked healthy when the drain
+// behind the bounded wait: a client that still looked healthy when the drain
 // deadline fired keeps the export release waiting, and that wait must be
 // re-armed with the deadline itself.  Without it the release sleeps until
 // some unrelated watch event arrives - and a node that only becomes

@@ -102,8 +102,8 @@ func thinPoolLvNeedsActivation(thinPoolLv *v1alpha1.ThinPoolLv) (bool, error) {
 // exceeds the recorded Status size (extension). The conditions mirror
 // reconcileThinLvCreation on the node controller exactly.
 //
-// This is the node-facing half of thinPoolLvNeedsActivation (see F5,
-// v0.17.0-beta ocp4bm UAT): that predicate makes recalcActiveOnNode pin
+// This is the node-facing half of thinPoolLvNeedsActivation (found in
+// the v0.17.0-beta ocp4bm UAT): that predicate makes recalcActiveOnNode pin
 // Spec.ActiveOnNode for creation/extension work, but the node reconciler
 // historically activated the pool only for thin LVs in spec state Active.
 // A snapshot requested against a deactivated per-PVC pool was therefore

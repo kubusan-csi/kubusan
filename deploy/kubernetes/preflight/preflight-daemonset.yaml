@@ -57,12 +57,12 @@ spec:
             # lvmlockctl shipped in this image against the host's
             # published /run/lvm/lvmlockd.socket — the kubusan-lockd
             # DaemonSet is the documented lock stack since issue #138
-            # (its own pod since finding N2), and hosts (RHCOS, the
+            # (its own dedicated pod), and hosts (RHCOS, the
             # lab) carry no lvmlockctl of their own.  lvmlockctl --info
             # answers over an ABSTRACT socket (network-namespace
             # scoped): the lockd pod runs hostNetwork, so joining the
             # daemon's netns through the shared host PID namespace is
-            # a no-op there and still finds pre-N2 and native daemons
+            # a no-op there and still finds sidecar-era and native daemons
             # (internal/preflight lockProbe).  Mounting the whole host
             # /run keeps the pod startable (reporting, not
             # mount-failing) on nodes where no lock daemon ever ran.

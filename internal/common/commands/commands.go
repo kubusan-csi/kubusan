@@ -77,7 +77,7 @@ const (
 	// waitDelay bounds how long cmd.Wait() blocks on the command's pipes
 	// after the process died (or after the context killed it): a surviving
 	// grandchild inheriting stdout/stderr could otherwise block Wait
-	// forever (part of issue K12: "Run waits on pipes").
+	// forever (the "Run waits on pipes" failure mode).
 	waitDelay = 5 * time.Second
 
 	// deadlineMargin is subtracted from a caller context deadline when
@@ -90,7 +90,7 @@ const (
 // applyHostTimeout puts `timeout -s KILL <secs>` directly in front of
 // command, INSIDE whatever namespace wrapper (nsenter) the caller adds:
 // nsenter forks into the host namespaces, so killing nsenter from the
-// container leaves the real command running there (issue K12).  timeout
+// container leaves the real command running there.  timeout
 // runs with the target namespaces already joined and SIGKILLs the real
 // process at the right place.
 //
@@ -465,7 +465,7 @@ func Lvm(args ...string) (Output, error) {
 // it so NO lvm invocation on the host runs without use_lvmlockd: a
 // shared VG answers such commands with "requires lvmlockd", which made
 // preflight-storage blind to the very VGs docs/1 shows it checking
-// (ocp4bm acceptance run, finding F-3).  Injecting into plain-VG and
+// (ocp4bm acceptance run).  Injecting into plain-VG and
 // read-only commands too is deliberate, mirroring Lvm(): upstream keeps
 // plain VGs fully usable under use_lvmlockd = 1 (config.go documents
 // why each setting is safe), and the preflight cannot know whether a VG
@@ -538,7 +538,7 @@ func LvmLockStart(vgName string) (Output, error) {
 }
 
 // LvmLvLockStart (re-)acquires the lvmlockd lock of the LV vgName/lvName
-// on this host WITHOUT disturbing activation (finding N2: after a
+// on this host WITHOUT disturbing activation (after a
 // lock-daemon restart the LV stays active in the kernel while its lease
 // is gone; nobody would take it back, so a later forced activation
 // elsewhere could produce two writers).  Upstream lvm2 has no lock-only
@@ -572,7 +572,7 @@ func LvmLvLockStart(vgName, lvName string) (Output, error) {
 
 // LvmActiveLVs lists the names of the LVs of vgName that are ACTIVE on
 // this node right now (kernel dm state; the lv_active report field).
-// This is the input the lease re-acquisition pass (finding N2) filters
+// This is the input the lease re-acquisition pass filters
 // on: only an active LV's lease is worth taking back.  Advisory lines
 // LVM mixes into stdout ("Reading VG ... without a lock") are skipped
 // by requiring the exact two-column shape.

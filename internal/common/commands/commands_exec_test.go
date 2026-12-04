@@ -439,7 +439,7 @@ func TestNBDClientBackendAndDisconnect(t *testing.T) {
 	})
 }
 
-// The lab3 incident (T2 matrix F-3): with DM_DISABLE_UDEV=1, libdevmapper
+// The lab3 incident (T2 matrix): with DM_DISABLE_UDEV=1, libdevmapper
 // writes its udev warning to stderr on every lvm call.  These tests pin the
 // guarantee that stderr diagnostics can never reach report parsers, while
 // stderr text stays available for error matching on failed commands.
@@ -513,7 +513,7 @@ func TestLvmErrorKeepsStderrText(t *testing.T) {
 	}
 }
 
-// --- K12: bounded host commands ---------------------------------------
+// --- bounded host commands ----------------------------------------------
 
 // assertTimeoutWrapper checks that exactly one fake coreutils `timeout`
 // ran with the given seconds, guarding the real command: the fake nsenter
@@ -718,7 +718,7 @@ func TestIsTimedOutClassification(t *testing.T) {
 	})
 }
 
-// TestRealExecTimeoutKillsRealProcess exercises the K12 mechanism with
+// TestRealExecTimeoutKillsRealProcess exercises the timeout mechanism with
 // the REAL coreutils timeout: a genuinely hanging command must die at
 // its bound (not merely have its wrapper killed), return promptly with a
 // structured timeout error, and leave no orphaned process behind.

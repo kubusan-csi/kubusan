@@ -276,7 +276,7 @@ func TestInterestedNodes(t *testing.T) {
 		}
 	})
 
-	// Regression (K3): callers pass the live volume.Spec.AttachToNodes
+	// Regression: callers pass the live volume.Spec.AttachToNodes
 	// slice.  The clone-source pin used to run slices.DeleteFunc on it
 	// directly, which shrank the caller's backing array in place: the
 	// source owner silently removed itself from its own Volume and got
@@ -313,7 +313,7 @@ func TestInterestedNodes(t *testing.T) {
 	})
 }
 
-// F5 (v0.17.0-beta ocp4bm UAT): CreationOrExtensionPending is the
+// CreationOrExtensionPending is the
 // node-facing half of thinPoolLvNeedsActivation. It must be true exactly
 // for the work reconcileThinLvCreation can only do against an active
 // pool (creation, extension) and false for everything the guarded

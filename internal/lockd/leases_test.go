@@ -15,7 +15,7 @@ import (
 )
 
 // The keeper is tested entirely through its command seams: what matters
-// for correctness (finding N2) is WHICH LVs get re-locked (only
+// for correctness is WHICH LVs get re-locked (only
 // active LVs of shared VGs), that lockspaces are started before the LV
 // locks, and that the walk ends on its own.
 

@@ -92,7 +92,7 @@ const (
 	EventReasonLvmLocalConfFailed = "LvmLocalConfWriteFailed"
 	// EventReasonLockdNotReady keeps its historical name (dashboards
 	// and runbooks grep for it); "Sidecar" in the reason predates the
-	// dedicated kubusan-lockd DaemonSet of finding N2.
+	// dedicated kubusan-lockd DaemonSet.
 	EventReasonLockdNotReady = "LvmlockdSidecarNotReady"
 
 	// LvmlockdSocketPath is where the lock-manager DaemonSet binds its

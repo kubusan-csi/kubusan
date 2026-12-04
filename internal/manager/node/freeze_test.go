@@ -312,7 +312,7 @@ func TestQuiesceWatchdogAutoThawsExpiredRequest(t *testing.T) {
 
 // deadStatusAPI serves reads but fails every Status().Update: the exact
 // shape of the node freezing successfully and then losing the API
-// before it can confirm (round-2 review Q1).
+// before it can confirm.
 type deadStatusAPI struct{ client.Client }
 
 func (d deadStatusAPI) Status() client.SubResourceWriter { return deadStatusSub{} }
@@ -329,7 +329,7 @@ func (deadStatusSub) Patch(context.Context, client.Object, client.Patch, ...clie
 	return errors.New("apiserver unreachable")
 }
 
-// Round-2 review Q1: FIFREEZE succeeds, the confirmation write never
+// FIFREEZE succeeds, the confirmation write never
 // lands, the request expires.  A freeze nobody ever confirmed is still
 // a freeze THIS node took: the watchdog must thaw it at the deadline
 // regardless of FrozenAtSet, and thawing needs no status write, so the
@@ -400,7 +400,7 @@ func TestQuiesceExpiredUnconfirmedRequestThawsAnyway(t *testing.T) {
 	}
 }
 
-// Round-2 review Q1 addition: the auto-thaw memo is keyed by
+// The auto-thaw memo is additionally keyed by
 // {requestedBy, requestedAt}, so a SECOND window of the SAME snapshot
 // (the node never observed the clear in between - event coalescing or
 // a partition) gets its own expiry thaw instead of being skipped as
@@ -477,7 +477,7 @@ func TestQuiesceExpiredThawEventsOnlyOnRealThaw(t *testing.T) {
 	}
 }
 
-// Round-2 review Q3: with the volume's device flow broken or pending
+// With the volume's device flow broken or pending
 // (allowFreeze = false at the call site) the watchdog must still do
 // its reverting and wake-arming work: a live request merely defers its
 // freeze - the deadline wake stays armed - while an expired request
@@ -572,7 +572,7 @@ func TestQuiesceReleasedRequestThawsOnce(t *testing.T) {
 	}
 }
 
-// Round-2 review Q5: when the thaw for a RELEASED request fails (a
+// When the thaw for a RELEASED request fails (a
 // transient host error), the owner memory must survive so the 5 s
 // retry re-issues the thaw.  The old code deleted the memory before
 // executing the action, so whether a failed release-thaw was ever
@@ -619,7 +619,7 @@ func TestQuiesceFailedReleaseThawIsRetried(t *testing.T) {
 	}
 }
 
-// Round-2 review Q6, node-side effect: the controller (snapshot
+// Node-side effect: the controller (snapshot
 // deleted or reclaimed) clears the request this node froze for, and
 // this process restarts before the thaw ran.  The first pass of the
 // new process sees no request at all and the startup sweep reverts the
@@ -639,7 +639,7 @@ func TestQuiesceSnapshotGoneAndRestartedSweepThaws(t *testing.T) {
 		t.Fatal("window must have frozen the mount")
 	}
 
-	// The Q6 controller path clears the request; the node never gets a
+	// The controller path clears the request; the node never gets a
 	// pass before the manager restarts.
 	fresh := getVol(t, c, "vol-qorphan")
 	fresh.Status.Freeze = nil

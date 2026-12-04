@@ -319,7 +319,7 @@ func TestNodeUnstageVolumeValidation(t *testing.T) {
 	})
 }
 
-// Issue K1: NodeStageVolume must not let a second node stage a volume
+// NodeStageVolume must not let a second node stage a volume
 // whose access modes are single-node. attachRequired=false keeps the
 // attach-detach controller out of the loop and the scheduler does not
 // enforce RWO, so the live lab saw two ext4 rw globalmounts of one
@@ -442,7 +442,7 @@ func TestNodeStageVolumeRejectsForeignSingleNodeOwner(t *testing.T) {
 	})
 }
 
-// N4: the force-activate annotation must be ONE-SHOT on the
+// The force-activate annotation must be ONE-SHOT on the
 // linear/volume node path too, not just on the thin-pool path.  Before
 // the fix NodeStageVolume exempted the named node forever: a takeover
 // completed, the annotation survived (only the ThinPoolLv reconciler

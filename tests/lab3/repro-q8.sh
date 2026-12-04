@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Q8 canonical repro: fsfreeze/umount behaviour on the lab kernel
+# Canonical repro: fsfreeze/umount behaviour on the lab kernel
 # matrix (Linux 6.19.10-300.fc44, ext4 on an LVM linear mapping).
 #
 # This is NOT a fixed-in-v0.16.1 probe - it pins TODAY'S KERNEL TRUTH
@@ -29,7 +29,7 @@
 #   clean thaw -> umount cycle         -> open count 0, dmsetup remove
 #                                          succeeds, everything free
 #
-# Driver corollary (optional section, RUN_Q8_DRIVER=0 to skip): the Q8
+# Driver corollary (optional section, RUN_Q8_DRIVER=0 to skip): the
 # driver fix thaws before unmounting, so a driver-managed unmount that
 # lands inside a quiesce window must NOT leave a pinned open count.
 # The section detects the driver's generation by reproducing the

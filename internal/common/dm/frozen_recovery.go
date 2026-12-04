@@ -15,7 +15,7 @@ import (
 	"kubusan.io/kubusan/internal/common/commands"
 )
 
-// The Q8 leak and its HONEST reporting (lab3, kernel 6.19; evidence
+// The frozen-umount leak and its HONEST reporting (lab3, kernel 6.19;
 // /tmp/opencode/lab3-work/q8*.log).
 //
 // A file system frozen with FIFREEZE can be UNMOUNTED - the umount
@@ -32,7 +32,7 @@ import (
 //
 // This file used to recover automatically: on remove EBUSY it checked
 // "no mount + open count > 0" and then ran a temporary mount -> FITHAW
-// -> umount cycle.  Finding N6 (v0.17 review) removed that recovery,
+// -> umount cycle.  That recovery was removed in the v0.17 review,
 // not because the leak is gone, but because the code could never prove
 // it and the "fix as written" was a hazard:
 //
@@ -57,7 +57,7 @@ import (
 // to the logs and - when the device is not mounted anywhere, i.e. not
 // in legitimate use - to the error, and returns the failure for the
 // reconcile to requeue.  It never mounts, thaws or otherwise touches
-// the device (N6).
+// the device.
 func RemoveForDetach(ctx context.Context, name string) error {
 	err := Remove(ctx, name)
 	if err == nil || !dmRemoveBusy(err) {
@@ -83,8 +83,8 @@ func RemoveForDetach(ctx context.Context, name string) error {
 	}
 
 	// Not mounted, yet the kernel keeps it open.  Without an open-count
-	// or holder interface there is no honest way to tell the Q8 frozen
-	// superblock apart from any other invisible reference from here, and
+	// or holder interface there is no honest way to tell the frozen
+	// superblock leak apart from any other invisible reference here, and
 	// no safe automatic fix; say so, loudly, and let the requeue keep
 	// trying (a holder that goes away makes the next remove succeed).
 	busyErr := fmt.Errorf(
@@ -92,7 +92,7 @@ func RemoveForDetach(ctx context.Context, name string) error {
 			"(check for a stray FIFREEZE - thaw via a temporary mount + FITHAW - or for holders in /sys/dev/block/%s/holders and lsof; this detach retries)",
 		err, GetDevicePath(name), majorMinor)
 	log.FromContext(ctx).Error(busyErr,
-		"detach blocked by an unmounted but still-open device; the automatic Q8 thaw recovery was removed as unsafe, manual recovery required",
+		"detach blocked by an unmounted but still-open device; the automatic thaw recovery was removed as unsafe, manual recovery required",
 		"device", GetDevicePath(name), "majorMinor", majorMinor)
 	return busyErr
 }

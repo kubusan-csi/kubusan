@@ -309,7 +309,7 @@ func TestQuiesceNodeErrorAborts(t *testing.T) {
 
 // An expired request owned by another (crashed or replaced) snapshot is
 // dead: the next create runs the SAME honest abort path an owner
-// timeout uses (N5) - KubusanFreezeTimeout event, freeze-failure
+// timeout uses - KubusanFreezeTimeout event, freeze-failure
 // backoff, withdrawal of the foreign capture - instead of clearing the
 // window quietly and sailing into a fresh freeze unimpeded.
 func TestQuiesceClearsForeignExpiredRequest(t *testing.T) {
@@ -489,7 +489,7 @@ func metaAvailable(t *testing.T, snapshotName string) bool {
 	return meta.IsStatusConditionTrue(snapshot.Status.Conditions, v1alpha1.SnapshotConditionAvailable)
 }
 
-// Round-2 review Q6: deleting the snapshot releases the freeze request
+// Deleting the snapshot releases the freeze request
 // it installed.  The node watchdogs would thaw at the deadline anyway,
 // but the request record itself must not outlive its owner: after this
 // reconcile the volume looks exactly like no freeze was ever pending,
@@ -528,7 +528,7 @@ func TestQuiesceDeletingSnapshotReleasesItsRequest(t *testing.T) {
 	}
 }
 
-// The sibling entry point of Q6: a never-bound CR reclaimed by the
+// The sibling entry point: a never-bound CR reclaimed by the
 // source-is-vanishing path clears its request from the (still existing,
 // just Terminating) source volume too.
 func TestQuiesceReclaimedStrandedSnapshotReleasesItsRequest(t *testing.T) {
@@ -569,7 +569,7 @@ func TestQuiesceReclaimedStrandedSnapshotReleasesItsRequest(t *testing.T) {
 	}
 }
 
-// Round-2 review Q2: the capture is asynchronous - AllFrozen merely
+// The capture is asynchronous - AllFrozen merely
 // ORDERS the snapshot LV into the ThinPoolLv, and a slow data path
 // (pool at its threshold, node re-probing every 10 s) can land the
 // actual lvcreate long after the nodes auto-thawed.  An aborted window

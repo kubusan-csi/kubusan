@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- docs/5-operator.md has an **Uninstall** section (finding N15): the
+- docs/5-operator.md has an **Uninstall** section: the
   operands carry no ownerReferences by design (cluster-scoped objects
   and per-node workloads a namespaced CSV cannot own), so removing the
   Subscription leaves privileged DaemonSets running.  The section
@@ -155,7 +155,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Changed
 
 - **The lock stack moved out of the node pods into a dedicated
-  `kubusan-lockd` DaemonSet (finding N2).**  Running `sanlock` +
+  `kubusan-lockd` DaemonSet.**  Running `sanlock` +
   `lvmlockd` as a sidecar of `node-controller-manager` tied the lock
   daemons' lifecycle to the driver's: every node-pod restart (crash,
   image bump, eviction) took the node's leases down with it, and any
@@ -187,7 +187,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Every container in `deploy/kubernetes` — and with it the CSV
   deployments and the operand DaemonSets — now carries requests and
   limits, and the node workloads run under a dedicated PriorityClass
-  (finding N11).**  The `qemu-storage-daemon` sidecar previously had
+ .**  The `qemu-storage-daemon` sidecar previously had
   none; the lock-manager sidecar's 128 Mi memory cap was a fault
   mechanism (an OOM-kill there drops `sanlock`/`lvmlockd` and every
   volume operation on the node follows) and is now 512 Mi with the
@@ -203,7 +203,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   says where and how to tune.
 
 - **The operator's install modes are now OwnNamespace +
-  SingleNamespace; AllNamespaces is off (finding N15b).**  KubuSAN
+  SingleNamespace; AllNamespaces is off.**  KubuSAN
   installs per namespace (OperatorGroup + `WATCH_NAMESPACE`
   plumbing), and an AllNamespaces install would make OLM materialize
   the CSV's namespaced `permissions` — including the operand
@@ -311,7 +311,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **The lock-manager sidecar no longer crash-loops hosts it must
-  stand by for (finding N14).**  Its startupProbe ran
+  stand by for.**  Its startupProbe ran
   `lvmlockctl --info`, but AF_UNIX connections only answer inside the
   network namespace that created the listening socket — a
   host-managed `lvmlockd` (the documented adoption path) is
@@ -325,7 +325,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   is documented in `internal/lockd/lockd.go` and queued for wave H.
 
 - **The privileged SCC grant no longer drops concurrent writers
-  (finding N15).**  The operand reconciler read the SCC `users` list,
+ .**  The operand reconciler read the SCC `users` list,
   appended the node service accounts and merged the result back — a
   plain merge patch applies unconditionally, so anything a cluster
   administrator added to the same SCC in the read-modify-write gap was
@@ -596,7 +596,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Security
 
 - **The operand reconciler's RBAC can no longer be traded for
-  cluster-admin (finding N1).**  The `kubusan-operand-bootstrap`
+  cluster-admin.**  The `kubusan-operand-bootstrap`
   ClusterRole used to hold `get/list/watch/create/update/patch/escalate`
   on *all* ClusterRoles: one stolen operator token could edit (or
   create, with aggregation labels) any role in the cluster.  The grant

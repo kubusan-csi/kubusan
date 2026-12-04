@@ -330,7 +330,8 @@ func (r *ThinPoolLvNodeReconciler) removePoolLvIfUnused(ctx context.Context, thi
 // this node: either one of its thin LVs is in spec state Active, or
 // Spec.ActiveOnNode pins work here that can only run against an active
 // pool - pending thin LV creation (including snapshots) and extension
-// (F5, v0.17.0-beta ocp4bm UAT). Those specs stay Inactive until the LV
+// (observed in the v0.17.0-beta ocp4bm UAT). Those specs stay Inactive
+// until the LV
 // exists, so the old "some LV is Active" check left the pool deactivated
 // while Spec.ActiveOnNode was pinned for exactly that work: lvcreate
 // --snapshot hit the issue #92 threshold refusal against an inactive
@@ -358,7 +359,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinPoolLvActivation(ctx context.Con
 	if err != nil {
 		return false, err
 	}
-	// F5 (v0.17.0-beta ocp4bm UAT): see poolShouldBeActiveHere.
+	// See poolShouldBeActiveHere: on-demand activation for pending work.
 	thinPoolLvShouldBeActive := poolShouldBeActiveHere(thinPoolLv)
 
 	if thinPoolLvShouldBeActive {

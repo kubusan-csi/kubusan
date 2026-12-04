@@ -4,7 +4,7 @@
 
 # VM consumer test: live migration of a VM whose root volume is a KubuSAN
 # RWX Block DataVolume must be a ZERO-EIO activation hand-off. This pins
-# the v0.16.1 activation-handoff fix (finding K5, issue #60, PRs #109 and
+# the v0.16.1 activation-handoff fix (issue #60, PRs #109 and
 # #111): the export host must not deactivate the backing device (or stop
 # serving) while another node still has a live mapped I/O path -- clients
 # suspend and disconnect FIRST.
@@ -12,7 +12,8 @@
 # Why RWX Block (and Thin mode): live migration of a pod-network VM needs
 # shared storage, and the KubuSAN live-migratable shape is the NBD-backed
 # RWX Block DataVolume -- exactly the shape tests/t/vm-live-migration.sh
-# establishes, reused here verbatim. K5 itself is the exclusive Thin-LV
+# establishes, reused here verbatim. The behaviour under test is the
+# exclusive Thin-LV
 # activation hand-off, so the test is Thin-only (Linear has no activation
 # ownership to hand over).
 #
@@ -27,7 +28,7 @@
 #   * zero failed writes: no ERR lines, no EIO / "Input/output error"
 #   * gap-free, strictly increasing writer sequence -- a dm stack left
 #     zero-table/suspended wedges the writer instead of erroring (the
-#     lab3 K5 evidence run lost no writes but logged ~34 EIO over ~17 s;
+#     the lab3 evidence run lost no writes but logged ~34 EIO over ~17 s;
 #     a wedged stack shows as a sequence stall, detected by the
 #     writes-continued-past-the-window check)
 #   * exactly one activation handover old-node -> new-node: the sampled
@@ -46,7 +47,7 @@
 # deactivation against the target's live NBD path).
 #
 # Writer directness: cirros' busybox dd is probed at setup; if it supports
-# oflag=direct the loop writes O_DIRECT (K5-accurate: I/O mapped straight
+# oflag=direct the loop writes O_DIRECT (scenario-accurate: I/O mapped
 # through the dm/NBD path, no page cache absorbing errors). If not, the
 # loop falls back to conv=fsync -- weaker (errors could linger in
 # writeback), but a device-layer failure still surfaces on the fsync, and
@@ -97,7 +98,7 @@ node_dm_lines() {
 # The Volume CR's status.attachedToNodes as space-separated names.
 # kubectl's jsonpath renders a JSON string ARRAY as '["node"]' resp.
 # '["a","b"]' - quotes and commas, NO spaces around the names - so a
-# raw substring match like ' ${node} ' can never hit (F8: the
+# raw substring match like ' ${node} ' can never hit (the
 # single-element case matched nothing, even when the assertion node
 # was the attached one). Strip brackets/quotes and separate at commas.
 volume_attached_nodes() {
@@ -361,7 +362,7 @@ if ! ksan-poll 2 31 \
     "[[ \"\$( kubectl get --namespace kubusan-system thinpoollv \"${pv}\" -o jsonpath='{.status.activeOnNode}' 2> /dev/null )\" == \"${node_after}\" ]]"; then
     fail "activation of ${pv} never landed on ${node_after}: '$( kubectl get --namespace kubusan-system thinpoollv "${pv}" -o jsonpath='{.status.activeOnNode}' 2> /dev/null )'"
 fi
-# F9: the verdict below compresses the SAMPLER's history, but the poll
+# Beware: the verdict below compresses the SAMPLER's history, but the poll
 # above read the CR directly - the 2 s sampler may not have recorded
 # the target node by the time stop_samplers kills it, and the history
 # then compresses to the source node alone (second verify run:
@@ -396,7 +397,7 @@ export_clean() {
     name="$( kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
     [[ -z "${name}" ]] && return 0
     host="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.host}' 2> /dev/null )" || return 0
-    # F8: .spec.clients renders as a JSON array ('["node"]') too - the
+    # Also: .spec.clients renders as a JSON array ('["node"]') too - the
     # old substring test against it was vacuous. Element-wise check.
     clients="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.clients}' 2> /dev/null | tr -d '[]"' | tr ',' ' ' )"
     [[ "${host}" == "${node_after}" ]] && ! list_has "${node_before}" "${clients}"

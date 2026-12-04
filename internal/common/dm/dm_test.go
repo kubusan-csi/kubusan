@@ -104,7 +104,7 @@ func TestWaitForMapperPath(t *testing.T) {
 	}
 }
 
-// OpenCount is the stale-attach sweep's last guard (issue #44 follow-up, K7),
+// OpenCount is the stale-attach sweep's last guard (issue #44 follow-up),
 // so its answers must be exact: a number, "absent" (nothing can be open), or
 // an error - which callers read as "in use".
 func TestOpenCount(t *testing.T) {
@@ -166,7 +166,8 @@ func TestOpenCount(t *testing.T) {
 }
 
 // dmsetup is fed by the same libdevmapper that emits the DM_DISABLE_UDEV
-// warning on stderr; the table parser must not see it (lab3 incident F-3).
+// warning on stderr; the table parser must not see it (the lab3 udev-warning
+// incident).
 func TestGetSizeIgnoresStderrNoise(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddWithStderr("dmsetup", 0, "0 2048 linear /dev/mapper/lower 0\n",
@@ -182,7 +183,8 @@ func TestGetSizeIgnoresStderrNoise(t *testing.T) {
 	}
 }
 
-// F5 (v0.17.0-beta ocp4bm UAT): on a node hosting NO dm device at all -
+// Observed in the v0.17.0-beta ocp4bm UAT: on a node hosting NO dm
+// device at all -
 // the fully quiesced node - dmsetup answers every --select query with the
 // fallback sentence "No devices found" on stdout and exit 0.  The
 // selection probe must read that as inactive; taking it for a report row

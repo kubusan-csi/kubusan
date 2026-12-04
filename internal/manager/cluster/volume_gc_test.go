@@ -555,7 +555,7 @@ func TestScanAbandonedVolumeCrs(t *testing.T) {
 			wantedEvents: 1,
 		},
 		{
-			// K6: deleting the PV object is how an operator keeps a
+			// Deleting the PV object is how an operator keeps a
 			// Retain-policy volume; the annotation is what survives it.
 			name: "cr retained by a past pv observation is kept",
 			objects: []client.Object{leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
@@ -715,7 +715,7 @@ func TestScanAbandonedVolumeCrs(t *testing.T) {
 	}
 }
 
-// --- retention by PersistentVolume observation (issue #39 follow-up, K6) ---
+// --- retention by PersistentVolume observation (issue #39 follow-up) -------
 
 func getGcVolume(t *testing.T, c client.Client, name string) *v1alpha1.Volume {
 	t.Helper()
@@ -783,7 +783,8 @@ func TestScanAbandonedVolumeCrsStampsPvObservation(t *testing.T) {
 	}
 }
 
-// TestScanAbandonedVolumeCrsRetainsBoundThenDeletedCr is the K6 scenario: a
+// TestScanAbandonedVolumeCrsRetainsBoundThenDeletedCr is the PV-retention
+// scenario: a
 // Retain-policy volume is kept for reuse by deleting its PV object, which
 // leaves the CR looking exactly like the leaked provisioning of issue #39.  The
 // observation recorded while the PV existed must survive the PVC-absent pass.

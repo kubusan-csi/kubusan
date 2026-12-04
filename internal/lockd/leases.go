@@ -12,7 +12,7 @@ import (
 	"kubusan.io/kubusan/internal/common/commands"
 )
 
-// Lease re-acquisition (finding N2)
+// Lease re-acquisition
 // ---------------------------------
 //
 // When the lock stack restarts, the LVs this node still has ACTIVE do

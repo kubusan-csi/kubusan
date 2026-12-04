@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Tests for the finding-N2 operand mechanics: the kubusan-lockd
+// Tests for the lockd migration operand mechanics: the kubusan-lockd
 // DaemonSet must cover the nodes BEFORE the node-controller-manager is
 // created or updated toward its sidecar-free form (no lease-less
 // window mid-migration), and the OnDelete lockd DaemonSet still gets

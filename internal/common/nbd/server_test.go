@@ -13,7 +13,8 @@ import (
 	"github.com/digitalocean/go-qemu/qmp"
 )
 
-// K2 hardening pins.  Today q-s-d is restarted in lockstep with the
+// The duplicate-guard hardening pins.  Today q-s-d is restarted in lockstep
+// with the
 // manager pod (verified on lab3: process kills take the daemon with
 // it), so the in-memory export map starting empty is correct on the
 // deployed architecture.  These tests pin the defensive trio that
@@ -22,7 +23,7 @@ import (
 // the duplicate-node filename verification, and deterministic node
 // names.
 //
-// N3 lesson, encoded in the fake below: the original fake answered
+// A lesson, encoded in the fake below: the original fake answered
 // query-block with a fabricated shape (top-level node-name plus
 // inserted.filename).  The real qemu-storage-daemon answers
 // query-block with an EMPTY list -- it has no block backends at all,
@@ -59,7 +60,7 @@ type fakeQmp struct {
 	// recorded mutations and traffic
 	blockdevAdds   int
 	addedExports   []string // ids passed to block-export-add
-	queryBlockReqs int      // query-block requests seen; a real q-s-d answers [] (N3)
+	queryBlockReqs int      // query-block requests seen; a real q-s-d answers []
 }
 
 var _ qmp.Monitor = (*fakeQmp)(nil)
@@ -262,7 +263,7 @@ func TestStartExportFresh(t *testing.T) {
 	}
 }
 
-// N3 end-to-end: the manager process restarts while q-s-d survives
+// End-to-end: the manager process restarts while q-s-d survives
 // with our node AND export under our deterministic names.  The
 // replay must succeed: syncBlockdevState adopts the surviving export
 // (only query-named-block-nodes lists the node; query-block returns
@@ -367,7 +368,7 @@ func TestBlockdevAddDuplicateUnverifiableRejected(t *testing.T) {
 	}
 }
 
-// N3 parser pin: QueryNamedBlockNodes must read the REAL 10.x reply
+// Parser pin: QueryNamedBlockNodes must read the REAL 10.x reply
 // shape (top-level node-name/file) and honour the documented fallback
 // order (BlockDeviceInfo.file, then ImageInfo.filename).
 func TestQueryNamedBlockNodesRealShape(t *testing.T) {

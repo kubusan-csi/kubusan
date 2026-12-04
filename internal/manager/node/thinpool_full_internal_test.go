@@ -30,7 +30,7 @@ import (
 // pre-fix order hard-errored before autoextend.Check was reached, so the
 // pool that needed growing never grew and snapshot creation livelocked.
 //
-// F5 (v0.17.0-beta ocp4bm UAT) adds the third leg: the assigned node must
+// The v0.17.0-beta ocp4bm UAT adds the third leg: the assigned node must
 // ACTIVATE the pool for pending creation work, because the usage probe
 // and lvextend only work against an active pool. These tests start with
 // the pool inactive on the node, so the recorded call sequence now opens
@@ -52,7 +52,7 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 	fake := fakeexec.New(t)
 	fake.Add("dmsetup", 0, "") // pool not active on this node at entry
 	results := []fakeexec.Result{
-		// F5: on-demand activation of the pool for the pinned creation.
+		// On-demand activation of the pool for the pinned creation.
 		{ExitCode: 0, Stdout: ""},
 		// autoextend usage probe (pass 1): data 100% >= threshold.
 		{ExitCode: 0, Stdout: `{"report":[{"lv":[{"lv_name":"pool-92","lv_size":"67108864","data_percent":"100.00","metadata_percent":""}]}]}`},
@@ -123,11 +123,11 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 	if !created {
 		t.Fatalf("lvcreate was never attempted; calls: %v", fakeCalls)
 	}
-	// F5: the node entered with an inactive pool, so the pass must begin
+	// The node entered with an inactive pool, so the pass must begin
 	// with the on-demand pool activation -- before the usage probe
 	// (which needs an active pool to measure) and before the lvcreate.
 	if idx := activationCallIndexes(fake); len(idx) == 0 {
-		t.Fatalf("pool never activated although the create pinned it to this node (F5):\n%s", joinInternal(fake))
+		t.Fatalf("pool never activated although the create pinned it to this node:\n%s", joinInternal(fake))
 	}
 	// The activation established this node as the owner.
 	fresh := &v1alpha1.ThinPoolLv{}
@@ -301,7 +301,7 @@ func joinInternal(fake *fakeexec.Fake) string {
 	return sb.String()
 }
 
-// F5 (v0.17.0-beta ocp4bm UAT, deterministic OCP repro): a volume was
+// Deterministic OCP repro from the v0.17.0-beta UAT: a volume was
 // filled past the autoextend threshold while its writer pod ran; the pod
 // left, the node controller deactivated the thin LV and the pool; then a
 // snapshot was requested. Pre-fix, the snapshot lvcreate fired against
@@ -316,7 +316,7 @@ func TestSnapshotOnDeactivatedPoolActivatesExtendsAndConverges(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("dmsetup", 0, "") // pool not active on this node at entry
 	fake.AddSequence("lvm",
-		// F5: on-demand activation of the pool for the pinned snapshot create.
+		// On-demand activation of the pool for the pinned snapshot create.
 		fakeexec.Result{ExitCode: 0, Stdout: ""},
 		// usage probe on the now-active pool: data at 100%.
 		fakeexec.Result{ExitCode: 0, Stdout: `{"report":[{"lv":[{"lv_name":"pool-f5","lv_size":"67108864","data_percent":"100.00","metadata_percent":""}]}]}`},
@@ -405,7 +405,7 @@ func TestSnapshotOnDeactivatedPoolActivatesExtendsAndConverges(t *testing.T) {
 	// Order pin: activate -> probe/extend -> snapshot create.
 	act := activationCallIndexes(fake)
 	if len(act) == 0 {
-		t.Fatalf("pool never activated (F5):\n%s", joinInternal(fake))
+		t.Fatalf("pool never activated:\n%s", joinInternal(fake))
 	}
 	extend := callIndexes(fake, "lvextend")
 	if len(extend) == 0 {

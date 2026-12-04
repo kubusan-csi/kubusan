@@ -5,7 +5,7 @@
 // system through a mounted path.
 //
 // The kernel fact this package exists for (measured on the lab3 node,
-// kernel 6.19, see the Q8 evidence round): umount of a FROZEN file
+// kernel 6.19, see the lab3 evidence round): umount of a FROZEN file
 // system succeeds - exit 0, mount gone from the table - but the kernel
 // never releases the superblock's hold on the backing block device.
 // The device mapper device sits at open=1 with zero userspace holders,

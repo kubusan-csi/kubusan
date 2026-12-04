@@ -32,12 +32,12 @@ type NBDExportNodeReconciler struct {
 
 	// APIReader answers Node lookups straight from the API server: Nodes
 	// are cluster-scoped and outside the driver's cached namespace, and the
-	// K11 dead-client prune must judge them from reality.  Nil falls back
+	// The dead-client prune must judge them from reality.  Nil falls back
 	// to the cached client (unit tests).
 	APIReader client.Reader
 
 	// recorder emits the Warning ActivationDrainPrunedClients event when
-	// the K11 prune drops clients from an export that is going away.
+	// the dead-client prune drops clients from an export that is going away.
 	recorder record.EventRecorder
 }
 
@@ -246,7 +246,7 @@ func (r *NBDExportNodeReconciler) reconcileDeleting(ctx context.Context, export 
 		}
 	}
 
-	// Round-2 review K11: this wait has no deadline of its own, and a
+	// This wait has no deadline of its own, and a
 	// client whose node is gone or NotReady can never send the
 	// DisconnectClient that would release it (the same reasoning that
 	// bounds the drain handshake in awaitActivationDrain).  Prune the

@@ -66,10 +66,10 @@ const (
 	privilegedPSALabelValue = "privileged"
 
 	// lockdDaemonSetName and nodeDaemonSetName are the two operands
-	// whose apply ORDER finding N2 makes security-relevant: the
-	// dedicated lock-manager DaemonSet must cover a node BEFORE the
+	// whose apply ORDER is security-relevant: the dedicated lock-manager
+	// DaemonSet must cover a node BEFORE the
 	// node-controller-manager loses its lock-manager sidecar (the
-	// migration from the pre-N2 form), and the OnDelete rollout of the
+	// migration from the sidecar form), and the OnDelete rollout of the
 	// lockd DaemonSet is driven by rolloutLockdPods below.  The names
 	// match deploy/kubernetes/manager/lockd.yaml and node.yaml.
 	lockdDaemonSetName = "kubusan-lockd"
@@ -245,7 +245,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 			stampLockdTemplateHash(desired)
 		}
 		if kind == daemonSetKind && desired.GetName() == nodeDaemonSetName {
-			// Migration order (finding N2): updating the node
+			// Migration order: updating the node
 			// DaemonSet toward its sidecar-free form kills the lock
 			// daemons that run inside the OLD pods.  Doing that while
 			// the dedicated kubusan-lockd DaemonSet does not cover the
@@ -604,7 +604,7 @@ func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 // is the upstream optimistic-concurrency idiom: patch with a
 // resourceVersion precondition (MergeFromWithOptimisticLock) and retry
 // the whole Get→merge→Patch on Conflict, so every attempt merges into
-// the freshly read list (finding N15).
+// the freshly read list.
 func (r *Reconciler) grantPrivilegedSCC(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
 	present, err := resourcePresent(r.APIPresence, sccAPIGroupVersion, sccResource)

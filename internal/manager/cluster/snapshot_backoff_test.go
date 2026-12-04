@@ -170,7 +170,7 @@ func TestQuiesceBackoffBlocksAndLadders(t *testing.T) {
 
 	// 3rd attempt: this time the node confirms and the window succeeds
 	// (AllFrozen).  Reaching AllFrozen alone must NOT reset the ladder
-	// (round-2 review Q4 - a capture that cannot land reaches it every
+	// (a capture that cannot land reaches it every
 	// window); only the release after a landed capture may.
 	backoffInstall(t, r, c, snapshot)
 	volume := backoffVolume(t, c)
@@ -183,7 +183,7 @@ func TestQuiesceBackoffBlocksAndLadders(t *testing.T) {
 		t.Fatalf("success pass: ready=%v err=%v, want capture", ready, err)
 	}
 	if _, armed := quiesceBackoffs.Load("vol-bk"); !armed {
-		t.Error("AllFrozen must not reset the failure backoff; only a landed capture does (Q4)")
+		t.Error("AllFrozen must not reset the failure backoff; only a landed capture does")
 	}
 	// The capture lands and the create releases the request: THAT
 	// resets the ladder.
@@ -206,7 +206,7 @@ func TestQuiesceBackoffBlocksAndLadders(t *testing.T) {
 	backoffInstall(t, r, c, snapshot)
 }
 
-// Round-2 review Q4, the duty-cycle view: a capture that can never
+// The duty-cycle view: a capture that can never
 // land (pool at its threshold) re-opens a freeze window on every CSI
 // retry once the gate expires.  With the ladder reset moved to CAPTURE
 // success, consecutive aborted windows must keep CLIMBING (10 s, 20 s,
@@ -300,7 +300,7 @@ func TestQuiesceBackoffGrowsAcrossAbortedWindows(t *testing.T) {
 	confirm()
 	advance(1 * time.Second) // t=42
 	allFrozen()
-	// THE Q4 POINT: AllFrozen must leave the armed ladder alone.
+	// THE POINT: AllFrozen must leave the armed ladder alone.
 	raw, armed := quiesceBackoffs.Load("vol-q4")
 	g, _ = raw.(freezeBackoff)
 	quiesceCheck(t, armed && g.attempts == 1, "AllFrozen must not reset the ladder: armed=%v gate=%+v", armed, g)

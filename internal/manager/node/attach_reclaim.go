@@ -31,7 +31,7 @@ import (
 	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 )
 
-// Stale attachToNodes reclamation (issue #44, finding family NF-16).
+// Stale attachToNodes reclamation (issue #44).
 //
 // spec.attachToNodes is written ONLY by CSI staging: NodeStageVolume appends
 // config.LocalNodeName, NodeUnstageVolume removes it.  When a pod is
@@ -53,7 +53,7 @@ import (
 //     spec.nodeName field selector) references, through its
 //     .spec.volumes[].persistentVolumeClaim claim (or, for a generic
 //     ephemeral inline volume, through the claim kubelet derives for it -
-//     issue #44 follow-up K7, see staleAttachUsedHandles), a
+//     issue #44 follow-up, see staleAttachUsedHandles), a
 //     PersistentVolume whose .spec.csi.volumeHandle is the Volume CR name.
 //     The PV's claimRef ties claim to handle in one List, so the chain needs
 //     no per-claim lookups.
@@ -80,7 +80,7 @@ import (
 //     entirely).  Whatever still has the volume open - a mount that refused
 //     to go away because a process is using it, a raw opener, an export in
 //     flight - vetoes the reclaim, and so does a lookup that cannot answer:
-//     uncertainty means keep (issue #44 follow-up, K7).
+//     uncertainty means keep (issue #44 follow-up).
 //
 // What is removed is ONLY config.LocalNodeName; entries of other nodes are
 // never touched (their own node controllers own them), and NbdExport CRs are
@@ -570,8 +570,8 @@ func unmountStaleKubeletMounts(ctx context.Context, log logr.Logger, devicePath 
 		return
 	}
 	for _, mountPoint := range staleKubeletMounts(string(mountinfo), majorMinor, defaultKubeletRoot) {
-		// Never leave a frozen superblock behind an umount (kernel 6.19,
-		// Q8): the umount would succeed yet keep the dm device pinned at
+		// Never leave a frozen superblock behind an umount (kernel
+		// 6.19): the umount would succeed yet keep the dm device pinned at
 		// open=1 forever, and the next mount would come back frozen.
 		// Blind FITHAW first through the host-root view of the mount,
 		// EINVAL-tolerant, same rule as NodeUnstageVolume.

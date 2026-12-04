@@ -17,7 +17,7 @@ import (
 // the driver's injected --config pair directly after the verb, exactly
 // like commands.Lvm() does for the driver's own commands, or a shared
 // VG answers "requires lvmlockd" and the preflight is blind to it
-// (ocp4bm acceptance run, finding F-3).  Do not use t.Parallel here:
+// (ocp4bm acceptance run).  Do not use t.Parallel here:
 // fakeexec adjusts the process environment.
 
 // configFlag mirrors the flag WithLvmConfig injects; a constant so the
@@ -49,7 +49,7 @@ outer:
 	return false
 }
 
-// assertLvmCallsInjectConfig checks the finding F-3 guarantee: every
+// assertLvmCallsInjectConfig checks the --config-injection guarantee: every
 // recorded lvm call carries the injected pair directly after the verb
 // and never a second --config (LVM global switches are last-wins).
 func assertLvmCallsInjectConfig(t *testing.T, fake *fakeexec.Fake) {
@@ -109,7 +109,7 @@ func TestNewEnvInjectsLvmConfigSharedVG(t *testing.T) {
 	for _, p := range report.Problems {
 		if strings.HasPrefix(p, "vg-query-failed:my-vg") {
 			t.Fatalf("the shared VG must answer the preflight's query, "+
-				"not %q (finding F-3 shape: missing --config)", p)
+				"a missing --config would look like this: %q", p)
 		}
 	}
 	if !vg.Visible || !vg.Shared || vg.LockSpace != lockSpaceStarted {

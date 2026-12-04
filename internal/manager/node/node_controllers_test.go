@@ -33,7 +33,7 @@ const (
 // --- helpers -----------------------------------------------------------
 
 // readyNode registers a cluster node with the given Ready condition, so the
-// K11 client prune has something realistic to judge.
+// The client prune has something realistic to judge.
 func readyNode(name string, ready corev1.ConditionStatus) *corev1.Node {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	n.Status.Conditions = []corev1.NodeCondition{
@@ -510,8 +510,8 @@ func TestNBDExportNodeDeletionWaitsForClients(t *testing.T) {
 	}
 	mustCreate(t, export)
 	// node-b is a healthy member of the cluster: it can still acknowledge
-	// the drain, so the deletion must wait for it (round-2 review K11 only
-	// prunes clients whose node is provably unhealthy).
+	// the drain, so the deletion must wait for it (the drain prune only
+	// drops clients whose node is provably unhealthy).
 	mustCreate(t, readyNode(nodeB, corev1.ConditionTrue))
 	r := &node.NBDExportNodeReconciler{Client: apiClient, Scheme: config.Scheme}
 	reconcileExport := func() {
@@ -542,7 +542,7 @@ func TestNBDExportNodeDeletionWaitsForClients(t *testing.T) {
 	}
 }
 
-// Round-2 review K11: the same wait must not become forever waits.  An
+// The same wait must not become forever waits.  An
 // export deleted while its only client sits on a node that is NotReady can
 // never receive that client's DisconnectClient, so the reconcile drops the
 // dead client (loudly) instead of pinning the export - and with it the

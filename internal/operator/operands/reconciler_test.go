@@ -36,7 +36,7 @@ var namespaceObject = corev1.Namespace{
 // TestManifestSetSanity pins the embedded set on top of the generated
 // file: the kinds an OLM install needs must be in there, with the release
 // image and — the ocp4bm regression this whole wave guards against — the
-// dedicated kubusan-lockd DaemonSet (finding N2: OnDelete, its own pod,
+// dedicated kubusan-lockd DaemonSet (OnDelete, its own pod,
 // no sidecar left in node-controller-manager).
 func TestManifestSetSanity(t *testing.T) {
 	objs, err := operands.Manifests()
@@ -72,7 +72,7 @@ func TestManifestSetSanity(t *testing.T) {
 			t.Fatalf("%s: spec.template.spec: %v", o.GetName(), err)
 		}
 		// Every node workload must ride the dedicated PriorityClass
-		// (finding N11: system-node-critical is kube-system-only).
+		// (system-node-critical is kube-system-only).
 		if pc, _, _ := unstructured.NestedString(podSpec, "priorityClassName"); pc != "kubusan-node-critical" {
 			t.Errorf("%s: priorityClassName = %q, want kubusan-node-critical",
 				o.GetName(), pc)
@@ -102,12 +102,12 @@ func TestManifestSetSanity(t *testing.T) {
 				t.Errorf("kubusan-lockd updateStrategy = %q, want OnDelete (planned lock-stack restarts only)", strategy)
 			}
 			if hn, _, _ := unstructured.NestedBool(podSpec, "hostNetwork"); !hn {
-				t.Error("kubusan-lockd must run hostNetwork (finding N2: the lock daemon must live in the host's network namespace)")
+				t.Error("kubusan-lockd must run hostNetwork (the lock daemon must live in the host's network namespace)")
 			}
 			if hp, _, _ := unstructured.NestedBool(podSpec, "hostPID"); !hp {
 				t.Error("kubusan-lockd must run hostPID (foreign-daemon classification, nsenter lease re-acquisition)")
 			}
-			// Finding N2: an OOM limit on the lock stack is a chain
+			// An OOM limit on the lock stack is a chain
 			// the node falls down - requests only, NO limits.
 			for _, c := range containers {
 				cm := c.(map[string]any)
@@ -437,7 +437,7 @@ func TestSCCGrant(t *testing.T) {
 	}
 }
 
-// TestSCCGrantConflictRetry covers finding N15: the privileged SCC's
+// TestSCCGrantConflictRetry pins the retry contract: the privileged SCC's
 // users list is edited concurrently by cluster administrators, and a
 // plain merge patch would silently overwrite whatever they added in
 // the read-modify-write gap.  The interceptor writes an

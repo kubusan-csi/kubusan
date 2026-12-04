@@ -78,9 +78,9 @@ func (a lowerSyncAction) String() string {
 // realitySyncOptions carries the reconcile context that reality-sync must
 // respect: who owns the backing LV right now, and whether an expansion is
 // mid-flight.  Both are issue #58 guards against AUTO-REPAIR racing the
-// driver's own in-place reload mechanisms.  HandoffPending is the round-2
-// review K5 guard against AUTO-REPAIR wounding a live consumer in the
-// middle of an activation hand-off.
+// driver's own in-place reload mechanisms.  HandoffPending is the guard
+// against AUTO-REPAIR wounding a live consumer in the middle of an
+// activation hand-off.
 type realitySyncOptions struct {
 	// NbdClient is true when another node owns the backing LV activation
 	// and this node consumes the volume through an NBD client.
@@ -88,7 +88,7 @@ type realitySyncOptions struct {
 
 	// HandoffPending is true while this node has claimed the activation
 	// but the backing LV is not recorded active here yet: the volume is
-	// mid activation hand-off onto this node (K5).
+	// mid activation hand-off onto this node.
 	HandoffPending bool
 
 	// ExpansionPending is true while the recorded blob size (thin LV
@@ -119,7 +119,7 @@ type lowerSyncInput struct {
 
 	// HandoffPending is true while this node has claimed the activation of
 	// the backing LV but the LV is not recorded active here yet: the volume
-	// is mid activation hand-off onto this node (round-2 review K5).
+	// is mid activation hand-off onto this node.
 	HandoffPending bool
 
 	// ExpansionPending is true while the recorded blob size has grown
@@ -159,7 +159,7 @@ func decideLowerSync(in lowerSyncInput) lowerSyncAction {
 		// pending watch-driven reload in a tight loop.
 		return actionProceed
 	case in.HandoffPending && (in.Suspended || in.ZeroTable):
-		// Round-2 review K5: this node has claimed the activation but the
+		// Hand-off pending: this node has claimed the activation but the
 		// backing LV is not active here yet -- the dm stack is in the
 		// transitional state the issue #60 drain handshake put it in
 		// (suspend the upper, drop the lower onto the zero placeholder,
@@ -254,7 +254,7 @@ func realitySyncLower(
 	}
 
 	if opts.HandoffPending {
-		// Round-2 review K5: this node has claimed the activation but the
+		// Hand-off pending: this node has claimed the activation but the
 		// LV is not active here yet (issue #60 hand-off in flight).  The
 		// transitional zero/suspended table is the drain handshake's own
 		// doing, a local consumer holds the upper device open with its
@@ -323,7 +323,7 @@ func realitySyncLower(
 			return false, err
 		}
 
-		// Round-2 review K5: NEVER tear down a device somebody is using.
+		// NEVER tear down a device somebody is using.
 		// "dmsetup remove --force" on an open device does not politely
 		// fail -- it takes the mapped device away from its holders, who
 		// then face an error target: the consumer's I/O turns into

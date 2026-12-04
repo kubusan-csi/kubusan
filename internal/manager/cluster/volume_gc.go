@@ -52,7 +52,7 @@ import (
 //     annotated claim either (the latter covers a PVC recreated under the same
 //     name with a different volume);
 //   - the sweep never saw a PV for the CR, i.e. it carries no
-//     kubusan.io/pv-observed annotation (issue #39 follow-up, K6): a
+//     kubusan.io/pv-observed annotation (issue #39 follow-up): a
 //     Retain-policy volume whose PV object was deleted - the documented way
 //     to keep the asset for later reuse - must not be mistaken for leaked
 //     provisioning storage.  See stampPvObserved; a CR that was never bound

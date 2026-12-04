@@ -28,8 +28,8 @@ const (
 	QmpSockPath = "/run/qsd/qmp.sock"
 
 	// duplicateNodeGuard is the substring QEMU reports when a
-	// blockdev-add collides with an already-existing node name.  K2:
-	// this is no longer silently treated as success; BlockdevAdd
+	// blockdev-add collides with an already-existing node name.  Such a
+	// collision is no longer silently treated as success; BlockdevAdd
 	// verifies through query-named-block-nodes that the existing node
 	// points at the intended backing file.
 	duplicateNodeGuard = "Duplicate nodes with node-name"
@@ -122,7 +122,7 @@ func (q *qemuStorageDaemonMonitor) BlockdevAdd(ctx context.Context, nodeName str
 		return err
 	}
 
-	// K2: the duplicate guard fired, so a node with this name is
+	// The duplicate guard fired, so a node with this name is
 	// live in q-s-d.  It used to be swallowed as success, which is
 	// only safe while this process is the only one naming nodes AND
 	// that node really is the one we created.  If a daemon ever
@@ -132,7 +132,7 @@ func (q *qemuStorageDaemonMonitor) BlockdevAdd(ctx context.Context, nodeName str
 	// Verify through query-named-block-nodes that the existing node
 	// points at exactly the file we intended to add: match means this
 	// is our own idempotent re-add; anything else is a hard error and
-	// the export is NOT started.  (N3: this used to ask query-block,
+	// the export is NOT started.  (This check used to ask query-block,
 	// but qemu-storage-daemon has no block backends at all, so
 	// query-block returns [] even with live blockdev-add nodes and
 	// every idempotent replay failed forever.  Verified on q-s-d
@@ -395,7 +395,7 @@ func StartExport(ctx context.Context, export string, devicePathOnHost string) (s
 	nodeName := qmpNodeName(export)
 	err = qsd.BlockdevAdd(ctx, nodeName, devicePathOnHost)
 	if err != nil {
-		// Including the K2 hard errors: a same-named node backing a
+		// Including the duplicate-guard hard errors: a same-named node backing a
 		// different file means we must NOT BlockExportAdd over it.
 		return "", err
 	}

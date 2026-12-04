@@ -11,7 +11,7 @@ import (
 	"kubusan.io/kubusan/internal/common/commands"
 )
 
-// N6 (v0.17 review): the automatic Q8 recovery cycle is gone.  Its
+// The automatic frozen-umount recovery cycle is gone (v0.17 review).  Its
 // signature check read /sys/dev/block/MAJ:MIN/open - a file no kernel
 // provides - so it never fired; "fixing" the read would have put a
 // blind rw mount behind the FIRST transient opener of an unmounted
@@ -105,7 +105,7 @@ func TestRemoveForDetachSuccessPathTouchesNothing(t *testing.T) {
 // state the removed recovery used to act on - must now produce NO
 // mount, mkdir, umount or FITHAW of any kind and exactly one remove.
 // The old pin of this file asserted the opposite (a full mount/FITHAW/
-// umount cycle behind the fake sysfs open count); N6 removed both the
+// umount cycle behind the fake sysfs open count); the removal deleted both
 // behavior and the fake that made it look alive.
 func TestRemoveForDetachNeverMounts(t *testing.T) {
 	f := busyUnmounted()

@@ -55,7 +55,7 @@ func Startup() {
 
 	// Server side: rebuild the export -> QMP-node map from the
 	// companion daemon's actual state instead of assuming this
-	// process starts with no exports (K2).  While q-s-d shares the
+	// process starts with no exports.  While q-s-d shares the
 	// pod this is normally empty (lockstep restart); a daemon that
 	// outlives us, or survives us in a future decoupled design, is
 	// adopted here so the shutdown handshake counts its clients.

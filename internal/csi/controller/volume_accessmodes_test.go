@@ -113,7 +113,7 @@ func TestCreateVolumeFilesystemSingleNodeStillAccepted(t *testing.T) {
 
 // Block + multi-node is EXACTLY as before: validation accepts it and
 // the call proceeds to the (never-answered in the fake) Available
-// watch.  The K1 guard in NodeStageVolume protects single-node
+// watch.  The cross-node guard in NodeStageVolume protects single-node
 // semantics; multi-node Block is the supported RWX data path.
 func TestCreateVolumeBlockMultiNodeUnaffected(t *testing.T) {
 	for _, mode := range []csi.VolumeCapability_AccessMode_Mode{

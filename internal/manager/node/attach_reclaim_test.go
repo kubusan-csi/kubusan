@@ -31,7 +31,7 @@ const (
 )
 
 // fakeFreeDmDevice answers the open-count guard every reclaim pass runs into
-// (issue #44 follow-up, K7).  Unit tests have no host device tree, and the
+// (issue #44 follow-up).  Unit tests have no host device tree, and the
 // sweep may only strip an entry it positively knows is not open, so reclaim
 // tests state that the device is absent - which is what a node that has
 // already detached the volume reports.
@@ -505,7 +505,7 @@ func TestMaybeSweepStaleAttachThrottles(t *testing.T) {
 	}
 }
 
-// --- generic ephemeral inline volumes (issue #44 follow-up, K7) -----------
+// --- generic ephemeral inline volumes (issue #44 follow-up) ---------------
 
 // sweepTestEphemeralPod mirrors what a pod with a generic ephemeral inline
 // volume looks like: no .persistentVolumeClaim anywhere, only the
@@ -568,7 +568,8 @@ func TestScanStaleAttachKeepsGenericEphemeralVolume(t *testing.T) {
 }
 
 // The same chain, once the pod is gone: the ephemeral volume is genuinely
-// stale and the reclaim proceeds (this is what the K6/K7 pair must not break).
+// stale and the reclaim proceeds (this is what the retention and
+// open-count guards must not break).
 func TestScanStaleAttachReclaimsGoneEphemeralVolume(t *testing.T) {
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	advance := resetSweepState(t, base, 10*time.Minute)
@@ -614,7 +615,7 @@ func TestScanStaleAttachReclaimsGoneEphemeralVolume(t *testing.T) {
 	}
 }
 
-// --- open-count guard (issue #44 follow-up, K7) ---------------------------
+// --- open-count guard (issue #44 follow-up) -------------------------------
 
 // Whatever the pod chain says, a device that is open on this host right now is
 // in use: the entry, its observation and the pending state are all kept, and

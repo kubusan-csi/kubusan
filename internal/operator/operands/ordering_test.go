@@ -71,7 +71,7 @@ func TestOrderPSALabelsBeforeDaemonSets(t *testing.T) {
 }
 
 // TestOrderPriorityClassBeforeDaemonSets pins the PriorityClass half
-// of the apply order (finding N11): the node DaemonSet pod templates
+// of the apply order: the node DaemonSet pod templates
 // reference kubusan-node-critical, and pods rejected for a missing
 // priority class would leave the node without storage until a later
 // pass — so the class must be applied before any DaemonSet is.

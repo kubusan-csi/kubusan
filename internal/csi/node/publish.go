@@ -240,8 +240,8 @@ func (s *NodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	// does locally, so it has already completed regardless of whether the
 	// volume object still exists. Reporting NotFound here would poison
 	// kubelet with endless teardown retries: observed kubelet (v1.37)
-	// retries NOT_FOUND indefinitely, even across control-plane rebuilds
-	// (finding NF-12). The CSI spec requires us to treat an unknown
+	// retries NOT_FOUND indefinitely, even across control-plane rebuilds.
+	// The CSI spec requires us to treat an unknown
 	// volume as already unpublished.
 
 	volume := &v1alpha1.Volume{}

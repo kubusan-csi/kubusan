@@ -27,7 +27,7 @@
 #      confirms "no mount, nothing to freeze" - so the failing-node
 #      loop is reproduced the faithful way: with the production code
 #      that really failed.)
-#   f) Q8 race: snapshot on the quiescing class while the consumer pod
+#   f) frozen-umount race: snapshot on the quiescing class while the consumer pod
 #      is deleted DURING the freeze window (kubelet's unmount hits a
 #      frozen superblock).  With thaw-before-unmount the unmount, the
 #      pod teardown and the detach all complete, no dm device of the
@@ -86,7 +86,7 @@ dm_inspect_on() { # <node> -> "name open" lines for every dm device there
   # Runs dmsetup in the host's namespaces through the node manager pod
   # on <node> (privileged, hostPID - the same entry the driver itself
   # uses).  A device the kernel pins at open=1 with no mount shows up
-  # here even though nothing in userspace holds it (Q8).
+  # here even though nothing in userspace holds it.
   local pod
   pod=$(kubectl -n kubusan-system get pods -o wide 2>/dev/null |
     awk -v n="$1" '$1 ~ /^node-controller-manager-/ && $7 == n {print $1; exit}')
@@ -391,7 +391,7 @@ else
   dump_snapshot_chain qf-snap
 fi
 # final leak check on the volume's node: the dm devices must be gone
-# entirely (detach completed) - anything left at open>0 is the Q8 pin.
+# entirely (detach completed) - anything left at open>0 is the frozen pin.
 leaks=$( { dm_inspect_on "${QF_NODE}" || true; } | awk -v v="${QF_VOL}" '$1 ~ v && $2+0 > 0')
 if [[ -z "${leaks}" ]]; then
   ok "(f) no dm device of ${QF_VOL} left open on ${QF_NODE}"
