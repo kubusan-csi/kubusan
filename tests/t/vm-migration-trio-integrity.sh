@@ -52,9 +52,11 @@
 #     poweroff (cirros has no guest agent; virtctl stop alone would
 #     force-kill after the grace period and leave a dirty journal), and
 #     once the driver has detached each volume, the LAST OWNING NODE
-#     runs e2fsck -fn directly on the LV device -- corruption the guest
-#     wrote past unnoticed must surface here. A still-open LV on the
-#     host is reported as a blocker instead of fscking under a lock.
+#     runs e2fsck -fn READ-ONLY on the volume's data LV (the thin-<volume>
+#     device, temporarily activated for the check) at the offset of the
+#     GPT partition the containerdisk import left on it -- corruption the
+#     guest wrote past unnoticed must surface here. A still-open LV on
+#     the host is reported as a blocker instead of fscking under a lock.
 #     The VMs then restart (scheduler choice), the FULL ledger scrubs
 #     clean, and writer.log shows ERR==0 across the WHOLE run;
 #     per-wave sequence stalls are measured and tabulated (documented,
@@ -662,15 +664,60 @@ for v in "${letters[@]}"; do
     fi
     pod="$( ksan-node-controller-manager-pod "${node}" )"
     rc=0
+    # The filesystem does NOT live on the LV named like the Volume: in the
+    # standalone thin driver that one is the thin POOL management device
+    # (pool LV = volumeName, data LV = "thin-" + volumeName -- cf.
+    # devName()/VolumeToThinLvName in the node driver). e2fsck on the pool
+    # device can never report CLEAN. Resolve the data LV first and keep
+    # the historical path as fallback for other layouts.
+    # After detach the thin data LV is INACTIVE on every node (the device
+    # node does not even exist), so activate it explicitly for the check
+    # and deactivate it afterwards; nothing holds it (the dm open-count
+    # gate above passed) and lvmlockd arbitrates cluster-wide anyway.
+    # Every out-of-band host LVM access needs the lockd config passed
+    # explicitly: the host lvm.conf in the nsenter perspective runs
+    # use_lvmlockd = 0, and access without it fails with "requires
+    # lvmlockd" / "Volume group not found".
+    # The CDI-imported containerdisk lands a FULL DISK IMAGE (GPT
+    # partition table + filesystem in a partition) on the raw block LV --
+    # no superblock at offset 0, so e2fsck on the bare LV reports "Bad
+    # magic number ... Found a gpt partition table". Check the largest
+    # partition through a loop device at its start offset (START/SECTORS,
+    # never the human-readable SIZE column, which sorts wrong and points
+    # fsck at the EFI partition); without a partition table fall back to
+    # offset 0 -- the original bare-filesystem semantics. Benign
+    # superblock accounting lines ("Free blocks/inodes count wrong ...
+    # Fix? no") were seen to leave the exit status at 0 on cleanly
+    # unmounted filesystems; the verdict stays strictly rc==0-based, this
+    # check must never repair.
+    fsck_script="
+lv='${vg}/thin-${pv_of[$v]}'
+lvm lvchange --config 'global { use_lvmlockd = 1 }' --devicesfile ${vg} --activate y \"\$lv\" 2>&1 || true
+dev=\"/dev/${vg}/thin-${pv_of[$v]}\"
+[ -b \"\$dev\" ] || dev=\"/dev/${vg}/${pv_of[$v]}\"
+echo \"fsck-dev: \$dev\"
+s=\"\$( partx -o START,SECTORS --noheadings \"\$dev\" 2> /dev/null | sort -k2 -rn | sed -n 1p | awk '{print \$1}' )\"
+target=\"\$dev\"
+lp=''
+if [ -n \"\$s\" ] && [ \"\$s\" -gt 0 ] 2> /dev/null; then
+    lp=\"\$( losetup -f --show -o \$(( s * 512 )) \"\$dev\" )\" && [ -b \"\$lp\" ] && target=\"\$lp\"
+fi
+echo \"fsck-target: \$target\"
+e2fsck -fn \"\$target\" 2>&1
+rc=\$?
+[ -n \"\$lp\" ] && losetup -d \"\$lp\" 2> /dev/null
+lvm lvchange --config 'global { use_lvmlockd = 1 }' --devicesfile ${vg} --activate n \"\$lv\" 2>&1 || true
+exit \$rc
+"
     fsck_out="$( kubectl exec --namespace kubusan-system "${pod}" -- \
-        nsenter --target 1 --all e2fsck -fn "/dev/${vg}/${pv_of[$v]}" 2>&1 )" || rc=$?
-    printf 'e2fsck -fn /dev/%s/%s on %s (exit %d):\n%s\n' "${vg}" "${pv_of[$v]}" "${node}" "${rc}" "${fsck_out}"
+        nsenter --target 1 --all sh -c "${fsck_script}" 2>&1 )" || rc=$?
+    printf 'e2fsck -fn (volume %s) on %s (exit %d):\n%s\n' "${pv_of[$v]}" "${node}" "${rc}" "${fsck_out}"
     if (( rc == 0 )); then
         echo "e2fsck: ${pv_of[$v]} CLEAN"
     elif (( ( rc & 4 ) != 0 )); then
-        fail "e2fsck -fn /dev/${vg}/${pv_of[$v]} on ${node} found corruption the guest wrote past unnoticed (exit ${rc})"
+        fail "e2fsck -fn data LV of ${pv_of[$v]} on ${node} found corruption the guest wrote past unnoticed (exit ${rc})"
     else
-        fail "e2fsck -fn /dev/${vg}/${pv_of[$v]} on ${node} could not run (exit ${rc}; e.g. the detached LV is not openable on ${node} without manual activation -- driver finding)"
+        fail "e2fsck -fn data LV of ${pv_of[$v]} on ${node} could not run (exit ${rc}; device and lvm probe output above)"
     fi
 done
 
@@ -679,15 +726,19 @@ for node in "${nodes[@]}"; do
     pod="$( ksan-node-controller-manager-pod "${node}" )"
     [[ -n "${pod}" ]] || fail "no node-controller-manager pod on ${node} for the VG watch"
     rc=0
+    # Same out-of-band lockd rule as the host fsck above: vgck/vgcfgbackup
+    # from the host need use_lvmlockd = 1 and the devices file passed
+    # explicitly, or the sanlock-locked shared VG reads as "Volume group
+    # not found".
     vgck_out="$( kubectl exec --namespace kubusan-system "${pod}" -- \
-        nsenter --target 1 --all vgck "${vg}" 2>&1 )" || rc=$?
+        nsenter --target 1 --all vgck --config 'global { use_lvmlockd = 1 }' --devicesfile "${vg}" "${vg}" 2>&1 )" || rc=$?
     if (( rc != 0 )); then
         printf 'vgck %s on %s (exit %d):\n%s\n' "${vg}" "${node}" "${rc}" "${vgck_out}" >&2
         fail "vgck ${vg} on ${node} reported metadata problems"
     fi
     rc=0
     kubectl exec --namespace kubusan-system "${pod}" -- \
-        nsenter --target 1 --all vgcfgbackup "${vg}" > /dev/null 2>&1 || rc=$?
+        nsenter --target 1 --all vgcfgbackup --config 'global { use_lvmlockd = 1 }' --devicesfile "${vg}" "${vg}" > /dev/null 2>&1 || rc=$?
     echo "vgck ${vg} on ${node}: clean; vgcfgbackup exit ${rc}"
 done
 
