@@ -106,7 +106,7 @@ CI `bundle` job fails on drift).
 | Object | Scope | Notes |
 |---|---|---|
 | DaemonSet `node-controller-manager` | install namespace | the node's LVM/CSI controller pods; no lock daemons inside (they live in `kubusan-lockd`) |
-| DaemonSet `kubusan-lockd` | install namespace | containerized `sanlock` + `lvmlockd`, so nodes need no lock-daemon packages. Update strategy `OnDelete` on purpose — an accidental template edit must not silently restart a node's lock stack — and the reconciler performs the planned rollout itself, deleting one old-template pod per pass (see Upgrading) |
+| DaemonSet `kubusan-lockd` | install namespace | containerized `sanlock` + `lvmlockd`, so nodes need no lock-daemon packages; deliberately `OnDelete` and rolled by the reconciler itself — semantics canonical in [docs/2](2-architecture.md#distributed-locking), rollout mechanics under Upgrading |
 | DaemonSet `csi-node-plugin` | install namespace | CSI node plugin + registrar + liveness probe |
 | `CSIDriver` `kubusan.io` | cluster | |
 | `VolumeSnapshotClass` `kubusan.io` | cluster | created only while the external-snapshotter CRDs exist; otherwise deferred with a log line and retried — it appears within one pass (≤ 60 s) after the CRDs arrive |
@@ -333,16 +333,17 @@ is in [docs/1-getting-started.md](1-getting-started.md).
   operator recreate it`; delete the object, the next pass recreates
   it.
 * **The lock stack rolls itself, slowly.** `kubusan-lockd` is
-  `OnDelete`, so the new pod template lands on the DaemonSet but no
-  pod restarts by itself. The operand reconciler stamps the wanted
-  template with `kubusan.io/lockd-template-hash` and then deletes one
-  old-stamp pod per pass (60 s apart, paused while more than one lock
-  pod is unavailable); the replacement comes up, re-takes that node's
-  leases, and carries the new stamp. An image bump therefore rolls
-  the whole fleet without an operator action — one node's lock stack
-  down at a time. A kustomize install has no reconciler doing this:
-  after `kubectl apply -k`, delete the lock pods yourself, **one at a
-  time**, waiting for each to return to Ready —
+  deliberately `OnDelete` (why, and the lease re-take on every lock-pod
+  restart, is canonical in
+  [docs/2](2-architecture.md#distributed-locking): no pod restarts on
+  its own, and the operand reconciler drives the planned rollout). In
+  practice that means: the reconciler deletes one old-template pod per
+  pass (60 s apart, paused while more than one lock pod is
+  unavailable), so an image bump converges the whole fleet without
+  operator action — one node's lock stack down at a time. A kustomize
+  install has no reconciler doing this: after `kubectl apply -k`,
+  delete the lock pods yourself, **one at a time**, waiting for each
+  to return to Ready —
   `kubectl -n kubusan-system get pods -l app.kubernetes.io/component=lockd`
   then `kubectl -n kubusan-system delete pod kubusan-lockd-<suffix>`,
   one pod per command.

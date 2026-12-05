@@ -346,13 +346,13 @@ unless noted; nothing here is a host configuration task any more.
   all. If a node already runs a live `lvmlockd` (an admin preference,
   or other workloads sharing the VGs natively), the lock pod stands by
   instead of fighting it and takes over automatically when that daemon
-  goes away. Because the lock stack has its own lifecycle, a lock pod
-  that restarts re-takes the node's sanlock leases (lockspace plus
-  every active volume) before anything else runs — see the
-  volume-group section above. The operator sequences the rollout: the
-  dedicated lock pods cover the nodes *before* the node DaemonSet is
-  updated to its sidecar-free form, and rolls lock pods itself one
-  node at a time (its update strategy is `OnDelete`).
+  goes away. The lifecycle semantics — sanlock lease re-take after a
+  lock-pod restart, the deliberate `OnDelete` update strategy, and the
+  node-by-node rollout — are canonical in
+  [docs/2-architecture.md](2-architecture.md#distributed-locking);
+  for a kustomize install (no reconciler rolling the pods) the manual
+  per-pod procedure is in docs/5's Upgrading notes
+  ([5-operator.md](5-operator.md#upgrading)).
 * **Kernel modules.** `nbd` and `dm-thin-pool` are `modprobe`d on
   demand in the host's mount namespace, verified, with a
   `KernelModuleLoadFailed` Warning event when that fails.
