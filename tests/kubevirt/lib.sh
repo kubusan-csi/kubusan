@@ -340,17 +340,28 @@ export -f ksan-vm-stop
 
 # Usage: ksan-vm-phase <vmi-name>
 # Running status of the VMI (empty when it does not (yet) exist).
+# Output-terminator contract (see ksan-vm-node): every value helper here
+# terminates its output with a newline; single-value readers strip it via
+# "$()" and aggregation readers (sort -u over several calls) need it.
 ksan-vm-phase() {
     kubectl get virtualmachineinstance "$1" --namespace "${KUBUSAN_VM_NAMESPACE}" \
         -o jsonpath='{.status.phase}' 2> /dev/null || true
+    echo
 }
 export -f ksan-vm-phase
 
 # Usage: ksan-vm-node <vmi-name>
 # Node the VMI runs (or ran) on.
+# jsonpath emits NO trailing newline, and $() stripping hides that as
+# long as one call feeds one comparison. Aggregating helpers over
+# several calls breaks: piping multiple ksan-vm-node outputs through
+# sort -u concatenated them into one line ("node1node1node1"), so a
+# perfectly converged (or spread) trio failed its placement check.
+# Terminate the line so each value is one record.
 ksan-vm-node() {
     kubectl get virtualmachineinstance "$1" --namespace "${KUBUSAN_VM_NAMESPACE}" \
         -o jsonpath='{.status.nodeName}' 2> /dev/null || true
+    echo
 }
 export -f ksan-vm-node
 
@@ -359,6 +370,7 @@ export -f ksan-vm-node
 ksan-vm-condition() {
     kubectl get virtualmachineinstance "$1" --namespace "${KUBUSAN_VM_NAMESPACE}" \
         -o jsonpath="{.status.conditions[?(@.type==\"$2\")].status}" 2> /dev/null || true
+    echo
 }
 export -f ksan-vm-condition
 
@@ -463,7 +475,14 @@ export -f ksan-vm-guest-sha256
 # host-side filter; proven offline by ksan-vm-relay-selftest.
 ksan-vm-relay-chunks() {
     local width=${1:-800}
-    base64 | tr -d '\n' | fold -w "${width}"
+    # fold leaves a final PARTIAL line unterminated, and a
+    # while IFS= read -r consumer treats trailing data without a newline
+    # as no line at all (read returns non-zero and the loop body never
+    # runs) -- the last chunk would silently never reach the guest and
+    # only the sha256 guard would catch it, failing the upload
+    # deterministically whenever the payload is not an exact multiple of
+    # the fold width. Terminate the stream explicitly.
+    base64 | tr -d '\n' | fold -w "${width}"; printf '\n'
 }
 export -f ksan-vm-relay-chunks
 
@@ -502,9 +521,11 @@ export -f ksan-vm-script-put
 # Usage: ksan-vm-relay-selftest [log-file]
 # Offline proof of the relay chunker (no cluster): a >3 KiB payload with
 # quote-heavy and non-ASCII content round-trips chunk-for-byte identical
-# with matching sha256, and BOTH damage shapes the console can inflict --
-# a middle chunk truncated by one byte and the final chunk cut at the
-# line limit -- are caught by the digest check. Logs to [log-file]
+# with matching sha256; the while IFS= read -r consumer shape used by
+# ksan-vm-script-put receives every chunk (terminated-stream guard); and
+# BOTH damage shapes the console can inflict -- a middle chunk truncated
+# by one byte and the final chunk cut at the line limit -- are caught by
+# the digest check. Logs to [log-file]
 # (default /tmp/opencode/c45-relay-selftest.log) and to stdout.
 ksan-vm-relay-selftest() {
     local log=${1:-/tmp/opencode/c45-relay-selftest.log}
@@ -552,6 +573,27 @@ ksan-vm-relay-selftest() {
         _ksan_relay_note "PASS round trip: reconstruction byte-identical, sha256 ${got}"
     else
         _ksan_relay_note "FAIL round trip: got ${got}, want ${want}"
+        rc=1
+    fi
+
+    # Consumer fidelity: ksan-vm-script-put consumes the chunk stream
+    # with "while IFS= read -r". A stream whose final chunk lacks the
+    # terminating newline makes that loop drop the tail (read exits
+    # non-zero on the partial line) -- invisible to the byte/line counts
+    # above, because awk and fold both count the unterminated tail as a
+    # record. Assert the CONSUMER sees exactly the fold: same chunk
+    # count, same concatenated base64. Regression guard for the
+    # missing-final-newline bug.
+    local seen=0 chunk_line
+    : > "${work}/consumer.b64"
+    while IFS= read -r chunk_line; do
+        seen=$(( seen + 1 ))
+        printf '%s' "${chunk_line}" >> "${work}/consumer.b64"
+    done < "${work}/chunks"
+    if (( seen == count )) && cmp -s "${work}/consumer.b64" <( tr -d '\n' < "${work}/chunks" ); then
+        _ksan_relay_note "PASS while-read consumer: all ${seen} chunks delivered, stream byte-identical"
+    else
+        _ksan_relay_note "FAIL while-read consumer: saw ${seen} of ${count} chunks (final chunk unterminated?)"
         rc=1
     fi
 
@@ -617,6 +659,7 @@ ksan-node-controller-manager-pod() {
         --selector 'app.kubernetes.io/component=node-controller-manager' \
         --field-selector "spec.nodeName=$1" \
         -o jsonpath='{.items[0].metadata.name}' 2> /dev/null || true
+    echo
 }
 export -f ksan-node-controller-manager-pod
 
@@ -656,6 +699,22 @@ ksan-vm-patch-node-selector() {
 }
 export -f ksan-vm-patch-node-selector
 
+# Usage: ksan-vm-dump-migration <vmim-name> <vmi-name>
+# Preserve WHY a migration did not succeed: phase/reason/message and
+# the conditions of the VMIM plus a short source-VMI excerpt, into the
+# captured test log. Without this the failure evidence self-destructs --
+# the failure cleanup deletes the VMIM, and a poll that only reports a
+# timeout reports nothing else (measured: a VMIM that ended Failed came
+# back with no reason, source or target ever set, and the plain timeout
+# line was all there was).
+ksan-vm-dump-migration() {
+    kubectl get virtualmachineinstancemigration "$1" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+        -o 'jsonpath={.status.phase} {.status.reason} {.status.message}{"\n"}{range .status.conditions[*]}{.type}={.status} {.reason} {.message}{"\n"}{end}' >&2 2>&1 || true
+    kubectl get virtualmachineinstance "$2" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+        -o 'jsonpath={.status.phase} nodename={.status.nodeName} migrated={.status.conditions[?(@.type=="LiveMigratable")].status}{"\n"}' >&2 2>&1 || true
+}
+export -f ksan-vm-dump-migration
+
 # Usage: ksan-vm-migrate-to <vm-name> <expected-node>
 # One virtctl migrate with the full bookkeeping: no VMIM may be left over,
 # the new VMIM must reach Succeeded (300 s budget), the VMI must stay
@@ -667,7 +726,7 @@ export -f ksan-vm-patch-node-selector
 ksan-vm-migrate-to() {
     [[ $# == 2 ]] || { echo "usage: ${FUNCNAME[0]} vm-name expected-node"; return 2; }
 
-    local name=$1 target=$2 vmim node
+    local name=$1 target=$2 vmim node vmim_phase budget
     kubectl delete virtualmachineinstancemigration --all \
         --namespace "${KUBUSAN_VM_NAMESPACE}" --ignore-not-found --wait=true --timeout=60s
     virtctl migrate "${name}" --namespace "${KUBUSAN_VM_NAMESPACE}"
@@ -675,9 +734,31 @@ ksan-vm-migrate-to() {
         -o "jsonpath={.items[?(@.spec.vmiName==\"${name}\")].metadata.name}" | tr ' ' '\n' | tail -n 1 )"
     [[ -n "${vmim}" ]] || { echo "no VMIM created for ${name}" >&2; return 1; }
     echo "migration object: ${vmim}" >&2
-    if ! ksan-poll 2 151 \
-        "[[ \"\$( kubectl get virtualmachineinstancemigration \"${vmim}\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Succeeded ]]"; then
-        echo "migration ${vmim} did not reach Succeeded within 300s" >&2
+    # Poll the VMIM phase explicitly instead of a "keep polling until
+    # == Succeeded" loop: a VMIM that ends in Failed is terminal, and
+    # waiting for Succeeded anyway burns the whole 300 s budget before
+    # reporting what the very first sample already knew. Succeeded
+    # passes, Failed aborts immediately, anything else (empty phase
+    # included, the object may not exist yet) keeps waiting -- and both
+    # failure paths dump the VMIM state before returning, while the
+    # object still exists.
+    budget=300
+    vmim_phase="$( kubectl get virtualmachineinstancemigration "${vmim}" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+        -o jsonpath='{.status.phase}' 2> /dev/null || true )"
+    while [[ "${vmim_phase}" != Succeeded && "${vmim_phase}" != Failed ]] && (( budget > 0 )); do
+        sleep 2
+        budget=$(( budget - 2 ))
+        vmim_phase="$( kubectl get virtualmachineinstancemigration "${vmim}" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+            -o jsonpath='{.status.phase}' 2> /dev/null || true )"
+    done
+    if [[ "${vmim_phase}" == Failed ]]; then
+        echo "migration ${vmim} reached Failed after $(( 300 - budget ))s" >&2
+        ksan-vm-dump-migration "${vmim}" "${name}"
+        return 1
+    fi
+    if [[ "${vmim_phase}" != Succeeded ]]; then
+        echo "migration ${vmim} did not reach Succeeded within 300s (last phase: ${vmim_phase:-none})" >&2
+        ksan-vm-dump-migration "${vmim}" "${name}"
         return 1
     fi
     if ! ksan-poll 2 31 \

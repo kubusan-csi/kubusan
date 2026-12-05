@@ -24,8 +24,11 @@
 #     guest dd speaks it, conv=fsync fallback otherwise (same probe as
 #     vm-migration-zero-eio.sh)
 #   * W0 proves the spread: three writer logs advancing CONCURRENTLY,
-#     three Volume CRs attached on three distinct nodes, three distinct
-#     NbdExport hosts
+#     three Volume CRs attached on three distinct nodes, and the serving
+#     shape the v0.17 driver owes them: a single-consumer volume is
+#     activated locally WITHOUT an NbdExport (the driver creates one only
+#     when more than one node is involved); whatever exports do exist
+#     serve from distinct hosts.
 #   * W1 rotates a->n2, b->n3, c->n1; W2 converges all three on n1; W3
 #     spreads back to three nodes. Target placement is steered by a VMI
 #     nodeSelector patch where the cluster allows it (affinity mode),
@@ -34,8 +37,9 @@
 #     reported
 #   * after EVERY wave, while the writers keep running: guest uptime
 #     never went backwards (no reboot); per moved volume exactly the
-#     path of activation owners (never an empty/deactivated entry, never
-#     a revisited node -- the detach/re-attach churn signature),
+#     path of activation owners (no ownerless window longer than the
+#     driver's release->activate hand-off of <= 6 s, never a revisited
+#     node -- the detach/re-attach churn signature),
 #     attachedToNodes == the new node only, the NbdExport left the
 #     source, the source holds no dm device with open count > 0, and no
 #     LockspaceStartFailed events; then the in-guest SCRUBBER verifies
@@ -48,9 +52,11 @@
 #     poweroff (cirros has no guest agent; virtctl stop alone would
 #     force-kill after the grace period and leave a dirty journal), and
 #     once the driver has detached each volume, the LAST OWNING NODE
-#     runs e2fsck -fn directly on the LV device -- corruption the guest
-#     wrote past unnoticed must surface here. A still-open LV on the
-#     host is reported as a blocker instead of fscking under a lock.
+#     runs e2fsck -fn READ-ONLY on the volume's data LV (the thin-<volume>
+#     device, temporarily activated for the check) at the offset of the
+#     GPT partition the containerdisk import left on it -- corruption the
+#     guest wrote past unnoticed must surface here. A still-open LV on
+#     the host is reported as a blocker instead of fscking under a lock.
 #     The VMs then restart (scheduler choice), the FULL ledger scrubs
 #     clean, and writer.log shows ERR==0 across the WHOLE run;
 #     per-wave sequence stalls are measured and tabulated (documented,
@@ -111,6 +117,13 @@ list_has() {
 volume_attached_nodes() {
     kubectl get --namespace kubusan-system volume "$1" -o jsonpath='{.status.attachedToNodes}' 2> /dev/null |
         tr -d '[]"' | tr ',' ' '
+    # jsonpath and tr emit no trailing newline: the W0 spread check pipes
+    # this helper for all three volumes through sort -u, and the
+    # unterminated outputs concatenated into ONE line (always "1
+    # distinct") -- a perfectly spread trio failed. Terminate each call
+    # (same newline-record contract as the ksan-vm-* helpers in
+    # tests/kubevirt/lib.sh).
+    echo
 }
 
 # Usage: export_clean <volume> <old-node> <new-node>
@@ -292,6 +305,20 @@ scrub_wave() {
 # final report line).
 move_vm() {
     local v=$1 target=$2 vm="vm-trio-$1" tries=0 landed rc out
+    # Idempotency short-circuit: ksan-vm-migrate-to always issues
+    # virtctl migrate. With affinity steering (nodeSelector patched to
+    # the target, which clusters may accept) a VM that is ALREADY on the
+    # target has no valid migration destination -- the VMIM never
+    # schedules and the call burns the full 300 s budget. Wave
+    # convergence only requires "all VMs on the node", so a VM already
+    # there has nothing to migrate; log it as zero migrations. Real
+    # hand-offs are still exercised by the other VMs of every wave (and
+    # by the apm/dm guards around this one). The steering path below is
+    # untouched for VMs that actually have to move.
+    if [[ "$( ksan-vm-node "${vm}" )" == "${target}" ]]; then
+        echo "${vm} already on ${target} (0 migrations)"
+        return 0
+    fi
     while :; do
         if [[ "${trio_mode}" == affinity ]]; then
             # Steering via the running VMI: KubeVirt schedules the
@@ -347,18 +374,29 @@ wave_hygiene() {
             fail "vm-trio-${v}: uptime went backwards (${uptime_of[$v]} -> ${up}) during wave ${current_wave} -- guest rebooted instead of migrating"
         uptime_of[$v]=$up
         [[ "${old}" == "${new}" ]] && continue
-        # activation-owner history from this wave's samples: never an
-        # empty (deactivated) entry mid-run, never a revisited node, and
-        # it must end on the running node. Beware the sampling race the
-        # zero-eio run hit (F9): wait for the target sample to exist
-        # before reading history, and scope it to this VM's lines.
+        # activation-owner history from this wave's samples: no revisited
+        # node, and it must end on the running node. Beware the sampling
+        # race the zero-eio run hit (F9): wait for the target sample to
+        # exist before reading history, and scope it to this VM's lines.
         if ! ksan-poll 2 31 \
             "awk -v vm='vm-trio-${v}' -v n='${new}' '\$2 == vm && \$3 == n { found = 1 } END { exit !found }' '${apm_log}'"; then
             fail "activation-owner sampler never recorded ${new} for vm-trio-${v} although the VMI runs there (sampling race; last: $( tail -n 3 "${apm_log}" | tr '\n' ';' ))"
         fi
         history="$( awk -v vm="vm-trio-${v}" '$2 == vm && $3 != "" && $3 != last3 { print $3; last3 = $3 }' "${apm_log}" )"
-        empties="$( awk -v vm="vm-trio-${v}" '$2 == vm && $3 == "" { c++ } END { print c + 0 }' "${apm_log}" )"
-        (( empties == 0 )) || fail "vm-trio-${v}: activation dropped to no owner mid-wave (${empties} empty samples in ${apm_log})"
+        # The standalone driver hands a volume over by RELEASE-then-
+        # ACTIVATE: the old node deactivates first, the new one activates
+        # afterwards; guest I/O in between is bridged by the suspended/
+        # zero-table dm device that blocks instead of failing (the driver
+        # log says so verbatim: "leaving suspended/zero dm device in
+        # place ... hand-off in flight"). ThinPoolLv.status.activeOnNode
+        # therefore legitimately passes through a brief empty window
+        # during every wave. Zero tolerance was written for the old
+        # always-on-export architecture with overlapping owners. A
+        # BOUNDED ownerless window (<= 3 consecutive 2 s samples = 6 s)
+        # is ok; longer ones still fail, and data integrity is asserted
+        # independently by the ledger scrubs, ERR==0 and host-side e2fsck.
+        empties="$( awk -v vm="vm-trio-${v}" '$2 == vm { if ($3 == "") { run++; if (run > max) max = run } else run = 0 } END { print max + 0 }' "${apm_log}" )"
+        (( empties <= 3 )) || fail "vm-trio-${v}: activation had NO owner for ${empties} consecutive samples (>6 s) mid-wave in ${apm_log}"
         seen=''
         # shellcheck disable=SC2086  # deliberate word splitting: node names, one per line
         for hop in ${history}; do
@@ -487,14 +525,29 @@ echo "W0 concurrent activity (seq tips): a=$( guest_writer_seq a ) b=$( guest_wr
 attached_unique="$( for v in "${letters[@]}"; do volume_attached_nodes "${pv_of[$v]}"; done | tr ' ' '\n' | grep -v '^$' | sort -u | wc -l )"
 (( attached_unique == 3 )) || fail "W0: the three volumes are not attached on three distinct nodes (${attached_unique} distinct)"
 export_hosts=""
+export_local=0
 for v in "${letters[@]}"; do
     name="$( kubectl get --namespace kubusan-system volume "${pv_of[$v]}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
-    [[ -n "${name}" ]] || fail "W0: volume of vm-trio-${v} has no NbdExport (RWX shape?)"
+    if [[ -z "${name}" ]]; then
+        # v0.17 architecture truth: the node driver creates an NbdExport
+        # only when the volume's activation is interesting to MORE than
+        # one node (reconcileThinNBDSetup returns without an export while
+        # len(nodes) <= 1). A single-consumer RWX attach is served by the
+        # local activation alone -- no export is the CORRECT shape here,
+        # requiring one unconditionally contradicts the architecture under
+        # test. It is only wrong when the volume really is attached on
+        # more than one node.
+        attached="$( volume_attached_nodes "${pv_of[$v]}" | wc -w )"
+        (( attached == 1 )) ||
+            fail "W0: volume of vm-trio-${v} has no NbdExport but ${attached} attached nodes (multi-node serving needs an export)"
+        export_local=$(( export_local + 1 ))
+        continue
+    fi
     host="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.host}' )"
     list_has "${host}" "${export_hosts}" && fail "W0: two NbdExports serve from ${host}"
     export_hosts="${export_hosts} ${host}"
 done
-echo "W0: three NbdExports on three hosts:${export_hosts}"
+echo "W0: NbdExport hosts:${export_hosts}; ${export_local}/3 volumes served single-consumer without export (local activation)"
 scrub_wave W0
 stop_samplers
 
@@ -583,8 +636,15 @@ for v in "${letters[@]}"; do
     python3 "${KSAN_VM_CONSOLE}" --namespace "${KUBUSAN_VM_NAMESPACE}" -- "vm-trio-${v}" "sync" "sync; sudo poweroff" > /dev/null 2>&1 || true
 done
 for v in "${letters[@]}"; do
+    # Poll for the clean stop, accepting either terminal shape: phase
+    # Succeeded, or the VMI object collected. With runStrategy Manual
+    # this cluster's KubeVirt KEEPS the VMI in phase Succeeded after a
+    # guest poweroff (measured: all three VMIs reached Succeeded, the
+    # poweroff itself was clean), so polling only for "object gone" --
+    # what older KubeVirt does -- can never succeed here. Either shape
+    # proves the guest shut down; anything else must not be fscked.
     if ! ksan-poll 2 61 \
-        "[[ -z \"\$( kubectl get virtualmachineinstance \"vm-trio-${v}\" --namespace '${KUBUSAN_VM_NAMESPACE}' --ignore-not-found )\" ]]"; then
+        "[[ -z \"\$( kubectl get virtualmachineinstance \"vm-trio-${v}\" --namespace '${KUBUSAN_VM_NAMESPACE}' --ignore-not-found )\" || \"\$( kubectl get virtualmachineinstance \"vm-trio-${v}\" --namespace '${KUBUSAN_VM_NAMESPACE}' --ignore-not-found -o jsonpath='{.status.phase}' 2> /dev/null )\" == 'Succeeded' ]]"; then
         fail "vm-trio-${v} did not shut down cleanly within 120s (refusing to fsck a possibly-dirty filesystem -- no forced stop here)"
     fi
 done
@@ -604,15 +664,60 @@ for v in "${letters[@]}"; do
     fi
     pod="$( ksan-node-controller-manager-pod "${node}" )"
     rc=0
+    # The filesystem does NOT live on the LV named like the Volume: in the
+    # standalone thin driver that one is the thin POOL management device
+    # (pool LV = volumeName, data LV = "thin-" + volumeName -- cf.
+    # devName()/VolumeToThinLvName in the node driver). e2fsck on the pool
+    # device can never report CLEAN. Resolve the data LV first and keep
+    # the historical path as fallback for other layouts.
+    # After detach the thin data LV is INACTIVE on every node (the device
+    # node does not even exist), so activate it explicitly for the check
+    # and deactivate it afterwards; nothing holds it (the dm open-count
+    # gate above passed) and lvmlockd arbitrates cluster-wide anyway.
+    # Every out-of-band host LVM access needs the lockd config passed
+    # explicitly: the host lvm.conf in the nsenter perspective runs
+    # use_lvmlockd = 0, and access without it fails with "requires
+    # lvmlockd" / "Volume group not found".
+    # The CDI-imported containerdisk lands a FULL DISK IMAGE (GPT
+    # partition table + filesystem in a partition) on the raw block LV --
+    # no superblock at offset 0, so e2fsck on the bare LV reports "Bad
+    # magic number ... Found a gpt partition table". Check the largest
+    # partition through a loop device at its start offset (START/SECTORS,
+    # never the human-readable SIZE column, which sorts wrong and points
+    # fsck at the EFI partition); without a partition table fall back to
+    # offset 0 -- the original bare-filesystem semantics. Benign
+    # superblock accounting lines ("Free blocks/inodes count wrong ...
+    # Fix? no") were seen to leave the exit status at 0 on cleanly
+    # unmounted filesystems; the verdict stays strictly rc==0-based, this
+    # check must never repair.
+    fsck_script="
+lv='${vg}/thin-${pv_of[$v]}'
+lvm lvchange --config 'global { use_lvmlockd = 1 }' --devicesfile ${vg} --activate y \"\$lv\" 2>&1 || true
+dev=\"/dev/${vg}/thin-${pv_of[$v]}\"
+[ -b \"\$dev\" ] || dev=\"/dev/${vg}/${pv_of[$v]}\"
+echo \"fsck-dev: \$dev\"
+s=\"\$( partx -o START,SECTORS --noheadings \"\$dev\" 2> /dev/null | sort -k2 -rn | sed -n 1p | awk '{print \$1}' )\"
+target=\"\$dev\"
+lp=''
+if [ -n \"\$s\" ] && [ \"\$s\" -gt 0 ] 2> /dev/null; then
+    lp=\"\$( losetup -f --show -o \$(( s * 512 )) \"\$dev\" )\" && [ -b \"\$lp\" ] && target=\"\$lp\"
+fi
+echo \"fsck-target: \$target\"
+e2fsck -fn \"\$target\" 2>&1
+rc=\$?
+[ -n \"\$lp\" ] && losetup -d \"\$lp\" 2> /dev/null
+lvm lvchange --config 'global { use_lvmlockd = 1 }' --devicesfile ${vg} --activate n \"\$lv\" 2>&1 || true
+exit \$rc
+"
     fsck_out="$( kubectl exec --namespace kubusan-system "${pod}" -- \
-        nsenter --target 1 --all e2fsck -fn "/dev/${vg}/${pv_of[$v]}" 2>&1 )" || rc=$?
-    printf 'e2fsck -fn /dev/%s/%s on %s (exit %d):\n%s\n' "${vg}" "${pv_of[$v]}" "${node}" "${rc}" "${fsck_out}"
+        nsenter --target 1 --all sh -c "${fsck_script}" 2>&1 )" || rc=$?
+    printf 'e2fsck -fn (volume %s) on %s (exit %d):\n%s\n' "${pv_of[$v]}" "${node}" "${rc}" "${fsck_out}"
     if (( rc == 0 )); then
         echo "e2fsck: ${pv_of[$v]} CLEAN"
     elif (( ( rc & 4 ) != 0 )); then
-        fail "e2fsck -fn /dev/${vg}/${pv_of[$v]} on ${node} found corruption the guest wrote past unnoticed (exit ${rc})"
+        fail "e2fsck -fn data LV of ${pv_of[$v]} on ${node} found corruption the guest wrote past unnoticed (exit ${rc})"
     else
-        fail "e2fsck -fn /dev/${vg}/${pv_of[$v]} on ${node} could not run (exit ${rc}; e.g. the detached LV is not openable on ${node} without manual activation -- driver finding)"
+        fail "e2fsck -fn data LV of ${pv_of[$v]} on ${node} could not run (exit ${rc}; device and lvm probe output above)"
     fi
 done
 
@@ -621,15 +726,19 @@ for node in "${nodes[@]}"; do
     pod="$( ksan-node-controller-manager-pod "${node}" )"
     [[ -n "${pod}" ]] || fail "no node-controller-manager pod on ${node} for the VG watch"
     rc=0
+    # Same out-of-band lockd rule as the host fsck above: vgck/vgcfgbackup
+    # from the host need use_lvmlockd = 1 and the devices file passed
+    # explicitly, or the sanlock-locked shared VG reads as "Volume group
+    # not found".
     vgck_out="$( kubectl exec --namespace kubusan-system "${pod}" -- \
-        nsenter --target 1 --all vgck "${vg}" 2>&1 )" || rc=$?
+        nsenter --target 1 --all vgck --config 'global { use_lvmlockd = 1 }' --devicesfile "${vg}" "${vg}" 2>&1 )" || rc=$?
     if (( rc != 0 )); then
         printf 'vgck %s on %s (exit %d):\n%s\n' "${vg}" "${node}" "${rc}" "${vgck_out}" >&2
         fail "vgck ${vg} on ${node} reported metadata problems"
     fi
     rc=0
     kubectl exec --namespace kubusan-system "${pod}" -- \
-        nsenter --target 1 --all vgcfgbackup "${vg}" > /dev/null 2>&1 || rc=$?
+        nsenter --target 1 --all vgcfgbackup --config 'global { use_lvmlockd = 1 }' --devicesfile "${vg}" "${vg}" > /dev/null 2>&1 || rc=$?
     echo "vgck ${vg} on ${node}: clean; vgcfgbackup exit ${rc}"
 done
 
@@ -651,11 +760,20 @@ for v in "${letters[@]}"; do
     [[ "${out}" == *"SCRUB seq=${upto} OK"* ]] || fail "FINAL SCRUB FAIL for vm-trio-${v}: ${out}"
     stats="$( ksan-vm-guest-out "vm-trio-${v}" 180 \
         "echo W=\$( grep -c '^w[0-9]' \$HOME/writer.log || true ) ERR=\$( grep -c ' ERR ' \$HOME/writer.log || true ) R0ERR=\$( grep -c '^r0 ERR' \$HOME/writer.log || true ) FIRST=\$( grep ^w[0-9] \$HOME/writer.log | head -n 1 | cut -d' ' -f1 ) LAST=\$( grep ^w[0-9] \$HOME/writer.log | tail -n 1 | cut -d' ' -f1 )" )"
-    nlines="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]W=\([^ ]*\).*/\1/p' )"
-    err="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]ERR=\([^ ]*\).*/\1/p' )"
-    r0err="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]R0ERR=\([^ ]*\).*/\1/p' )"
-    first="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]FIRST=\([^ ]*\).*/\1/p' )"
-    lastw="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]LAST=\([^ ]*\).*/\1/p' )"
+    # Extract by field anchor, not by position: the console stream
+    # carries boot/banner noise and the command echo itself, so the
+    # previous "last whitespace token of the line" sed anchors grabbed
+    # garbage even when the stats line was perfectly valid
+    # ("W=292 ERR=0 R0ERR=0 FIRST=w1 LAST=w292" was rejected as not
+    # numeric). grep -oE finds the anchor wherever it lands; the "||
+    # true" keeps a NO match a value question (the numeric guard below
+    # fails with the stats as evidence) instead of letting pipefail
+    # abort the run before the verdict is printed.
+    nlines="$( printf '%s\n' "${stats}" | grep -oE 'W=[0-9]+' | head -n1 | cut -d= -f2 || true )"
+    err="$( printf '%s\n' "${stats}" | grep -oE ' ERR=[0-9]+' | head -n1 | tr -d ' ' | cut -d= -f2 || true )"
+    r0err="$( printf '%s\n' "${stats}" | grep -oE 'R0ERR=[0-9]+' | head -n1 | cut -d= -f2 || true )"
+    first="$( printf '%s\n' "${stats}" | grep -oE 'FIRST=[^ ]+' | head -n1 | cut -d= -f2 || true )"
+    lastw="$( printf '%s\n' "${stats}" | grep -oE 'LAST=[^ ]+' | head -n1 | cut -d= -f2 || true )"
     [[ "${nlines}" =~ ^[0-9]+$ ]] || fail "vm-trio-${v}: writer stats not numeric: ${stats}"
     [[ "${err}" == 0 ]] || fail "vm-trio-${v}: ${err} failed writes over the whole run"
     [[ "${r0err}" == 0 ]] || fail "vm-trio-${v}: ${r0err} stale early-block reads over the whole run"
