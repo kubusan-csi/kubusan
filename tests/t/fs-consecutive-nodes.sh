@@ -7,7 +7,11 @@
 ksan-supported-modes Linear Thin
 ksan-requires-nodes 2 # consecutive cross-node access needs more than one node
 
-ksan-create-fs-volume test-pvc 64Mi
+# mkfs.xfs refuses to format volumes below 300 MiB.
+size=64Mi
+[[ "${KUBUSAN_FSTYPE:-ext4}" == ext4 ]] || size=512Mi
+
+ksan-create-fs-volume test-pvc "$size"
 
 for i in "${!NODES[@]}"; do
     ksan-stage "Accessing volume from node ${NODES[i]}..."
