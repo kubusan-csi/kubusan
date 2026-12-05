@@ -196,7 +196,11 @@ bundle-build: bundle ## Build the operator bundle image $(BUNDLE_IMG).
 
 .PHONY: bundle-validate
 bundle-validate: bundle $(OPERATOR_SDK) ## Validate the bundle against OperatorHub requirements.
-	$(OPERATOR_SDK) bundle validate bundle --select-optional name=operatorhub --optional-values k8s-version=1.31
+# Same optional-check selection as the verified docs/6-public-migration.md
+# Step 3 run ('name in (...)' — operator-sdk >= 1.40 replaced --select-all).
+# The weaker --select-optional name=operatorhub let OperatorHub-CI complaints
+# through that this stricter set catches locally.
+	$(OPERATOR_SDK) bundle validate bundle --select-optional 'name in (operatorhubv2,operatorhub,community,capabilities,categories)' --optional-values k8s-version=1.31
 
 .PHONY: operator-sdk
 operator-sdk: $(OPERATOR_SDK) ## Download operator-sdk.

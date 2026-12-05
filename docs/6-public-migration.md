@@ -2,11 +2,12 @@
 
 Everything that must happen — in order — when this repository and its
 images move from private to public.  Publishing and OperatorHub
-submission are deliberately decoupled: once this runbook's steps 1–7
-are done, anyone who knows the repository URL has both documented
-installation paths working (the operator via Quick Start A's own
-catalog, and the plain manifests), while the community-operators
-submission (step 8) follows as an independent phase.  Prepared before
+submission are deliberately decoupled: once the publication steps
+(Step 0 through Step 3) are done, anyone who knows the repository URL
+has both documented installation paths working (the operator via Quick
+Start A's own catalog, and the plain manifests), while the
+community-operators submission (Step 4) follows as an independent
+phase.  Prepared before
 the switch so the day itself is mechanical.  Owner: maintainer; steps marked *(user)* need accounts
 only the maintainer controls.
 

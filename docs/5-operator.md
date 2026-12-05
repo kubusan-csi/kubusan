@@ -578,8 +578,9 @@ after the base ran and only invited drift."
 
 The bundle's operand reference is a mandatory generator input:
 `hack/generate-bundle.sh` fails without `--image` (or the
-`BUNDLE_IMAGE` environment variable); `make bundle` supplies
-`BUNDLE_IMAGE ?= ghcr.io/kubusan-csi/kubusan:v$(BUNDLE_VERSION)`. The
+`BUNDLE_IMAGE` environment variable); `make bundle` supplies it as the
+Makefile's `BUNDLE_IMAGE` default, the operand repo at tag
+`v$(BUNDLE_VERSION)`. The
 generated CSV therefore shows on the pinned operand tag (currently
 `ghcr.io/kubusan-csi/kubusan:v0.17.0-beta`), never on `:latest`.
 
