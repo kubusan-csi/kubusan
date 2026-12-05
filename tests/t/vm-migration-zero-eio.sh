@@ -65,6 +65,12 @@ samplers=()
 apm_log="${temp_dir}/zio-activeon-$( date +%s ).log"
 dm_logs=()
 
+# list_has, volume_attached_nodes, export_clean and dm_source_closed come
+# from the shared lib (previously an inline copy here, diverged against
+# the trio test's fixed variants -- see tests/t/lib/vm-hygiene.sh).
+# shellcheck disable=SC1090  # intentional: repo_root is the run.sh-provided path to the checkout
+source "${repo_root}/tests/t/lib/vm-hygiene.sh"
+
 # Usage: node_dm_lines <node_name>
 # The volume's host device-mapper lines on a node — thin wrapper over the
 # shared ksan-node-dm-lines helper (tests/kubevirt/lib.sh), bound to this
@@ -72,28 +78,6 @@ dm_logs=()
 # of the volume contains ${dm_sub}.
 node_dm_lines() {
     ksan-node-dm-lines "$1" "${dm_sub}"
-}
-
-# Usage: volume_attached_nodes
-# The Volume CR's status.attachedToNodes as space-separated names.
-# kubectl's jsonpath renders a JSON string ARRAY as '["node"]' resp.
-# '["a","b"]' - quotes and commas, NO spaces around the names - so a
-# raw substring match like ' ${node} ' can never hit (the
-# single-element case matched nothing, even when the assertion node
-# was the attached one). Strip brackets/quotes and separate at commas.
-volume_attached_nodes() {
-    kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.attachedToNodes}' 2> /dev/null |
-        tr -d '[]"' | tr ',' ' '
-}
-
-# Usage: list_has <needle> <space-separated-haystack>
-# Element-wise membership (never substring semantics).
-list_has() {
-    local needle=$1 word
-    for word in ${2}; do
-        [[ "${word}" == "${needle}" ]] && return 0
-    done
-    return 1
 }
 
 # Usage: start_samplers <node-before>
@@ -371,41 +355,27 @@ echo "activation handed over exactly once: ${node_before} -> ${node_after}"
 
 ksan-stage 'Verifying the volume consumer bookkeeping after the migration...'
 if ! ksan-poll 2 31 "
-    nodes=\$( volume_attached_nodes )
+    nodes=\$( volume_attached_nodes '${pv}' )
     list_has \"${node_after}\" \"\${nodes}\" && ! list_has \"${node_before}\" \"\${nodes}\"
 "; then
-    fail "volume ${pv} is not attached only on ${node_after}: attachedToNodes='$( volume_attached_nodes | tr ' ' ',' )'"
+    fail "volume ${pv} is not attached only on ${node_after}: attachedToNodes='$( volume_attached_nodes "${pv}" | tr ' ' ',' )'"
 fi
 
 # The NbdExport must leave nothing on the source node: either the export
 # CR is gone (single consumer, no remote client needed) or it now serves
-# from the target without the source as client.
-export_clean() {
-    local name host clients
-    name="$( kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
-    [[ -z "${name}" ]] && return 0
-    host="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.host}' 2> /dev/null )" || return 0
-    # Also: .spec.clients renders as a JSON array ('["node"]') too - the
-    # old substring test against it was vacuous. Element-wise check.
-    clients="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.clients}' 2> /dev/null | tr -d '[]"' | tr ',' ' ' )"
-    [[ "${host}" == "${node_after}" ]] && ! list_has "${node_before}" "${clients}"
-}
-if ! ksan-poll 2 31 export_clean; then
+# from the target without the source as client (shared export_clean,
+# tests/t/lib/vm-hygiene.sh).
+if ! ksan-poll 2 31 "export_clean '${pv}' '${node_before}' '${node_after}'"; then
     export_name="$( kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
     fail "NbdExport ${export_name:-<none>} still references ${node_before} after the migration: host='$( kubectl get --namespace kubusan-system nbdexport "${export_name}" -o jsonpath='{.spec.host}' 2> /dev/null || true )' clients='$( kubectl get --namespace kubusan-system nbdexport "${export_name}" -o jsonpath='{.spec.clients}' 2> /dev/null || true )'"
 fi
 
 ksan-stage 'Verifying the source node holds no open dm device for the volume...'
-# A leftover NBD client or half-torn-down dm stack on the source keeps a
-# device with open count > 0 (the #60/#73 family signature). Device gone
+# The check itself is the shared dm_source_closed (tests/t/lib/vm-hygiene.sh):
+# a leftover NBD client or half-torn-down dm stack on the source keeps a
+# device with open count > 0 (the #60/#73 family signature); device gone
 # entirely is the normal healthy end state.
-dm_source_closed() {
-    local lines
-    lines="$( node_dm_lines "${node_before}" )" || return 1
-    [[ -z "${lines}" ]] && return 0
-    ! awk -F: '$2+0 > 0 { found=1 } END { exit !found }' <<< "${lines}"
-}
-if ! ksan-poll 2 31 dm_source_closed; then
+if ! ksan-poll 2 31 "dm_source_closed '${dm_sub}' '${node_before}'"; then
     fail "source node ${node_before} still holds an open device-mapper device for ${pv}: $( node_dm_lines "${node_before}" || true )"
 fi
 
