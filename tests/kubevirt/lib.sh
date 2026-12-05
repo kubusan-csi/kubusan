@@ -699,6 +699,22 @@ ksan-vm-patch-node-selector() {
 }
 export -f ksan-vm-patch-node-selector
 
+# Usage: ksan-vm-dump-migration <vmim-name> <vmi-name>
+# Preserve WHY a migration did not succeed: phase/reason/message and
+# the conditions of the VMIM plus a short source-VMI excerpt, into the
+# captured test log. Without this the failure evidence self-destructs --
+# the failure cleanup deletes the VMIM, and a poll that only reports a
+# timeout reports nothing else (measured: a VMIM that ended Failed came
+# back with no reason, source or target ever set, and the plain timeout
+# line was all there was).
+ksan-vm-dump-migration() {
+    kubectl get virtualmachineinstancemigration "$1" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+        -o 'jsonpath={.status.phase} {.status.reason} {.status.message}{"\n"}{range .status.conditions[*]}{.type}={.status} {.reason} {.message}{"\n"}{end}' >&2 2>&1 || true
+    kubectl get virtualmachineinstance "$2" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+        -o 'jsonpath={.status.phase} nodename={.status.nodeName} migrated={.status.conditions[?(@.type=="LiveMigratable")].status}{"\n"}' >&2 2>&1 || true
+}
+export -f ksan-vm-dump-migration
+
 # Usage: ksan-vm-migrate-to <vm-name> <expected-node>
 # One virtctl migrate with the full bookkeeping: no VMIM may be left over,
 # the new VMIM must reach Succeeded (300 s budget), the VMI must stay
@@ -710,7 +726,7 @@ export -f ksan-vm-patch-node-selector
 ksan-vm-migrate-to() {
     [[ $# == 2 ]] || { echo "usage: ${FUNCNAME[0]} vm-name expected-node"; return 2; }
 
-    local name=$1 target=$2 vmim node
+    local name=$1 target=$2 vmim node vmim_phase budget
     kubectl delete virtualmachineinstancemigration --all \
         --namespace "${KUBUSAN_VM_NAMESPACE}" --ignore-not-found --wait=true --timeout=60s
     virtctl migrate "${name}" --namespace "${KUBUSAN_VM_NAMESPACE}"
@@ -718,9 +734,31 @@ ksan-vm-migrate-to() {
         -o "jsonpath={.items[?(@.spec.vmiName==\"${name}\")].metadata.name}" | tr ' ' '\n' | tail -n 1 )"
     [[ -n "${vmim}" ]] || { echo "no VMIM created for ${name}" >&2; return 1; }
     echo "migration object: ${vmim}" >&2
-    if ! ksan-poll 2 151 \
-        "[[ \"\$( kubectl get virtualmachineinstancemigration \"${vmim}\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Succeeded ]]"; then
-        echo "migration ${vmim} did not reach Succeeded within 300s" >&2
+    # Poll the VMIM phase explicitly instead of a "keep polling until
+    # == Succeeded" loop: a VMIM that ends in Failed is terminal, and
+    # waiting for Succeeded anyway burns the whole 300 s budget before
+    # reporting what the very first sample already knew. Succeeded
+    # passes, Failed aborts immediately, anything else (empty phase
+    # included, the object may not exist yet) keeps waiting -- and both
+    # failure paths dump the VMIM state before returning, while the
+    # object still exists.
+    budget=300
+    vmim_phase="$( kubectl get virtualmachineinstancemigration "${vmim}" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+        -o jsonpath='{.status.phase}' 2> /dev/null || true )"
+    while [[ "${vmim_phase}" != Succeeded && "${vmim_phase}" != Failed ]] && (( budget > 0 )); do
+        sleep 2
+        budget=$(( budget - 2 ))
+        vmim_phase="$( kubectl get virtualmachineinstancemigration "${vmim}" --namespace "${KUBUSAN_VM_NAMESPACE}" \
+            -o jsonpath='{.status.phase}' 2> /dev/null || true )"
+    done
+    if [[ "${vmim_phase}" == Failed ]]; then
+        echo "migration ${vmim} reached Failed after $(( 300 - budget ))s" >&2
+        ksan-vm-dump-migration "${vmim}" "${name}"
+        return 1
+    fi
+    if [[ "${vmim_phase}" != Succeeded ]]; then
+        echo "migration ${vmim} did not reach Succeeded within 300s (last phase: ${vmim_phase:-none})" >&2
+        ksan-vm-dump-migration "${vmim}" "${name}"
         return 1
     fi
     if ! ksan-poll 2 31 \
