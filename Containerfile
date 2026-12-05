@@ -48,7 +48,6 @@ RUN go mod verify
 # in the host environment may not work in the container environment.
 # Sort directories with the least-frequently updated ones first.
 COPY api/ api/
-COPY deploy/ deploy/
 COPY cmd/ cmd/
 COPY internal/ internal/
 
