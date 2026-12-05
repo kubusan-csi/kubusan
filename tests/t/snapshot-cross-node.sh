@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 #
 # This test verifies that a snapshot of a volume that was written on one
 # node can be restored and consumed on a different node.  The snapshot

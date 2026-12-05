@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 #
 # This test verifies that the volume can be accessed consecutively from each
 # node. This ensures that there are no LV activation leaks after a node
@@ -7,7 +8,11 @@
 ksan-supported-modes Linear Thin
 ksan-requires-nodes 2 # consecutive cross-node access needs more than one node
 
-ksan-create-fs-volume test-pvc 64Mi
+# mkfs.xfs refuses to format volumes below 300 MiB.
+size=64Mi
+[[ "${KUBUSAN_FSTYPE:-ext4}" == ext4 ]] || size=512Mi
+
+ksan-create-fs-volume test-pvc "$size"
 
 for i in "${!NODES[@]}"; do
     ksan-stage "Accessing volume from node ${NODES[i]}..."

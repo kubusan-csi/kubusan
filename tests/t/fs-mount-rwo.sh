@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 ksan-supported-modes Linear Thin
 
@@ -69,6 +70,11 @@ done
 
 ksan-stage 'Unmounting volumes...'
 
-kubectl delete pod "${NODE_INDICES[@]/#/test-pod-}" --timeout=30s
+# Issue #72: delete with an explicit positive grace period -- the pod
+# spec above asks terminationGracePeriodSeconds: 0, and a zero-grace
+# deletion of a running pod can let kubelet skip NodeUnstageVolume and
+# wedge the PV.  The rule and its full explanation live in
+# tests/t/nbd-pod-restart.sh (identical cleanup pattern).
+kubectl delete pod "${NODE_INDICES[@]/#/test-pod-}" --grace-period=30 --timeout=120s
 
 ksan-delete-volume "${NODE_INDICES[@]/#/test-pvc-}"

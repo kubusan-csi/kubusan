@@ -7,22 +7,23 @@
 # boots from the restore and sees the exact marker and data (VM
 # semantics of the pod-level t/snapshot.sh flow).
 #
-# FEATURE GATE: filesystem-mode volume snapshots are NOT implemented by
-# KubuSAN (the CSI driver answers "Unimplemented: filesystem snapshots
-# not implemented yet", issue #85), while FS mode is the default for OpenShift
-# VM disks -- so this is the test that starts failing meaningfully the
-# moment the feature ships. Declare it available with
-# KUBUSAN_FEATURE_FS_SNAPSHOTS=1 (or --feature fs-snapshots); until then
-# this test SKIPs and tests/t/vm-snapshot-restore-block.sh covers the
-# snapshot -> restore -> clone VM flow through Block mode.
+# Filesystem-mode volume snapshots shipped with v0.17.0-beta (validated
+# live for issue #85, see docs/10 and the docs/12 storage-mode matrix):
+# the driver captures them like Block ones -- instant LVM thin snapshots,
+# quiesce opt-in through the VolumeSnapshotClass.  The pod-level flow is
+# covered ungated by tests/t/snapshot-fs.sh; this test adds the VM and
+# DataVolume semantics on top.
 #
 # Requirements: KubeVirt + CDI, virtctl, python3-pexpect
-# (ksan-requires-kubevirt). Lab timings for the block-mode equivalent:
-# snapshot ready in ~3s, restore ~14s.
+# (ksan-requires-kubevirt). Lab timings: snapshot ready in ~3s, restore
+# ~14s.
 
-ksan-supported-modes Linear Thin
+# Thin only: on a Linear class CreateSnapshot answers Unimplemented
+# (docs/12), and the restore target here is a Filesystem DataVolume --
+# Linear volumes from a snapshot source are Block-only.  Both ends of
+# this flow are Thin by design, so a Linear suite run skips cleanly.
+ksan-supported-modes Thin
 ksan-requires-kubevirt
-ksan-requires-fs-snapshots
 
 marker="KUBUSAN-VMTEST-T3 $( date -Is )"
 echo "marker: ${marker}"

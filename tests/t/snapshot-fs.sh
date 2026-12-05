@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 # Filesystem-mode snapshot and restore (the fs sibling of snapshot.sh):
 # a snapshot of a mounted Filesystem volume (crash-consistent, issue #85)

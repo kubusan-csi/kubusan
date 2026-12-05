@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 # This test directly tests the NBDExport CRD without using Volumes or
 # StorageClass at all.
@@ -53,7 +54,7 @@ kubectl create -f - <<EOF
           image: $TEST_IMAGE
           command:
             - ./nbdexport-helper.sh
-            - "$(kubectl -n kubusan-system get nbdexports export -o jsonpath={.status.uri})"
+            - "$(kubectl -n kubusan-system get nbdexports export -o jsonpath='{.status.uri}')"
             - /dev/vdc
           volumeMounts:
             - name: dev
@@ -72,6 +73,11 @@ kubectl create -f - <<EOF
             type: Directory
 EOF
 
+# The exit-code jsonpath lives in a variable because the ksan-poll below
+# references it as \${jsonpath} inside its quoted command string: the
+# expansion deliberately happens at every retry attempt in this shell,
+# which is also why shellcheck cannot see the use (SC2034).
+# shellcheck disable=SC2034
 jsonpath='{.status.containerStatuses[?(@.name=="test")].state.terminated.exitCode}'
 ksan-poll 1 60 "[[ \"\$( kubectl get pod test-pod -o jsonpath=\"\${jsonpath}\" )\" = 0 ]]"
 

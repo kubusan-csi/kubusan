@@ -16,7 +16,13 @@
 # Requirements: KubeVirt + CDI, virtctl, python3-pexpect
 # (ksan-requires-kubevirt).
 
-ksan-supported-modes Linear Thin
+# Thin only: a Linear volume cannot serve as clone source at all
+# (InvalidArgument at creation, docs/12), and the clone target here is
+# a Filesystem PVC -- Linear volumes from a clone source are Block-only
+# (docs/12).  Forcing only the source (as t/clone.sh does) would still
+# leave the target unsupported on Linear, so declare Thin and let a
+# Linear suite run skip cleanly.
+ksan-supported-modes Thin
 ksan-requires-kubevirt
 
 marker="KUBUSAN-VMTEST-CLONE $( date -Is )"

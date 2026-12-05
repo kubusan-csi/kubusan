@@ -7,9 +7,9 @@
 # restore and sees the exact raw-device marker (T3 semantics through
 # Block mode).
 #
-# This is the currently executable twin of tests/t/vm-snapshot-restore.sh
-# (Filesystem mode, blocked by the unimplemented FS-mode snapshots, issue
-# #85): LVM snapshots of Block volumes work today (lab: ready in ~3s,
+# This is the Block-mode twin of tests/t/vm-snapshot-restore.sh
+# (Filesystem mode; both ship since v0.17.0-beta): LVM snapshots of
+# Block volumes are instant (lab: ready in ~3s,
 # restore ~14s, bit-exact), and the restore additionally covers the
 # CDI DV-from-snapshot path (NOTE: this CDI rejects
 # spec.source.snapshot.volumeSnapshotKind and requires the namespace --
@@ -30,7 +30,11 @@ ksan-stage "Preparing VM namespace \"%s\"..." "${KUBUSAN_VM_NAMESPACE}"
 ksan-vm-prepare
 
 ksan-stage 'Importing containerdisk into an RWO Block DataVolume...'
-ksan-vm-dv root-blk ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" import
+# The snapshot source must live on a Thin class (Linear answers
+# Unimplemented to CreateSnapshot, docs/12); the restore DV below stays
+# on the suite class -- restoring a thin snapshot into a Linear volume
+# is a supported full copy (docs/12), which a Linear run exercises.
+mode=thin ksan-vm-dv root-blk ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" import
 ksan-vm-wait-dv root-blk 600
 
 ksan-stage 'Booting the source VM and writing the raw marker...'

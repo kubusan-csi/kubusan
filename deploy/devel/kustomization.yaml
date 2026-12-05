@@ -71,14 +71,13 @@ replacements:
         fieldPaths:
           - spec.template.spec.containers.[name=node-driver-registrar].args.1
           - spec.template.spec.volumes.[name=socket-dir].hostPath.path
-      - select:
-          kind: Deployment
-          name: csi-controller-plugin
-        options:
-          delimiter: '-'
-          index: 0
-        fieldPaths:
-          - spec.template.spec.volumes.[name=socket-dir].hostPath.path
+      # No Deployment csi-controller-plugin target here: since v0.17 the
+      # controller plugin's socket-dir volume is an emptyDir -- the
+      # pod-private gRPC socket has no host path left to rename (see
+      # deploy/kubernetes/csi/controller-plugin.yaml).  The stale
+      # hostPath target made "kubectl kustomize deploy/devel" fail
+      # ("unable to find field ... hostPath.path in replacement
+      # target").
   - source:
       kind: ConfigMap
       name: devel-configmap
@@ -113,7 +112,17 @@ replacements:
         fieldPaths:
           - rules.*.apiGroups.0
       - select:
+          # Not "all DaemonSets": the v0.17 kubusan-lockd DaemonSet is a
+          # pure LVM lock stack (sanlock/lvmlockd) and carries no
+          # KUBUSAN_GROUP environment, so a nameless selector fails on
+          # it.  Name the DaemonSets that do carry it.
           kind: DaemonSet
+          name: csi-node-plugin
+        fieldPaths:
+          - spec.template.spec.containers.0.env.[name=KUBUSAN_GROUP].value
+      - select:
+          kind: DaemonSet
+          name: node-controller-manager
         fieldPaths:
           - spec.template.spec.containers.0.env.[name=KUBUSAN_GROUP].value
       - select:

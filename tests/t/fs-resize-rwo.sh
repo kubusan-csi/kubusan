@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 # Filesystem-mode online expansion (the fs sibling of resize-rwo.sh):
 # grows a mounted Filesystem volume and proves the file system grew
@@ -9,7 +10,6 @@
 
 ksan-supported-modes Thin
 
-fs_size_bytes=$((1024*1024*1024))
 fs_fstype="${KUBUSAN_FSTYPE:-ext4}"
 
 ksan-stage 'Provisioning filesystem volume...'

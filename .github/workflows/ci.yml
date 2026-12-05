@@ -69,6 +69,72 @@ jobs:
             exit 1
           }
 
+  # Offline selftests for the shell/python test machinery itself: they
+  # need no cluster and no build, but their bugs caused real red tests
+  # lately (relay truncation, console parsing), so they get a CI gate.
+  # Log/work paths are passed explicitly to stay off the maintainer-
+  # machine defaults under /tmp/opencode.
+  shell-selftests:
+    name: Shell selftests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Guest-console output parsing unit tests (stdlib only;
+      # guest_console.py itself imports pexpect lazily for the
+      # interactive path, not at module load).
+      - name: Guest console parser unit tests
+        run: python3 tests/kubevirt/test_guest_console.py
+
+      # Relay chunking/round-trip selftest via lib.sh's direct-call
+      # entry point (side-effect-free sourcing).
+      - name: Kubevirt relay selftest
+        run: bash tests/kubevirt/lib.sh selftest-relay "${RUNNER_TEMP:-/tmp}/relay-selftest.log"
+
+      - name: Trio ledger selftest
+        # The selftest reports every proof in its log file and is silent
+        # on stdout by design; dump the log so a failing runner shows
+        # which backing (loop vs raw) and which proof died.
+        run: |
+          rc=0
+          bash tests/t/lib/vm-trio-ledger.sh selftest \
+            "${RUNNER_TEMP:-/tmp}/trio-selftest" \
+            "${RUNNER_TEMP:-/tmp}/trio-ledger-selftest.log" || rc=$?
+          cat "${RUNNER_TEMP:-/tmp}/trio-ledger-selftest.log" || true
+          exit "$rc"
+
+      # Preflight quorum verdict unit tests against a fake-kubectl stub.
+      - name: Preflight quorum unit tests
+        run: bash tests/preflight/quorum_test.sh
+
+  # The suite tree (tests/t) is bash sourced by tests/run.sh; lint it
+  # with shellcheck at --severity=warning.  That is the level the
+  # existing files (vm-*.sh pattern) were already clean at, and this
+  # commit retrofits the older files to match: the shell=bash directive
+  # for every sourced fragment (SC2148), the run.sh-provided `mode`
+  # disable (SC2154, as in vm-*.sh), and the genuine warnings (glob-RHS
+  # comparisons, unquoted expansions, brace literals inside command
+  # substitutions).  Note-level SC2016/SC2086 findings are deliberately
+  # out of scope: they are mostly the intentionally single-quoted
+  # ksan-poll command strings, and silencing them would mean directive
+  # ballast, not fixes.  The runner's apt package (~0.9) is older than
+  # the 0.11 maintainers run; only directives and fixes understood by
+  # both are used (verified with 0.11, conservative forms).
+  shellcheck:
+    name: Shell lint (shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          set -o errexit -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Lint the test suite tree
+        run: shellcheck -x --severity=warning tests/t/*.sh tests/t/lib/*.sh
+
   # bundle/, deploy/operator/extras/ and the embedded operand manifests
   # (internal/operator/operands/manifests.yaml) are generated from
   # deploy/kubernetes; see docs/5-operator.md.  The generator needs
@@ -168,6 +234,58 @@ jobs:
       - name: Build image
         run: docker build -f Containerfile -t kubusan:ci .
 
+  # The hand-maintained deploy trees have no generator and no other CI
+  # job touches them, so a refactor that renames a resource they
+  # reference goes unnoticed.  Parse/reference-validate every overlay
+  # with kustomize and YAML-validate the example manifests that have no
+  # kustomization of their own.  Client-only: no cluster, no registry.
+  deploy-overlays:
+    name: Deploy overlays parse
+    runs-on: ubuntu-latest
+    env:
+      # Pinned to the same version as the existing bundle/release.sh
+      # jobs' KUBECTL_VERSION (update all together with regenerated
+      # bundle commits; consolidating the duplicated install steps is a
+      # separate cleanup).
+      KUBECTL_VERSION: v1.36.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kubectl and PyYAML
+        run: |
+          set -o errexit -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+          curl -fsSL -o kubectl \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+
+      - name: Kustomize the hand-maintained overlays
+        run: |
+          set -o errexit -o pipefail
+          for dir in deploy/openshift deploy/devel deploy/kubernetes/preflight; do
+            echo "::group::${dir}"
+            kubectl kustomize "${dir}" > /dev/null
+            echo "OK ${dir}"
+            echo "::endgroup::"
+          done
+
+      # deploy/kubernetes/examples/ is a plain manifest directory (no
+      # kustomization.yaml), so it gets the cluster-free equivalent of
+      # apply --dry-run=client: strict YAML parsing.
+      - name: YAML-validate the example manifests
+        run: |
+          set -o errexit -o pipefail
+          python3 - <<'EOF'
+          import glob, sys, yaml
+          files = sorted(glob.glob("deploy/kubernetes/examples/*.yaml"))
+          for f in files:
+              list(yaml.safe_load_all(open(f)))
+              print("OK", f)
+          if not files:
+              sys.exit("no example manifests found -- did the tree move?")
+          EOF
+
   # Every commit must carry a "Signed-off-by" trailer per
   # developercertificate.org (see CONTRIBUTING.md).  Pure git: we walk
   # the PR's base..head commit range, no third-party actions.
@@ -198,6 +316,7 @@ jobs:
           done
 
           missing=()
+          skipped_bots=0
           # Use git's trailer semantics, not a whole-message regex:
           # only a real trailer (its own paragraph at the end of the
           # message) counts - 'Signed-off-by: ...' quoted or discussed
@@ -206,6 +325,22 @@ jobs:
           # commit author's (compared case-insensitively, surrounding
           # whitespace ignored), per developercertificate.org.
           while IFS=$'\t' read -r sha subject; do
+            author_email=$(git log -1 --format='%ae' "$sha")
+            # Dependabot exception: the canonical bot identity (login
+            # dependabot[bot], user id 49699333) cannot give a personal
+            # DCO attestation for code it generated - a bot has no
+            # rights to certify and nothing to sign "for", and the
+            # name/e-mail equality demanded below is something only the
+            # bot's own fixed noreply identity could ever satisfy.
+            # Such commits are still gated the usual way: a human
+            # maintainer reviews and merges the PR they arrive in
+            # (precedent: the dependency bumps PR #157, #158 and #159).
+            # Every other commit stays checked strictly.
+            if [[ $author_email == '49699333+dependabot[bot]@users.noreply.github.com' ]]; then
+              echo "skipping $sha $subject -- dependabot[bot] commit (DCO bot exception)"
+              : $(( skipped_bots++ ))
+              continue
+            fi
             trailer=$(git log -1 --format='%(trailers:key=Signed-off-by,only=)' \
                         "$sha" | head -n 1)
             if [ -z "$trailer" ]; then
@@ -223,7 +358,6 @@ jobs:
               missing+=("$sha $subject -- trailer carries no name: ${trailer}")
               continue
             fi
-            author_email=$(git log -1 --format='%ae' "$sha")
             if [ "${email,,}" != "${author_email,,}" ]; then
               missing+=("$sha $subject -- trailer e-mail ${email} is not the author e-mail ${author_email}")
             fi
@@ -242,5 +376,8 @@ jobs:
             done
             echo "Fix with 'git commit --amend -s' or 'git rebase --signoff $BASE_SHA' and push again."
             exit 1
+          fi
+          if (( skipped_bots > 0 )); then
+            echo "${skipped_bots} dependabot[bot] commit(s) skipped per the DCO bot exception."
           fi
           echo "All non-merge commits in the PR carry a Signed-off-by trailer matching the author."

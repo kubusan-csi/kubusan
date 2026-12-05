@@ -31,10 +31,6 @@
 #                          performance gate per start->Running transition
 #                          (60; measured ~9-10.5s incl. CSI attach on bare
 #                          metal, ~6s clean stop)
-#   KUBUSAN_FEATURE_FS_SNAPSHOTS=1
-#                          declare filesystem-mode volume snapshots as
-#                          available (product gap, issue #85); equivalent to
-#                          --feature fs-snapshots. Gates tests/t/vm-snapshot-restore.sh.
 #   KSAN_VM_CONSOLE_USER / KSAN_VM_CONSOLE_PASSWORD
 #                          serial console credentials (cirros/gocubsgo, the
 #                          cirros containerdisk defaults; the image has
@@ -77,27 +73,6 @@ ksan-requires-kubevirt() {
     fi
 }
 export -f ksan-requires-kubevirt
-
-# Usage: ksan-requires-fs-snapshots
-# Gate for the still-unimplemented filesystem-mode volume snapshots
-# (product gap, issue #85: the CSI driver answers Unimplemented). Declared
-# available with KUBUSAN_FEATURE_FS_SNAPSHOTS=1 or --feature fs-snapshots
-# once the feature ships; until then the gated tests skip cleanly and the
-# block-mode variant (tests/t/vm-snapshot-restore-block.sh) covers the
-# snapshot -> restore -> clone VM flow.
-ksan-requires-fs-snapshots() {
-    [[ "${KUBUSAN_FEATURE_FS_SNAPSHOTS:-0}" == 1 ]] && return
-    local feature
-    # shellcheck disable=SC2154  # ksan_features is provided by the deployer
-    for feature in ${ksan_features}; do
-        if [[ "${feature}" == fs-snapshots ]]; then
-            return
-        fi
-    done
-    echo "SKIP: filesystem-mode volume snapshots are not implemented by KubuSAN (issue #85); set KUBUSAN_FEATURE_FS_SNAPSHOTS=1 or --feature fs-snapshots when the feature ships" >&2
-    exit 77
-}
-export -f ksan-requires-fs-snapshots
 
 # Usage: ksan-vm-prepare
 # Create (or reuse) the per-suite namespace and purge resources a

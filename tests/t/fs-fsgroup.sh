@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 ksan-supported-modes Linear Thin
 
-ksan-create-fs-volume test-pvc 64Mi
+# mkfs.xfs refuses to format volumes below 300 MiB.
+size=64Mi
+[[ "${KUBUSAN_FSTYPE:-ext4}" == ext4 ]] || size=512Mi
+
+ksan-create-fs-volume test-pvc "$size"
 
 ksan-stage 'Creating files as root...'
 

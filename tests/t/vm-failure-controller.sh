@@ -8,9 +8,10 @@
 # VolumeSnapshotContent), then that the restored controller still serves
 # the dependent flow (restore DataVolume reaches Succeeded).
 #
-# Uses a Block-mode VolumeSnapshot of a VM root volume: Block-mode
-# snapshots work today; filesystem-mode snapshots are the product gap of
-# issue #85, so switching this test to FS mode is part of shipping it.
+# Uses a Block-mode VolumeSnapshot of a VM root volume; the filesystem
+# mode capture path is covered by t/vm-snapshot-restore.sh (FS snapshots
+# shipped with v0.17.0-beta), so this test keeps the controller-kill
+# choreography on Block.
 # The controller deployment hosts the external sidecars
 # (csi-snapshotter, csi-provisioner): killing it hits whichever phase the
 # snapshot is in (content creation, CSI CreateSnapshot or readyToUse
@@ -30,7 +31,12 @@ ksan-stage "Preparing VM namespace \"%s\"..." "${KUBUSAN_VM_NAMESPACE}"
 ksan-vm-prepare
 
 ksan-stage 'Importing containerdisk, writing a raw marker, stopping the VM...'
-ksan-vm-dv root-blk ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" import
+# Thin source class regardless of the suite mode: the test snapshots
+# this volume, and Linear answers Unimplemented to CreateSnapshot
+# (docs/12).  The restore DV below stays on the suite class (Linear
+# restores are supported full copies), so a Linear run still exercises
+# the controller recovery against its own storage class.
+mode=thin ksan-vm-dv root-blk ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" import
 ksan-vm-wait-dv root-blk 600
 ksan-vm-create vm-ctl root-blk
 ksan-vm-start vm-ctl
