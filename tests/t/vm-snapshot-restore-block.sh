@@ -7,9 +7,9 @@
 # restore and sees the exact raw-device marker (T3 semantics through
 # Block mode).
 #
-# This is the currently executable twin of tests/t/vm-snapshot-restore.sh
-# (Filesystem mode, blocked by the unimplemented FS-mode snapshots, issue
-# #85): LVM snapshots of Block volumes work today (lab: ready in ~3s,
+# This is the Block-mode twin of tests/t/vm-snapshot-restore.sh
+# (Filesystem mode; both ship since v0.17.0-beta): LVM snapshots of
+# Block volumes are instant (lab: ready in ~3s,
 # restore ~14s, bit-exact), and the restore additionally covers the
 # CDI DV-from-snapshot path (NOTE: this CDI rejects
 # spec.source.snapshot.volumeSnapshotKind and requires the namespace --

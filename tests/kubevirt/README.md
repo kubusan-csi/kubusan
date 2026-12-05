@@ -62,7 +62,6 @@ reason (JUnit `<skipped message=...>`).
 | `KUBUSAN_VM_SIZE` | `2Gi` | root disk size |
 | `KUBUSAN_VM_MEMORY` | `1Gi` | guest memory |
 | `KUBUSAN_VM_BOOT_MAX_SECONDS` | `60` | performance gate per start→Running and per hotplug visibility (lab: ~9–10.5s boot incl. CSI attach, ~11s hotplug) |
-| `KUBUSAN_FEATURE_FS_SNAPSHOTS=1` / `--feature fs-snapshots` | off | declare filesystem-mode snapshots available (see issue #85) |
 | `KSAN_VM_CONSOLE_USER`/`_PASSWORD` | `cirros`/`gocubsgo` | serial console credentials |
 
 **Why cirros and not a fedora containerdisk** (documented finding): a 2Gi
@@ -83,8 +82,8 @@ nor the qemu-guest-agent.
 |---|---|
 | `t/vm-boot-reattach.sh` | FS DataVolume → VM boot (gate: <60s incl. CSI attach) → marker + 32 MiB hash → stop → re-attach → identical data |
 | `t/vm-block.sh` | Block DataVolume as virtio disk → dd marker into a raw region + sha256 → stop/start → region digest identical |
-| `t/vm-snapshot-restore.sh` | FS VolumeSnapshot → DV-from-snapshot → clone VM boots with exact marker. **Gated on issue #85** (`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`) |
-| `t/vm-snapshot-restore-block.sh` | Same flow through Block mode (works today; also exercises CDI DV-from-snapshot) |
+| `t/vm-snapshot-restore.sh` | FS VolumeSnapshot → DV-from-snapshot → clone VM boots with exact marker (FS snapshots ship since v0.17.0-beta, issue #85) |
+| `t/vm-snapshot-restore-block.sh` | Same flow through Block mode (also exercises CDI DV-from-snapshot) |
 | `t/vm-clone.sh` | FS→FS clone via plain PVC `dataSource` (VolumeContentSource, no snapshot) → fresh VM boots with the data |
 | `t/vm-live-migration.sh` | RWX Block DV → LiveMigratable + StorageLiveMigratable asserted → `virtctl migrate` → node changed, marker intact, guest uptime proves no reboot. Uses the cluster's configured migration network (no NAD assumptions); needs ≥2 nodes |
 | `t/vm-migration-zero-eio.sh` | RWX Block DV + a continuous O_DIRECT writer **inside** the guest → `virtctl migrate` → **zero failed writes** (no ERR/EIO lines), gap-free write sequence through the whole window, exactly one `thinpoollv` activation handover old-node → new-node, no leftover NbdExport host/client and no open dm device on the source. Pins the zero-EIO activation hand-off incl. NBD live migration fixed in v0.16.1 (issue #60, PRs #109/#111); **expected FAIL on v0.16.0**. Thin mode, needs ≥2 nodes |
@@ -97,7 +96,7 @@ nor the qemu-guest-agent.
 ## Layout
 
 * `lib.sh` — sourced by `tests/run.sh` for every run (functions only):
-  the `ksan-requires-kubevirt`/`ksan-requires-fs-snapshots` gates,
+  the `ksan-requires-kubevirt` gate,
   namespace create/purge/teardown, DataVolume/VM/snapshot helpers, the
   console wrappers (`ksan-vm-guest`, `ksan-vm-guest-out`,
   `ksan-vm-guest-sha256`), the serial-console command relay

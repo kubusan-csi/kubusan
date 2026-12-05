@@ -8,9 +8,10 @@
 # VolumeSnapshotContent), then that the restored controller still serves
 # the dependent flow (restore DataVolume reaches Succeeded).
 #
-# Uses a Block-mode VolumeSnapshot of a VM root volume: Block-mode
-# snapshots work today; filesystem-mode snapshots are the product gap of
-# issue #85, so switching this test to FS mode is part of shipping it.
+# Uses a Block-mode VolumeSnapshot of a VM root volume; the filesystem
+# mode capture path is covered by t/vm-snapshot-restore.sh (FS snapshots
+# shipped with v0.17.0-beta), so this test keeps the controller-kill
+# choreography on Block.
 # The controller deployment hosts the external sidecars
 # (csi-snapshotter, csi-provisioner): killing it hits whichever phase the
 # snapshot is in (content creation, CSI CreateSnapshot or readyToUse
