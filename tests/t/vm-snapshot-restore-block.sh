@@ -30,7 +30,11 @@ ksan-stage "Preparing VM namespace \"%s\"..." "${KUBUSAN_VM_NAMESPACE}"
 ksan-vm-prepare
 
 ksan-stage 'Importing containerdisk into an RWO Block DataVolume...'
-ksan-vm-dv root-blk ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" import
+# The snapshot source must live on a Thin class (Linear answers
+# Unimplemented to CreateSnapshot, docs/12); the restore DV below stays
+# on the suite class -- restoring a thin snapshot into a Linear volume
+# is a supported full copy (docs/12), which a Linear run exercises.
+mode=thin ksan-vm-dv root-blk ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" import
 ksan-vm-wait-dv root-blk 600
 
 ksan-stage 'Booting the source VM and writing the raw marker...'

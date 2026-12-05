@@ -31,7 +31,12 @@ ksan-stage "Preparing VM namespace \"%s\"..." "${KUBUSAN_VM_NAMESPACE}"
 ksan-vm-prepare
 
 ksan-stage 'Importing containerdisk, writing a raw marker, stopping the VM...'
-ksan-vm-dv root-blk ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" import
+# Thin source class regardless of the suite mode: the test snapshots
+# this volume, and Linear answers Unimplemented to CreateSnapshot
+# (docs/12).  The restore DV below stays on the suite class (Linear
+# restores are supported full copies), so a Linear run still exercises
+# the controller recovery against its own storage class.
+mode=thin ksan-vm-dv root-blk ReadWriteOnce Block "${KUBUSAN_VM_SIZE}" import
 ksan-vm-wait-dv root-blk 600
 ksan-vm-create vm-ctl root-blk
 ksan-vm-start vm-ctl

@@ -18,7 +18,11 @@
 # (ksan-requires-kubevirt). Lab timings: snapshot ready in ~3s, restore
 # ~14s.
 
-ksan-supported-modes Linear Thin
+# Thin only: on a Linear class CreateSnapshot answers Unimplemented
+# (docs/12), and the restore target here is a Filesystem DataVolume --
+# Linear volumes from a snapshot source are Block-only.  Both ends of
+# this flow are Thin by design, so a Linear suite run skips cleanly.
+ksan-supported-modes Thin
 ksan-requires-kubevirt
 
 marker="KUBUSAN-VMTEST-T3 $( date -Is )"
