@@ -22,21 +22,6 @@ func TestAny(t *testing.T) {
 	}
 }
 
-func TestFilter(t *testing.T) {
-	t.Parallel()
-
-	got := Filter([]int{1, 2, 3, 4, 5}, func(v int) bool { return v%2 == 0 })
-	if len(got) != 2 || got[0] != 2 || got[1] != 4 {
-		t.Errorf("Filter() = %v, want [2 4]", got)
-	}
-	if got := Filter([]int{1}, func(v int) bool { return false }); got != nil {
-		t.Errorf("Filter() = %#v, want nil for no matches", got)
-	}
-	if got := Filter(nil, func(v int) bool { return true }); got != nil {
-		t.Errorf("Filter() = %#v, want nil for empty input", got)
-	}
-}
-
 func TestMap(t *testing.T) {
 	t.Parallel()
 
@@ -122,31 +107,6 @@ func TestRemoveAll(t *testing.T) {
 				if got[i] != tc.want[i] {
 					t.Errorf("RemoveAll(%v, %d)[%d] = %d, want %d", tc.in, tc.elem, i, got[i], tc.want[i])
 				}
-			}
-		})
-	}
-}
-
-func TestSetsEqual(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		a, b []string
-		want bool
-	}{
-		{"equal", []string{"a", "b"}, []string{"b", "a"}, true},
-		{"both empty", nil, nil, true},
-		{"different order same elements", []string{"x"}, []string{"x"}, true},
-		{"missing element", []string{"a", "b"}, []string{"a"}, false},
-		{"extra element", []string{"a"}, []string{"a", "b"}, false},
-		{"disjoint", []string{"a"}, []string{"b"}, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := SetsEqual(tc.a, tc.b); got != tc.want {
-				t.Errorf("SetsEqual(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
 			}
 		})
 	}

@@ -97,8 +97,8 @@ func TestProvisionerHappyPathWaitsForLockdSocket(t *testing.T) {
 	if n := len(f.rec.events); n != 0 {
 		t.Fatalf("healthy provisioning must not event, got %v", f.rec.events)
 	}
-	if f.p.HostID() != 3 {
-		t.Fatalf("HostID() = %d, want 3", f.p.HostID())
+	if f.p.hostID != 3 {
+		t.Fatalf("hostID = %d, want 3", f.p.hostID)
 	}
 
 	// The sidecar binds its socket; the next pass is done (Start()
@@ -174,8 +174,8 @@ func TestProvisionerModuleFailureEventsAndRetries(t *testing.T) {
 		t.Fatalf("expected one nbd/module-load warning, got %v", f.rec.events)
 	}
 	// The steps behind the failed one did not run (no id reservation).
-	if len(f.written) != 0 || f.p.HostID() != 0 {
-		t.Fatalf("later steps must wait for modules: %v id=%d", f.written, f.p.HostID())
+	if len(f.written) != 0 || f.p.hostID != 0 {
+		t.Fatalf("later steps must wait for modules: %v id=%d", f.written, f.p.hostID)
 	}
 
 	// Retry converges; the provisioner moves through the remaining steps.
