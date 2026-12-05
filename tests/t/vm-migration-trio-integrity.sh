@@ -303,6 +303,20 @@ scrub_wave() {
 # final report line).
 move_vm() {
     local v=$1 target=$2 vm="vm-trio-$1" tries=0 landed rc out
+    # Idempotency short-circuit: ksan-vm-migrate-to always issues
+    # virtctl migrate. With affinity steering (nodeSelector patched to
+    # the target, which clusters may accept) a VM that is ALREADY on the
+    # target has no valid migration destination -- the VMIM never
+    # schedules and the call burns the full 300 s budget. Wave
+    # convergence only requires "all VMs on the node", so a VM already
+    # there has nothing to migrate; log it as zero migrations. Real
+    # hand-offs are still exercised by the other VMs of every wave (and
+    # by the apm/dm guards around this one). The steering path below is
+    # untouched for VMs that actually have to move.
+    if [[ "$( ksan-vm-node "${vm}" )" == "${target}" ]]; then
+        echo "${vm} already on ${target} (0 migrations)"
+        return 0
+    fi
     while :; do
         if [[ "${trio_mode}" == affinity ]]; then
             # Steering via the running VMI: KubeVirt schedules the
