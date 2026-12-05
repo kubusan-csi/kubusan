@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The ClusterRole "manager-role" (generated into role.yaml from the
-# cluster-scoped kubebuilder markers) grants read-only access to objects
-# outside the driver namespace:
+# The ClusterRole "kubusan-manager-role" (generated into role.yaml from
+# the cluster-scoped kubebuilder markers) grants read-only access to
+# objects outside the driver namespace:
 #
 # - cluster-controller-manager uses it to judge a Volume CR against the
 #   claiming PersistentVolumeClaim and any PersistentVolume that uses the
@@ -22,16 +22,23 @@
 #   registered client, through the manager's uncached APIReader.
 #
 # Neither controller ever writes outside kubusan-system; the Role half of
-# manager-role (also in role.yaml) stays namespace-scoped.
+# kubusan-manager-role (also in role.yaml) stays namespace-scoped.
+#
+# The cluster-scoped objects carry the kubusan- prefix on purpose: bare
+# names like "manager-role" are the operator-sdk default and other
+# operators' garbage collectors treat them as their own orphans — an
+# external ACM hive-operator was observed deleting clusterrole/manager-role
+# mid-run, silently stripping the driver's read access until the next
+# apply (docs/10, lab evidence 2026-11 and ocp4bm audit log 2026-12-05).
 
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: manager-cluster-rolebinding
+  name: kubusan-manager-cluster-rolebinding
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: manager-role
+  name: kubusan-manager-role
 subjects:
 - kind: ServiceAccount
   name: cluster-controller-manager

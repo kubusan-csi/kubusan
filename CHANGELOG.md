@@ -371,6 +371,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The operand's cluster-scoped RBAC now carries the `kubusan-`
+  prefix** (`kubusan-manager-role`,
+  `kubusan-manager-cluster-rolebinding`).  The bare `manager-role` was
+  operator-sdk's default name; other operators' garbage collectors
+  reclaim such bare defaults as their own orphans — an ACM
+  hive-operator was audit-proven to delete `clusterrole/manager-role`
+  every ~30 minutes on a hosted cluster, stripping the driver's
+  read-only cross-namespace access between re-applies (403 backoff,
+  wedged snapshot creation; docs/10 kept this honest since November as
+  an external lab actor).  The kustomize install docs name the two
+  old objects for manual removal (docs/5-operator.md, "Upgrading").
+
 - **A deferred thin-pool activation pass is now requeued instead of
   waiting for an unrelated event.**  The pool-activation gates above
   defer a pass whose VG lockspace is not up yet - but the lockspace

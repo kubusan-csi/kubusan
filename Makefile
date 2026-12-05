@@ -89,7 +89,7 @@ CRD_TYPES:=$(wildcard api/v1alpha1/*_types.go)
 	$(CONTROLLER_GEN) \
 		object:headerFile="hack/header.go.txt" \
 		crd:headerFile="hack/header.yaml.txt" \
-		rbac:roleName=manager-role,headerFile="hack/header.yaml.txt" \
+		rbac:roleName=kubusan-manager-role,headerFile="hack/header.yaml.txt" \
 		output:crd:artifacts:config=deploy/kubernetes/crd \
 		output:rbac:artifacts:config=deploy/kubernetes/rbac \
 		paths="./..."
