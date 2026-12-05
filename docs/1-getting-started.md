@@ -184,8 +184,17 @@ KubuSAN command injects the same setting itself.)
 
 KubuSAN assumes that it will be the sole owner of the shared volume
 group; you should not assume that any pre-existing data will be
-preserved.  KubuSAN also insists that the volume group name be no
-longer than 63 bytes.
+preserved.  Keep the volume group name short. KubuSAN itself checks
+no name length — the limits live in the shared-VG locking: lvmlockd
+derives the lockspace name `lvm_<vgname>` and rejects a VG whose name
+no longer fits its fixed 64-byte name field ("vg name too long",
+lvm2's `vg_ls_name()`), and with the sanlock backend the name is
+shortened further to sanlock's `SANLK_NAME_LEN` (48 bytes; lvm2's
+comment is explicit that extra characters are just dropped, so an
+over-long name risks silent truncation rather than a clean error).
+The exact thresholds belong to lvm2/sanlock and can move with those
+versions — a comfortably short VG name (say, well under 40 bytes) is
+on the safe side of both.
 
 Other shared storage solutions, such as an NFS file mounted through
 loopback, or even /dev/nbdX pointing to a common NBD server, will
@@ -222,7 +231,7 @@ each time it starts on a node (node boot, driver upgrade or pod
 restart), it runs
 
 ```console
-$ sudo vgchange --devicesfile my-vg --lock-start
+$ sudo vgchange --devicesfile my-vg --lock-start my-vg
 ```
 
 on its own node and retries until the lockspace is up; while the VG is
@@ -331,8 +340,8 @@ see `deploy/kubernetes/preflight/README.md`.
 
 ## What the driver and operator set up by themselves
 
-Everything in this list is automatic on **both** installation paths
-unless noted; nothing here is a host configuration task any more.
+Everything in this list is automatic on **both** installation paths;
+nothing here is a host configuration task any more.
 
 * **Lock stack as a dedicated DaemonSet.** A separate `kubusan-lockd`
   DaemonSet (one pod per node, alongside the `node-controller-manager`
@@ -379,14 +388,21 @@ unless noted; nothing here is a host configuration task any more.
   node start, re-verified every pass (see the volume-group section).
 * **Devices file.** `vgimportdevices` for VGs created without one
   (see above).
-* **Operator path only:** the operand objects (`CSIDriver`,
-  `VolumeSnapshotClass`, view ClusterRole, all node DaemonSets) are
-  created and kept converged with the `kubusan.io/managed=true` marker,
-  the install namespace's privileged PSA labels are patched (before any
-  privileged workload is created — the namespace itself needs no labels
-  in advance), and on OpenShift the privileged SCC is granted to the two
-  node service accounts *before* the workloads are created (adoption
-  matrix and ordering in [docs/5-operator.md](5-operator.md)).
+* **Privileged namespace, SCC grants, missing operands.** The
+  operand reconciler lives in the `cluster-controller-manager` that
+  **both** paths deploy (it is registered unconditionally,
+  `internal/manager/manager.go`) and does not depend on OLM: each
+  pass it patches the install namespace's privileged PSA labels
+  *before* any privileged workload exists (the namespace itself needs
+  no labels in advance), grants the privileged SCC on OpenShift to
+  the two node service accounts, and creates operand objects
+  (`CSIDriver`, `VolumeSnapshotClass`, view ClusterRole, node
+  DaemonSets) that are missing. What differs between the paths: only
+  objects under operator management carry the `kubusan.io/managed=true`
+  marker and are kept continuously converged; a kustomize apply
+  supplies its own unmarked objects and the reconciler fills gaps
+  around them (adoption matrix and ordering in
+  [docs/5-operator.md](5-operator.md)).
 
 ## What stays manual — the honest list
 
