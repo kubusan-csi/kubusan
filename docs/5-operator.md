@@ -11,8 +11,9 @@ Component versions (v0.17.0-beta line): bundle package `kubusan-csi`,
 channel `stable`, CSV `kubusan-operator.v0.17.0-beta`; operand image
 `ghcr.io/kubusan-csi/kubusan:v0.17.0-beta`; CSV `minKubeVersion` 1.31.
 The operand automation described here (the operand reconciler) landed
-in this beta line with PRs #140/#141; the git tag `v0.17.0-beta` may
-predate it — see the note in the [README](../README.md) quick start.
+in this beta line with PRs #140/#141, and the rolling
+`v0.17.0-beta` tag carries it — the tag is rolled forward on the beta
+line (see the note on refs in the [README](../README.md) quick start).
 
 ## What exists
 
@@ -21,7 +22,7 @@ predate it — see the note in the [README](../README.md) quick start.
 | `bundle/manifests/` | Generated CSV `kubusan-operator.vX.Y.Z` + the 4 owned CRDs. Never hand-edit. |
 | `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubusan-csi`, channel `stable`). |
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
-| `config/operator/kustomization.yaml` | Rendering input: `deploy/kubernetes` with the image ref pinned for the bundle. |
+| `config/operator/kustomization.yaml` | Rendering input: renders the `deploy/kubernetes` base unchanged; the image pin lives in the base and the bundle's operand ref comes via `--image`/`BUNDLE_IMAGE` (see Image references). |
 | `hack/generate-bundle.sh`, `hack/generate_bundle.py` | The generator (needs `kubectl`'s kustomize and `python3` + PyYAML). |
 | `internal/operator/operands/` | Operand reconciler + the manifests it embeds (`manifests.yaml`, generated; see "What the operator creates for you"). |
 | `deploy/operator/extras/` | The same object set as plain YAML — reference and uninstall aid; the operator applies it itself, admins apply nothing (see its README). |
@@ -31,9 +32,9 @@ Regenerate after any change to `deploy/kubernetes/**`, and commit the
 result:
 
 ```console
-$ make bundle             # or: hack/generate-bundle.sh --version 0.13.0
+$ make bundle             # or: hack/generate-bundle.sh --version X.Y.Z --image ghcr.io/kubusan-csi/kubusan:vX.Y.Z
 $ make bundle-validate    # downloads operator-sdk to bin/, runs the OperatorHub validator
-$ make bundle-build       # podman build -t localhost/kubusan-bundle:v0.13.0 -f bundle.Dockerfile .
+$ make bundle-build       # podman build -t localhost/kubusan-bundle:vX.Y.Z -f bundle.Dockerfile .
 ```
 
 `createdAt` in the CSV defaults to the git committer date, so
@@ -566,14 +567,29 @@ always the snapshot CRDs being absent (the deferral log line).
 
 ## Image references
 
-The CSV and the workloads it embeds point at
-`ghcr.io/kubusan-csi/kubusan:latest` (set in
-`config/operator/kustomization.yaml`). For a release, pin the tag there
-(and pass `BUNDLE_IMAGE=...:vX.Y.Z` / `BUNDLE_VERSION` to `make bundle`
-so the `containerImage` annotation and CSV version match), same
-procedure as for `deploy/kubernetes/kustomization.yaml`. The generator
-fails if any rendered image is neither the operand image nor a pinned
-`sig-storage` sidecar.
+The operand pin lives in exactly one place:
+`deploy/kubernetes/kustomization.yaml` renames the bare `kubusan`
+image to `ghcr.io/kubusan-csi/kubusan` and pins the tag (`newTag`,
+currently `v0.17.0-beta`). `config/operator/kustomization.yaml`
+deliberately carries **no** `images:` block — as its file comment
+records, an override there "used to rename 'kubusan' and
+'quay.io/kubusan-csi/kubusan' to :latest — both entries matched nothing
+after the base ran and only invited drift."
+
+The bundle's operand reference is a mandatory generator input:
+`hack/generate-bundle.sh` fails without `--image` (or the
+`BUNDLE_IMAGE` environment variable); `make bundle` supplies
+`BUNDLE_IMAGE ?= ghcr.io/kubusan-csi/kubusan:v$(BUNDLE_VERSION)`. The
+generated CSV therefore shows on the pinned operand tag (currently
+`ghcr.io/kubusan-csi/kubusan:v0.17.0-beta`), never on `:latest`.
+
+To cut a release: bump the version string in
+`internal/common/config/config.go`, copy it to `newTag` in
+`deploy/kubernetes/kustomization.yaml`, and regenerate with
+`make bundle BUNDLE_VERSION=<X.Y.Z>` (plus a matching `BUNDLE_IMAGE`
+when it differs from the Makefile default) so the CSV version and the
+`containerImage` annotation agree. The generator fails if any rendered
+image is neither the operand image nor a pinned `sig-storage` sidecar.
 
 ## Live check in the mini-lab (2026-11-18)
 
@@ -686,15 +702,17 @@ is in [6-public-migration.md](6-public-migration.md).
    fully replaced).  `hack/icon.png` is the 512x512 transparent render
    embedded base64 by `make_icon_bytes()`; regenerate it with the
    cairosvg command in the SVG header comment after design changes.
-3. **community-operators PR structure** — the PR lives in
-   `operator-framework/community-operators`
-   (`operators/kubusan-csi/0.13.0/`): bundle + scorecard-config
-   directory (in that PR repo; already in this repo at
-   `bundle/tests/scorecard/config.yaml`,
-   6/6 green locally; test image pinned by digest, v1.42.3 =
-   `sha256:2370b520...`) + `supersedes:`/`replaces:` empty for the
-   first version, plus an `OWNERS_ALIASES` PR. The pipeline also runs
-   operator-scorecard; budget debugging time (~1–2 d).
+3. **community-operators PR** — the procedure canon is
+   [docs/6-public-migration.md](6-public-migration.md) Step 4
+   (`operators/kubusan-csi/<version>/`; `replaces`/`skipRange` empty
+   and `supersedes` omitted for the first version; `containerImage`
+   set to the Quay **bundle** image; plus an `OWNERS_ALIASES` PR).
+   Nothing is left to prepare here: the scorecard config already
+   ships at `bundle/tests/scorecard/config.yaml` (6/6 green locally;
+   test image pinned by digest, operator-sdk v1.42.3 =
+   `sha256:2370b520...`). Remaining effort is the PRs themselves —
+   the community pipeline also runs operator-scorecard, so budget
+   ~1–2 d for debugging.
 4. **Catalog/FBC plumbing** — no longer needed for *testing* (the
    configMap catalog above covers the single-bundle case end-to-end);
    only optional for CI polish: host an FBC image with `opm` so CI can
@@ -740,7 +758,7 @@ is in [6-public-migration.md](6-public-migration.md).
   `localhost:5000` registry container plus an insecure-registries
   drop-in works offline:
   `sudo podman run -d -p 127.0.0.1:5000:5000 registry:2` + push +
-  `operator-sdk bundle validate localhost:5000/kubusan-bundle:v0.13.0
+  `operator-sdk bundle validate localhost:5000/kubusan-bundle:vX.Y.Z
   --image-builder podman`.
 * Rootless podman in a container may fail on `newuidmap` ("Operation
   not permitted"); run `sudo podman ...` there.
