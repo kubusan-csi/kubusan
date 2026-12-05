@@ -252,24 +252,32 @@ uptime_before="$( ksan-vm-guest-out "${vm}" 120 "cut -d. -f1 /proc/uptime" )"
 echo "uptime before migration: ${uptime_before}s"
 
 ksan-stage 'Migrating the VM (virtctl migrate) with the writer running...'
-kubectl delete virtualmachineinstancemigration --all \
-    --namespace "${KUBUSAN_VM_NAMESPACE}" --ignore-not-found --wait=true --timeout=60s
+# Migration bookkeeping lives in ksan-vm-migrate-to (tests/kubevirt/lib.sh):
+# VMIM cleanup, virtctl migrate, and a phase poll that aborts immediately on
+# a Failed VMIM (a Failed VMIM is terminal -- waiting for Succeeded anyway
+# burned the whole 300 s budget before reporting what the first sample
+# already knew) and dumps the VMIM state on every failure path.  The lib is
+# written for "migrate onto <expected node>"; this test only requires the VM
+# to have LEFT node_before, so node_before is passed as the expected node
+# and the lib's exit-3 ("landed on another node, name on stdout") is the
+# success case here, while exit 0 would be the old inline check's failure
+# ("VM did not move").  Beyond the replaced lines the lib also re-asserts
+# the VMI is Running again after the migration before returning (the hold
+# below still checks node constancy on top of that).
 t0="$( date +%s )"
-virtctl migrate "${vm}" --namespace "${KUBUSAN_VM_NAMESPACE}"
+rc=0
+node_after="$( ksan-vm-migrate-to "${vm}" "${node_before}" )" || rc=$?
+case "${rc}" in
+0)   fail "VM did not move to another node after live migration (still on ${node_before})" ;;
+3)   : ;; # landed elsewhere: the only outcome this test accepts
+*)   fail "live migration of ${vm} failed (ksan-vm-migrate-to rc ${rc}, see its output above)" ;;
+esac
+echo "migration succeeded in $(( $( date +%s ) - t0 ))s"
+echo "running on ${node_after} (was ${node_before})"
+# The post-hold check below pins the VMIM by name; the lib keeps its own
+# local, so re-read the name here (the VMIM object still exists).
 vmim="$( kubectl get virtualmachineinstancemigration --namespace "${KUBUSAN_VM_NAMESPACE}" \
     -o "jsonpath={.items[?(@.spec.vmiName==\"${vm}\")].metadata.name}" | tr ' ' '\n' | tail -n 1 )"
-echo "migration object: ${vmim}"
-if ! ksan-poll 2 151 \
-    "[[ \"\$( kubectl get virtualmachineinstancemigration \"${vmim}\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Succeeded ]]"; then
-    fail "migration ${vmim} did not reach Succeeded within 300s"
-fi
-echo "migration succeeded in $(( $( date +%s ) - t0 ))s"
-
-node_after="$( ksan-vm-node "${vm}" )"
-echo "running on ${node_after} (was ${node_before})"
-if [[ "${node_after}" == "${node_before}" ]]; then
-    fail "VM did not move to another node after live migration"
-fi
 start_dm_target() {
     (
         set +o errexit +o xtrace
