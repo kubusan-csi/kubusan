@@ -11,13 +11,28 @@ __ksan-get-pod-name() {
 export -f __ksan-get-pod-name
 
 # Usage: __ksan-get-node-name <node_name>|<node_index>
+# A <node_index> must resolve to the same node the tests see, so it is
+# looked up in the NODES array that tests/run.sh exports (see its node
+# selection).  Without run.sh (standalone use) the fallback replicates
+# that rule: worker-labeled nodes first, and all nodes when the legacy
+# "worker" role label is absent, in the same kubectl ordering.
 __ksan-get-node-name() {
     if [[ ! "$1" =~ ^[0-9]+$ ]]; then
         echo "$1"
     else
-        local __nodes
-        # shellcheck disable=SC2207
-        __nodes=( $( kubectl get nodes --output=jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' ) ) &&
+        local -a __nodes
+        if [[ -n "${NODES[*]:-}" ]]; then
+            __nodes=( "${NODES[@]}" )
+        else
+            # shellcheck disable=SC2207  # node names contain no whitespace
+            __nodes=( $( kubectl get node -l node-role.kubernetes.io/worker --output=name ) )
+            __nodes=( "${__nodes[@]#node/}" )
+            if (( ${#__nodes[@]} == 0 )); then
+                # shellcheck disable=SC2207
+                __nodes=( $( kubectl get node --output=name ) )
+                __nodes=( "${__nodes[@]#node/}" )
+            fi
+        fi
         (( $1 < ${#__nodes[@]} )) &&
         echo "${__nodes[$1]}"
     fi
