@@ -463,7 +463,14 @@ export -f ksan-vm-guest-sha256
 # host-side filter; proven offline by ksan-vm-relay-selftest.
 ksan-vm-relay-chunks() {
     local width=${1:-800}
-    base64 | tr -d '\n' | fold -w "${width}"
+    # fold leaves a final PARTIAL line unterminated, and a
+    # while IFS= read -r consumer treats trailing data without a newline
+    # as no line at all (read returns non-zero and the loop body never
+    # runs) -- the last chunk would silently never reach the guest and
+    # only the sha256 guard would catch it, failing the upload
+    # deterministically whenever the payload is not an exact multiple of
+    # the fold width. Terminate the stream explicitly.
+    base64 | tr -d '\n' | fold -w "${width}"; printf '\n'
 }
 export -f ksan-vm-relay-chunks
 
@@ -502,9 +509,11 @@ export -f ksan-vm-script-put
 # Usage: ksan-vm-relay-selftest [log-file]
 # Offline proof of the relay chunker (no cluster): a >3 KiB payload with
 # quote-heavy and non-ASCII content round-trips chunk-for-byte identical
-# with matching sha256, and BOTH damage shapes the console can inflict --
-# a middle chunk truncated by one byte and the final chunk cut at the
-# line limit -- are caught by the digest check. Logs to [log-file]
+# with matching sha256; the while IFS= read -r consumer shape used by
+# ksan-vm-script-put receives every chunk (terminated-stream guard); and
+# BOTH damage shapes the console can inflict -- a middle chunk truncated
+# by one byte and the final chunk cut at the line limit -- are caught by
+# the digest check. Logs to [log-file]
 # (default /tmp/opencode/c45-relay-selftest.log) and to stdout.
 ksan-vm-relay-selftest() {
     local log=${1:-/tmp/opencode/c45-relay-selftest.log}
@@ -552,6 +561,27 @@ ksan-vm-relay-selftest() {
         _ksan_relay_note "PASS round trip: reconstruction byte-identical, sha256 ${got}"
     else
         _ksan_relay_note "FAIL round trip: got ${got}, want ${want}"
+        rc=1
+    fi
+
+    # Consumer fidelity: ksan-vm-script-put consumes the chunk stream
+    # with "while IFS= read -r". A stream whose final chunk lacks the
+    # terminating newline makes that loop drop the tail (read exits
+    # non-zero on the partial line) -- invisible to the byte/line counts
+    # above, because awk and fold both count the unterminated tail as a
+    # record. Assert the CONSUMER sees exactly the fold: same chunk
+    # count, same concatenated base64. Regression guard for the
+    # missing-final-newline bug.
+    local seen=0 chunk_line
+    : > "${work}/consumer.b64"
+    while IFS= read -r chunk_line; do
+        seen=$(( seen + 1 ))
+        printf '%s' "${chunk_line}" >> "${work}/consumer.b64"
+    done < "${work}/chunks"
+    if (( seen == count )) && cmp -s "${work}/consumer.b64" <( tr -d '\n' < "${work}/chunks" ); then
+        _ksan_relay_note "PASS while-read consumer: all ${seen} chunks delivered, stream byte-identical"
+    else
+        _ksan_relay_note "FAIL while-read consumer: saw ${seen} of ${count} chunks (final chunk unterminated?)"
         rc=1
     fi
 
