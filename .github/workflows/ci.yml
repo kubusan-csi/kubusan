@@ -69,6 +69,35 @@ jobs:
             exit 1
           }
 
+  # Offline selftests for the shell/python test machinery itself: they
+  # need no cluster and no build, but their bugs caused real red tests
+  # lately (relay truncation, console parsing), so they get a CI gate.
+  # Log/work paths are passed explicitly to stay off the maintainer-
+  # machine defaults under /tmp/opencode.
+  shell-selftests:
+    name: Shell selftests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Guest-console output parsing unit tests (stdlib only;
+      # guest_console.py itself imports pexpect lazily for the
+      # interactive path, not at module load).
+      - name: Guest console parser unit tests
+        run: python3 tests/kubevirt/test_guest_console.py
+
+      # Relay chunking/round-trip selftest via lib.sh's direct-call
+      # entry point (side-effect-free sourcing).
+      - name: Kubevirt relay selftest
+        run: bash tests/kubevirt/lib.sh selftest-relay "${RUNNER_TEMP:-/tmp}/relay-selftest.log"
+
+      - name: Trio ledger selftest
+        run: bash tests/t/lib/vm-trio-ledger.sh selftest "${RUNNER_TEMP:-/tmp}/trio-selftest" "${RUNNER_TEMP:-/tmp}/trio-ledger-selftest.log"
+
+      # Preflight quorum verdict unit tests against a fake-kubectl stub.
+      - name: Preflight quorum unit tests
+        run: bash tests/preflight/quorum_test.sh
+
   # bundle/, deploy/operator/extras/ and the embedded operand manifests
   # (internal/operator/operands/manifests.yaml) are generated from
   # deploy/kubernetes; see docs/5-operator.md.  The generator needs
