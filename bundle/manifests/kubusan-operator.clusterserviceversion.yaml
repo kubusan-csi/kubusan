@@ -22,7 +22,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.17.0-rc1
-    createdAt: '2026-12-05T21:04:36Z'
+    createdAt: '2026-12-05T23:41:05Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -521,6 +521,31 @@ spec:
       clusterPermissions:
       - serviceAccountName: cluster-controller-manager
         rules:
+        - &id009
+          apiGroups:
+          - ''
+          resources:
+          - nodes
+          verbs:
+          - get
+        - &id010
+          apiGroups:
+          - ''
+          resources:
+          - persistentvolumeclaims
+          - persistentvolumes
+          - pods
+          verbs:
+          - get
+          - list
+        - &id011
+          apiGroups:
+          - snapshot.storage.k8s.io
+          resources:
+          - volumesnapshotcontents
+          - volumesnapshots
+          verbs:
+          - get
         - apiGroups:
           - storage.k8s.io
           resources:
@@ -605,31 +630,6 @@ spec:
           - update
           - patch
           - escalate
-        - &id010
-          apiGroups:
-          - ''
-          resources:
-          - nodes
-          verbs:
-          - get
-        - &id011
-          apiGroups:
-          - ''
-          resources:
-          - persistentvolumeclaims
-          - persistentvolumes
-          - pods
-          verbs:
-          - get
-          - list
-        - &id012
-          apiGroups:
-          - snapshot.storage.k8s.io
-          resources:
-          - volumesnapshotcontents
-          - volumesnapshots
-          verbs:
-          - get
       - serviceAccountName: csi-controller-plugin
         rules:
         - apiGroups:
@@ -809,7 +809,7 @@ spec:
           - patch
       - serviceAccountName: csi-node-plugin
         rules:
-        - &id009
+        - &id012
           apiGroups:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
