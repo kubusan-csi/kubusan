@@ -106,6 +106,14 @@ kubectl patch --namespace kubusan-system thinpoollv thinpoollv --type json --pat
 ksan-poll 1 30 "check_active_on_node '$(__ksan-get-node-name 0)'"
 
 ksan-stage "Switching the active node for the pool..."
+# The 30 s budgets of the ksan-poll activation waits (here and the
+# initial one above) are deliberately generous: a pool activation pass
+# can be deferred while the volume group's lockspace is being brought
+# up, and such a deferral is only re-readied on the controller's paced
+# requeue of every 20 s (poolActivationDeferralRequeue,
+# internal/manager/node/thinpoollv_node_controller.go).  One full idle
+# tick may elapse between a spec change and the status flip, so the
+# waits must comfortably exceed it.
 kubectl patch --namespace kubusan-system thinpoollv thinpoollv --type json --patch '
 [
   {"op": "replace", "path": "/spec/activeOnNode", "value": "'"$( __ksan-get-node-name 1 )"'"}
