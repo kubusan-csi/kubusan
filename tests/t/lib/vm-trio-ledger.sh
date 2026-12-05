@@ -172,6 +172,13 @@ _ksan_st_proofs() {
     r0=${r0#R0HASH=}
     [[ "${r0}" =~ ^[0-9a-f]{64}$ ]] ||
         { _ksan_st_report "round0-written[${tag}]" fail "no hash echoed" || return 1; return 1; }
+    # The echoed hash is computed from the printf string, not read back: a
+    # dd whose pipe delivered nothing still exits 0 ("0+0 records"), so
+    # demand that the bytes are actually on disk before calling this pass.
+    if (( $( wc -c < "${ledger}" ) < 512 )); then
+        _ksan_st_report "round0-written[${tag}]" fail "echoed hash but ledger is $( wc -c < "${ledger}" ) bytes (write lost); dderr=$( tail -c 160 "${KSAN_ST_WORK}/dd.err" 2> /dev/null | tr '\n' ';' )" || return 1
+        return 1
+    fi
     _ksan_st_report "round0-written[${tag}]" ok "token=${token} r0=${r0:0:16}..." || return 1
 
     # The launch redirect only truncates inside the forked child, so the
@@ -193,7 +200,11 @@ _ksan_st_proofs() {
         grep -q "SCRUB seq=${seq} OK" "${KSAN_ST_WORK}/scrub.out"; then
         _ksan_st_report "happy-scrub-ok[${tag}]" ok "${seq} chained records verify, no ERR lines; writer saw $( grep -c '^r0 ok' "${KSAN_ST_WORK}/writer.log" ) early-block checks" || return 1
     else
-        _ksan_st_report "happy-scrub-ok[${tag}]" fail "writer: $( tail -n 2 "${KSAN_ST_WORK}/writer.log" | tr '\n' ';' ) scrub: $( cat "${KSAN_ST_WORK}/scrub.out" 2> /dev/null )" || return 1
+        # slot0/dderr/printfbytes: locate the loss - a zeroed slot with an
+        # empty dd stderr plus a wrong printf width (the probe must emit
+        # 410 bytes: A + newline + 408 spaces) names the shell's builtin,
+        # not the filesystem.
+        _ksan_st_report "happy-scrub-ok[${tag}]" fail "writer: $( tail -n 2 "${KSAN_ST_WORK}/writer.log" | tr '\n' ';' ) scrub: $( cat "${KSAN_ST_WORK}/scrub.out" 2> /dev/null ) slot0=$( od -An -tx1 -N 24 "${ledger}" 2> /dev/null | tr -s ' \n' ' ' ) dderr=$( tail -c 160 "${KSAN_ST_WORK}/dd.err" 2> /dev/null | tr '\n' ';' ) printfbytes=$( ${sh} -c 'printf "%s\n%408s" A "" | wc -c' 2>&1 )" || return 1
         return 1
     fi
     cp "${ledger}" "${ledger}.good"
