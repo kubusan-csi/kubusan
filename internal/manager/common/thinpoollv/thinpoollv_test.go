@@ -311,6 +311,42 @@ func TestInterestedNodes(t *testing.T) {
 			t.Errorf("InterestedNodes() = %v, want [node-a]", got)
 		}
 	})
+
+	// The clone-source match is exact ("thin-clone-<volume>"), not a
+	// "clone-" substring: a user-chosen Volume name that merely
+	// CONTAINS clone- (volume "x-clone-1" -> blob LV "thin-x-clone-1")
+	// must not pin activation to the current owner while its LV is
+	// active -- the old substring match did.
+	t.Run("volume name containing clone- does not pin", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(
+			[]v1alpha1.ThinLvSpec{thinLvSpec("thin-x-clone-1", v1alpha1.ThinLvSpecStateNameActive, 4096, false)},
+			nil,
+		)
+		pool.Spec.ActiveOnNode = nodeB
+		got := InterestedNodes(ctx, pool, []string{nodeA, nodeB})
+		if len(got) != 2 || got[0] != nodeA || got[1] != nodeB {
+			t.Errorf("InterestedNodes() = %v, want the attach list unchanged", got)
+		}
+	})
+
+	// ... while a genuine clone source still pins, even listed only
+	// after clone-like names.
+	t.Run("real clone source pins even next to clone-like names", func(t *testing.T) {
+		t.Parallel()
+		pool := poolWith(
+			[]v1alpha1.ThinLvSpec{
+				thinLvSpec("thin-x-clone-1", v1alpha1.ThinLvSpecStateNameInactive, 4096, false),
+				thinLvSpec(VolumeToThinLvName("clone-pvc-9"), v1alpha1.ThinLvSpecStateNameActive, 4096, true),
+			},
+			nil,
+		)
+		pool.Spec.ActiveOnNode = nodeB
+		got := InterestedNodes(ctx, pool, []string{nodeA, nodeB})
+		if len(got) != 2 || got[0] != nodeB || got[1] != nodeA {
+			t.Errorf("InterestedNodes() = %v, want [node-b node-a]", got)
+		}
+	})
 }
 
 // CreationOrExtensionPending is the
