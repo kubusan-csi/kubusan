@@ -30,12 +30,12 @@ FROM --platform=$TARGETPLATFORM quay.io/kubusan-csi/nbd-client-i:3.26.92 AS nbd
 
 ## --target builder
 # This target builds the kubusan binary, possibly with cross-compilation.
-# Pinned to the digest behind the :1.24 tag (checked 2026-11-30): the
-# registry lists no 1.24.x patch tags, only floating major.minor ones,
-# so the digest is the available pin.  The Go major stays 1.24 (go.mod
-# "go 1.24.0", toolchain go1.24.9); refresh by re-querying the tag's
-# manifest_digest from the quay API and updating it here.
-FROM --platform=$BUILDPLATFORM quay.io/projectquay/golang:1.24@sha256:98a7bc8b98981d302ea79146715a0695a4fcf39ad6f0ba2931758d3884fa8209 AS builder
+# Pinned to the digest behind the :1.26 tag (checked 2026-12-05): the
+# registry lists no 1.26.x patch tags, only floating major.minor ones,
+# so the digest is the available pin.  The Go major follows go.mod
+# ("go 1.26.0"); refresh by re-querying the tag's manifest_digest from
+# the quay API and updating it here.
+FROM --platform=$BUILDPLATFORM quay.io/projectquay/golang:1.26@sha256:d5acf07940fb5e6e2d07542abd853cece623d95ffd364769ec825aab5471d3b8 AS builder
 
 WORKDIR /kubusan
 

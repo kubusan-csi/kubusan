@@ -380,6 +380,10 @@ func (r *VolumeReconciler) reconcileDeleting(ctx context.Context, blobMgr blobs.
 // the volume reports itself unavailable until the LV resize is done.
 // The file system of an expanded volume grows on the consuming node
 // (NodeExpandVolume) or via resize-on-mount in NodeStageVolume.
+// conditionReasonResizing is the machine-readable reason the
+// volume reports while its controller- or node-side resize runs.
+const conditionReasonResizing = "Resizing"
+
 func (r *VolumeReconciler) reconcilePrepareForResize(ctx context.Context, blobMgr blobs.BlobManager, volume *v1alpha1.Volume, online bool) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 	needsUpdate := false
@@ -392,19 +396,19 @@ func (r *VolumeReconciler) reconcilePrepareForResize(ctx context.Context, blobMg
 		condition1 := metav1.Condition{
 			Type:    v1alpha1.VolumeConditionDataSourceCompleted,
 			Status:  metav1.ConditionFalse,
-			Reason:  "Resizing",
+			Reason:  conditionReasonResizing,
 			Message: "volume is unavailable while resizing",
 		}
 		condition2 := metav1.Condition{
 			Type:    v1alpha1.VolumeConditionAvailable,
 			Status:  metav1.ConditionFalse,
-			Reason:  "Resizing",
+			Reason:  conditionReasonResizing,
 			Message: "volume is unavailable while resizing",
 		}
 		condition3 := metav1.Condition{
 			Type:    v1alpha1.VolumeConditionAbnormal,
 			Status:  metav1.ConditionTrue,
-			Reason:  "Resizing",
+			Reason:  conditionReasonResizing,
 			Message: "volume unavailable during expansion",
 		}
 		// All three must be set, in every case, even when the first one

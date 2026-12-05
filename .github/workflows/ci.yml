@@ -30,8 +30,9 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          # Honors go.mod (go 1.24.0 / toolchain go1.24.9); pinned so the
-          # aged golangci-lint v1.x used by the Makefile keeps working.
+          # Honors go.mod (currently go 1.26.0); the toolchain also feeds the
+          # Makefile-local golangci-lint, which must be built with a Go at
+          # least as new as the go directive.
           go-version-file: go.mod
           cache: true
 

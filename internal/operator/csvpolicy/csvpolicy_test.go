@@ -157,7 +157,7 @@ func TestDriverContainersCarryExplicitSecurityContext(t *testing.T) {
 			}
 			scMap, _ := sc["capabilities"].(map[string]any)
 			drop, _ := scMap["drop"].([]any)
-			var dropped []string
+			dropped := make([]string, 0, len(drop))
 			for _, d := range drop {
 				dropped = append(dropped, d.(string))
 			}
