@@ -258,7 +258,17 @@ func InterestedNodes(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv, attac
 	if thinPoolLv.Spec.ActiveOnNode != "" {
 		for i := range thinPoolLv.Spec.ThinLvs {
 			thinLvSpec := &thinPoolLv.Spec.ThinLvs[i]
-			if strings.Contains(thinLvSpec.Name, "clone-") && thinLvSpec.State.Name == v1alpha1.ThinLvSpecStateNameActive {
+			// Exact clone-source naming: the clone machinery creates
+			// the temporary LV as VolumeToThinLvName("clone-" + volume)
+			// (volume_node_controller.go), so a clone source is exactly
+			// "thin-clone-<volume>".  Matching on a loose "clone-"
+			// substring would also match user-chosen Volume names that
+			// happen to contain it (an LV "thin-x-clone-1" for a volume
+			// "x-clone-1") and pin activation to the current owner for
+			// a volume that is not cloning at all.  Same precise chain
+			// orphan_reclaim.go recognizes.
+			if strings.HasPrefix(thinLvSpec.Name, VolumeToThinLvName("clone-")) &&
+				thinLvSpec.State.Name == v1alpha1.ThinLvSpecStateNameActive {
 				// slices.DeleteFunc mutates the backing array in place,
 				// and callers pass the live volume.Spec.AttachToNodes
 				// slice: deleting without cloning silently removed nodes

@@ -5,6 +5,7 @@ package commands_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -109,33 +110,6 @@ func TestLvmSize(t *testing.T) {
 	}
 	if !containsSeq(calls[0], "lvs", "--devicesfile", "vg0") || !containsSeq(calls[0], "vg0/lv1") {
 		t.Errorf("unexpected lvm arguments: %v", calls[0])
-	}
-}
-
-func TestLvmLvHasTag(t *testing.T) {
-	fake := fakeexec.New(t)
-
-	fake.Add("lvm", 0, "  1 image listed.\n")
-	got, err := commands.LvmLvHasTag("vg0", "lv1", "my-tag")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !got {
-		t.Error("LvmLvHasTag() = false, want true when lvs produces output")
-	}
-
-	fake.Add("lvm", 0, "")
-	got, err = commands.LvmLvHasTag("vg0", "lv1", "my-tag")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got {
-		t.Error("LvmLvHasTag() = true, want false when lvs produces no output")
-	}
-
-	fake.Add("lvm", 1, "SomeError: device missing")
-	if _, err := commands.LvmLvHasTag("vg0", "lv1", "my-tag"); err == nil {
-		t.Error("LvmLvHasTag() = nil error, want error when lvm fails")
 	}
 }
 
@@ -483,20 +457,6 @@ func TestLvmListLVsIgnoresStderrNoise(t *testing.T) {
 	}
 }
 
-func TestLvmLvHasTagIgnoresStderrNoise(t *testing.T) {
-	fake := fakeexec.New(t)
-	// No report rows on stdout; stderr warning must not count as output.
-	fake.AddWithStderr("lvm", 0, "", udevWarning)
-
-	got, err := commands.LvmLvHasTag("vg0", "lv1", "my-tag")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got {
-		t.Error("LvmLvHasTag() = true, want false when only stderr has bytes")
-	}
-}
-
 func TestLvmErrorKeepsStderrText(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.AddWithStderr("lvm", 5, "",
@@ -659,7 +619,7 @@ func TestContextVariantBoundedness(t *testing.T) {
 	})
 }
 
-func TestIsTimedOutClassification(t *testing.T) {
+func TestTimeoutClassification(t *testing.T) {
 	t.Run("wrapper expiry surfaces as ErrTimedOut", func(t *testing.T) {
 		fake := fakeexec.New(t)
 		// Replace the recording passthrough with an "expired" wrapper.
@@ -668,8 +628,8 @@ func TestIsTimedOutClassification(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected an error when the wrapper kills the command")
 		}
-		if !commands.IsTimedOut(err) {
-			t.Errorf("IsTimedOut(%v) = false, want true", err)
+		if !errors.Is(err, commands.ErrTimedOut) {
+			t.Errorf("errors.Is(%v, ErrTimedOut) = false, want true", err)
 		}
 		if output.ExitCode != 137 {
 			t.Errorf("ExitCode = %d, want 137", output.ExitCode)
@@ -687,8 +647,8 @@ func TestIsTimedOutClassification(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected the lvm failure to propagate")
 		}
-		if commands.IsTimedOut(err) {
-			t.Errorf("IsTimedOut(%v) = true, want false for exit 5", err)
+		if errors.Is(err, commands.ErrTimedOut) {
+			t.Errorf("errors.Is(%v, ErrTimedOut) = true, want false for exit 5", err)
 		}
 	})
 
@@ -700,8 +660,8 @@ func TestIsTimedOutClassification(t *testing.T) {
 		}()
 		if _, err := commands.RunInContainerContext(ctx, "sleep", "5"); err == nil {
 			t.Fatal("expected the canceled command to fail")
-		} else if commands.IsTimedOut(err) {
-			t.Errorf("IsTimedOut(%v) = true, want false for a plain cancel", err)
+		} else if errors.Is(err, commands.ErrTimedOut) {
+			t.Errorf("errors.Is(%v, ErrTimedOut) = true, want false for a plain cancel", err)
 		}
 	})
 
@@ -712,8 +672,8 @@ func TestIsTimedOutClassification(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected the expired command to fail")
 		}
-		if !commands.IsTimedOut(err) {
-			t.Errorf("IsTimedOut(%v) = false, want true for an exceeded deadline", err)
+		if !errors.Is(err, commands.ErrTimedOut) {
+			t.Errorf("errors.Is(%v, ErrTimedOut) = false, want true for an exceeded deadline", err)
 		}
 	})
 }
@@ -738,8 +698,8 @@ func TestRealExecTimeoutKillsRealProcess(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Errorf("hung command returned only after %v, want ~1 s", elapsed)
 	}
-	if !commands.IsTimedOut(err) {
-		t.Errorf("IsTimedOut(%v) = false, want true", err)
+	if !errors.Is(err, commands.ErrTimedOut) {
+		t.Errorf("errors.Is(%v, ErrTimedOut) = false, want true", err)
 	}
 	// The kill surfaces as a reflected SIGKILL death (coreutils timeout
 	// re-raises the signal; ExitCode() == -1), as exit status 137, or as

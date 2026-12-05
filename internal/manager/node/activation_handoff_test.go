@@ -119,8 +119,7 @@ func newHandoffPool(name, activationNode string) *v1alpha1.ThinPoolLv {
 	}
 	pool.Status.ActiveOnNode = activationNode
 	lvStatus.State = v1alpha1.ThinLvStatusState{
-		Name:   v1alpha1.ThinLvStatusStateNameActive,
-		Active: &v1alpha1.ThinLvStatusStateActive{Path: "/dev/" + hVg + "/thin-" + name},
+		Name: v1alpha1.ThinLvStatusStateNameActive,
 	}
 	apimeta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{
 		Type: v1alpha1.ThinPoolLvConditionActive, Status: metav1.ConditionTrue, Reason: "Test",
@@ -776,8 +775,7 @@ func TestHandoffClaimFightDeactivationYieldsToStampedNewOwner(t *testing.T) {
 		}
 		fresh.Status.ActiveOnNode = hNodeB
 		fresh.Status.ThinLvs[0].State = v1alpha1.ThinLvStatusState{
-			Name:   v1alpha1.ThinLvStatusStateNameActive,
-			Active: &v1alpha1.ThinLvStatusStateActive{Path: "/dev/" + hVg + "/thin-vol60-fight"},
+			Name: v1alpha1.ThinLvStatusStateNameActive,
 		}
 		apimeta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
 			Type: v1alpha1.ThinPoolLvConditionActive, Status: metav1.ConditionTrue, Reason: "Activated",
@@ -868,7 +866,7 @@ func TestHandoffClaimFightStampKeepsForeignFields(t *testing.T) {
 			t.Errorf("fighting writer get: %v", err)
 			return
 		}
-		fresh.Status.ThinLvs[0].State.Active.Path = "/dev/competing-writer"
+		fresh.Status.ThinLvs[0].SizeBytes = 110 * hMib
 		if err := base.Status().Update(context.Background(), fresh); err != nil {
 			t.Errorf("fighting writer update: %v", err)
 		}
@@ -884,8 +882,8 @@ func TestHandoffClaimFightStampKeepsForeignFields(t *testing.T) {
 	if got.Status.ActiveOnNode != hNodeA {
 		t.Errorf("claim = %q, want this node's activation stamp", got.Status.ActiveOnNode)
 	}
-	if got.Status.ThinLvs[0].State.Active == nil || got.Status.ThinLvs[0].State.Active.Path != "/dev/competing-writer" {
-		t.Errorf("thin LV active path = %+v, want the concurrent writer's path preserved (no whole stale status write)", got.Status.ThinLvs[0].State)
+	if got.Status.ThinLvs[0].SizeBytes != 110*hMib {
+		t.Errorf("thin LV status size = %d, want the concurrent writer's 110 MiB preserved (no whole stale status write)", got.Status.ThinLvs[0].SizeBytes)
 	}
 }
 

@@ -16,16 +16,6 @@ func Any[T any](list []T, predicate func(T) bool) bool {
 	return false
 }
 
-func Filter[T any](list []T, predicate func(T) bool) []T {
-	var result []T
-	for _, e := range list {
-		if predicate(e) {
-			result = append(result, e)
-		}
-	}
-	return result
-}
-
 func Map[T any, U any](list []T, f func(T) U) []U {
 	result := make([]U, 0, len(list))
 	for _, e := range list {
@@ -63,22 +53,6 @@ func RemoveAll[T comparable](list []T, elem T) []T {
 		}
 	}
 	return list
-}
-
-func SetsEqual[T comparable](a, b []T) bool {
-	for _, e := range a {
-		if !slices.Contains(b, e) {
-			return false
-		}
-	}
-
-	for _, e := range b {
-		if !slices.Contains(a, e) {
-			return false
-		}
-	}
-
-	return true
 }
 
 func Deduplicate[T comparable](list []T) []T {

@@ -158,15 +158,6 @@ func (p *HostProvisioner) WaitReady(ctx context.Context) error {
 	}
 }
 
-// HostID returns the reserved id once known (0 before).  Used in logs
-// and by the lockspace starter's messages.
-func (p *HostProvisioner) HostID() int {
-	if p == nil {
-		return 0
-	}
-	return p.hostID
-}
-
 // Start runs provisioning passes until Ready, then idles until the
 // manager shuts down.  It always returns nil (a node that cannot
 // provision degrades to events, never to a crash loop of the manager).

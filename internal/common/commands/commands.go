@@ -48,16 +48,10 @@ type Output struct {
 // ErrTimedOut marks the error of a command that hit a bounded execution
 // timeout: killed by the host-side `timeout` wrapper (SIGKILL death or
 // exit code 137/124, see timeoutKillExitCode) or cut off by an exceeded
-// caller deadline.  Reconcilers can branch on it with IsTimedOut to
-// requeue with a clear message instead of treating the kill like any
-// other command failure.
+// caller deadline.  Reconcilers can branch on it with
+// errors.Is(err, ErrTimedOut) to requeue with a clear message instead of
+// treating the kill like any other command failure.
 var ErrTimedOut = errors.New("command timed out")
-
-// IsTimedOut reports whether err is (or wraps) a timeout of a command
-// run through this package.
-func IsTimedOut(err error) bool {
-	return errors.Is(err, ErrTimedOut)
-}
 
 const (
 	// timeoutCommand is the coreutils timeout binary injected directly in
@@ -1315,23 +1309,6 @@ func LvmLvExtendIdempotent(args ...string) (Output, error) {
 	}
 
 	return output, err
-}
-
-// Low-level check for an exact tag match.
-func LvmLvHasTag(vgName string, lvName string, tag string) (bool, error) {
-	output, err := Lvm(
-		"lvs",
-		"--devicesfile", vgName,
-		"--select", fmt.Sprintf("lv_tags = {\"%s\"}", tag),
-		fmt.Sprintf("%s/%s", vgName, lvName),
-	)
-	if err != nil {
-		return false, err
-	}
-
-	// there is output only if the tag is present (stdout only: a stderr
-	// warning must not be mistaken for a report row)
-	return len(bytes.TrimSpace(output.Stdout)) > 0, nil
 }
 
 // Low-level creation of a complete tag.
