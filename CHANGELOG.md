@@ -320,6 +320,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   one-time `vgcreate --shared`, and the deliberate absence of watchdog
   fencing (`sanlock -w 0`).
 
+- **Reality-sync decides in exactly one place.**  The dm lower-device
+  reality check (`internal/manager/node/reality_sync.go`) had the
+  issue #58/#60 guards implemented twice — imperative short-circuits
+  in the collecting function and mirrored decision branches in
+  `decideLowerSync`, four of which production could no longer reach.
+  The collector now only gathers observations (dm status, plus the
+  local LV size where local LVM is a source of truth at all) and acts
+  on the returned action, so a future guard change cannot land in one
+  copy and drift in the other.  External behavior is unchanged; one
+  read-only `lvs` size probe per healthy-device attach is the price —
+  the same size the normal path's `ensureThinLvSize` queries moments
+  later anyway.
+
+- **The forced-takeover annotation is consumed by one implementation.**
+  The ONE-SHOT consumption of `kubusan.io/force-activate` (optimistic
+  retry over a fresh read, remove only while the annotation still
+  names this node) existed identically in the ThinPoolLv node
+  controller and in CSI `NodeStageVolume`; both now delegate to
+  `internal/common/takeover.Consume`.  Protocol and log lines are
+  unchanged.
+
+
+### Removed
+
+- **The write-only `Status.ThinLvs[].State.Active` field of the
+  ThinPoolLv CRD.**  The activation-path metadata had no consumer —
+  only the node controller's status stamp ever produced it, and the
+  source TODO itself asked whether it was used.  Removing it shrinks
+  the CRD schema and every active-LV status write; display metadata
+  only, no behavior depends on it (stored objects lose the key on
+  their next status write, the regenerated CRD prunes it).
+
+- **Dead exported helpers and a comment that promised users.**
+  `commands.LvmLvHasTag` (no production caller),
+  `commands.IsTimedOut` (nothing branched on it; branch with
+  `errors.Is(err, commands.ErrTimedOut)` on the sentinel, which stays
+  and is now what its documentation names), `HostProvisioner.HostID()`
+  (its comment claimed log and lockspace-starter usage neither had)
+  and the test-only `slices.Filter`/`slices.SetsEqual`.
+
 
 ### Fixed
 
@@ -653,6 +693,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   helper now also advances the reconcile copy's resourceVersion so a
   follow-up status update in the same pass no longer conflicts with
   the claim itself.
+
+- **Clone-source detection no longer matches user-chosen volume
+  names.**  `InterestedNodes` recognized a temporary clone-source LV
+  by `clone-` anywhere in the LV name, so a volume merely named e.g.
+  `x-clone-1` pinned pool activation to the current owner for as long
+  as its LV was active — a volume that is not cloning at all.  The
+  match is now the exact generated prefix `thin-clone-`, the same
+  precise chain the orphan reclaim applies.
+
+- **Four misleading observability spots.**  The `UpdateThinPoolLv`
+  failure log inside `SnapshotBlob` said `CreateBlob` (copy-paste,
+  pointed error-hunting at the wrong function); the "sourceThinLv not
+  found" error log reported `<nil>` as its error context and now
+  carries the BadRequest the call returns; the CreateBlob park said
+  "waiting for thin pool creation" while waiting for the thin LV; and
+  one doubled "the The" in an NbdExport reconciler comment.
+
 
 ### Security
 
