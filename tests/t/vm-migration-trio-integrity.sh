@@ -24,8 +24,11 @@
 #     guest dd speaks it, conv=fsync fallback otherwise (same probe as
 #     vm-migration-zero-eio.sh)
 #   * W0 proves the spread: three writer logs advancing CONCURRENTLY,
-#     three Volume CRs attached on three distinct nodes, three distinct
-#     NbdExport hosts
+#     three Volume CRs attached on three distinct nodes, and the serving
+#     shape the v0.17 driver owes them: a single-consumer volume is
+#     activated locally WITHOUT an NbdExport (the driver creates one only
+#     when more than one node is involved); whatever exports do exist
+#     serve from distinct hosts.
 #   * W1 rotates a->n2, b->n3, c->n1; W2 converges all three on n1; W3
 #     spreads back to three nodes. Target placement is steered by a VMI
 #     nodeSelector patch where the cluster allows it (affinity mode),
@@ -494,14 +497,29 @@ echo "W0 concurrent activity (seq tips): a=$( guest_writer_seq a ) b=$( guest_wr
 attached_unique="$( for v in "${letters[@]}"; do volume_attached_nodes "${pv_of[$v]}"; done | tr ' ' '\n' | grep -v '^$' | sort -u | wc -l )"
 (( attached_unique == 3 )) || fail "W0: the three volumes are not attached on three distinct nodes (${attached_unique} distinct)"
 export_hosts=""
+export_local=0
 for v in "${letters[@]}"; do
     name="$( kubectl get --namespace kubusan-system volume "${pv_of[$v]}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
-    [[ -n "${name}" ]] || fail "W0: volume of vm-trio-${v} has no NbdExport (RWX shape?)"
+    if [[ -z "${name}" ]]; then
+        # v0.17 architecture truth: the node driver creates an NbdExport
+        # only when the volume's activation is interesting to MORE than
+        # one node (reconcileThinNBDSetup returns without an export while
+        # len(nodes) <= 1). A single-consumer RWX attach is served by the
+        # local activation alone -- no export is the CORRECT shape here,
+        # requiring one unconditionally contradicts the architecture under
+        # test. It is only wrong when the volume really is attached on
+        # more than one node.
+        attached="$( volume_attached_nodes "${pv_of[$v]}" | wc -w )"
+        (( attached == 1 )) ||
+            fail "W0: volume of vm-trio-${v} has no NbdExport but ${attached} attached nodes (multi-node serving needs an export)"
+        export_local=$(( export_local + 1 ))
+        continue
+    fi
     host="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.host}' )"
     list_has "${host}" "${export_hosts}" && fail "W0: two NbdExports serve from ${host}"
     export_hosts="${export_hosts} ${host}"
 done
-echo "W0: three NbdExports on three hosts:${export_hosts}"
+echo "W0: NbdExport hosts:${export_hosts}; ${export_local}/3 volumes served single-consumer without export (local activation)"
 scrub_wave W0
 stop_samplers
 
