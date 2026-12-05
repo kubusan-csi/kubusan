@@ -225,6 +225,58 @@ jobs:
       - name: Build image
         run: docker build -f Containerfile -t kubusan:ci .
 
+  # The hand-maintained deploy trees have no generator and no other CI
+  # job touches them, so a refactor that renames a resource they
+  # reference goes unnoticed.  Parse/reference-validate every overlay
+  # with kustomize and YAML-validate the example manifests that have no
+  # kustomization of their own.  Client-only: no cluster, no registry.
+  deploy-overlays:
+    name: Deploy overlays parse
+    runs-on: ubuntu-latest
+    env:
+      # Pinned to the same version as the existing bundle/release.sh
+      # jobs' KUBECTL_VERSION (update all together with regenerated
+      # bundle commits; consolidating the duplicated install steps is a
+      # separate cleanup).
+      KUBECTL_VERSION: v1.36.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kubectl and PyYAML
+        run: |
+          set -o errexit -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+          curl -fsSL -o kubectl \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+
+      - name: Kustomize the hand-maintained overlays
+        run: |
+          set -o errexit -o pipefail
+          for dir in deploy/openshift deploy/devel deploy/kubernetes/preflight; do
+            echo "::group::${dir}"
+            kubectl kustomize "${dir}" > /dev/null
+            echo "OK ${dir}"
+            echo "::endgroup::"
+          done
+
+      # deploy/kubernetes/examples/ is a plain manifest directory (no
+      # kustomization.yaml), so it gets the cluster-free equivalent of
+      # apply --dry-run=client: strict YAML parsing.
+      - name: YAML-validate the example manifests
+        run: |
+          set -o errexit -o pipefail
+          python3 - <<'EOF'
+          import glob, sys, yaml
+          files = sorted(glob.glob("deploy/kubernetes/examples/*.yaml"))
+          for f in files:
+              list(yaml.safe_load_all(open(f)))
+              print("OK", f)
+          if not files:
+              sys.exit("no example manifests found -- did the tree move?")
+          EOF
+
   # Every commit must carry a "Signed-off-by" trailer per
   # developercertificate.org (see CONTRIBUTING.md).  Pure git: we walk
   # the PR's base..head commit range, no third-party actions.
