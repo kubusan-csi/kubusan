@@ -7,16 +7,14 @@ import (
 	"fmt"
 	"slices"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/common/takeover"
 )
 
 // Forced takeover protocol (issue #65)
@@ -227,44 +225,14 @@ func (r *ThinPoolLvNodeReconciler) syncForceActivatedCondition(thinPoolLv *v1alp
 
 // consumeForceTakeover removes the force-activate annotation from the
 // Volume behind poolName after the takeover it commanded has been
-// established on this node, making the operator command ONE-SHOT
-// (v0.16.0 review, Medium: a leftover annotation re-asserted ownership
-// level-triggered forever and could flip activation back from a later
-// live owner).
-//
-// The takeover itself is fully functional while the annotation is
-// present, with idempotent watch-driven retries; consumption runs only
-// after commitActivationClaim stamped this node as the activation
-// owner.  A crash in between is level-triggered recovery material: the
-// next pass finds the annotation still aimed here with activation
-// established and consumes it again (no-op once gone).
-//
-// Re-arming: annotating the SAME node name again after consumption is
-// a fresh, armed command (docs/1 runbook).  The optimistic-lock
-// conflict retry only removes the annotation while it still names this
-// node as read, and a no-op when it no longer does.
+// established on this node (see takeover.Consume for the ONE-SHOT
+// semantics).  Consumption runs only after commitActivationClaim
+// stamped this node as the activation owner; a crash in between is
+// level-triggered recovery material -- the next pass finds the
+// annotation still aimed here with activation established and consumes
+// it again.
 func (r *ThinPoolLvNodeReconciler) consumeForceTakeover(ctx context.Context, poolName string) error {
-	key := types.NamespacedName{Name: poolName, Namespace: config.Namespace}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		volume := &v1alpha1.Volume{}
-		if err := r.Get(ctx, key, volume); err != nil {
-			if apierrors.IsNotFound(err) {
-				// The Volume is gone (deletion in progress): there is
-				// no command left to consume.
-				return nil
-			}
-			return err
-		}
-		if volume.GetAnnotations()[config.ForceActivateAnnotation] != config.LocalNodeName {
-			return nil // already consumed, gone, or aimed elsewhere
-		}
-		delete(volume.Annotations, config.ForceActivateAnnotation)
-		if err := r.Update(ctx, volume); err != nil {
-			return err
-		}
-		log.FromContext(ctx).Info("force-activate takeover established; consumed the one-shot annotation "+
-			"(annotate the same node again to command another takeover)",
-			"volume", key.Name, "node", config.LocalNodeName)
-		return nil
-	})
+	return takeover.Consume(ctx, r.Client,
+		types.NamespacedName{Name: poolName, Namespace: config.Namespace},
+		"takeover established")
 }

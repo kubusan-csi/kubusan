@@ -22,6 +22,7 @@ import (
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
 	kubusanslices "kubusan.io/kubusan/internal/common/slices"
+	"kubusan.io/kubusan/internal/common/takeover"
 	"kubusan.io/kubusan/internal/csi/common/validate"
 )
 
@@ -178,32 +179,12 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 }
 
 // consumeForceTakeover removes the kubusan.io/force-activate annotation
-// from the Volume once staging on the named node has succeeded, making
-// the operator command one-shot.  Mirrors the thin-pool path
-// (internal/manager/node consumeForceTakeover): optimistic-lock retry
-// over a fresh read, no-op when the annotation is gone or aimed at
-// another node, no-op when the Volume is already deleted.
+// from the Volume once staging on the named node has succeeded (see
+// takeover.Consume for the ONE-SHOT semantics) -- the same consumption
+// the thin-pool path performs once activation is established, reached
+// here because linear/volume-mode volumes have no ThinPoolLv.
 func (s *NodeServer) consumeForceTakeover(ctx context.Context, namespacedName client.ObjectKey) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		fresh := &v1alpha1.Volume{}
-		if err := s.client.Get(ctx, namespacedName, fresh); err != nil {
-			if errors.IsNotFound(err) {
-				return nil // deletion raced us: no command left to consume
-			}
-			return err
-		}
-		if fresh.GetAnnotations()[config.ForceActivateAnnotation] != config.LocalNodeName {
-			return nil // already consumed, gone, or aimed elsewhere
-		}
-		delete(fresh.Annotations, config.ForceActivateAnnotation)
-		if err := s.client.Update(ctx, fresh); err != nil {
-			return err
-		}
-		log.FromContext(ctx).Info("force-activate takeover staged; consumed the one-shot annotation "+
-			"(annotate the same node again to command another takeover)",
-			"volume", namespacedName.Name, "node", config.LocalNodeName)
-		return nil
-	})
+	return takeover.Consume(ctx, s.client, namespacedName, "takeover staged")
 }
 
 // capabilityIsSingleNode reports whether a CSI access mode pins the
