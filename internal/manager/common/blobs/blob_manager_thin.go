@@ -204,7 +204,6 @@ func (m *ThinBlobManager) CreateBlob(ctx context.Context, name string, binding s
 	if !m.checkThinLvExists(thinPoolLv, thinLvName, sizeBytes) {
 		return util.NewWatchPending("waiting for thin LV creation")
 	}
-	// TODO propagate back errors
 
 	// update thinPoolLv to clear Spec.ActiveOnNode, if necessary
 
@@ -279,7 +278,6 @@ func (m *ThinBlobManager) SnapshotBlob(ctx context.Context, name string, binding
 	if !m.checkThinLvExists(thinPoolLv, thinLvName, 0) {
 		return util.NewWatchPending("waiting for blob creation")
 	}
-	// TODO propagate back errors
 
 	// update thinPoolLv to clear Spec.ActiveOnNode, if necessary
 
