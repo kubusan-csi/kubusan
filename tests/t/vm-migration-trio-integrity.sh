@@ -37,8 +37,9 @@
 #     reported
 #   * after EVERY wave, while the writers keep running: guest uptime
 #     never went backwards (no reboot); per moved volume exactly the
-#     path of activation owners (never an empty/deactivated entry, never
-#     a revisited node -- the detach/re-attach churn signature),
+#     path of activation owners (no ownerless window longer than the
+#     driver's release->activate hand-off of <= 6 s, never a revisited
+#     node -- the detach/re-attach churn signature),
 #     attachedToNodes == the new node only, the NbdExport left the
 #     source, the source holds no dm device with open count > 0, and no
 #     LockspaceStartFailed events; then the in-guest SCRUBBER verifies
@@ -357,18 +358,29 @@ wave_hygiene() {
             fail "vm-trio-${v}: uptime went backwards (${uptime_of[$v]} -> ${up}) during wave ${current_wave} -- guest rebooted instead of migrating"
         uptime_of[$v]=$up
         [[ "${old}" == "${new}" ]] && continue
-        # activation-owner history from this wave's samples: never an
-        # empty (deactivated) entry mid-run, never a revisited node, and
-        # it must end on the running node. Beware the sampling race the
-        # zero-eio run hit (F9): wait for the target sample to exist
-        # before reading history, and scope it to this VM's lines.
+        # activation-owner history from this wave's samples: no revisited
+        # node, and it must end on the running node. Beware the sampling
+        # race the zero-eio run hit (F9): wait for the target sample to
+        # exist before reading history, and scope it to this VM's lines.
         if ! ksan-poll 2 31 \
             "awk -v vm='vm-trio-${v}' -v n='${new}' '\$2 == vm && \$3 == n { found = 1 } END { exit !found }' '${apm_log}'"; then
             fail "activation-owner sampler never recorded ${new} for vm-trio-${v} although the VMI runs there (sampling race; last: $( tail -n 3 "${apm_log}" | tr '\n' ';' ))"
         fi
         history="$( awk -v vm="vm-trio-${v}" '$2 == vm && $3 != "" && $3 != last3 { print $3; last3 = $3 }' "${apm_log}" )"
-        empties="$( awk -v vm="vm-trio-${v}" '$2 == vm && $3 == "" { c++ } END { print c + 0 }' "${apm_log}" )"
-        (( empties == 0 )) || fail "vm-trio-${v}: activation dropped to no owner mid-wave (${empties} empty samples in ${apm_log})"
+        # The standalone driver hands a volume over by RELEASE-then-
+        # ACTIVATE: the old node deactivates first, the new one activates
+        # afterwards; guest I/O in between is bridged by the suspended/
+        # zero-table dm device that blocks instead of failing (the driver
+        # log says so verbatim: "leaving suspended/zero dm device in
+        # place ... hand-off in flight"). ThinPoolLv.status.activeOnNode
+        # therefore legitimately passes through a brief empty window
+        # during every wave. Zero tolerance was written for the old
+        # always-on-export architecture with overlapping owners. A
+        # BOUNDED ownerless window (<= 3 consecutive 2 s samples = 6 s)
+        # is ok; longer ones still fail, and data integrity is asserted
+        # independently by the ledger scrubs, ERR==0 and host-side e2fsck.
+        empties="$( awk -v vm="vm-trio-${v}" '$2 == vm { if ($3 == "") { run++; if (run > max) max = run } else run = 0 } END { print max + 0 }' "${apm_log}" )"
+        (( empties <= 3 )) || fail "vm-trio-${v}: activation had NO owner for ${empties} consecutive samples (>6 s) mid-wave in ${apm_log}"
         seen=''
         # shellcheck disable=SC2086  # deliberate word splitting: node names, one per line
         for hop in ${history}; do
