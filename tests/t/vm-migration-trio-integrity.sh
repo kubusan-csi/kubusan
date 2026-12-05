@@ -634,8 +634,15 @@ for v in "${letters[@]}"; do
     python3 "${KSAN_VM_CONSOLE}" --namespace "${KUBUSAN_VM_NAMESPACE}" -- "vm-trio-${v}" "sync" "sync; sudo poweroff" > /dev/null 2>&1 || true
 done
 for v in "${letters[@]}"; do
+    # Poll for the clean stop, accepting either terminal shape: phase
+    # Succeeded, or the VMI object collected. With runStrategy Manual
+    # this cluster's KubeVirt KEEPS the VMI in phase Succeeded after a
+    # guest poweroff (measured: all three VMIs reached Succeeded, the
+    # poweroff itself was clean), so polling only for "object gone" --
+    # what older KubeVirt does -- can never succeed here. Either shape
+    # proves the guest shut down; anything else must not be fscked.
     if ! ksan-poll 2 61 \
-        "[[ -z \"\$( kubectl get virtualmachineinstance \"vm-trio-${v}\" --namespace '${KUBUSAN_VM_NAMESPACE}' --ignore-not-found )\" ]]"; then
+        "[[ -z \"\$( kubectl get virtualmachineinstance \"vm-trio-${v}\" --namespace '${KUBUSAN_VM_NAMESPACE}' --ignore-not-found )\" || \"\$( kubectl get virtualmachineinstance \"vm-trio-${v}\" --namespace '${KUBUSAN_VM_NAMESPACE}' --ignore-not-found -o jsonpath='{.status.phase}' 2> /dev/null )\" == 'Succeeded' ]]"; then
         fail "vm-trio-${v} did not shut down cleanly within 120s (refusing to fsck a possibly-dirty filesystem -- no forced stop here)"
     fi
 done
