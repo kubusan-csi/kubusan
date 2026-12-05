@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# shellcheck shell=bash disable=SC2034  # this is a library: "unused" vars are used by the sourcing scripts
+# shellcheck shell=bash disable=SC2034,SC2154  # this is a library: "unused" vars are used by the sourcing scripts, and "unset" ones (maxpool_file, lvm_wrapper_dir, lvm_wrapper_tag, wrapper) are set by them
 #
 # Shared configuration and helpers for the KubuSAN multi-node lab
 # (Tier T2). Sourced by vm3-create.sh, vm3-ctl.sh, build-cluster.sh,
@@ -217,4 +217,105 @@ qsd_stop() {
 	if qsd_alive; then kill "$(cat "${qsd_pid}")" 2>/dev/null || true; fi
 	if lun1_qsd_alive; then kill "$(cat "${lun1_qsd_pid}")" 2>/dev/null || true; fi
 	rm -f "${qsd_pid}" "${lun1_qsd_pid}"
+}
+
+# --- shared scenario helpers ------------------------------------------------
+# The lab scenario scripts used to redefine these helpers file by file, and
+# the copies had begun to diverge (see the per-helper notes). They live here
+# now; the success semantics of every variant are unchanged.
+
+# The kubectl runner the helpers below use. Scripts whose cluster is only
+# reachable through the lab server VM (everything driving kubectl via
+# lab3_ssh) override it after sourcing, e.g.
+#     lab3_kubectl() { lab3_ssh server "kubectl $*"; }
+# Default: kubectl on the host. (smoke.sh is special: its whole scenario
+# body is a heredoc executed INSIDE the server VM, so none of these lib
+# functions reach it -- smoke.sh keeps literal remote copies.)
+lab3_kubectl() { kubectl "$@"; }
+
+# delete resources with the zombie-safe pattern: bounded --wait plus
+# force fallback (blocked CSI teardowns must not hang the scenario).
+cleanup_res() { # <kind>/<name>...
+	local r
+	for r in "$@"; do
+		lab3_kubectl delete "${r}" --wait=true --timeout=90s --ignore-not-found 2>/dev/null ||
+			lab3_kubectl delete "${r}" --force --grace-period=0 --wait=false --ignore-not-found 2>/dev/null || true
+	done
+}
+
+# wait until the pod reports Running. Home of the two former lab3
+# variants: smoke.sh had the strict one (default rounds + failure
+# diagnostics), power-fail.sh and t2-matrix.sh a bare one. Unified to
+# the strict variant -- a timeout now shows what kubectl sees instead of
+# only returning 1; callers that pass <rounds> behave as before. (The
+# strict original in smoke.sh stays a literal copy there: its scenario
+# runs inside the server VM and never sources this lib.)
+wait_pod_running() { # <pod> [rounds]
+	local rounds="${2:-48}" _
+	for _ in $(seq "${rounds}"); do
+		[[ "$(lab3_kubectl get pod "$1" -o "jsonpath={.status.phase}" 2>/dev/null)" == Running ]] && return 0
+		sleep 5
+	done
+	echo "pod $1 not Running:"
+	lab3_kubectl get pod "$1" -o wide
+	lab3_kubectl get events --sort-by=.lastTimestamp | tail -8
+	return 1
+}
+
+# name of the kubusan-lockd pod running on a node.
+# Divergence note: shared-lockd.sh failed when no pod answered, while
+# thinlock-repro.sh silently returned empty. The failing variant won --
+# callers that deliberately poll through a lockd restart say so with an
+# explicit "|| true".
+lockd_pod() { # <node>
+	local pod
+	pod=$(lab3_kubectl -n kubusan-system get pods \
+		-l app.kubernetes.io/component=lockd \
+		--field-selector spec.nodeName=${1} \
+		-o "jsonpath={.items[0].metadata.name}" 2>/dev/null) || true
+	[[ -n "${pod}" ]] || { echo "no kubusan-lockd pod on ${1}" >&2; return 1; }
+	echo "${pod}"
+}
+
+# node where the volume's thin LV is activated ("" when unknown).
+# The repro-k5.sh and thinlock-repro.sh copies differed in formatting
+# only; both bodies were the same query.
+active_on() { # <thinpoollv-name>
+	lab3_kubectl -n kubusan-system get thinpoollvs "$1" -o "jsonpath={.status.activeOnNode}" 2>/dev/null || true
+}
+
+# run a command string on every lab node
+on_nodes() { # <command-string>
+	local cmd=$1 node
+	for node in "${nodes[@]}"; do
+		lab3_ssh "${node}" "${cmd}"
+	done
+}
+
+# --- /usr/sbin/lvm wrapper plumbing (pool-full-snapshot.sh, repro-f5.sh) ---
+# install_lvm_wrapper stashes the real binary in ${lvm_wrapper_dir} (off
+# the default PATH) and installs the scenario's wrapper from ${wrapper};
+# remove_lvm_wrapper reverses it but only ever deletes a /usr/sbin/lvm
+# that carries the scenario's ${lvm_wrapper_tag} marker. ${maxpool_file}
+# is the refuse-threshold file the wrapper reads. All three variables are
+# set by the sourcing scripts -- the copies these functions replace were
+# identical except for those exact values.
+install_lvm_wrapper() {
+	on_nodes "sudo mkdir -p ${lvm_wrapper_dir} && sudo test -e ${lvm_wrapper_dir}/lvm || sudo mv /usr/sbin/lvm ${lvm_wrapper_dir}/lvm"
+	local node
+	for node in "${nodes[@]}"; do
+		lab3_ssh "${node}" 'sudo tee /usr/sbin/lvm >/dev/null && sudo chmod +x /usr/sbin/lvm' <"${wrapper}"
+	done
+	on_nodes "echo 0 | sudo tee ${maxpool_file} >/dev/null"
+}
+
+remove_lvm_wrapper() {
+	on_nodes "sudo grep -q '${lvm_wrapper_tag}' /usr/sbin/lvm 2>/dev/null && sudo rm -f /usr/sbin/lvm;
+		sudo test -e ${lvm_wrapper_dir}/lvm && sudo mv ${lvm_wrapper_dir}/lvm /usr/sbin/lvm;
+		sudo rmdir ${lvm_wrapper_dir} 2>/dev/null || true;
+		sudo rm -f ${maxpool_file}" || true
+}
+
+set_maxpool() { # <bytes>
+	on_nodes "echo $1 | sudo tee ${maxpool_file} >/dev/null"
 }

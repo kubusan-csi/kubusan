@@ -42,13 +42,13 @@ vs=f5-snap
 evidence_dir="${KUBUSAN_LAB3_EVIDENCE_DIR:-/tmp/lab3-repro-evidence}"
 maxpool_file=/etc/kubusan-f5-maxpool
 orig_threshold=""
-
-on_nodes() { # <command-string>
-	local cmd=$1 node
-	for node in "${nodes[@]}"; do
-		lab3_ssh "${node}" "${cmd}"
-	done
-}
+# on_nodes / install_lvm_wrapper / remove_lvm_wrapper / set_maxpool come
+# from lab3-lib.sh (the copies there match the former local ones except
+# for these two values): this scenario's wrapper identity.
+# shellcheck disable=SC2034  # consumed by the lib's install/remove_lvm_wrapper
+lvm_wrapper_dir=/opt/kubusan-f5
+# shellcheck disable=SC2034  # consumed by the lib's remove_lvm_wrapper
+lvm_wrapper_tag='lab wrapper (F5 repro)'
 
 # Wrapper installed on every node's /usr/sbin/lvm; the real multibit
 # binary moves to /opt/kubusan-f5/lvm (same constraints as documented
@@ -83,26 +83,6 @@ if [[ \$snap == 1 && \$max =~ ^[0-9]+$ ]] && ((max > 0)); then
 fi
 exec \$real "\$@"
 WRAP
-
-install_lvm_wrapper() {
-	on_nodes "sudo mkdir -p /opt/kubusan-f5 && sudo test -e /opt/kubusan-f5/lvm || sudo mv /usr/sbin/lvm /opt/kubusan-f5/lvm"
-	local node
-	for node in "${nodes[@]}"; do
-		lab3_ssh "${node}" 'sudo tee /usr/sbin/lvm >/dev/null && sudo chmod +x /usr/sbin/lvm' <"${wrapper}"
-	done
-	on_nodes "echo 0 | sudo tee ${maxpool_file} >/dev/null"
-}
-
-remove_lvm_wrapper() {
-	on_nodes "sudo grep -q 'lab wrapper (F5 repro)' /usr/sbin/lvm 2>/dev/null && sudo rm -f /usr/sbin/lvm;
-		sudo test -e /opt/kubusan-f5/lvm && sudo mv /opt/kubusan-f5/lvm /usr/sbin/lvm;
-		sudo rmdir /opt/kubusan-f5 2>/dev/null || true;
-		sudo rm -f ${maxpool_file}" || true
-}
-
-set_maxpool() { # <bytes>
-	on_nodes "echo $1 | sudo tee ${maxpool_file} >/dev/null"
-}
 
 pool_of_pvc() {
 	lab3_ssh server "kubectl get pvc ${pvc} -o jsonpath={.spec.volumeName}"

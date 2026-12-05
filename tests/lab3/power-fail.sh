@@ -31,23 +31,9 @@ probe_rounds="${KUBUSAN_LAB3_PF_PROBE_ROUNDS:-48}" # 240 s cross-node probe
 img="${lab3_image}"
 
 v() { lab3_ssh server "$*"; }
-
-cleanup_res() {
-	local r
-	for r in "$@"; do
-		v "kubectl delete ${r} --wait=true --timeout=90s --ignore-not-found" 2>/dev/null ||
-			v "kubectl delete ${r} --force --grace-period=0 --wait=false --ignore-not-found" 2>/dev/null || true
-	done
-}
-
-wait_pod_running() { # <pod> <rounds>
-	local rounds=$2 _
-	for _ in $(seq "${rounds}"); do
-		[[ "$(v "kubectl get pod $1 -o jsonpath={.status.phase} 2>/dev/null")" == Running ]] && return 0
-		sleep 5
-	done
-	return 1
-}
+# the shared helpers (cleanup_res, wait_pod_running) drive kubectl in the
+# server VM, same runner as v:
+lab3_kubectl() { lab3_ssh server "kubectl $*"; }
 
 apply_pod() { # <node>
 	local node=$1

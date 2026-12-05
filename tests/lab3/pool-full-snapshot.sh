@@ -29,13 +29,12 @@ maxpool_file=/etc/kubusan-issue92-maxpool
 # Refuse far beyond any size the fix may grow to: keeps creates failing
 # for the orphan scenario.
 size_stuck=1073741824
-
-on_nodes() { # <command-string>
-	local cmd=$1 node
-	for node in "${nodes[@]}"; do
-		lab3_ssh "${node}" "${cmd}"
-	done
-}
+# on_nodes / install_lvm_wrapper / remove_lvm_wrapper / set_maxpool come
+# from lab3-lib.sh (the copies there match the former local ones except
+# for these two values): this scenario's wrapper identity.
+# shellcheck disable=SC2034  # consumed by the lib's install/remove_lvm_wrapper
+lvm_wrapper_dir=/opt/kubusan-issue92
+lvm_wrapper_tag='lab wrapper (issue #92)'
 
 # Wrapper installed on every node's /usr/sbin/lvm; the real multibit
 # binary moves to /opt/kubusan-issue92/lvm. Two constraints: LVM only
@@ -73,26 +72,6 @@ if [[ \$snap == 1 && \$max =~ ^[0-9]+$ ]] && ((max > 0)); then
 fi
 exec \$real "\$@"
 WRAP
-
-install_lvm_wrapper() {
-	on_nodes "sudo mkdir -p /opt/kubusan-issue92 && sudo test -e /opt/kubusan-issue92/lvm || sudo mv /usr/sbin/lvm /opt/kubusan-issue92/lvm"
-	local node
-	for node in "${nodes[@]}"; do
-		lab3_ssh "${node}" 'sudo tee /usr/sbin/lvm >/dev/null && sudo chmod +x /usr/sbin/lvm' <"${wrapper}"
-	done
-	on_nodes "echo 0 | sudo tee ${maxpool_file} >/dev/null"
-}
-
-remove_lvm_wrapper() {
-	on_nodes "sudo grep -q 'lab wrapper (issue #92)' /usr/sbin/lvm 2>/dev/null && sudo rm -f /usr/sbin/lvm;
-		sudo test -e /opt/kubusan-issue92/lvm && sudo mv /opt/kubusan-issue92/lvm /usr/sbin/lvm;
-		sudo rmdir /opt/kubusan-issue92 2>/dev/null || true;
-		sudo rm -f ${maxpool_file}" || true
-}
-
-set_maxpool() { # <bytes>
-	on_nodes "echo $1 | sudo tee ${maxpool_file} >/dev/null"
-}
 
 pool_lv_name() {
 	# Thin mode gives every volume its own thin pool named after the

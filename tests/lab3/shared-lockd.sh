@@ -28,16 +28,8 @@ source "${script_dir}/lab3-lib.sh"
 
 vg=kubusan-shared
 fail() { echo "SHARED LOCKD FAILED: $*" >&2; exit 1; }
-
-lockd_pod() { # <node> -> the kubusan-lockd pod running there
-	local pod
-	pod=$(lab3_ssh server "kubectl -n kubusan-system get pods \
-		-l app.kubernetes.io/component=lockd \
-		--field-selector spec.nodeName=${1} \
-		-o jsonpath='{.items[0].metadata.name}'" 2>/dev/null) || true
-	[[ -n "${pod}" ]] || { echo "no kubusan-lockd pod on ${1}" >&2; return 1; }
-	echo "${pod}"
-}
+# the shared lockd_pod helper (lab3-lib.sh) drives kubectl in the server VM
+lab3_kubectl() { lab3_ssh server "kubectl $*"; }
 
 # --- 0) the lock stack must already run on every node from the lock DS ----
 # (deploy.sh brought the DaemonSets up; the lockd container started
