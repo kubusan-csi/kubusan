@@ -1,25 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck shell=bash
 #
-# This test verifies that the volume can be accessed consecutively from each
-# node. This ensures that there are no LV activation leaks after a node
-# finishes accessing the volume.
+# This test verifies that an RWX volume can be accessed consecutively from
+# each node. The volume is shared, but each pod is its only consumer for
+# its turn: after a node finishes, the next one must attach and write with
+# no leak from the previous node's attach or activation.
 
 ksan-supported-modes Linear Thin
 ksan-requires-nodes 2 # consecutive cross-node access needs more than one node
 
-ksan-stage 'Creating volume...'
-ksan-create-rwx-volume test-pvc 64Mi
-
-for i in "${!NODES[@]}"; do
-    ksan-stage "Accessing volume from node ${NODES[i]}..."
-    ksan-create-device-pod test-pod --node-selector "${NODES[i]}" \
-        --claim test-pvc -- \
-        bash -c "set -o errexit -o pipefail -o nounset -o xtrace
-dd if=/dev/zero of=/var/pvc bs=1M count=64"
-
-    ksan-wait-for-pod-to-succeed 60 test-pod
-    kubectl delete pod test-pod --timeout=60s
-done
-
-ksan-delete-volume test-pvc
+# shellcheck disable=SC1090,SC2154  # intentional: repo_root is exported by tests/run.sh
+source "${repo_root}/tests/t/lib/consecutive-nodes-common.sh"
+ksan-consecutive-access rwx
