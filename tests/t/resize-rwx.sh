@@ -13,56 +13,34 @@ ksan-stage 'Using pvc from multiple nodes...'
 # Nothing in these pods write, so the entire block should read as all zeroes.
 # This tests that expansion works without exposing uninitialized data.
 for i in "${!NODES[@]}"; do
-    kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-$i
-    spec:
-      nodeName: ${NODES[i]}
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: container
-          image: $TEST_IMAGE
-          command:
-            - bash
-            - -cex
-            - |
-              while :; do
-                  if [[ \$(blockdev --getsize64 /var/pvc) == $((128*1024*1024)) ]]; then
-                      break
-                  fi
-                  sleep 1
-              done
-              # When the node that owns the LVM activation finishes first,
-              # its pod exit unstages the volume and the activation (plus
-              # NBD export) migrates to a remaining node.  That handoff
-              # interrupts in-flight I/O on client nodes by design, so the
-              # integrity check must retry until the fleet settles.  Two
-              # consecutive clean passes are required so a transient state
-              # cannot mask exposure of non-zero data.
-              ok=0
-              for attempt in \$(seq 45); do
-                  if cmp --bytes $((128*1024*1024)) /dev/zero /var/pvc; then
-                      ok=\$((ok + 1))
-                      if [[ \$ok == 2 ]]; then
-                          exit 0
-                      fi
-                  else
-                      ok=0
-                  fi
-                  sleep 1
-              done
-              exit 1
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc
-EOF
+    ksan-create-device-pod "test-pod-$i" --node "${NODES[i]}" --grace 0 \
+        --claim test-pvc -- \
+        bash -cex "while :; do
+    if [[ \$(blockdev --getsize64 /var/pvc) == $((128*1024*1024)) ]]; then
+        break
+    fi
+    sleep 1
+done
+# When the node that owns the LVM activation finishes first,
+# its pod exit unstages the volume and the activation (plus
+# NBD export) migrates to a remaining node.  That handoff
+# interrupts in-flight I/O on client nodes by design, so the
+# integrity check must retry until the fleet settles.  Two
+# consecutive clean passes are required so a transient state
+# cannot mask exposure of non-zero data.
+ok=0
+for attempt in \$(seq 45); do
+    if cmp --bytes $((128*1024*1024)) /dev/zero /var/pvc; then
+        ok=\$((ok + 1))
+        if [[ \$ok == 2 ]]; then
+            exit 0
+        fi
+    else
+        ok=0
+    fi
+    sleep 1
+done
+exit 1"
 done
 
 for i in "${!NODES[@]}"; do

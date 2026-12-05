@@ -16,30 +16,9 @@ ksan-create-rwx-volume test-pvc 64Mi
 ksan-stage 'Mounting volume read-write on all nodes...'
 
 start_pod() {
-    kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-$i
-    spec:
-      nodeName: ${NODES[i]}
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: test
-          image: $TEST_IMAGE
-          command:
-            - sh
-            - -c
-            - "while :; do dd if=/dev/urandom of=/var/pvc count=1 bs=64k status=none || exit; sleep 1; done"
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc
-EOF
+    ksan-create-device-pod "test-pod-$i" --node "${NODES[i]}" --grace 0 \
+        --container test --claim test-pvc -- \
+        sh -c 'while :; do dd if=/dev/urandom of=/var/pvc count=1 bs=64k status=none || exit; sleep 1; done'
 }
 
 # Stagger the starts, to ensure only node 0 is running an NBD server

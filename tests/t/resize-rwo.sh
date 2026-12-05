@@ -11,36 +11,14 @@ ksan-create-rwo-volume test-pvc 64Mi
 ksan-stage 'Using pvc in a pod...'
 # Nothing in this pod writes, so the entire block should read as all zeroes.
 # This tests that expansion works without exposing uninitialized data.
-kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod
-    spec:
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: container
-          image: $TEST_IMAGE
-          command:
-            - bash
-            - -cex
-            - |
-              while :; do
-                  if [[ \$(blockdev --getsize64 /var/pvc) == $((128*1024*1024)) ]]; then
-                      break
-                  fi
-                  sleep 1
-              done
-              cmp --bytes $((128*1024*1024)) /dev/zero /var/pvc
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc
-EOF
+ksan-create-device-pod test-pod --grace 0 --claim test-pvc -- \
+    bash -cex "while :; do
+    if [[ \$(blockdev --getsize64 /var/pvc) == $((128*1024*1024)) ]]; then
+        break
+    fi
+    sleep 1
+done
+cmp --bytes $((128*1024*1024)) /dev/zero /var/pvc"
 
 ksan-wait-for-pod-to-start-running 60 "test-pod"
 ksan-pod-is-running "test-pod"
