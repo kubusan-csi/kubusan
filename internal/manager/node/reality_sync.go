@@ -106,8 +106,11 @@ type lowerSyncInput struct {
 	ZeroTable    bool
 
 	// backing thin LV reality
-	LvPresent   bool
-	LvSizeBytes int64 // 0 when not consulted (device healthy fast path)
+	LvPresent bool
+	// LvSizeBytes is 0 when the local LV could not be consulted: there is
+	// no device yet, or the activation is not this node's to know (NBD
+	// client, activation hand-off in flight).
+	LvSizeBytes int64
 
 	// sizes the CRs demand: thinPoolLv status + Volume spec
 	RecordedBytes int64
@@ -128,7 +131,10 @@ type lowerSyncInput struct {
 	ExpansionPending bool
 }
 
-// decideLowerSync is the pure decision core of the reality-sync pass.
+// decideLowerSync is the pure decision core of the reality-sync pass and the
+// single place where the #58/#60/#73 guards are implemented: realitySyncLower
+// only collects observations and acts on the returned action, so a guard can
+// never live in one half and silently drift in the other.
 //
 // Normal provisioning must not regress: before the first dm.Create there is
 // no device at all, and the zero placeholder table that Create() leaves behind
@@ -226,81 +232,66 @@ func realitySyncLower(
 	log := log.FromContext(ctx).WithValues(
 		"nodeName", config.LocalNodeName, "lv", volume.Spec.VgName+"/"+thinLvName)
 
+	// Data collection only -- every decision, including the issue #58/#60
+	// guards, belongs to decideLowerSync.  The local-LVM consultation below
+	// is not a decision about the dm device either: it is about whether
+	// local LVM is even a source of truth here.  Before the first device
+	// exists there is nothing to compare against, and while the activation
+	// lives on another node (NBD client) or is mid hand-off onto this one,
+	// lvs on this host does not describe the reality any rebuild would
+	// rebuild from -- the LV is activated elsewhere.
 	status, err := dm.GetStatus(ctx, volume.Name)
 	if err != nil {
 		return false, err
 	}
-	if !status.Exists {
-		// Normal provisioning; dm.Create below will create the device.
-		return false, nil
-	}
-	if !status.Suspended && !status.ZeroTable {
-		// Healthy device. The ensureThinLvSize call on the normal path
-		// still guarantees resize-before-table for an online expansion.
-		return false, nil
-	}
-	if opts.NbdClient {
-		// Issue #58: on an NBD client node a suspended or zero-table
-		// lower device is the driver's own stale-export transition
-		// (reconcileThinNBDCleanup suspends the stack and drops the NBD
-		// connection; the attach flow below reconnects and reloads the
-		// tables in place, which works even with live block consumers).
-		// Do not even consult the local LVM: the backing LV is activated
-		// on another node, and AUTO-REPAIR here only races the reload —
-		// and fails EBUSY against pods kubelet will never re-bind.
-		log.Info("reality-sync: leaving suspended/zero dm device in place; this node is an NBD client and the attach flow reloads the tables in place after reconnecting",
-			"suspended", status.Suspended, "zeroTable", status.ZeroTable)
-		return false, nil
-	}
-
-	if opts.HandoffPending {
-		// Hand-off pending: this node has claimed the activation but the
-		// LV is not active here yet (issue #60 hand-off in flight).  The
-		// transitional zero/suspended table is the drain handshake's own
-		// doing, a local consumer holds the upper device open with its
-		// I/O queued on the suspend queue, and there is no local LV
-		// reality to rebuild from (the LV is still activated on the
-		// outgoing owner).  Queue nothing, destroy nothing: the next
-		// reconcile resumes the stack onto the local LV in place.
-		log.Info("reality-sync: leaving suspended/zero dm device in place; this node claimed the activation but the backing LV is not active here yet (activation hand-off in flight)",
-			"suspended", status.Suspended, "zeroTable", status.ZeroTable)
-		return false, nil
-	}
-
-	// The device is wedged.  Read LV reality to decide between rebuilding
-	// on top of it and waiting for it to appear.
-	lvSize, err := commands.LvmSize(volume.Spec.VgName, thinLvName)
-	lvPresent := true
-	if err != nil {
-		if !lvmLvGone(err, nil) {
-			return false, err
-		}
-		lvPresent = false
-		lvSize = 0
-	}
-
-	action := decideLowerSync(lowerSyncInput{
+	in := lowerSyncInput{
 		DeviceExists:     status.Exists,
 		Suspended:        status.Suspended,
 		ZeroTable:        status.ZeroTable,
-		LvPresent:        lvPresent,
-		LvSizeBytes:      lvSize,
 		RecordedBytes:    recordedBytes,
 		SpecBytes:        volume.Spec.SizeBytes,
 		NbdClient:        opts.NbdClient,
 		HandoffPending:   opts.HandoffPending,
 		ExpansionPending: opts.ExpansionPending,
-	})
+	}
+	if status.Exists && !opts.NbdClient && !opts.HandoffPending {
+		lvSize, err := commands.LvmSize(volume.Spec.VgName, thinLvName)
+		if err != nil {
+			if !lvmLvGone(err, nil) {
+				return false, err
+			}
+		} else {
+			in.LvPresent = true
+			in.LvSizeBytes = lvSize
+		}
+	}
+
+	action := decideLowerSync(in)
 
 	switch action {
 	case actionProceed:
-		// Loud about the transition we are deliberately leaving alone
-		// (issue #58), so a real wedge is never silently ignored.
-		if opts.ExpansionPending {
-			log.Info("reality-sync: leaving suspended/zero dm device in place; an online expansion is still converging and will reload the tables in place",
-				"suspended", status.Suspended, "zeroTable", status.ZeroTable,
-				"recordedBytes", recordedBytes, "statusBytes", volume.Status.SizeBytes)
+		// Loud about every transition we are deliberately leaving alone
+		// (issue #58/#60), so a real wedge is never silently ignored.
+		if status.Exists && (status.Suspended || status.ZeroTable) {
+			switch {
+			case in.NbdClient:
+				log.Info("reality-sync: leaving suspended/zero dm device in place; this node is an NBD client and the attach flow reloads the tables in place after reconnecting",
+					"suspended", status.Suspended, "zeroTable", status.ZeroTable)
+			case in.HandoffPending:
+				log.Info("reality-sync: leaving suspended/zero dm device in place; this node claimed the activation but the backing LV is not active here yet (activation hand-off in flight)",
+					"suspended", status.Suspended, "zeroTable", status.ZeroTable)
+			case in.ExpansionPending:
+				log.Info("reality-sync: leaving suspended/zero dm device in place; an online expansion is still converging and will reload the tables in place",
+					"suspended", status.Suspended, "zeroTable", status.ZeroTable,
+					"recordedBytes", recordedBytes, "statusBytes", volume.Status.SizeBytes)
+			}
 		}
+		return false, nil
+
+	case actionResizeThenTable:
+		// Healthy device over a lagging LV: nothing to do here.  The
+		// ensureThinLvSize call on the normal path runs before every table
+		// load/resume, so the resize-before-table ordering holds.
 		return false, nil
 
 	case actionWait:
@@ -312,7 +303,7 @@ func realitySyncLower(
 		// Loud: this is the automated version of the manual lvresize +
 		// teardown that the spike had to apply to heal the S4 wedge.
 		log.Error(fmt.Errorf("dm lower is suspended=%t zero-table=%t while the volume is attaching (LV size %d bytes)",
-			status.Suspended, status.ZeroTable, lvSize),
+			status.Suspended, status.ZeroTable, in.LvSizeBytes),
 			"reality-sync: AUTO-REPAIR rebuilding wedged dm device from LVM reality",
 			"recordedBytes", recordedBytes, "specBytes", volume.Spec.SizeBytes)
 
