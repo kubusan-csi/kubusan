@@ -307,6 +307,7 @@ jobs:
           done
 
           missing=()
+          skipped_bots=0
           # Use git's trailer semantics, not a whole-message regex:
           # only a real trailer (its own paragraph at the end of the
           # message) counts - 'Signed-off-by: ...' quoted or discussed
@@ -315,6 +316,22 @@ jobs:
           # commit author's (compared case-insensitively, surrounding
           # whitespace ignored), per developercertificate.org.
           while IFS=$'\t' read -r sha subject; do
+            author_email=$(git log -1 --format='%ae' "$sha")
+            # Dependabot exception: the canonical bot identity (login
+            # dependabot[bot], user id 49699333) cannot give a personal
+            # DCO attestation for code it generated - a bot has no
+            # rights to certify and nothing to sign "for", and the
+            # name/e-mail equality demanded below is something only the
+            # bot's own fixed noreply identity could ever satisfy.
+            # Such commits are still gated the usual way: a human
+            # maintainer reviews and merges the PR they arrive in
+            # (precedent: the dependency bumps PR #157, #158 and #159).
+            # Every other commit stays checked strictly.
+            if [[ $author_email == '49699333+dependabot[bot]@users.noreply.github.com' ]]; then
+              echo "skipping $sha $subject -- dependabot[bot] commit (DCO bot exception)"
+              : $(( skipped_bots++ ))
+              continue
+            fi
             trailer=$(git log -1 --format='%(trailers:key=Signed-off-by,only=)' \
                         "$sha" | head -n 1)
             if [ -z "$trailer" ]; then
@@ -332,7 +349,6 @@ jobs:
               missing+=("$sha $subject -- trailer carries no name: ${trailer}")
               continue
             fi
-            author_email=$(git log -1 --format='%ae' "$sha")
             if [ "${email,,}" != "${author_email,,}" ]; then
               missing+=("$sha $subject -- trailer e-mail ${email} is not the author e-mail ${author_email}")
             fi
@@ -351,5 +367,8 @@ jobs:
             done
             echo "Fix with 'git commit --amend -s' or 'git rebase --signoff $BASE_SHA' and push again."
             exit 1
+          fi
+          if (( skipped_bots > 0 )); then
+            echo "${skipped_bots} dependabot[bot] commit(s) skipped per the DCO bot exception."
           fi
           echo "All non-merge commits in the PR carry a Signed-off-by trailer matching the author."
