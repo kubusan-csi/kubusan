@@ -34,6 +34,7 @@ size_stuck=1073741824
 # for these two values): this scenario's wrapper identity.
 # shellcheck disable=SC2034  # consumed by the lib's install/remove_lvm_wrapper
 lvm_wrapper_dir=/opt/kubusan-issue92
+# shellcheck disable=SC2034  # consumed by the lib's remove_lvm_wrapper
 lvm_wrapper_tag='lab wrapper (issue #92)'
 
 # Wrapper installed on every node's /usr/sbin/lvm; the real multibit
