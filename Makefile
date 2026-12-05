@@ -85,8 +85,6 @@ generate: controller-gen .generate.timestamp ## Regenerate the YAML and Go files
 GROUPVERSION_INFO=api/v1alpha1/groupversion_info.go
 CRD_TYPES:=$(wildcard api/v1alpha1/*_types.go)
 
-# Remember to update tests/Containerfile if this rule changes the set of
-# generated output files.
 .generate.timestamp: $(CONTROLLER_GEN) $(GROUPVERSION_INFO) $(CRD_TYPES) ## Generate ClusterRole and CustomResourceDefinition YAML, and corresponding DeepCopy*() methods.
 	$(CONTROLLER_GEN) \
 		object:headerFile="hack/header.go.txt" \

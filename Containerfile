@@ -6,7 +6,7 @@ ARG TARGETPLATFORM
 
 # This file is used to generate the container image to be loaded into
 # a KubuSAN deployment.  It assumes that the caller has already prepared
-# all necessary generated files; for linting, use tests/Containerfile.
+# all necessary generated files.
 
 ## --target target
 # This is the default target.  It is pulled first to ensure we have the
