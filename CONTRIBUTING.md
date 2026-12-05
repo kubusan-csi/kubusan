@@ -6,8 +6,8 @@ background, see [docs/3-development.md](docs/3-development.md).
 
 ## Prerequisites
 
-- **Go** — the version from `go.mod` (`go 1.24.0`, toolchain
-  `go1.24.9` at the time of writing; a newer 1.24.x works too).
+- **Go** — the version from `go.mod` (`go 1.26.0` at the time of
+  writing; a newer 1.26.x works too).
 - **make** and **git**.
 - **podman** or **docker** — only needed to build container images
   (`make container`); the Makefile defaults to podman via

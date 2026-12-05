@@ -457,8 +457,10 @@ func (s *Supervisor) runPair(ctx context.Context, sanlock, lvmlockd process, log
 		grace := time.After(5 * time.Second)
 		for i := 0; i < 2; i++ {
 			select {
-			case <-sanlockExited:
-			case <-lvmlockdDone:
+			// deliberate: daemon exit errors here are tolerated, the
+			// container tears the whole stack down (see comment above)
+			case <-sanlockExited: //nolint:errcheck // tolerated on shutdown
+			case <-lvmlockdDone: //nolint:errcheck // tolerated on shutdown
 			case <-grace:
 				return nil
 			}

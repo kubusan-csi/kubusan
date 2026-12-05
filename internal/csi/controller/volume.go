@@ -211,13 +211,13 @@ func getVolumeType(capabilities []*csi.VolumeCapability) (*v1alpha1.VolumeType, 
 	var isTypeBlock bool
 	var isTypeMount bool
 
-	for _, cap := range capabilities {
+	for _, capability := range capabilities {
 		var vt v1alpha1.VolumeType
 
-		if block := cap.GetBlock(); block != nil {
+		if block := capability.GetBlock(); block != nil {
 			isTypeBlock = true
 			vt.Block = &v1alpha1.VolumeTypeBlock{}
-		} else if mount := cap.GetMount(); mount != nil {
+		} else if mount := capability.GetMount(); mount != nil {
 			isTypeMount = true
 			vt.Filesystem = &v1alpha1.VolumeTypeFilesystem{
 				FsType:       mount.FsType,

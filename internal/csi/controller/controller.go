@@ -36,11 +36,11 @@ func (s *ControllerServer) ControllerGetCapabilities(ctx context.Context, req *c
 	}
 
 	csiCaps := make([]*csi.ControllerServiceCapability, len(caps))
-	for i, cap := range caps {
+	for i, capability := range caps {
 		csiCaps[i] = &csi.ControllerServiceCapability{
 			Type: &csi.ControllerServiceCapability_Rpc{
 				Rpc: &csi.ControllerServiceCapability_RPC{
-					Type: cap,
+					Type: capability,
 				},
 			},
 		}

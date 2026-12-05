@@ -35,11 +35,11 @@ func TestGetPluginCapabilities(t *testing.T) {
 	}
 
 	var haveController, haveOnlineExpansion bool
-	for _, cap := range resp.Capabilities {
-		if svc := cap.GetService(); svc != nil && svc.Type == csi.PluginCapability_Service_CONTROLLER_SERVICE {
+	for _, capability := range resp.Capabilities {
+		if svc := capability.GetService(); svc != nil && svc.Type == csi.PluginCapability_Service_CONTROLLER_SERVICE {
 			haveController = true
 		}
-		if exp := cap.GetVolumeExpansion(); exp != nil && exp.Type == csi.PluginCapability_VolumeExpansion_ONLINE {
+		if exp := capability.GetVolumeExpansion(); exp != nil && exp.Type == csi.PluginCapability_VolumeExpansion_ONLINE {
 			haveOnlineExpansion = true
 		}
 	}

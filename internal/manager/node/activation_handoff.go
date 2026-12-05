@@ -191,7 +191,7 @@ func handoffEvent(recorder record.EventRecorder, obj client.Object, eventType, r
 	if recorder == nil || obj == nil {
 		return
 	}
-	if v := reflect.ValueOf(obj); v.Kind() == reflect.Ptr && v.IsNil() {
+	if v := reflect.ValueOf(obj); v.Kind() == reflect.Pointer && v.IsNil() {
 		return
 	}
 	recorder.Event(obj, eventType, reason, message)

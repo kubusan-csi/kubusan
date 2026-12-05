@@ -253,7 +253,7 @@ func TestHostSanlockReused(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	<-done
+	<-done //nolint:errcheck // drain only, the goroutine's outcome is asserted below
 	if len(f.spawns) != 1 || f.spawns[0].argv0 != spawnLockd {
 		t.Fatalf("expected only an lvmlockd spawn, got %v", f.spawns)
 	}

@@ -154,6 +154,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **The Go toolchain baseline moved to 1.26 and the lint toolchain to
+  golangci-lint v2.**  The patched `golang.org/x/net` release requires
+  Go >= 1.26, so `go.mod` now declares `go 1.26.0` and the release
+  image builds with the pinned `projectquay/golang:1.26` builder.
+  golangci-lint moved from the archived v1 line to v2.15.0; the
+  configuration was migrated keeping the previous check scope
+  (stylecheck/quickfix opinions and goconst-in-tests stay off), and
+  the handful of genuinely new findings were fixed at their call
+  sites.
+
 - **The lock stack moved out of the node pods into a dedicated
   `kubusan-lockd` DaemonSet.**  Running `sanlock` +
   `lvmlockd` as a sidecar of `node-controller-manager` tied the lock
@@ -642,6 +652,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   the claim itself.
 
 ### Security
+
+- **Updated `google.golang.org/grpc` and the `golang.org/x/*` libraries
+  to their patched releases.**  The shipped dependency set contained
+  reachable advisories (GO-2026-6610, GO-2026-6611, GO-2026-6612,
+  GO-2026-6617, GO-2026-5026, GO-2026-4918: HTTP/2 framing/HPACK
+  issues in `golang.org/x/net`; GO-2026-6443: server panic via a
+  missing authority/Host header, GO-2026-6348: memory exhaustion via
+  HTTP/2 DATA fragmentation, GO-2026-6061, GO-2026-4762 in `grpc`;
+  GO-2026-5970 in `golang.org/x/text`).  The CSI gRPC server is only
+  reachable on the node-local unix socket, so no deployment exposed
+  these to the network, but they are closed now: grpc v1.83.2,
+  x/net v0.60.0, x/crypto v0.57.0, x/text v0.42.0.  The x/net fix
+  level requires the Go 1.26 language version (see Changed).
 
 - **The operand reconciler's RBAC can no longer be traded for
   cluster-admin.**  The `kubusan-operand-bootstrap`
