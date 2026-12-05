@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 name: Release
 
 # Triggered by pushing a version tag (e.g. v0.11.0). Publishes the

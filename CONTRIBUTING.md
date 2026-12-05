@@ -171,6 +171,12 @@ the codebase changed.  Explain the *why* in the body.
 By contributing you agree that your contributions are licensed under
 the Apache 2.0 license, as stated in [LICENSE](LICENSE).
 
+New files carry a one-line license header with the SPDX identifier, in
+the file type's comment syntax (`# SPDX-License-Identifier: Apache-2.0`
+for shell, YAML and the like; `// SPDX-License-Identifier: Apache-2.0`
+for Go): short, scannable, and machine-readable, so license scanners
+attribute every file without full boilerplate.
+
 ## Code of conduct
 
 Participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
