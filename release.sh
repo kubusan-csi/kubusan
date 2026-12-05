@@ -234,3 +234,7 @@ echo "  - README banner: the wording around **${VERSION}** (pre-release phrasing
 echo "  - OLM upgrade path: for the community-operators submission after the first,"
 echo "    set spec.replaces: kubusan-operator.${PREV_VERSION} (or a skipRange) in that"
 echo "    repository's CSV before opening the PR (docs/6-public-migration.md Step 4)."
+echo "  - OLM containerImage: the community-operators CSV copy must set containerImage"
+echo "    to the Quay BUNDLE image (docs/6-public-migration.md Step 4). 'make bundle'"
+echo "    pins the OPERAND image in this repo's CSV, so the two copies diverge by"
+echo "    design — the repo copy can never carry the bundle ref."

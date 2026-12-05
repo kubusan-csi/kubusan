@@ -6,9 +6,11 @@ current status.  Update this file whenever an external suite run, a
 power-failure scenario, or a VM canon run completes (append-only
 history, current-state table on top).
 
-Unit/envtest coverage lives in CI (`go test ./internal/...`,
-15 packages, lint, `csi-sanity` where a test image is deployable) and
-is not itemized here.
+Unit/envtest coverage lives in CI (`go test ./...` via
+`make test-cover`, 21 packages with test files, lint) and is not
+itemized here.  `csi-sanity` is **not** a CI job: it is a suite test
+(`tests/t/csi-sanity.sh`) behind the `test-image` feature gate, run
+where the CSI test image is deployable (T1/T2 and the lab).
 
 Which features exist per volume mode (Thin vs. Linear) is summarized
 in [docs/12-storage-modes.md](12-storage-modes.md); note that
@@ -61,10 +63,10 @@ both facts honest.
 | storage-reuse | PV reuse | PASS (47 s) | |
 | thinpoollv | pool/LV bookkeeping | PASS (25 s) | |
 | nbd-pod-restart | node plugin restart under IO | PASS (74 s) | tolerates+verifies the #44 sweep self-heal (#72) |
-| nbdexport | NbdExport CR semantics | PASS baseline | SKIP in combined run (feature gate) |
+| nbdexport | NBDExport CR semantics | PASS baseline | SKIP in combined run (feature gate) |
 | two-sc | two storage classes | PASS baseline | SKIP in combined run (second-vg feature gate) |
 | migrate | static PV migration path | SKIP (feature gate) | exercised via takeover-external instead |
-| csi-sanity | CSI spec conformance | SKIP in external mode | runs in CI/T1/T2 where a test image is deployable |
+| csi-sanity | CSI spec conformance | SKIP in external mode | suite test needing the `test-image` feature gate; runs where that image is deployable (T1/T2, lab) — no CI job covers it |
 
 ## Current state — XFS parity on lab A (2026-11-27)
 
@@ -81,7 +83,7 @@ test build), all with sha256-verified data files:
 | Online RWO expand 512Mi→1Gi | PASS (19 s) | fs grew online (`xfs_growfs`), data hash intact |
 | Offline expand 1Gi→2Gi | PASS | grew on next mount (kubelet `FileSystemResizePending` flow), both hashes intact, grown area writable |
 | Snapshot of mounted xfs volume | PASS | `readyToUse` ~3 s |
-| Restore while source mounted (same node) | **was broken → fixed** | xfs refuses two mounts of one UUID ("duplicate UUID" → mount's misleading "bad superblock"); driver now regenerates the UUID of clone/restore copies on first staging — see CHANGELOG "Unreleased" |
+| Restore while source mounted (same node) | **was broken → fixed** | xfs refuses two mounts of one UUID ("duplicate UUID" → mount's misleading "bad superblock"); driver now regenerates the UUID of clone/restore copies on first staging — released under CHANGELOG `v0.16.0` |
 | Restore + UUID fix end-to-end (suite `snapshot-fs.sh`) | **PASS** | two test builds: 52.6 s and 92.6 s with guard log lines (`Found mounted xfs file system with the same UUID ... Regenerating ... gRPC success`); ext4 sanity `snapshot-fs` PASS 49.3 s, `fs-mount-rwo` xfs PASS 52.2 s. Root-cause note: earlier "fix inert" rounds deployed the pre-hardening build (sysfs uuid attribute absent on RHEL 9.8) - `docs/11-xfs-clone-duplicate-uuid.md` |
 
 The pre-existing ext4 paths above are unaffected by the UUID logic
@@ -108,8 +110,10 @@ privileged pod, reboot proven via `bootID` change):
 ## Current state — KubeVirt VM tests on lab A (official canon, PR #90)
 
 One command covers pods + VMs; VM tests self-SKIP without CNV.
-Acceptance run 2026-11-26: **9/9 PASS**, FS test green with its
-feature gate (`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`).
+Acceptance run 2026-11-26: **10/10 PASS** on the PR #90 canon (the
+ten `tests/t/vm-*.sh` it added), FS test green with its feature gate
+(`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`); the table has since gained the
+two migration probes listed below.
 
 | Test | What the VM does | Status |
 |---|---|---|
@@ -119,6 +123,8 @@ feature gate (`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`).
 | vm-snapshot-restore-block | snapshot -> CDI DV-from-snapshot -> clone VM boots, hash matches | PASS (251 s) |
 | vm-snapshot-restore (FS) | same for filesystem DVs (#85), gate `KUBUSAN_FEATURE_FS_SNAPSHOTS=1` | PASS (265 s; VS readyToUse ~3 s) |
 | vm-live-migration | RWX DV, `virtctl migrate`, node changes, uptime + data preserved | PASS (165 s; migration 12 s) |
+| vm-migration-zero-eio | RWX Block DV + continuous O_DIRECT writer **inside** the guest → `virtctl migrate` → zero failed writes, exactly one activation hand-over, no leftover export/client or open dm device on the source | PASS (separate verification on the reference OpenShift test cluster with the patched console harness: 2/2 migrations, ERR=0/IOERR=0, every migration target attached — CHANGELOG; pins the zero-EIO hand-off fixed in v0.16.1, expected FAIL on v0.16.0) |
+| vm-migration-trio-integrity | three VMs on three nodes with hash-chained in-guest ledger writers → migration waves (rotate, converge-onto-one, spread back), full ledger scrub + zero-eio hygiene after **every** wave, host-side `e2fsck -fn` after clean poweroff, `vgck` on each node | added 2026-12-04; **no verdict recorded in this catalog yet** — the CHANGELOG records no full run, so this row waits for its first acceptance run (needs ≥ 3 nodes, ~20–25 min) |
 | vm-hotplug | add second KubuSAN disk to running VM, mkfs+mount+write | PASS (170 s; visible ~8 s) |
 | vm-failure-node-agent | kill driver node pod on the VM's node | PASS (250 s; guest IO survived, clean re-attach) |
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |

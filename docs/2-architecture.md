@@ -186,6 +186,18 @@ activated). All other nodes access them via NBD:
   it still belongs to the same export (TOCTTOU-guarded in
   `commands.NBDClientDisconnect`.
 
+An export exists only while it actually serves someone: when exactly
+one node is interested in a thin volume, that node activates the LV
+locally and the node controller creates **no** `NBDExport` — the
+export-setup pass returns early unless at least two nodes are
+interested (`reconcileThinNBDSetup`, `internal/manager/node/volume_node_controller.go`).
+`kubectl get nbdexports` coming back empty is therefore the *expected*
+serving shape for single-consumer volumes, including RWX volumes with
+only one active consumer, which are deliberately served from the local
+LV without the network hop. The export appears with the second
+interested node; the exposure described below likewise only exists
+while an export is served.
+
 This data path is currently **unauthenticated**: the daemon listens on
 TCP 10809 of the node-controller-manager pod with no TLS and no auth,
 so any workload that can reach that port can read and write every
@@ -264,9 +276,22 @@ reconcile of the volume:
 
 Every takeover emits event `ActivationForcedTakeover` on the `Volume`
 and the `ThinPoolLv` and latches status condition `ForceActivated=True`
-on the `ThinPoolLv` (released when the annotation is removed or the pool
-deactivates). The annotation keeps working, idempotently, until removed;
-a manager restart mid-takeover converges through the same watches. A
+on the `ThinPoolLv`. The annotation is a **one-shot command** (v0.16
+review): it arms the takeover and keeps its effect — through
+idempotent, watch-driven retries — until activation is established on
+the named node, and the driver then CONSUMES it, removing the
+annotation (`consumeForceTakeover`, `internal/manager/node/force_takeover.go`;
+the CSI staging path runs the same consumption in
+`internal/csi/node/stage.go`). Consumption is itself level-triggered:
+a crash between the owner stamp and the annotation removal is
+completed by the next reconcile, and a manager restart mid-takeover
+converges through the same watches. The `ForceActivated` latch
+deliberately releases only when the pool deactivates on the takeover
+node — never merely because the annotation went away: consumption
+removes the annotation itself, and the stand-down guard for the fenced
+owner needs the truthful latch while the takeover result stands.
+Annotating the SAME node name again re-arms a fresh takeover (docs/1
+runbook). A
 stale owner that rejoins later sees `ActiveOnNode` naming another node
 and stands down: it neither deactivates the pool nor touches the new
 owner's status bookkeeping. Between the rejoin and its kubelet's
@@ -313,6 +338,32 @@ at all times:
   counter emulation on top of LV tags is used for population bookkeeping
   (`commands.LvmLvUpdateCounterIfLower`).
 
+### Pool activation gates
+
+A node refuses to activate a thin pool until three preconditions pass
+(`gatePoolActivation`, `internal/manager/node/thinpoollv_node_controller.go`):
+
+1. the VG's lockspace answers `lvlockstart` — while it does not, the
+   pass defers without an error, because a lockspace that is down
+   would leave every LVM command racing for its leases;
+2. the pool's `lv_attr` reports no needs-check flag
+   (`commands.LvmThinPoolNeedsCheck`) — a flagged pool is refused with
+   status condition `ThinPoolNeedsCheck` and a Warning event of the
+   same name, because activating damaged thin-pool metadata can wedge
+   every mapping in the pool;
+3. a pre-activation validation of the pool's `_tmeta` answers
+   checkable — a zeroed or damaged superblock is refused with status
+   condition `ThinPoolMetadataUnreadable`, a flagged one with
+   `ThinPoolNeedsCheck`.
+
+A deferral that no external event would otherwise wake re-arms a 20 s
+timer (`poolActivationDeferralRequeue`, same file): a lockspace that
+comes up late, or a takeover owner that died before releasing its
+claim, then never stalls the pool's first activation until some
+unrelated API event arrives. Repair guidance for flagged pools is in
+the operator guide
+([docs/5-operator.md](5-operator.md#when-a-pool-reports-thinpoolneedscheck)).
+
 ## Reconciliation idioms
 
 - **Level-triggered node assignment.** `ThinPoolLv.Spec.ActiveOnNode`
@@ -331,39 +382,72 @@ at all times:
   `Status.SizeBytes` records what was achieved; the CSI
   `ControllerExpandVolume` waits for status to catch up.
 
-## Crash assumptions (current state)
+## Crash assumptions (historic inventory, with status)
 
-KubuSAN was developed and tested against API-server failures, not
-against power loss. The following assumptions are *not* enforced in
-code and are the working inventory for a recovery feature (upstream
-roadmap item "Recovery after power failure"):
+This section was the working inventory *behind* the recovery wave:
+upstream roadmap item "Recovery after power failure", whose motivation
+was hardened into reproducible verdicts by the spike in
+[docs/4-power-failure-spike.md](4-power-failure-spike.md). It dates
+from before v0.16/v0.17, when KubuSAN had been developed and tested
+against API-server failures but not against power loss. Each item now
+carries its status against the code of this branch; where a mechanism
+closes an item, its file is named.
 
 1. **Intent pins survive node death.** `ThinPoolLv.Spec.ActiveOnNode`
    and `Volume.Status.AttachedToNodes` describe intent of a specific
    node. If that node dies, nothing re-homes or releases them
    (`recalcActiveOnNode` deliberately never steals an assigned node).
+   — **Still open** as an automatic behavior; the only release path
+   is the manual [forced takeover](#forced-takeover) (issue #65).
 2. **sanlock leases expire only by timeout.** Activation on another node
    blocks while a dead node's leases persist; there is no
    `lvmlockctl --kill/--release` automation.
+   — **Still open.** The `lockd` supervisor re-takes *this* node's
+   leases after its own restarts (`internal/lockd`) but never releases
+   a foreign node's; forced takeover skips the drain handshake, not
+   the lease timeout.
 3. **Idempotency guards match expected messages only.** The wrappers in
    `internal/common/commands` suppress a fixed set of "already done"
    strings; a *partial* execution (LV created but tag not added, thin
    pool activated but status not written) is retried, but nothing ever
    garbage-collects what a crashed process left behind.
+   — **Closed for orphans with proof of ownership:** the orphan-LV
+   reclaim (`internal/manager/node/orphan_reclaim.go`) deletes LVs in
+   KubuSAN volume groups whose owning CR is gone, under the narrow
+   predicate documented there (KubuSAN ownership tag present, CR
+   absence re-checked immediately before deletion, LV older than this
+   process). Untagged leftovers are still only reported, never
+   deleted.
 4. **qemu-storage-daemon state is rebuilt only from CRs at connect
    time.** After a crash, orphaned QMP block devices, stale exports, or
    leftover `nbd-client` devices on consuming nodes are not reconciled
    against reality; there is no periodic "world vs. CR" comparison.
+   — **Closed for the client side.** `nbd.SweepGone`
+   (`internal/common/nbd/client.go`) releases inherited `nbd-client`
+   connections whose `NBDExport` CR no longer exists (issue #86,
+   recorded in `docs/8-stale-nbd0-connection-lifecycle.md`), and the
+   volume reconcile AUTO-REPAIRs a connection whose export vanished
+   mid-life (`reconcileThinNBDCleanup`,
+   `internal/manager/node/volume_node_controller.go`).
 5. **NBD client devices may dangle.** `NBDClientConnect` allocates
    `/dev/nbdX` devices; nothing scans for devices whose backend URI
    points at an export that no longer exists.
+   — **Closed:** that exact scan is `nbd.SweepGone` (item 4); the URI
+   is recorded as the device's backend identifier precisely to make
+   the check possible.
 6. **Device-mapper tables are assumed consistent after reboot.**
    `kubusan-lower/upper` devices are created on demand by the node
    controllers; nothing validates existing dm state against CR status
    after an unclean restart.
+   — **Closed:** the reality-sync pass
+   (`internal/manager/node/reality_sync.go`) runs inside the attach
+   flow, grows the backing LV before any table is loaded and rebuilds
+   a SUSPENDED or zero-table device from LVM reality (docs/4 finding
+   NF-11, scenario S4).
 7. **Mid-create population is all-or-nothing.** Copying a data source
    (`DataSourceCompleted`) is restarted from scratch after a crash; a
    half-written destination is not detected as such.
+   — **Still open** (no resume/checkpoint logic exists).
 8. **Dirty page cache is assumed to survive dm table reloads.** Growing
     an attached volume swaps the `kubusan-lower/upper` linear tables
     (`internal/common/dm/dm.go` suspends with `--noflush`). Observed in
@@ -373,6 +457,8 @@ roadmap item "Recovery after power failure"):
     thin-pool resize ordering, or a crash window is to blame is open;
     the mini-lab smoke test works around it (`sync` after writes,
     snapshot before expansion) and the spike must isolate it.
+   — **Still open:** the root-cause question was not closed by the
+   spike, and the workaround stands.
 
 9. **Pod lifecycle survives node-plugin restarts cleanly.** Observed in
    the mini-lab: when the node (or the driver pods) is killed while a pod
@@ -380,12 +466,26 @@ roadmap item "Recovery after power failure"):
    the API-server object stays in Terminating/Failed for ever — every
    later `kubectl delete pod --wait` blocks on that zombie until it is
    force-deleted (and a stale `VolumeAttachment` may need removal too).
+   — **Partially closed.** The permanent variant had a concrete root
+   cause (docs/4 NF-12): `NodeUnpublishVolume` answered `NotFound` for
+   a deleted volume, which poisons kubelet's teardown loop forever;
+   the driver now answers success ("already unpublished") for unknown
+   volume ids (`internal/csi/node/publish.go`). The transient zombie
+   while the node plugin is down remains, as observed in the spike's
+   S6 run — teardown completes when the plugin returns.
 10. **Volume finalizers progress after the referencing snapshot is
     gone.** Observed in the mini-lab: deleting a PVC while a
     VolumeSnapshot still references its volume leaves the internal
     Volume stuck with a `deletionTimestamp` even after the snapshot is
     removed — the finalizer never resumes, so the LV is leaked until an
     operator strips the finalizer by hand.
+     — **Closed:** the snapshot controller reclaims never-bound
+     Snapshot CRs stranded by a gone source volume and detects the
+     external side abandoning them (issues #92/#93,
+     `reclaimStrandedSnapshot` and neighbors in
+     `internal/manager/cluster/snapshot_controller.go`, recorded in
+     `docs/9-orphaned-snapshot-create-wedge.md`); deleting the
+     stranded CR lets the origin Volume's deletion cascade finish.
 
 11. **Block-mode staging paths survive device rebuilds.** The node
     plugin replaces kubelet's staging directory with a symlink to the
@@ -401,11 +501,19 @@ roadmap item "Recovery after power failure"):
     stale entry no kubelet will ever remove, `DeleteVolume` answers
     "volume is still staged", and only the issue #44 sweep can unwind
     the wedge.
+     — **Closed** (NF-16, fixed as described; the gating on a local
+     consuming pod is the issue #65 live-run refinement).
 
-A recovery implementation should attack these one at a time, starting
-with a periodic reality-sync in the node controllers (see project plan).
-Findings from the systematic power-loss spike are tracked in
-`docs/4-power-failure-spike.md`.
+The recovery wave did attack these one at a time, and roughly where
+this inventory pointed: the reality-sync it asked for is built
+(`internal/manager/node/reality_sync.go`), and items 3-6 and 9
+(partly)-10-11 are closed by the mechanisms named above — validated
+against real node crashes in the lab (docs/10, scenarios S1/S2/S4/
+S6/S7). Items 1, 2, 7 and 8 remain the open frontier: they need
+answers beyond reconcile-time repair (automatic intent re-homing,
+foreign lease release, resumable population, and the `--noflush`
+page-cache question). Findings from the systematic power-loss spike
+remain tracked in `docs/4-power-failure-spike.md`.
 
 ## Thin pool auto-expansion
 
@@ -468,15 +576,13 @@ in [openshift/topolvm](https://github.com/openshift/topolvm),
 
 ### Configuration knobs (node pod environment)
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `KUBUSAN_AUTOEXTEND_INTERVAL` | `30s` | poll interval for active pools (Go duration) |
-| `KUBUSAN_AUTOEXTEND_THRESHOLD` | `95` | usage percent that triggers expansion |
-| `KUBUSAN_AUTOEXTEND_PERCENT` | `20` | growth ratio per expansion |
-| `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `true` skips the whole feature (tests/debug) |
-
-Defaults mirror the `kubusan` metadataprofile so in-driver and
-dmeventd behaviour agree.
+The in-driver auto-extender is configured through the
+`KUBUSAN_AUTOEXTEND_*` variables. The user-facing reference —
+defaults, owning workload, meanings, and the remaining `KUBUSAN_*`
+knobs — lives in
+[docs/1-getting-started.md](1-getting-started.md#tuning); the
+auto-extend defaults mirror the `kubusan` metadataprofile so in-driver
+and dmeventd behaviour agree.
 
 ### Operator-visible contract when the VG runs dry
 
