@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 ksan-supported-modes Thin
 ksan-requires-nodes 3            # one activation owner plus two NBD client nodes
@@ -111,7 +112,7 @@ ksan-stage 'Readers must keep reading, error-free and making progress, for 60 se
 # a 40 s window -- a wedged stack produces zero lines.
 sleep 60
 for i in "${!NODES[@]}"; do
-    [[ $i == $owner_index ]] && continue
+    [[ $i == "$owner_index" ]] && continue
     state=$(kubectl get pod "test-pod-$i" -o jsonpath='{.status.containerStatuses[0].state}')
     [[ "$state" == *"running"* ]] || {
         echo "reader test-pod-$i did not survive the handoff: $state"; exit 1;

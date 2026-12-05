@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 # Filesystem-mode offline expansion (the fs sibling of resize-offline.sh):
 # expands an unattached Filesystem volume; kubelet defers the file system

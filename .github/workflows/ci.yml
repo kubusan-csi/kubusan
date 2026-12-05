@@ -98,6 +98,34 @@ jobs:
       - name: Preflight quorum unit tests
         run: bash tests/preflight/quorum_test.sh
 
+  # The suite tree (tests/t) is bash sourced by tests/run.sh; lint it
+  # with shellcheck at --severity=warning.  That is the level the
+  # existing files (vm-*.sh pattern) were already clean at, and this
+  # commit retrofits the older files to match: the shell=bash directive
+  # for every sourced fragment (SC2148), the run.sh-provided `mode`
+  # disable (SC2154, as in vm-*.sh), and the genuine warnings (glob-RHS
+  # comparisons, unquoted expansions, brace literals inside command
+  # substitutions).  Note-level SC2016/SC2086 findings are deliberately
+  # out of scope: they are mostly the intentionally single-quoted
+  # ksan-poll command strings, and silencing them would mean directive
+  # ballast, not fixes.  The runner's apt package (~0.9) is older than
+  # the 0.11 maintainers run; only directives and fixes understood by
+  # both are used (verified with 0.11, conservative forms).
+  shellcheck:
+    name: Shell lint (shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          set -o errexit -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Lint the test suite tree
+        run: shellcheck -x --severity=warning tests/t/*.sh tests/t/lib/*.sh
+
   # bundle/, deploy/operator/extras/ and the embedded operand manifests
   # (internal/operator/operands/manifests.yaml) are generated from
   # deploy/kubernetes; see docs/5-operator.md.  The generator needs

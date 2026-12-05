@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 #
 # This test verifies that the volume can be accessed consecutively from each
 # node. This ensures that there are no LV activation leaks after a node

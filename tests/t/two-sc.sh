@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
+# shellcheck disable=SC2154  # mode comes from run.sh
 
 ksan-supported-modes Linear Thin
 ksan-requires-feature second-vg # creates a second StorageClass on volume group test-vg2

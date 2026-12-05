@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 #
 # This test verifies that the thin pool grows automatically when a volume is
 # overwritten while snapshots still reference old blocks. Worst case data

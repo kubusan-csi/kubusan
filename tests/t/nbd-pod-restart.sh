@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 # This test checks that RWX connections survive pod restarts.  This
 # works for both the secondary node (the NBD client connection is

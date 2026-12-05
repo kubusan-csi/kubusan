@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
+# shellcheck disable=SC2154  # mode comes from run.sh
 
 ksan-supported-modes Linear Thin
 ksan-requires-feature test-image # needs the csi-sanity binary of the test image
@@ -37,7 +39,7 @@ kind: ConfigMap
 metadata:
   name: csi-parameters
 data:
-  parameters: '$(kubectl get --output jsonpath={.parameters} sc kubusan-$mode)'
+  parameters: '$(kubectl get --output jsonpath='{.parameters}' sc kubusan-$mode)'
 ---
 apiVersion: v1
 kind: Pod

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 # Linear cannot resize an online image unless we add a dm-linear wrapper.
 ksan-supported-modes Thin

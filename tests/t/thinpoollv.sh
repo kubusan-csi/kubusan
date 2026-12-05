@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=bash
 
 # This test directly tests the ThinPoolLv CRD without using Volumes or
 # StorageClass at all.
@@ -34,7 +35,7 @@ delete_thin_lv() {
 # Check that the thinpoollv resource has the expected Status.ActiveOnNode.
 check_active_on_node() {
     expected=$1
-    [[ $(kubectl get --namespace kubusan-system thinpoollv thinpoollv --output jsonpath='{.status.activeOnNode}' 2>&1) == $expected ]]
+    [[ $(kubectl get --namespace kubusan-system thinpoollv thinpoollv --output jsonpath='{.status.activeOnNode}' 2>&1) == "$expected" ]]
 }
 
 
@@ -107,7 +108,7 @@ ksan-poll 1 30 "check_active_on_node '$(__ksan-get-node-name 0)'"
 ksan-stage "Switching the active node for the pool..."
 kubectl patch --namespace kubusan-system thinpoollv thinpoollv --type json --patch '
 [
-  {"op": "replace", "path": "/spec/activeOnNode", "value": "'$(__ksan-get-node-name 1)'"}
+  {"op": "replace", "path": "/spec/activeOnNode", "value": "'"$( __ksan-get-node-name 1 )"'"}
 ]
 '
 
