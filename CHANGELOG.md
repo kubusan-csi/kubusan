@@ -3,7 +3,7 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [Unreleased] — ships on the rolling `v0.17.0-beta` tag
 
 ### Added
 
@@ -122,12 +122,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   not interact with the activation/handoff logic.  On OpenShift the
   node controller cannot install the lvmlockd/sanlock packages or the
   per-node `host_id` (layered rpm-ostree installs are not upgrade-stable
-  and `/etc` is MCO territory), so docs/1 now documents the supported
-  routes instead: RHCOS coreos layering via a custom image
-  (`osImageURL`) with a warning that direct `rpm-ostree install` is
-  discarded at the next pool update, and `/etc` configuration (lvm.conf
-  drop-in, lvmlocal.conf, sanlock.conf, `systemctl enable sanlock
-  lvmlockd`) via `MachineConfig`.
+  and `/etc` is MCO territory); at this point docs/1 documented the
+  supported manual routes instead: RHCOS coreos layering via a custom
+  image (`osImageURL`) with a warning that direct `rpm-ostree install`
+  is discarded at the next pool update, and `/etc` configuration
+  (lvm.conf drop-in, lvmlocal.conf, sanlock.conf, `systemctl enable
+  sanlock lvmlockd`) via `MachineConfig`.  Those recipes were
+  superseded later in this same beta line by the containerized lock
+  stack — docs/1 today requires neither: the hosts need no
+  lock-stack installation at all.
 - **Read-only storage preflight (`kubusan preflight-storage --vg
   NAME`, `deploy/kubernetes/preflight/`,
   `tests/preflight/preflight.sh`).**  The riskiest step of the manual
@@ -687,6 +690,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   YAML and the CSV shape).
 
 ## v0.17.0-beta — 2026-11-30
+
+What this section lists is where the pre-release tag stood when it was
+cut.  The tag is rolled forward on the beta line, so the section above
+(`[Unreleased]`) ships on the same `v0.17.0-beta` tag today — read the
+two sections together for what the tag carries.
 
 ### Fixed
 
