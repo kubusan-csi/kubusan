@@ -12,4 +12,4 @@ resources:
 images:
   - name: kubusan
     newName: ghcr.io/kubusan-csi/kubusan
-    newTag: v0.17.0-beta
+    newTag: v0.17.0-rc1
