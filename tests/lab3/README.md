@@ -107,6 +107,24 @@ $ tests/lab3/lockd-takeover.sh   # the lockd pod lifecycle: kill the lock pod
                                  # (takeover + re-take + cross-node handoff),
                                  # printing the exact lock-gap windows ->
                                  # LOCKD TAKEOVER PASSED
+$ tests/lab3/quiesce-verify.sh   # live re-verification of the PR #98 quiesce
+                                 # handshake: freeze condition order, writer
+                                 # probe hangs while frozen, fast path for
+                                 # never-mounted volumes, persistent freeze
+                                 # failure handling -> VERDICT
+$ tests/lab3/thinmeta-e4-acceptance.sh
+                                 # issue #165 acceptance: a torn thin-pool
+                                 # dm-thin superblock (the production E4
+                                 # shape) must be refused by the
+                                 # pre-activation gate -- never reformatted,
+                                 # tdata intact -> THINMETA E4 ACCEPTANCE
+                                 # PASSED
+$ tests/lab3/t2-matrix.sh s2|s4|s6|s7|takeover
+                                 # the docs/4 T2 crash scenarios in lab3
+                                 # flavor (S1 is power-fail.sh); hard-kills
+                                 # VMs and verifies boot-id-proof rejoin with
+                                 # after-the-fact crash evidence ->
+                                 # "<S> RESULT: PASS|FAIL"
 $ tests/lab3/vm3-ctl.sh all status|start|stop|kill
 $ tests/lab3/vm3-ctl.sh server ssh
 $ tests/lab3/teardown.sh         # ACPI shutdown + NBD server; --kill; --all = rm state
