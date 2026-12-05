@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck shell=bash
 
-# This test checks that RWX connections survive pod restarts.  This
-# works for both the secondary node (the NBD client connection is
-# independent of the pod once started; and the new pod sees the
-# existing client), and the primary node (the NBD server has a
-# graceful shutdown that waits for all clients to first disconnect
-# before the new pod starts a new server that clients can connect to).
+# This test checks that RWX connections survive pod restarts.  In Thin
+# mode those connections are NBD ones, and it works on both sides: for
+# the secondary node (the NBD client connection is independent of the
+# pod once started; and the new pod sees the existing client), and for
+# the primary node (the NBD server has a graceful shutdown that waits
+# for all clients to first disconnect before the new pod starts a new
+# server that clients can connect to).  Linear mode has no NBD in the
+# data path at all (every node activates the shared LUN natively, see
+# docs/12); running the test there still guards its restarts --
+# staging and unstaging around a pod restart must leave the volume
+# usable on every remaining node.
 ksan-supported-modes Linear Thin
 ksan-requires-nodes 2 # restarts node managers on two different nodes
 

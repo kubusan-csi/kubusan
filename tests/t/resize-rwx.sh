@@ -23,11 +23,12 @@ for i in "${!NODES[@]}"; do
 done
 # When the node that owns the LVM activation finishes first,
 # its pod exit unstages the volume and the activation (plus
-# NBD export) migrates to a remaining node.  That handoff
-# interrupts in-flight I/O on client nodes by design, so the
-# integrity check must retry until the fleet settles.  Two
-# consecutive clean passes are required so a transient state
-# cannot mask exposure of non-zero data.
+# NBD export) migrates to a remaining node through the drain
+# handshake: client nodes see a bounded I/O pause, never EIO.
+# The integrity check still retries because the fleet needs
+# time to settle onto the new export path.  Two consecutive
+# clean passes are required so a transient state cannot mask
+# exposure of non-zero data.
 ok=0
 for attempt in \$(seq 45); do
     if cmp --bytes $((128*1024*1024)) /dev/zero /var/pvc; then
