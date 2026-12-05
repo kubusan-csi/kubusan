@@ -18,40 +18,10 @@ ksan-stage 'Mounting volumes read-write on all nodes...'
 # (useful for debugging the PVC binding), the other that completes
 # with success or failure based on the accompanying test script
 for i in "${!NODES[@]}"; do
-    kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-$i
-    spec:
-      nodeName: ${NODES[i]}
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: test
-          image: $TEST_IMAGE
-          command:
-            - ./mount-rwx-helper.sh
-            - "${i}"
-            - "${#NODES[@]}"
-          volumeDevices:
-            - name: pvc-1
-              devicePath: /var/pvc1
-            - name: pvc-2
-              devicePath: /var/pvc2
-        - name: sleep
-          image: $TEST_IMAGE
-          command:
-            - sleep
-            - infinity
-      volumes:
-        - name: pvc-1
-          persistentVolumeClaim:
-            claimName: test-pvc-1
-        - name: pvc-2
-          persistentVolumeClaim:
-            claimName: test-pvc-2
-EOF
+    ksan-create-device-pod "test-pod-$i" --node "${NODES[i]}" --grace 0 \
+        --container test --sleep-sidecar \
+        --claim "test-pvc-1@/var/pvc1" --claim "test-pvc-2@/var/pvc2" -- \
+        ./mount-rwx-helper.sh "${i}" "${#NODES[@]}"
 done
 
 # Make sure all pods have had a chance to start...

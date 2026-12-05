@@ -422,6 +422,9 @@ __run() {
     # set KUBECONFIG=...
     __get_${deploy_tool}_kubeconf "${current_cluster}"
     # set NODES=()
+    # tests/lib/cluster-helpers.sh's __ksan-get-node-name resolves node
+    # indices against this array, and replicates this rule (worker label
+    # first, all nodes otherwise) for standalone use -- keep both in sync.
     export NODES=()
     for node in $(kubectl get node -l node-role.kubernetes.io/worker --output=name); do
         NODES+=( "${node#node/}" )

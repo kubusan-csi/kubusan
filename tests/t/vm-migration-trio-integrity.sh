@@ -85,6 +85,11 @@ ksan-requires-nodes 3
 
 # shellcheck disable=SC1090  # intentional: repo_root is the run.sh-provided path to the checkout
 source "${repo_root}/tests/t/lib/vm-trio-ledger.sh"
+# list_has, volume_attached_nodes, export_clean and dm_source_closed come
+# from the shared hygiene lib (the trio variants won: newline-terminated
+# jsonpath records, no per-test globals -- see tests/t/lib/vm-hygiene.sh).
+# shellcheck disable=SC1090  # intentional: repo_root is the run.sh-provided path to the checkout
+source "${repo_root}/tests/t/lib/vm-hygiene.sh"
 
 trio_writer_interval="${KUBUSAN_TRIO_INTERVAL:-1}"
 trio_max_tries="${KUBUSAN_TRIO_MAX_TRIES:-8}"
@@ -99,52 +104,6 @@ declare -A last_seq_of tries_of r0_of token_of stall_max_of stall_writes_of
 trio_mode=affinity        # placement steering actually in use
 trio_total_tries=0
 current_wave=""
-
-# Usage: list_has <needle> <space-separated-haystack>
-# Element-wise membership (never substring semantics).
-list_has() {
-    local needle=$1 word
-    for word in ${2}; do
-        [[ "${word}" == "${needle}" ]] && return 0
-    done
-    return 1
-}
-
-# Usage: volume_attached_nodes <volume-name>
-# The Volume CR's status.attachedToNodes as space-separated names
-# (jsonpath renders the JSON array without spaces -- strip and split,
-# see the same lesson in vm-migration-zero-eio.sh).
-volume_attached_nodes() {
-    kubectl get --namespace kubusan-system volume "$1" -o jsonpath='{.status.attachedToNodes}' 2> /dev/null |
-        tr -d '[]"' | tr ',' ' '
-    # jsonpath and tr emit no trailing newline: the W0 spread check pipes
-    # this helper for all three volumes through sort -u, and the
-    # unterminated outputs concatenated into ONE line (always "1
-    # distinct") -- a perfectly spread trio failed. Terminate each call
-    # (same newline-record contract as the ksan-vm-* helpers in
-    # tests/kubevirt/lib.sh).
-    echo
-}
-
-# Usage: export_clean <volume> <old-node> <new-node>
-# The NbdExport must leave the source: gone, or serving from the new node
-# without the old one as client.
-export_clean() {
-    local name host clients
-    name="$( kubectl get --namespace kubusan-system volume "$1" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
-    [[ -z "${name}" ]] && return 0
-    host="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.host}' 2> /dev/null )" || return 0
-    clients="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.clients}' 2> /dev/null | tr -d '[]"' | tr ',' ' ' )"
-    [[ "${host}" == "$3" ]] && ! list_has "$2" "${clients}"
-}
-
-# Usage: dm_source_closed <dm substring> <node>
-dm_source_closed() {
-    local lines
-    lines="$( ksan-node-dm-lines "$2" "$1" )" || return 1
-    [[ -z "${lines}" ]] && return 0
-    ! awk -F: '$2+0 > 0 { found=1 } END { exit !found }' <<< "${lines}"
-}
 
 # Usage: start_wave_samplers <label>
 # Continuous activation-owner sampling for all three volumes plus

@@ -19,6 +19,9 @@ source "${script_dir}/lab3-lib.sh"
 img="${lab3_image}" # pin via KUBUSAN_LAB3_IMAGE_TAG (lab3-lib.sh), immutable tag per commit
 
 v() { lab3_ssh server "$*"; }
+# the shared helpers (cleanup_res, wait_pod_running) drive kubectl in the
+# server VM, same runner as v:
+lab3_kubectl() { lab3_ssh server "kubectl $*"; }
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 die() { echo "${SC^^} RESULT: FAIL: $*" >&2; exit 1; }
@@ -27,23 +30,6 @@ ok() { echo "${SC^^} RESULT: PASS"; }
 preflight() {
 	v 'kubectl get nodes --no-headers | grep -c " Ready " | grep -qx 3' ||
 		die "cluster not 3x Ready"
-}
-
-cleanup_res() {
-	local r
-	for r in "$@"; do
-		v "kubectl delete ${r} --wait=true --timeout=90s --ignore-not-found" 2>/dev/null ||
-			v "kubectl delete ${r} --force --grace-period=0 --wait=false --ignore-not-found" 2>/dev/null || true
-	done
-}
-
-wait_pod_running() { # <pod> <rounds>
-	local rounds=$2 _
-	for _ in $(seq "${rounds}"); do
-		[[ "$(v "kubectl get pod $1 -o jsonpath={.status.phase} 2>/dev/null")" == Running ]] && return 0
-		sleep 5
-	done
-	return 1
 }
 
 wait_node_dead() { # <node> <rounds> — observed NotReady (crash evidence #1)

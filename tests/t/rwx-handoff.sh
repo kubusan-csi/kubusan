@@ -23,41 +23,20 @@ ksan-stage 'Attaching the volume on all nodes with continuous readers...'
 # and exits 1 on the first read error.  Whichever node ends up activating
 # the thin LV is discovered from the ThinPoolLv below, and its pod is the
 # one deleted to trigger the handoff.
+#
+# Grace 2 on purpose: the test image's /bin/sh does not exit the loop on
+# SIGTERM (measured ~32 s CRI floor for this loop shape even without any
+# volume on this cluster), which races the cleanup's 30 s delete timeout.
+# A 2 s grace makes kubelet SIGKILL the loop promptly; it does not affect
+# the heartbeat or EIO assertions below.
 for i in "${!NODES[@]}"; do
-    kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-$i
-    spec:
-      nodeName: ${NODES[i]}
-      restartPolicy: Never
-      # The test image's /bin/sh does not exit the loop on SIGTERM (measured
-      # ~32 s CRI floor for this loop shape even without any volume on this
-      # cluster), which races the cleanup's 30 s delete timeout.  A 2 s grace
-      # makes kubelet SIGKILL the loop promptly; it does not affect the
-      # heartbeat or EIO assertions below.
-      terminationGracePeriodSeconds: 2
-      containers:
-        - name: reader
-          image: $TEST_IMAGE
-          command:
-            - /bin/sh
-            - -c
-            - |
-              while true; do
-                  dd if=/var/pvc of=/dev/null bs=1M count=64 || exit 1
-                  echo "iteration done"
-                  sleep 1
-              done
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc
-EOF
+    ksan-create-device-pod "test-pod-$i" --node "${NODES[i]}" --grace 2 \
+        --container reader --claim test-pvc -- \
+        /bin/sh -c 'while true; do
+    dd if=/var/pvc of=/dev/null bs=1M count=64 || exit 1
+    echo "iteration done"
+    sleep 1
+done'
 done
 
 for i in "${!NODES[@]}"; do

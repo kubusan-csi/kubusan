@@ -60,12 +60,11 @@ fails=0
 fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 ok()   { echo "  ok: $*"; }
 K() { lab3_ssh server "kubectl $*"; }
+# the shared lockd_pod/active_on helpers (lab3-lib.sh) drive kubectl
+# through K:
+lab3_kubectl() { K "$*"; }
 on() { local n=$1; shift; lab3_ssh "${n}" "$*"; }
 
-lockd_pod() {
-	K "-n kubusan-system get pods -l app.kubernetes.io/component=lockd \
-		--field-selector spec.nodeName=${1} -o jsonpath='{.items[0].metadata.name}'" 2>/dev/null || true
-}
 nodectl_pod() {
 	K "-n kubusan-system get pods -l app.kubernetes.io/component=node-controller-manager \
 		--field-selector spec.nodeName=${1} -o jsonpath='{.items[0].metadata.name}'" 2>/dev/null || true
@@ -73,9 +72,6 @@ nodectl_pod() {
 csinode_pod() {
 	K "-n kubusan-system get pods -l app.kubernetes.io/component=csi-node-plugin \
 		--field-selector spec.nodeName=${1} -o jsonpath='{.items[0].metadata.name}'" 2>/dev/null || true
-}
-active_on() {
-	K "-n kubusan-system get thinpoollvs $1 -o jsonpath={.status.activeOnNode} 2>/dev/null" || true
 }
 
 cleanup() {
@@ -262,6 +258,8 @@ SAMPLER=$!
 sleep 5
 
 # --- THE TRIGGER: delete the lockd pod on the holder -----------------------------
+# strict here on purpose: the trigger cannot run without the holder's lockd
+# pod (the shared lockd_pod fails loudly in that case).
 lp_old=$(lockd_pod "${holder}")
 t_del=$(date +%s)
 echo "--- trigger: delete lockd pod ${lp_old} on ${holder} ($(date -Is))"
@@ -270,7 +268,9 @@ K "-n kubusan-system delete pod ${lp_old} --wait=false" >/dev/null
 
 newpod=""
 for _ in $(seq 90); do
-	p=$(lockd_pod "${holder}")
+	# deliberately lenient during the restart window: the pod is gone on
+	# purpose here, so the absence (rc 1) is a retry, not a verdict
+	p=$(lockd_pod "${holder}" || true)
 	if [[ -n "${p}" ]] && [[ "${p}" != "${lp_old}" ]] &&
 		K "-n kubusan-system wait --for=condition=Ready pod/${p} --timeout=10s" >/dev/null 2>&1; then
 		newpod=${p}; break

@@ -157,6 +157,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Test-suite hygiene: shared helpers replace duplicated fixtures.**
+  New `tests/lib/device-pods.sh` (`ksan-create-device-pod`) renders the
+  block-test pods, new `tests/t/lib/` helpers share the migration,
+  crash and consecutive-access scaffolding, `tests/lab3/lab3-lib.sh`
+  collects the per-script lab3 scenario helpers, and the dead
+  `containerized-build.sh` plus `tests/Containerfile` are gone.
+  Test behavior is unchanged.
+
 - **The Go toolchain baseline moved to 1.26 and the lint toolchain to
   golangci-lint v2.**  The patched `golang.org/x/net` release requires
   Go >= 1.26, so `go.mod` now declares `go 1.26.0` and the release

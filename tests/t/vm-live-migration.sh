@@ -64,28 +64,32 @@ uptime_before="$( ksan-vm-guest-out vm-mig 120 "cut -d. -f1 /proc/uptime" )"
 echo "uptime before migration: ${uptime_before}s"
 
 ksan-stage 'Migrating the VM (virtctl migrate)...'
-kubectl delete virtualmachineinstancemigration --all \
-    --namespace "${KUBUSAN_VM_NAMESPACE}" --ignore-not-found --wait=true --timeout=60s
+# Migration bookkeeping lives in ksan-vm-migrate-to (tests/kubevirt/lib.sh):
+# VMIM cleanup, virtctl migrate, and a phase poll that aborts immediately on
+# a Failed VMIM (a Failed VMIM is terminal -- waiting for Succeeded anyway
+# burned the whole 300 s budget before reporting what the first sample
+# already knew) and dumps the VMIM state on every failure path.  The lib is
+# written for "migrate onto <expected node>"; this test only requires the VM
+# to have LEFT node_before, so node_before is passed as the expected node
+# and the lib's exit-3 ("landed on another node, name on stdout") is the
+# success case here, while exit 0 would be the old inline check's failure
+# ("VM did not move").  Beyond the replaced lines the lib also re-asserts
+# the VMI is Running again after the migration before returning.
 t0="$( date +%s )"
-virtctl migrate vm-mig --namespace "${KUBUSAN_VM_NAMESPACE}"
-vmim="$( kubectl get virtualmachineinstancemigration --namespace "${KUBUSAN_VM_NAMESPACE}" \
-    -o "jsonpath={.items[?(@.spec.vmiName==\"vm-mig\")].metadata.name}" | tr ' ' '\n' | tail -n 1 )"
-echo "migration object: ${vmim}"
-if ! ksan-poll 2 151 \
-    "[[ \"\$( kubectl get virtualmachineinstancemigration \"${vmim}\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Succeeded ]]"; then
-    echo "migration ${vmim} did not reach Succeeded within 300s" >&2
-    kubectl get virtualmachineinstancemigration "${vmim}" --namespace "${KUBUSAN_VM_NAMESPACE}" \
-        -o yaml 2> /dev/null | sed -n '/^status:/,$p' | head -n 80 >&2 || true
+rc=0
+node_after="$( ksan-vm-migrate-to vm-mig "${node_before}" )" || rc=$?
+case "${rc}" in
+0)
+    echo "VM did not move to another node after live migration (still on ${node_before})" >&2
     exit 1
-fi
+    ;;
+3) : ;; # landed elsewhere: the only outcome this test accepts
+*)
+    exit "${rc}" # ksan-vm-migrate-to already reported and dumped the failure
+    ;;
+esac
 echo "migration succeeded in $(( $( date +%s ) - t0 ))s"
-
-node_after="$( ksan-vm-node vm-mig )"
 echo "running on ${node_after} (was ${node_before})"
-if [[ "${node_after}" == "${node_before}" ]]; then
-    echo "VM did not move to another node after live migration" >&2
-    exit 1
-fi
 
 ksan-stage 'Verifying marker and guest continuity after the migration...'
 marker_out="$( ksan-vm-guest-out vm-mig 300 "cat ~/mig.txt" )"

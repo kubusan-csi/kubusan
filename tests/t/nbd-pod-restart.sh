@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck shell=bash
 
-# This test checks that RWX connections survive pod restarts.  This
-# works for both the secondary node (the NBD client connection is
-# independent of the pod once started; and the new pod sees the
-# existing client), and the primary node (the NBD server has a
-# graceful shutdown that waits for all clients to first disconnect
-# before the new pod starts a new server that clients can connect to).
+# This test checks that RWX connections survive pod restarts.  In Thin
+# mode those connections are NBD ones, and it works on both sides: for
+# the secondary node (the NBD client connection is independent of the
+# pod once started; and the new pod sees the existing client), and for
+# the primary node (the NBD server has a graceful shutdown that waits
+# for all clients to first disconnect before the new pod starts a new
+# server that clients can connect to).  Linear mode has no NBD in the
+# data path at all (every node activates the shared LUN natively, see
+# docs/12); running the test there still guards its restarts --
+# staging and unstaging around a pod restart must leave the volume
+# usable on every remaining node.
 ksan-supported-modes Linear Thin
 ksan-requires-nodes 2 # restarts node managers on two different nodes
 
@@ -16,30 +21,9 @@ ksan-create-rwx-volume test-pvc 64Mi
 ksan-stage 'Mounting volume read-write on all nodes...'
 
 start_pod() {
-    kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-$i
-    spec:
-      nodeName: ${NODES[i]}
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: test
-          image: $TEST_IMAGE
-          command:
-            - sh
-            - -c
-            - "while :; do dd if=/dev/urandom of=/var/pvc count=1 bs=64k status=none || exit; sleep 1; done"
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc
-EOF
+    ksan-create-device-pod "test-pod-$i" --node "${NODES[i]}" --grace 0 \
+        --container test --claim test-pvc -- \
+        sh -c 'while :; do dd if=/dev/urandom of=/var/pvc count=1 bs=64k status=none || exit; sleep 1; done'
 }
 
 # Stagger the starts, to ensure only node 0 is running an NBD server

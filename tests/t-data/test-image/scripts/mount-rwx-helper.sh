@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Usage: ./mount-rwx-helper.sh id num_nodes
 #
 # Helper script for tests/t/mount-rwx.sh. Each node in the cluster

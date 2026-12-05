@@ -12,32 +12,10 @@ done
 ksan-stage 'Mounting each volume read-write on a different node...'
 
 for i in "${!NODES[@]}"; do
-    kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-$i
-    spec:
-      nodeName: ${NODES[i]}
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: container
-          image: $TEST_IMAGE
-          command:
-            - bash
-            - -c
-            - |
-              dd if=/dev/zero of=/var/pvc bs=1M count=64 oflag=direct &&
-              sleep infinity
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc-$i
-EOF
+    ksan-create-device-pod "test-pod-$i" --node "${NODES[i]}" --grace 0 \
+        --claim "test-pvc-$i" -- \
+        bash -c "dd if=/dev/zero of=/var/pvc bs=1M count=64 oflag=direct &&
+sleep infinity"
 done
 
 for i in "${!NODES[@]}"; do

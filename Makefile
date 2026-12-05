@@ -85,8 +85,6 @@ generate: controller-gen .generate.timestamp ## Regenerate the YAML and Go files
 GROUPVERSION_INFO=api/v1alpha1/groupversion_info.go
 CRD_TYPES:=$(wildcard api/v1alpha1/*_types.go)
 
-# Remember to update tests/Containerfile if this rule changes the set of
-# generated output files.
 .generate.timestamp: $(CONTROLLER_GEN) $(GROUPVERSION_INFO) $(CRD_TYPES) ## Generate ClusterRole and CustomResourceDefinition YAML, and corresponding DeepCopy*() methods.
 	$(CONTROLLER_GEN) \
 		object:headerFile="hack/header.go.txt" \
@@ -105,17 +103,17 @@ fmt: ## Run go fmt.
 vet: ## Run go vet.
 	go vet ./...
 
+# WATCH_NAMESPACE is required because the config package resolves
+# config.Namespace during package init (tests fail without it).
+GO_TEST_ENV = WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubusan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)"
+
 .PHONY: test-unit
 test-unit: vet lint envtest ## Run unit tests.
-	# WATCH_NAMESPACE is required because the config package resolves
-	# config.Namespace during package init (tests fail without it).
-	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubusan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./...
+	$(GO_TEST_ENV) go test ./...
 
 .PHONY: test-cover
 test-cover: vet lint envtest ## Run unit tests writing a coverage profile (cover.out).
-	# WATCH_NAMESPACE is required because the config package resolves
-	# config.Namespace during package init (tests fail without it).
-	WATCH_NAMESPACE=$${WATCH_NAMESPACE:-kubusan-system} KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -covermode=atomic -coverprofile=cover.out
+	$(GO_TEST_ENV) go test ./... -covermode=atomic -coverprofile=cover.out
 	go tool cover -func=cover.out | tail -1
 
 .PHONY: test-e2e

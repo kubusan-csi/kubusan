@@ -16,32 +16,10 @@ ksan-stage 'Checking that pod sees new size...'
 # initially read as all zeroes.  We then stick a filesystem in that
 # area, to prove that the next resize does not mess with our fs, and
 # does not leak uninit data in the expanded area.
-kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod
-    spec:
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: container
-          image: $TEST_IMAGE
-          command:
-            - bash
-            - -cex
-            - |
-              [[ \$(blockdev --getsize64 /var/pvc) == $((64*1024*1024)) ]] &&
-              cmp --bytes $((64*1024*1024)) /dev/zero /var/pvc &&
-              mkfs.ext4 /var/pvc
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc
-EOF
+ksan-create-device-pod test-pod --grace 0 --claim test-pvc -- \
+    bash -cex "[[ \$(blockdev --getsize64 /var/pvc) == $((64*1024*1024)) ]] &&
+cmp --bytes $((64*1024*1024)) /dev/zero /var/pvc &&
+mkfs.ext4 /var/pvc"
 
 ksan-wait-for-pod-to-start-running 60 "test-pod"
 ksan-wait-for-pod-to-succeed 60 "test-pod"
@@ -54,32 +32,10 @@ ksan-poll 1 30 '[[ "$(kubectl get pvc test-pvc --no-headers --output custom-colu
 ksan-stage 'Checking that pod sees new size...'
 # The fs we previously wrote should still be 64M, and the remaining 64M
 # from the resize must read as all zeroes.
-kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod
-    spec:
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: container
-          image: $TEST_IMAGE
-          command:
-            - bash
-            - -cex
-            - |
-              [[ \$(blockdev --getsize64 /var/pvc) == $((128*1024*1024)) ]] &&
-              [[ \$(dumpe2fs -h /var/pvc 2>/dev/null | sed -n '/^Block count: */ s///p') == $((64*1024)) ]] &&
-              cmp --ignore-initial $((64*1024*1024)) --bytes $((64*1024*1024)) /dev/zero /var/pvc
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc
-EOF
+ksan-create-device-pod test-pod --grace 0 --claim test-pvc -- \
+    bash -cex "[[ \$(blockdev --getsize64 /var/pvc) == $((128*1024*1024)) ]] &&
+[[ \$(dumpe2fs -h /var/pvc 2>/dev/null | sed -n '/^Block count: */ s///p') == $((64*1024)) ]] &&
+cmp --ignore-initial $((64*1024*1024)) --bytes $((64*1024*1024)) /dev/zero /var/pvc"
 
 ksan-wait-for-pod-to-start-running 60 "test-pod"
 ksan-wait-for-pod-to-succeed 60 "test-pod"

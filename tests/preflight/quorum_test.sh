@@ -27,7 +27,7 @@ set -o errexit -o nounset -o pipefail
 
 script_dir="$(dirname "$(realpath -e "$0")")"
 preflight_sh="${script_dir}/preflight.sh"
-workdir="$(mktemp -d "${TMPDIR:-/tmp}/kubesan-quorum-test.XXXXXX")"
+workdir="$(mktemp -d "${TMPDIR:-/tmp}/kubusan-quorum-test.XXXXXX")"
 trap 'rm -rf "${workdir}"' EXIT
 
 pass_count=0

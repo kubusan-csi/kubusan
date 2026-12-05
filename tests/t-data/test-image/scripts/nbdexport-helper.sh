@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Usage: ./nbdexport-helper.sh uri orig
 #
 # Helper script for tests/t/nbdexport.sh. The second node in the cluster

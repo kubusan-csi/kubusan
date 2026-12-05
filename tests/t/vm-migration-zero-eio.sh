@@ -65,6 +65,12 @@ samplers=()
 apm_log="${temp_dir}/zio-activeon-$( date +%s ).log"
 dm_logs=()
 
+# list_has, volume_attached_nodes, export_clean and dm_source_closed come
+# from the shared lib (previously an inline copy here, diverged against
+# the trio test's fixed variants -- see tests/t/lib/vm-hygiene.sh).
+# shellcheck disable=SC1090  # intentional: repo_root is the run.sh-provided path to the checkout
+source "${repo_root}/tests/t/lib/vm-hygiene.sh"
+
 # Usage: node_dm_lines <node_name>
 # The volume's host device-mapper lines on a node — thin wrapper over the
 # shared ksan-node-dm-lines helper (tests/kubevirt/lib.sh), bound to this
@@ -72,28 +78,6 @@ dm_logs=()
 # of the volume contains ${dm_sub}.
 node_dm_lines() {
     ksan-node-dm-lines "$1" "${dm_sub}"
-}
-
-# Usage: volume_attached_nodes
-# The Volume CR's status.attachedToNodes as space-separated names.
-# kubectl's jsonpath renders a JSON string ARRAY as '["node"]' resp.
-# '["a","b"]' - quotes and commas, NO spaces around the names - so a
-# raw substring match like ' ${node} ' can never hit (the
-# single-element case matched nothing, even when the assertion node
-# was the attached one). Strip brackets/quotes and separate at commas.
-volume_attached_nodes() {
-    kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.attachedToNodes}' 2> /dev/null |
-        tr -d '[]"' | tr ',' ' '
-}
-
-# Usage: list_has <needle> <space-separated-haystack>
-# Element-wise membership (never substring semantics).
-list_has() {
-    local needle=$1 word
-    for word in ${2}; do
-        [[ "${word}" == "${needle}" ]] && return 0
-    done
-    return 1
 }
 
 # Usage: start_samplers <node-before>
@@ -252,24 +236,32 @@ uptime_before="$( ksan-vm-guest-out "${vm}" 120 "cut -d. -f1 /proc/uptime" )"
 echo "uptime before migration: ${uptime_before}s"
 
 ksan-stage 'Migrating the VM (virtctl migrate) with the writer running...'
-kubectl delete virtualmachineinstancemigration --all \
-    --namespace "${KUBUSAN_VM_NAMESPACE}" --ignore-not-found --wait=true --timeout=60s
+# Migration bookkeeping lives in ksan-vm-migrate-to (tests/kubevirt/lib.sh):
+# VMIM cleanup, virtctl migrate, and a phase poll that aborts immediately on
+# a Failed VMIM (a Failed VMIM is terminal -- waiting for Succeeded anyway
+# burned the whole 300 s budget before reporting what the first sample
+# already knew) and dumps the VMIM state on every failure path.  The lib is
+# written for "migrate onto <expected node>"; this test only requires the VM
+# to have LEFT node_before, so node_before is passed as the expected node
+# and the lib's exit-3 ("landed on another node, name on stdout") is the
+# success case here, while exit 0 would be the old inline check's failure
+# ("VM did not move").  Beyond the replaced lines the lib also re-asserts
+# the VMI is Running again after the migration before returning (the hold
+# below still checks node constancy on top of that).
 t0="$( date +%s )"
-virtctl migrate "${vm}" --namespace "${KUBUSAN_VM_NAMESPACE}"
+rc=0
+node_after="$( ksan-vm-migrate-to "${vm}" "${node_before}" )" || rc=$?
+case "${rc}" in
+0)   fail "VM did not move to another node after live migration (still on ${node_before})" ;;
+3)   : ;; # landed elsewhere: the only outcome this test accepts
+*)   fail "live migration of ${vm} failed (ksan-vm-migrate-to rc ${rc}, see its output above)" ;;
+esac
+echo "migration succeeded in $(( $( date +%s ) - t0 ))s"
+echo "running on ${node_after} (was ${node_before})"
+# The post-hold check below pins the VMIM by name; the lib keeps its own
+# local, so re-read the name here (the VMIM object still exists).
 vmim="$( kubectl get virtualmachineinstancemigration --namespace "${KUBUSAN_VM_NAMESPACE}" \
     -o "jsonpath={.items[?(@.spec.vmiName==\"${vm}\")].metadata.name}" | tr ' ' '\n' | tail -n 1 )"
-echo "migration object: ${vmim}"
-if ! ksan-poll 2 151 \
-    "[[ \"\$( kubectl get virtualmachineinstancemigration \"${vmim}\" --namespace '${KUBUSAN_VM_NAMESPACE}' -o jsonpath='{.status.phase}' 2> /dev/null )\" == Succeeded ]]"; then
-    fail "migration ${vmim} did not reach Succeeded within 300s"
-fi
-echo "migration succeeded in $(( $( date +%s ) - t0 ))s"
-
-node_after="$( ksan-vm-node "${vm}" )"
-echo "running on ${node_after} (was ${node_before})"
-if [[ "${node_after}" == "${node_before}" ]]; then
-    fail "VM did not move to another node after live migration"
-fi
 start_dm_target() {
     (
         set +o errexit +o xtrace
@@ -363,41 +355,27 @@ echo "activation handed over exactly once: ${node_before} -> ${node_after}"
 
 ksan-stage 'Verifying the volume consumer bookkeeping after the migration...'
 if ! ksan-poll 2 31 "
-    nodes=\$( volume_attached_nodes )
+    nodes=\$( volume_attached_nodes '${pv}' )
     list_has \"${node_after}\" \"\${nodes}\" && ! list_has \"${node_before}\" \"\${nodes}\"
 "; then
-    fail "volume ${pv} is not attached only on ${node_after}: attachedToNodes='$( volume_attached_nodes | tr ' ' ',' )'"
+    fail "volume ${pv} is not attached only on ${node_after}: attachedToNodes='$( volume_attached_nodes "${pv}" | tr ' ' ',' )'"
 fi
 
 # The NbdExport must leave nothing on the source node: either the export
 # CR is gone (single consumer, no remote client needed) or it now serves
-# from the target without the source as client.
-export_clean() {
-    local name host clients
-    name="$( kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
-    [[ -z "${name}" ]] && return 0
-    host="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.host}' 2> /dev/null )" || return 0
-    # Also: .spec.clients renders as a JSON array ('["node"]') too - the
-    # old substring test against it was vacuous. Element-wise check.
-    clients="$( kubectl get --namespace kubusan-system nbdexport "${name}" -o jsonpath='{.spec.clients}' 2> /dev/null | tr -d '[]"' | tr ',' ' ' )"
-    [[ "${host}" == "${node_after}" ]] && ! list_has "${node_before}" "${clients}"
-}
-if ! ksan-poll 2 31 export_clean; then
+# from the target without the source as client (shared export_clean,
+# tests/t/lib/vm-hygiene.sh).
+if ! ksan-poll 2 31 "export_clean '${pv}' '${node_before}' '${node_after}'"; then
     export_name="$( kubectl get --namespace kubusan-system volume "${pv}" -o jsonpath='{.status.nbdExport}' 2> /dev/null || true )"
     fail "NbdExport ${export_name:-<none>} still references ${node_before} after the migration: host='$( kubectl get --namespace kubusan-system nbdexport "${export_name}" -o jsonpath='{.spec.host}' 2> /dev/null || true )' clients='$( kubectl get --namespace kubusan-system nbdexport "${export_name}" -o jsonpath='{.spec.clients}' 2> /dev/null || true )'"
 fi
 
 ksan-stage 'Verifying the source node holds no open dm device for the volume...'
-# A leftover NBD client or half-torn-down dm stack on the source keeps a
-# device with open count > 0 (the #60/#73 family signature). Device gone
+# The check itself is the shared dm_source_closed (tests/t/lib/vm-hygiene.sh):
+# a leftover NBD client or half-torn-down dm stack on the source keeps a
+# device with open count > 0 (the #60/#73 family signature); device gone
 # entirely is the normal healthy end state.
-dm_source_closed() {
-    local lines
-    lines="$( node_dm_lines "${node_before}" )" || return 1
-    [[ -z "${lines}" ]] && return 0
-    ! awk -F: '$2+0 > 0 { found=1 } END { exit !found }' <<< "${lines}"
-}
-if ! ksan-poll 2 31 dm_source_closed; then
+if ! ksan-poll 2 31 "dm_source_closed '${dm_sub}' '${node_before}'"; then
     fail "source node ${node_before} still holds an open device-mapper device for ${pv}: $( node_dm_lines "${node_before}" || true )"
 fi
 

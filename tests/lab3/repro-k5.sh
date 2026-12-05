@@ -41,6 +41,8 @@ fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 ok()   { echo "  ok: $*"; }
 
 K() { lab3_ssh server "kubectl $*"; }
+# the shared active_on helper (lab3-lib.sh) drives kubectl through K:
+lab3_kubectl() { K "$*"; }
 apply() { sed "s|@IMG@|${img}|" | lab3_ssh server "kubectl -n ${ns} apply -f -"; }
 
 sampler_pid=""
@@ -51,7 +53,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-active_on() { K "-n kubusan-system get thinpoollvs $1 -o jsonpath={.status.activeOnNode} 2>/dev/null" || true; }
 err_count() { K "-n ${ns} logs k5-consumer 2>/dev/null | grep -c EIO-ERR || true"; }
 
 echo "=== K5 start $(date -Is) (image ${img}, evidence ${evidence})"

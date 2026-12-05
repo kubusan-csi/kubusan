@@ -6,7 +6,7 @@ ARG TARGETPLATFORM
 
 # This file is used to generate the container image to be loaded into
 # a KubuSAN deployment.  It assumes that the caller has already prepared
-# all necessary generated files; for linting, use tests/Containerfile.
+# all necessary generated files.
 
 ## --target target
 # This is the default target.  It is pulled first to ensure we have the
@@ -48,7 +48,6 @@ RUN go mod verify
 # in the host environment may not work in the container environment.
 # Sort directories with the least-frequently updated ones first.
 COPY api/ api/
-COPY deploy/ deploy/
 COPY cmd/ cmd/
 COPY internal/ internal/
 

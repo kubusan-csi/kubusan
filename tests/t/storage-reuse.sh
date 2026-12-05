@@ -15,32 +15,10 @@ ksan-create-rwo-volume test-pvc-1 64Mi
 
 ksan-stage 'Checking volume initial contents and populating it...'
 
-kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-1a
-    spec:
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: container
-          image: $TEST_IMAGE
-          command:
-            - bash
-            - -cxe
-            - |
-              [[ \$(blockdev --getsize64 /var/pvc) == $((64*1024*1024)) ]] &&
-              cmp --bytes $((64*1024*1024)) /dev/zero /var/pvc &&
-              mkfs.ext4 /var/pvc
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc-1
-EOF
+ksan-create-device-pod test-pod-1a --grace 0 --claim test-pvc-1 -- \
+    bash -cxe "[[ \$(blockdev --getsize64 /var/pvc) == $((64*1024*1024)) ]] &&
+cmp --bytes $((64*1024*1024)) /dev/zero /var/pvc &&
+mkfs.ext4 /var/pvc"
 
 ksan-wait-for-pod-to-start-running 60 "test-pod-1a"
 ksan-wait-for-pod-to-succeed 60 "test-pod-1a"
@@ -48,31 +26,9 @@ ksan-wait-for-pod-to-succeed 60 "test-pod-1a"
 ksan-stage 'Checking data persistence...'
 
 kubectl delete pod "test-pod-1a" --timeout=30s
-kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-1b
-    spec:
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: container
-          image: $TEST_IMAGE
-          command:
-            - bash
-            - -cxe
-            - |
-              [[ \$(blockdev --getsize64 /var/pvc) == $((64*1024*1024)) ]] &&
-              [[ \$(dumpe2fs -h /var/pvc | sed -n '/^Block count: */ s///p') == $((64*1024)) ]]
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc-1
-EOF
+ksan-create-device-pod test-pod-1b --grace 0 --claim test-pvc-1 -- \
+    bash -cxe "[[ \$(blockdev --getsize64 /var/pvc) == $((64*1024*1024)) ]] &&
+[[ \$(dumpe2fs -h /var/pvc | sed -n '/^Block count: */ s///p') == $((64*1024)) ]]"
 
 ksan-wait-for-pod-to-start-running 60 "test-pod-1b"
 ksan-wait-for-pod-to-succeed 60 "test-pod-1b"
@@ -87,31 +43,9 @@ ksan-create-rwo-volume test-pvc-2 64Mi
 
 ksan-stage 'Checking volume initial contents...'
 
-kubectl create -f - <<EOF
-    apiVersion: v1
-    kind: Pod
-    metadata:
-      name: test-pod-2
-    spec:
-      terminationGracePeriodSeconds: 0
-      restartPolicy: Never
-      containers:
-        - name: container
-          image: $TEST_IMAGE
-          command:
-            - bash
-            - -cxe
-            - |
-              [[ \$(blockdev --getsize64 /var/pvc) == $((64*1024*1024)) ]] &&
-              cmp --bytes $((64*1024*1024)) /dev/zero /var/pvc
-          volumeDevices:
-            - name: pvc
-              devicePath: /var/pvc
-      volumes:
-        - name: pvc
-          persistentVolumeClaim:
-            claimName: test-pvc-2
-EOF
+ksan-create-device-pod test-pod-2 --grace 0 --claim test-pvc-2 -- \
+    bash -cxe "[[ \$(blockdev --getsize64 /var/pvc) == $((64*1024*1024)) ]] &&
+cmp --bytes $((64*1024*1024)) /dev/zero /var/pvc"
 
 ksan-wait-for-pod-to-start-running 60 "test-pod-2"
 ksan-wait-for-pod-to-succeed 60 "test-pod-2"

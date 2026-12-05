@@ -22,6 +22,11 @@ lab3_ssh server "KUBUSAN_LAB3_IMAGE_TAG=${image_tag} bash -s" <<'REMOTE'
 set -o errexit -o pipefail -o nounset
 img="localhost/kubusan:${KUBUSAN_LAB3_IMAGE_TAG:-lab3}"
 
+# Literal twin of the shared lab3-lib.sh helpers -- this whole scenario
+# body executes inside the server VM (ssh heredoc), where the lib is not
+# sourced. Keep in sync with tests/lab3/lab3-lib.sh (wait_pod_running /
+# cleanup_res there; cleanup_res is the strict wait_pod_running's
+# delete-side counterpart).
 cleanup() {
   local r
   for r in "$@"; do
