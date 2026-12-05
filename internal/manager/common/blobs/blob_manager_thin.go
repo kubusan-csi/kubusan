@@ -202,7 +202,7 @@ func (m *ThinBlobManager) CreateBlob(ctx context.Context, name string, binding s
 	}
 
 	if !m.checkThinLvExists(thinPoolLv, thinLvName, sizeBytes) {
-		return util.NewWatchPending("waiting for thin pool creation")
+		return util.NewWatchPending("waiting for thin LV creation")
 	}
 	// TODO propagate back errors
 
@@ -253,8 +253,9 @@ func (m *ThinBlobManager) SnapshotBlob(ctx context.Context, name string, binding
 
 	sourceThinLv := thinPoolLv.Spec.FindThinLv(thinpoollv.VolumeToThinLvName(sourceName))
 	if sourceThinLv == nil || sourceThinLv.State.Name == v1alpha1.ThinLvSpecStateNameRemoved {
+		err := errors.NewBadRequest("sourceThinLv not found")
 		log.Error(err, "SnapshotBlob sourceThinLv not found")
-		return errors.NewBadRequest("sourceThinLv not found")
+		return err
 	}
 
 	if err = controllerutil.SetOwnerReference(owner, thinPoolLv, m.scheme, controllerutil.WithBlockOwnerDeletion(true)); err != nil {
@@ -284,7 +285,7 @@ func (m *ThinBlobManager) SnapshotBlob(ctx context.Context, name string, binding
 
 	err = thinpoollv.UpdateThinPoolLv(ctx, m.client, oldThinPoolLv, thinPoolLv)
 	if err != nil {
-		log.Error(err, "CreateBlob UpdateThinPoolLv failed")
+		log.Error(err, "SnapshotBlob UpdateThinPoolLv failed")
 		return err
 	}
 	return nil

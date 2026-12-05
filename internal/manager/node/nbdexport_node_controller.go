@@ -32,7 +32,7 @@ type NBDExportNodeReconciler struct {
 
 	// APIReader answers Node lookups straight from the API server: Nodes
 	// are cluster-scoped and outside the driver's cached namespace, and the
-	// The dead-client prune must judge them from reality.  Nil falls back
+	// dead-client prune must judge them from reality.  Nil falls back
 	// to the cached client (unit tests).
 	APIReader client.Reader
 
