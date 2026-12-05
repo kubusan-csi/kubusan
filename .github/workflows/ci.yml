@@ -92,7 +92,16 @@ jobs:
         run: bash tests/kubevirt/lib.sh selftest-relay "${RUNNER_TEMP:-/tmp}/relay-selftest.log"
 
       - name: Trio ledger selftest
-        run: bash tests/t/lib/vm-trio-ledger.sh selftest "${RUNNER_TEMP:-/tmp}/trio-selftest" "${RUNNER_TEMP:-/tmp}/trio-ledger-selftest.log"
+        # The selftest reports every proof in its log file and is silent
+        # on stdout by design; dump the log so a failing runner shows
+        # which backing (loop vs raw) and which proof died.
+        run: |
+          rc=0
+          bash tests/t/lib/vm-trio-ledger.sh selftest \
+            "${RUNNER_TEMP:-/tmp}/trio-selftest" \
+            "${RUNNER_TEMP:-/tmp}/trio-ledger-selftest.log" || rc=$?
+          cat "${RUNNER_TEMP:-/tmp}/trio-ledger-selftest.log" || true
+          exit "$rc"
 
       # Preflight quorum verdict unit tests against a fake-kubectl stub.
       - name: Preflight quorum unit tests
