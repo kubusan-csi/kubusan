@@ -709,11 +709,20 @@ for v in "${letters[@]}"; do
     [[ "${out}" == *"SCRUB seq=${upto} OK"* ]] || fail "FINAL SCRUB FAIL for vm-trio-${v}: ${out}"
     stats="$( ksan-vm-guest-out "vm-trio-${v}" 180 \
         "echo W=\$( grep -c '^w[0-9]' \$HOME/writer.log || true ) ERR=\$( grep -c ' ERR ' \$HOME/writer.log || true ) R0ERR=\$( grep -c '^r0 ERR' \$HOME/writer.log || true ) FIRST=\$( grep ^w[0-9] \$HOME/writer.log | head -n 1 | cut -d' ' -f1 ) LAST=\$( grep ^w[0-9] \$HOME/writer.log | tail -n 1 | cut -d' ' -f1 )" )"
-    nlines="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]W=\([^ ]*\).*/\1/p' )"
-    err="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]ERR=\([^ ]*\).*/\1/p' )"
-    r0err="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]R0ERR=\([^ ]*\).*/\1/p' )"
-    first="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]FIRST=\([^ ]*\).*/\1/p' )"
-    lastw="$( printf '%s\n' "${stats}" | sed -n -e 's/.*[[:space:]]LAST=\([^ ]*\).*/\1/p' )"
+    # Extract by field anchor, not by position: the console stream
+    # carries boot/banner noise and the command echo itself, so the
+    # previous "last whitespace token of the line" sed anchors grabbed
+    # garbage even when the stats line was perfectly valid
+    # ("W=292 ERR=0 R0ERR=0 FIRST=w1 LAST=w292" was rejected as not
+    # numeric). grep -oE finds the anchor wherever it lands; the "||
+    # true" keeps a NO match a value question (the numeric guard below
+    # fails with the stats as evidence) instead of letting pipefail
+    # abort the run before the verdict is printed.
+    nlines="$( printf '%s\n' "${stats}" | grep -oE 'W=[0-9]+' | head -n1 | cut -d= -f2 || true )"
+    err="$( printf '%s\n' "${stats}" | grep -oE ' ERR=[0-9]+' | head -n1 | tr -d ' ' | cut -d= -f2 || true )"
+    r0err="$( printf '%s\n' "${stats}" | grep -oE 'R0ERR=[0-9]+' | head -n1 | cut -d= -f2 || true )"
+    first="$( printf '%s\n' "${stats}" | grep -oE 'FIRST=[^ ]+' | head -n1 | cut -d= -f2 || true )"
+    lastw="$( printf '%s\n' "${stats}" | grep -oE 'LAST=[^ ]+' | head -n1 | cut -d= -f2 || true )"
     [[ "${nlines}" =~ ^[0-9]+$ ]] || fail "vm-trio-${v}: writer stats not numeric: ${stats}"
     [[ "${err}" == 0 ]] || fail "vm-trio-${v}: ${err} failed writes over the whole run"
     [[ "${r0err}" == 0 ]] || fail "vm-trio-${v}: ${r0err} stale early-block reads over the whole run"
