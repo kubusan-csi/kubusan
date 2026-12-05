@@ -19,87 +19,12 @@ NS=kubusan-system
 K="${KUBECONFIG:-}"
 [[ -n "$K" ]] || { echo "KUBECONFIG required" >&2; exit 1; }
 
-k() { kubectl --kubeconfig "$K" "$@"; }
-
-log() { echo "[$(date +%H:%M:%S)] $*" >&2; }
-
-node_of() { # <kind/name> <ns>
-    k get "$1" -n "$2" -o jsonpath='{.spec.nodeName}' 2>/dev/null
-}
-
-CRASH_IMAGE="${CRASH_IMAGE:-quay.io/fedora/fedora-minimal:44}"
-OLD_BOOTID=""
-
-node_bootid() { kubectl --kubeconfig "$K" get node "$1" -o jsonpath='{.status.nodeInfo.bootID}' 2>/dev/null; }
-
-ensure_priv_scc() {
-    k create serviceaccount pfe-crash --dry-run=client -o yaml | k apply -f - >/dev/null 2>&1 || true
-    k adm policy add-scc-to-user privileged -z pfe-crash >/dev/null 2>&1 || true
-}
-
-crash_node() { # <node> — hard reboot via sysrq, executor pod dies with the node
-    OLD_BOOTID=$(node_bootid "$1")
-    log "crashing node $1 (sysrq-b, bootID $OLD_BOOTID)"
-    ensure_priv_scc
-    # A plain privileged pod (oc debug / kubectl debug do not differ here:
-    # kubectl lacks the privileged + /host plumbing oc's plugin injects).
-    k apply -f - <<EOF >/dev/null
-apiVersion: v1
-kind: Pod
-metadata: { name: pfe-crash, labels: { app: pfe-crash } }
-spec:
-  serviceAccountName: pfe-crash
-  nodeName: $1
-  restartPolicy: Never
-  terminationGracePeriodSeconds: 0
-  containers:
-  - name: crash
-    image: $CRASH_IMAGE
-    command: [chroot, /host, sh, -c,
-      "echo 1 > /proc/sys/kernel/sysrq; sync; sleep 3; echo b > /proc/sysrq-trigger"]
-    securityContext: { privileged: true }
-    volumeMounts: [{ name: host, mountPath: /host }]
-  volumes: [{ name: host, hostPath: { path: / } }]
-EOF
-    # The pod object survives the node death (orphaned on the gone node);
-    # clean_crash() removes leftovers once the node is back.
-}
-
-clean_crash() {
-    k delete pod -l app=pfe-crash --ignore-not-found --wait=false >/dev/null 2>&1 || true
-}
-
-wait_node_ready() { # <node> [timeout] — requires OBSERVED reboot
-    local n="$1" t saw_down=0 deadline cond b
-    t="${2:-600}"
-    deadline=$(( SECONDS + t ))
-    log "waiting for node $n to reboot and return Ready (<=${t}s)"
-    while (( SECONDS < deadline )); do
-        cond=$(k get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
-        [[ "$cond" == False ]] && saw_down=1
-        b=$(node_bootid "$n")
-        if [[ -n "$OLD_BOOTID" && -n "$b" && "$b" != "$OLD_BOOTID" ]]; then
-            log "node $n rebooted (bootID $b)"
-            saw_down=1
-        fi
-        if (( saw_down )) && [[ "$cond" == True ]]; then
-            sleep 10
-            return 0
-        fi
-        sleep 3
-    done
-    echo "node $n showed NO reboot evidence (NotReady or bootID change) within ${t}s — crash did not take effect" >&2
-    return 1
-}
-
-wait_pvc_bound() { # <pvc> [ns]
-    local deadline=$(( SECONDS + ${PVC_WAIT:-180} ))
-    until kubectl --kubeconfig "$K" get pvc "$1" -n "${2:-default}" \
-            -o jsonpath='{.status.phase}' 2>/dev/null | grep -q Bound; do
-        (( SECONDS < deadline )) || { echo "pvc $1 never bound" >&2; return 1; }
-        sleep 2
-    done
-}
+# Shared hard-crash machinery (k, log, CRASH_IMAGE, OLD_BOOTID, node_of,
+# node_bootid, ensure_priv_scc, crash_node, clean_crash, wait_node_ready,
+# wait_pvc_bound, make_pvc); the takeover-external twin uses the same lib.
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=t/lib/crash.sh
+source "${script_dir}/t/lib/crash.sh"
 
 start_writer() { # <pvc> — pod with fsync loop, prints writes; returns pod name
     k apply -f - <<EOF
@@ -152,18 +77,6 @@ checksum_of() { # <pvc> — read counter via a fresh reader pod on any node
     out=$(k logs pfi-reader 2>/dev/null || true)
     k delete pod pfi-reader --ignore-not-found --wait=true >/dev/null 2>&1 || true
     echo "$out"
-}
-
-make_pvc() { # <name> [size] [accessmode]
-    k apply -f - <<EOF
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: { name: $1 }
-spec:
-  accessModes: ["${3:-ReadWriteOnce}"]
-  storageClassName: kubusan-thin
-  resources: { requests: { storage: "${2:-2Gi}" } }
-EOF
 }
 
 cleanup() {

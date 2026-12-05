@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Forced takeover scenario (issue #65) against an EXTERNAL cluster reached
-# via kubectl (hard-crash machinery shared with tests/power-fail-external.sh:
-# privileged sysrq pod + bootID proof).
+# via kubectl (hard-crash machinery shared with tests/power-fail-external.sh
+# through tests/t/lib/crash.sh: privileged sysrq pod + bootID proof).
 #
 # Scenario: writer pod (fsync counter loop) on a plain RWO filesystem PVC
 # runs on node V.  V is hard-crashed and stays down.  The writer pod is
@@ -23,114 +23,18 @@ NS=kubusan-system
 K="${KUBECONFIG:-}"
 [[ -n "$K" ]] || { echo "KUBECONFIG required" >&2; exit 1; }
 
-k() { kubectl --kubeconfig "$K" "$@"; }
-log() { echo "[$(date +%H:%M:%S)] $*" >&2; }
+# Shared hard-crash machinery and workload helpers (k, log, CRASH_IMAGE,
+# OLD_BOOTID, node_of, node_bootid, ensure_priv_scc, crash_node,
+# wait_crash_evidence, wait_node_ready, wait_pvc_bound, make_pvc) -- the
+# same lib tests/power-fail-external.sh sources; divergences between the
+# two originals are resolved there with per-helper notes.
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=t/lib/crash.sh
+source "${script_dir}/t/lib/crash.sh"
 
-CRASH_IMAGE="${CRASH_IMAGE:-quay.io/fedora/fedora-minimal:44}"
-OLD_BOOTID=""
 PVC=to-data
 
-node_of() { k get "$1" -n "${2:-default}" -o jsonpath='{.spec.nodeName}' 2>/dev/null; }
-node_bootid() { k get node "$1" -o jsonpath='{.status.nodeInfo.bootID}' 2>/dev/null; }
-
-# --- hard-crash machinery (same pattern as tests/power-fail-external.sh) --
-
-ensure_priv_scc() {
-    k create serviceaccount pfe-crash --dry-run=client -o yaml | k apply -f - >/dev/null 2>&1 || true
-    k adm policy add-scc-to-user privileged -z pfe-crash >/dev/null 2>&1 || true
-}
-
-crash_node() { # <node> — hard reboot via sysrq, executor pod dies with the node
-    OLD_BOOTID=$(node_bootid "$1")
-    log "crashing node $1 (sysrq-b, bootID $OLD_BOOTID)"
-    ensure_priv_scc
-    k apply -f - <<EOF >/dev/null
-apiVersion: v1
-kind: Pod
-metadata: { name: pfe-crash, labels: { app: pfe-crash } }
-spec:
-  serviceAccountName: pfe-crash
-  nodeName: $1
-  restartPolicy: Never
-  terminationGracePeriodSeconds: 0
-  containers:
-  - name: crash
-    image: $CRASH_IMAGE
-    command: [chroot, /host, sh, -c,
-      "echo 1 > /proc/sys/kernel/sysrq; sync; sleep 3; echo b > /proc/sysrq-trigger"]
-    securityContext: { privileged: true }
-    volumeMounts: [{ name: host, mountPath: /host }]
-  volumes: [{ name: host, hostPath: { path: / } }]
-EOF
-}
-
-wait_crash_evidence() { # <node> [timeout] — power-fail-external.sh pattern:
-    # the crash counts as proven by a bootID change OR an observed
-    # NotReady/Unknown; fast bare-metal reboots may never show NotReady.
-    local n="$1" t="${2:-300}" deadline cond b
-    deadline=$(( SECONDS + t ))
-    log "waiting for crash evidence on $n: bootID change (was $OLD_BOOTID) or NotReady (<=${t}s)"
-    while (( SECONDS < deadline )); do
-        cond=$(k get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
-        if [[ "$cond" == "False" || "$cond" == "Unknown" ]]; then
-            log "crash proven: node observed $cond"
-            return 0
-        fi
-        b=$(node_bootid "$n")
-        if [[ -n "$OLD_BOOTID" && -n "$b" && "$b" != "$OLD_BOOTID" ]]; then
-            log "crash proven: bootID changed $OLD_BOOTID -> $b (node rebooted fast)"
-            return 0
-        fi
-        sleep 3
-    done
-    echo "node $n showed NO crash evidence (NotReady or bootID change) within ${t}s" >&2
-    return 1
-}
-
-wait_node_ready() { # <node> [timeout] — requires OBSERVED reboot (bootID proof)
-    local n="$1" t saw_down=0 deadline cond b
-    t="${2:-600}"
-    deadline=$(( SECONDS + t ))
-    log "waiting for node $n to reboot and return Ready (<=${t}s)"
-    while (( SECONDS < deadline )); do
-        cond=$(k get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
-        [[ "$cond" == False || "$cond" == Unknown ]] && saw_down=1
-        b=$(node_bootid "$n")
-        if [[ -n "$OLD_BOOTID" && -n "$b" && "$b" != "$OLD_BOOTID" ]]; then
-            log "node $n rebooted (bootID $b)"
-            saw_down=1
-        fi
-        if (( saw_down )) && [[ "$cond" == True ]]; then
-            sleep 10
-            return 0
-        fi
-        sleep 3
-    done
-    echo "node $n showed NO reboot evidence (NotReady or bootID change) within ${t}s" >&2
-    return 1
-}
-
 # --- workload ----------------------------------------------------------------
-
-wait_pvc_bound() { # <pvc> [ns]
-    local deadline=$(( SECONDS + ${PVC_WAIT:-180} ))
-    until k get pvc "$1" -n "${2:-default}" -o jsonpath='{.status.phase}' 2>/dev/null | grep -q Bound; do
-        (( SECONDS < deadline )) || { echo "pvc $1 never bound" >&2; return 1; }
-        sleep 2
-    done
-}
-
-make_pvc() { # <name> [size]
-    k apply -f - <<EOF
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: { name: $1 }
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: kubusan-thin
-  resources: { requests: { storage: "${2:-2Gi}" } }
-EOF
-}
 
 start_writer() { # <pvc> — Deployment so the pod is rescheduled automatically
     k apply -f - <<EOF
@@ -463,7 +367,7 @@ scenario_takeover() {
     if [[ -n "$annotated_utc" ]]; then
         node_logs=$(awk -v lim="$annotated_utc" 'lim == "" || $1 >= lim' <<<"$node_logs")
     fi
-    if grep -Eq -- "--activate n[^|]*thin-$vol|thin-$vol[^|]*--activate n" <<<"$node_logs"; then
+    if grep -Eq -- "--activate n[^|]*thin-${vol}|thin-${vol}[^|]*--activate n" <<<"$node_logs"; then
         echo "TAKEOVER RESULT: FAIL (rejoined node deactivated the taken-over LV)"
         return 1
     fi
