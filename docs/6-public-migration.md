@@ -122,8 +122,9 @@ $ for ref in v0.17.0-beta sha256:046a9cca4e1a717985a4a92d6986a3684550dcbbaf6de28
    the digest GET is what proves old pinned references — e.g. the
    bundle's — keep working.)
 5. **Social preview** — Settings → General → *Social preview*: upload
-   `hack/icon.png` (Kubu).  The section only appears once the
-   repository is public; it cannot be set via the API.
+   `hack/social-preview.png` (Kubu on white, 1280×640 — GitHub's
+   recommended size; rendered from `hack/kubu.svg`).  The section only
+   appears once the repository is public; it cannot be set via the API.
 6. **Branch protection** — protect `main`: required status checks
    *DCO sign-off*, *Build, lint and unit tests*, *Bundle, extras and
    embedded operands in sync*, *Container image builds* and
