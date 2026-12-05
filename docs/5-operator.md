@@ -327,6 +327,17 @@ is in [docs/1-getting-started.md](1-getting-started.md).
   workload changes into a GitOps overlay over `deploy/kubernetes` (and
   the release's bundle), not into live edits the operator will
   overwrite.
+* **RBAC object names** for a `deploy/kubernetes` (kustomize) install:
+  from v0.17.0 the operand's ClusterRole and ClusterRoleBinding are
+  `kubusan-manager-role` and `kubusan-manager-cluster-rolebinding`.
+  The bare `manager-role` was operator-sdk's default name, and other
+  operators' garbage collectors treat bare defaults as their own
+  orphans — one on a hosted cluster was observed deleting
+  `clusterrole/manager-role` periodically, silently stripping the
+  driver's read access between re-applies.  After applying a v0.17.0
+  manifest set over an older install, remove the unreferenced old
+  objects: `kubectl delete clusterrole manager-role clusterrolebinding
+  manager-cluster-rolebinding`.
 * **Immutable-field drift** (a DaemonSet `.spec.selector` or
   `CSIDriver.spec.attachRequired` changing across releases) cannot be
   updated in place. The reconciler logs `operand drift touches an

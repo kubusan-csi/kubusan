@@ -103,7 +103,7 @@ replacements:
           - rules.*.apiGroups.0
       - select:
           kind: Role
-          name: manager-role
+          name: kubusan-manager-role
         fieldPaths:
           - rules.*.apiGroups.0
       - select:
