@@ -300,19 +300,6 @@ spec:
                     state:
                       description: The state of the LVM thin LV.
                       properties:
-                        active:
-                          properties:
-                            path:
-                              description: The path at which the LVM thin LV is
-                                available on the node where the LVM thin pool
-                                LV is active.
-                              maxLength: 128
-                              minLength: 1
-                              pattern: ^/dev/[-_+/a-z0-9]+$
-                              type: string
-                          required:
-                          - path
-                          type: object
                         name:
                           enum:
                           - Inactive

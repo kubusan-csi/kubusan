@@ -226,21 +226,6 @@ type ThinLvStatusState struct {
 	// +kubebuilder:validation:Enum:="Inactive";"Active";"Removed"
 	// +required
 	Name string `json:"name"`
-
-	// + TODO Is this field used?
-	// +optional
-	Active *ThinLvStatusStateActive `json:"active,omitempty"`
-}
-
-type ThinLvStatusStateActive struct {
-	// The path at which the LVM thin LV is available on the node where the LVM thin pool LV is active.
-	// + This rule must permit VG plus LV names. It could be written tighter
-	// + to ensure the basename matches our LV rules, but that adds CEL cost.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=128
-	// +kubebuilder:validation:Pattern="^/dev/[-_+/a-z0-9]+$"
-	// +required
-	Path string `json:"path"`
 }
 
 // +kubebuilder:object:root=true

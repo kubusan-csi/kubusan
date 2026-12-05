@@ -941,9 +941,6 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinLvActivations(ctx context.Contex
 			if !isActiveInStatus {
 				thinLvStatus.State = v1alpha1.ThinLvStatusState{
 					Name: v1alpha1.ThinLvStatusStateNameActive,
-					Active: &v1alpha1.ThinLvStatusStateActive{
-						Path: path,
-					},
 				}
 
 				if err := r.statusUpdate(ctx, thinPoolLv); err != nil {

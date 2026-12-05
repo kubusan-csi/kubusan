@@ -146,8 +146,7 @@ func createProvisionedPool(t *testing.T, volumeName string, statusActive bool, a
 	}
 	if statusActive {
 		lvStatus.State = v1alpha1.ThinLvStatusState{
-			Name:   v1alpha1.ThinLvStatusStateNameActive,
-			Active: &v1alpha1.ThinLvStatusStateActive{Path: "/dev/" + testVg + "/" + thinLv},
+			Name: v1alpha1.ThinLvStatusStateNameActive,
 		}
 	}
 	pool = getPool(t, volumeName)
