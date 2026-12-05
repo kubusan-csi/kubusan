@@ -340,17 +340,28 @@ export -f ksan-vm-stop
 
 # Usage: ksan-vm-phase <vmi-name>
 # Running status of the VMI (empty when it does not (yet) exist).
+# Output-terminator contract (see ksan-vm-node): every value helper here
+# terminates its output with a newline; single-value readers strip it via
+# "$()" and aggregation readers (sort -u over several calls) need it.
 ksan-vm-phase() {
     kubectl get virtualmachineinstance "$1" --namespace "${KUBUSAN_VM_NAMESPACE}" \
         -o jsonpath='{.status.phase}' 2> /dev/null || true
+    echo
 }
 export -f ksan-vm-phase
 
 # Usage: ksan-vm-node <vmi-name>
 # Node the VMI runs (or ran) on.
+# jsonpath emits NO trailing newline, and $() stripping hides that as
+# long as one call feeds one comparison. Aggregating helpers over
+# several calls breaks: piping multiple ksan-vm-node outputs through
+# sort -u concatenated them into one line ("node1node1node1"), so a
+# perfectly converged (or spread) trio failed its placement check.
+# Terminate the line so each value is one record.
 ksan-vm-node() {
     kubectl get virtualmachineinstance "$1" --namespace "${KUBUSAN_VM_NAMESPACE}" \
         -o jsonpath='{.status.nodeName}' 2> /dev/null || true
+    echo
 }
 export -f ksan-vm-node
 
@@ -359,6 +370,7 @@ export -f ksan-vm-node
 ksan-vm-condition() {
     kubectl get virtualmachineinstance "$1" --namespace "${KUBUSAN_VM_NAMESPACE}" \
         -o jsonpath="{.status.conditions[?(@.type==\"$2\")].status}" 2> /dev/null || true
+    echo
 }
 export -f ksan-vm-condition
 
@@ -647,6 +659,7 @@ ksan-node-controller-manager-pod() {
         --selector 'app.kubernetes.io/component=node-controller-manager' \
         --field-selector "spec.nodeName=$1" \
         -o jsonpath='{.items[0].metadata.name}' 2> /dev/null || true
+    echo
 }
 export -f ksan-node-controller-manager-pod
 

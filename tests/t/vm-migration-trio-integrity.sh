@@ -111,6 +111,13 @@ list_has() {
 volume_attached_nodes() {
     kubectl get --namespace kubusan-system volume "$1" -o jsonpath='{.status.attachedToNodes}' 2> /dev/null |
         tr -d '[]"' | tr ',' ' '
+    # jsonpath and tr emit no trailing newline: the W0 spread check pipes
+    # this helper for all three volumes through sort -u, and the
+    # unterminated outputs concatenated into ONE line (always "1
+    # distinct") -- a perfectly spread trio failed. Terminate each call
+    # (same newline-record contract as the ksan-vm-* helpers in
+    # tests/kubevirt/lib.sh).
+    echo
 }
 
 # Usage: export_clean <volume> <old-node> <new-node>
