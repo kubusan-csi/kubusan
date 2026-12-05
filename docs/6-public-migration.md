@@ -1,9 +1,13 @@
 # 6. Public migration runbook
 
 Everything that must happen — in order — when this repository and its
-images move from private to public, and the operator is submitted to
-OperatorHub.  Prepared before the switch so the day itself is
-mechanical.  Owner: maintainer; steps marked *(user)* need accounts
+images move from private to public.  Publishing and OperatorHub
+submission are deliberately decoupled: once this runbook's steps 1–7
+are done, anyone who knows the repository URL has both documented
+installation paths working (the operator via Quick Start A's own
+catalog, and the plain manifests), while the community-operators
+submission (step 8) follows as an independent phase.  Prepared before
+the switch so the day itself is mechanical.  Owner: maintainer; steps marked *(user)* need accounts
 only the maintainer controls.
 
 ## Step -1 — KubuSAN rename sprint (precondition) — **DONE 2026-11-25**
@@ -127,8 +131,12 @@ $ for ref in v0.17.0-beta sha256:046a9cca4e1a717985a4a92d6986a3684550dcbbaf6de28
    rebase merges, per the merge-commit policy in CONTRIBUTING.md).
 7. **Delete stale branches** — every already-merged feature/release
    branch, so the public branch list is clean.
-8. **OperatorHub** — continue with Steps 3 and 4 (Quay bundle image,
-   community-operators pull requests).
+8. **OperatorHub (phase 2, independent of the switch)** — the Quay
+   bundle is already public and the CSV references the operand image
+   by tag, so listing costs nothing but the community-operators pull
+   requests (docs/5, OperatorHub-PR tasks).  Until the listing is
+   live, README Quick Start A and docs/1 are the canonical operator
+   installation path for testers; nothing there depends on this step.
 
 Known non-issue once public: the bundle's CSV `createdAt` is derived
 from the HEAD committer date, so every new commit makes `make bundle`
