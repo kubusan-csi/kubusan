@@ -109,7 +109,7 @@ GitHub package visibility is **not** inherited from the repository
 ```console
 $ TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubusan:pull" \
     | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-$ for ref in v0.17.0-beta sha256:dff1fbffb97cbd7535466e904828bebc6b344f09d96473cefd3db844542c9e58; do
+$ for ref in v0.17.1 sha256:64a0d033d6906b87ac78ef1f848a540a85ba180afbe3e5dbc295143de92be7e1; do
     curl -s -o /dev/null -w "%{http_code}  ${ref}\n" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
@@ -117,10 +117,10 @@ $ for ref in v0.17.0-beta sha256:dff1fbffb97cbd7535466e904828bebc6b344f09d96473c
   done
 ```
 
-   (The digest is that of the `v0.17.0-beta` release image built by
+   (The digest is that of the `v0.17.1` release image built by
    `release.yml` (confirm against `podman manifest inspect
-   ghcr.io/kubusan-csi/kubusan:v0.17.0-beta` right before the flip);
-   the digest GET is what proves old pinned references — e.g. the
+   ghcr.io/kubusan-csi/kubusan:v0.17.1` right before the flip); the
+   digest GET is what proves old pinned references — e.g. the
    bundle's — keep working.)
 5. **Social preview** — Settings → General → *Social preview*: upload
    `hack/social-preview.png` (Kubu on white, 1280×640 — GitHub's
@@ -161,8 +161,8 @@ public application repository under a Quay org:
 ```console
 $ make bundle                                   # from the release tag
 $ podman build -f bundle.Dockerfile \
-    -t quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.0-beta
-$ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.0-beta
+    -t quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
+$ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
 ```
 
 * `operator-sdk bundle validate <image> --image-builder podman \
@@ -171,11 +171,13 @@ $ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.0-beta
   `--select-all`; run `--list-optional` for the current set);
   `optional` findings are OK, `required` are not (mirrors what the
   OperatorHub CI runs). Verified green 2026-12-02 with operator-sdk
-  v1.42.3 on the bundle built from the re-rolled `v0.17.0-beta` tag.
-* The bundle must be built from the re-rolled `v0.17.0-beta` tag: the
-  first bundle pushed on 2026-12-02 predates the automation wave and
-  lacks the operand-bootstrap RBAC and the sidecar-linked
-  permissions; re-pushing the same tag replaces it on Quay.
+  v1.42.3 on the bundle built from the re-rolled `v0.17.0-beta` tag,
+  and again 2026-12-06 (operatorhub validator, from the `v0.17.1`
+  release tree).
+* The bundle must be built from the release tag being published; the
+  first bundle pushed on 2026-12-02 predated the automation wave and
+  lacked the operand-bootstrap RBAC and the sidecar-linked
+  permissions — re-pushing the same tag replaces it on Quay.
 * **Anti-stale gate after any bundle push** — verify what the tag
   actually serves, from outside, before believing the push:
 
@@ -185,7 +187,7 @@ $ TOKEN=$(curl -s "https://quay.io/v2/auth?scope=repository:\
     | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 $ curl -sI -H "Authorization: Bearer ${TOKEN}" \
     -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-    "https://quay.io/v2/kubusan-csi/kubusan-operator-bundle/manifests/v0.17.0-beta" \
+    "https://quay.io/v2/kubusan-csi/kubusan-operator-bundle/manifests/v0.17.1" \
     | grep -i docker-content-digest
 # then pull that digest, extract /manifests (podman create + cp; the
 # bundle image is scratch, no shell), and check BOTH:
