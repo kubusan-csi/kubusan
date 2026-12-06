@@ -151,9 +151,9 @@ remove them explicitly (`lvs`/`lvremove` in the shared VG) if the VG is
 meant to start clean.
 
 Note on release refs: the kustomize quick starts pin the
-`v0.17.0-rc1` tag, which since 2026-12-02 carries the automation wave
+`v0.17.0` tag, which since 2026-12-02 carries the automation wave
 (the lock DaemonSets and operand reconciler included); the pinned
-*image* tag is `ghcr.io/kubusan-csi/kubusan:v0.17.0-rc1` in all
+*image* tag is `ghcr.io/kubusan-csi/kubusan:v0.17.0` in all
 kustomizations. Beta builds replace the image under that tag, so pin a
 commit and the image digest if you need byte-exact reproducibility.
 
