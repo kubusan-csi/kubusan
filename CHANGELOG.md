@@ -3,7 +3,7 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased] — ships on the rolling `v0.17.0-beta` tag
+## v0.17.1 — 2026-12-06
 
 ### Added
 
