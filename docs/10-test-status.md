@@ -124,11 +124,56 @@ two migration probes listed below.
 | vm-snapshot-restore (FS) | same for filesystem DVs (#85), gate `KUBUSAN_FEATURE_FS_SNAPSHOTS=1` | PASS (265 s; VS readyToUse ~3 s) |
 | vm-live-migration | RWX DV, `virtctl migrate`, node changes, uptime + data preserved | PASS (165 s; migration 12 s) |
 | vm-migration-zero-eio | RWX Block DV + continuous O_DIRECT writer **inside** the guest → `virtctl migrate` → zero failed writes, exactly one activation hand-over, no leftover export/client or open dm device on the source | PASS (separate verification on the reference OpenShift test cluster with the patched console harness: 2/2 migrations, ERR=0/IOERR=0, every migration target attached — CHANGELOG; pins the zero-EIO hand-off fixed in v0.16.1, expected FAIL on v0.16.0) |
-| vm-migration-trio-integrity | three VMs on three nodes with hash-chained in-guest ledger writers → migration waves (rotate, converge-onto-one, spread back), full ledger scrub + zero-eio hygiene after **every** wave, host-side `e2fsck -fn` after clean poweroff, `vgck` on each node | added 2026-12-04; **no verdict recorded in this catalog yet** — the CHANGELOG records no full run, so this row waits for its first acceptance run (needs ≥ 3 nodes, ~20–25 min) |
+| vm-migration-trio-integrity | three VMs on three nodes with hash-chained in-guest ledger writers → migration waves (rotate, converge-onto-one, spread back), full ledger scrub + zero-eio hygiene after **every** wave, host-side `e2fsck -fn` after clean poweroff, `vgck` on each node | PASS — first full acceptance 2026-12-05/06 on the ocp4bm trio (659 s; see the ocp4bm section below) |
 | vm-hotplug | add second KubuSAN disk to running VM, mkfs+mount+write | PASS (170 s; visible ~8 s) |
 | vm-failure-node-agent | kill driver node pod on the VM's node | PASS (250 s; guest IO survived, clean re-attach) |
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
+
+## Latest full acceptance — all 12 VM tests on the ocp4bm trio (2026-12-05/06, image v0.17.0-rc1)
+
+Three-node OpenShift 4.22 (CNV on the masters), shared-LUN VG, the
+release-candidate image from ghcr.  The first run scored 7/12 and every
+failure was root-caused outside the driver:
+
+* five tests hit a deletion window of the lab's ACM `hive-operator`
+  garbage-collecting the bare `clusterrole/manager-role` (audit-proven;
+  see "Known non-product issues" — fixed product-side by the
+  `kubusan-` RBAC prefix, #183/#184);
+* `vm-migration-trio-integrity` scanned stale `LockspaceStartFailed`
+  events left over from the VG re-provisioning into its failure check
+  (cleared, green on the rerun);
+* `vm-migration-zero-eio` failed on a harness stdout leak in
+  `ksan-vm-migrate-to` (informational output captured into the expected
+  node name; fixed in #185).
+
+Rerun after restoring RBAC: 7/8.  `vm-migration-zero-eio` standalone
+with the harness fix: PASS.  All 12 green:
+
+| Test | Verdict | Detail |
+|---|---|---|
+| vm-boot-reattach | PASS | 227 s |
+| vm-block | PASS | 241 s |
+| vm-clone | PASS | 301 s |
+| vm-hotplug | PASS | 172 s |
+| vm-live-migration | PASS | 176 s (rerun 148 s) |
+| vm-migration-zero-eio | PASS | standalone 190 s — VMIM Succeeded in 10 s, 27/27 gap-free in-guest O_DIRECT writes (ERR=0, IOERR=0), single activation hand-over, no leftover export/dm device; rerun with the fix while the hive GC was active again |
+| vm-migration-trio-integrity | PASS | 659 s — waves W0 spread → W1 rotation → W2 converge → W3 spread; ledger scrubbed clean after every wave (tips a/b/c = 285/243/288), host-side e2fsck CLEAN on all three detached LVs, vgck clean, writer ERR=0 throughout |
+| vm-failure-consumer-flap | PASS | 355 s |
+| vm-failure-controller | PASS | 243 s |
+| vm-failure-node-agent | PASS | 248 s |
+| vm-snapshot-restore (FS) | PASS | 226 s |
+| vm-snapshot-restore-block | PASS | 219 s |
+
+This run drove three durable fixes: the RBAC rename (#183, audit
+evidence #184 — proven afterwards: with hive re-enabled it deleted the
+bare `manager-role` again while `kubusan-manager-role` survived
+untouched and the driver stayed 403-free), the harness stdout fix
+(#185), and it supplied the trio test's first acceptance verdict.
+Evidence (suite logs, junit reports, diagnostics tarballs) is archived
+with the maintainer test records; the suite reruns on any cluster with
+`tests/run.sh ... suite` (needs CNV and, for the trio test, ≥ 3
+nodes).
 
 ## Validation history (ad-hoc, pre-canon and feature rounds)
 
