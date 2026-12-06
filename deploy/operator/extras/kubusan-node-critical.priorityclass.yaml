@@ -12,7 +12,7 @@ kind: PriorityClass
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.0-rc1
+    app.kubernetes.io/version: v0.17.1
   name: kubusan-node-critical
 preemptionPolicy: PreemptLowerPriority
 value: 900000000
