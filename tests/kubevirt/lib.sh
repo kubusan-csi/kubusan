@@ -698,13 +698,18 @@ export -f ksan-vm-dump-migration
 # ended up on; exit 0 only if it is <expected-node>, exit 3 if the
 # migration itself succeeded but the scheduler chose another node (the
 # caller decides whether to retry or fail). Any other failure returns 1.
+# Only the final node name goes to stdout: callers capture the output with
+# a command substitution, so every diagnostic (the VMIM sweep, virtctl's
+# own "was scheduled to migrate" line) must go to stderr -- an "No
+# resources found" from the sweep once landed in a captured node name and
+# every later comparison against it failed.
 ksan-vm-migrate-to() {
-    [[ $# == 2 ]] || { echo "usage: ${FUNCNAME[0]} vm-name expected-node"; return 2; }
+    [[ $# == 2 ]] || { echo "usage: ${FUNCNAME[0]} vm-name expected-node" >&2; return 2; }
 
     local name=$1 target=$2 vmim node vmim_phase budget
     kubectl delete virtualmachineinstancemigration --all \
-        --namespace "${KUBUSAN_VM_NAMESPACE}" --ignore-not-found --wait=true --timeout=60s
-    virtctl migrate "${name}" --namespace "${KUBUSAN_VM_NAMESPACE}"
+        --namespace "${KUBUSAN_VM_NAMESPACE}" --ignore-not-found --wait=true --timeout=60s >&2
+    virtctl migrate "${name}" --namespace "${KUBUSAN_VM_NAMESPACE}" >&2
     vmim="$( kubectl get virtualmachineinstancemigration --namespace "${KUBUSAN_VM_NAMESPACE}" \
         -o "jsonpath={.items[?(@.spec.vmiName==\"${name}\")].metadata.name}" | tr ' ' '\n' | tail -n 1 )"
     [[ -n "${vmim}" ]] || { echo "no VMIM created for ${name}" >&2; return 1; }
