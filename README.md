@@ -14,7 +14,7 @@
 >
 > **Fork status: actively developed, pre-release.** Development happens
 > on [github.com/kubusan-csi/kubusan]; the current line is
-> **v0.17.0-rc1** (beta — see the upgrade caution in
+> **v0.17.1** (beta — see the upgrade caution in
 > [docs/1-getting-started.md](docs/1-getting-started.md)). Since v0.14.0
 > the project identity is the fork-owned `kubusan.io` domain (API group,
 > CSI driver name, derived metadata keys); releases ship plain kustomize
@@ -46,17 +46,17 @@ vendor CSI plugin.
 ## Quick starts
 
 Both supported installations deploy the same workloads (image
-`ghcr.io/kubusan-csi/kubusan:v0.17.0-rc1`); pick one per cluster.
+`ghcr.io/kubusan-csi/kubusan:v0.17.1`); pick one per cluster.
 Before either one: present your SAN LUN(s) to **every** node that will
 serve storage (zoning/multipath is your storage administration), and
 after either one: create the shared volume group once and a
 StorageClass — the exact commands are in
 [docs/1-getting-started.md](docs/1-getting-started.md).
 
-A note on refs: the quick starts pin the `v0.17.0-rc1` tag, which
+A note on refs: the quick starts pin the `v0.17.1` tag, which
 carries the full automation wave (containerized lock stack, operand
 bootstrap). The tag is rolled forward on the beta line and pre-release
-images replace `ghcr.io/kubusan-csi/kubusan:v0.17.0-rc1` under the
+images replace `ghcr.io/kubusan-csi/kubusan:v0.17.1` under the
 same name; pin a commit and the image digest if you need byte-exact
 reproducibility.
 
@@ -99,7 +99,7 @@ One-time manual steps, then the operator does everything else:
      name: kubusan-csi
      source: kubusan-catalog               # name of your CatalogSource; redhat-operators once listed
      sourceNamespace: openshift-marketplace  # OLM resolves catalogs here
-     startingCSV: kubusan-operator.v0.17.0-rc1
+     startingCSV: kubusan-operator.v0.17.1
      installPlanApproval: Automatic
    ```
 
@@ -130,7 +130,7 @@ One-time manual steps, then the operator does everything else:
 Verify:
 
 ```console
-$ kubectl -n kubusan-system get csv          # kubusan-operator.v0.17.0-rc1  Succeeded
+$ kubectl -n kubusan-system get csv          # kubusan-operator.v0.17.1  Succeeded
 $ kubectl -n kubusan-system get pods         # operator + all node DaemonSets Ready
 $ kubectl -n kubusan-system get ds -l kubusan.io/managed=true
 $ kubectl get csidriver kubusan.io -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
@@ -150,7 +150,7 @@ patches them in its first pass; needs `kubectl` ≥ 1.27 for the kustomize
 `labels` fields, any recent one qualifies):
 
 ```console
-$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.0-rc1"
+$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.1"
 ```
 
 On OpenShift there is no operator involved here, so OLM's SCC
@@ -169,7 +169,7 @@ $ kubectl label namespace openshift-storage \
     pod-security.kubernetes.io/enforce=privileged \
     pod-security.kubernetes.io/audit=privileged \
     pod-security.kubernetes.io/warn=privileged
-$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.0-rc1"
+$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.1"
 ```
 
 (If you insist on a different namespace with the plain

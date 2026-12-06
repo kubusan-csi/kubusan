@@ -156,7 +156,7 @@ two migration probes listed below.
   deleted periodically by an outside actor — identified through the
   ocp4bm audit log as an ACM hive-operator garbage-collecting that bare
   operator-sdk default name; suite runs hitting a deletion window saw
-  403-backoff timeouts.  Fixed product-side since v0.17.0: the operand's
+  403-backoff timeouts.  Fixed product-side since v0.17.1: the operand's
   cluster-scoped RBAC carries the `kubusan-` prefix
   (docs/5-operator.md, "Upgrading").
 ## Quiesced snapshots — file-system consistency (PR #98, validating 2026-11-27/28)
