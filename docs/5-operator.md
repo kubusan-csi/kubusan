@@ -197,262 +197,41 @@ truth, live edits get reverted — see Upgrading).
 
 ## Install from a subscription
 
-This is the intended OLM flow (identical to
-[README quick start A](../README.md#quick-start-a-install-with-the-operator-openshift--olm));
-nothing else is applied by hand. It works on OpenShift (built-in OLM)
-and on vanilla Kubernetes with OLM installed. The install is **per
-namespace**: the OperatorGroup's single target namespace is where the
-operator, the node DaemonSets and the `WATCH_NAMESPACE`-scoped
-workloads live (install modes OwnNamespace/SingleNamespace only — see
-"How it works" for why AllNamespaces would contradict the RBAC).
+The complete operator install — serving the package yourself while the
+OperatorHub listing is pending (the catalog recipe with its registry
+and push-credential traps), namespace, OperatorGroup + Subscription,
+and the verification block — is part of the linear install flow in
+[docs/1-getting-started.md](1-getting-started.md#step-1a--install-with-the-operator-openshift--olm)
+(Step 1A). Nothing else is applied by hand; this section keeps the
+semantics around that flow:
 
-**Prerequisite 1 — a catalog that serves the package `kubusan-csi`.**
-The operator is **not yet listed on OperatorHub** (remaining steps at
-the bottom); `source`/`sourceNamespace` in the Subscription must point
-at a catalog you serve yourself until it is. Six numbered steps, each
-copy-pasteable in order; paste the value a step prints into the
-placeholder the next step uses. Work them on a machine with `kubectl`
-(or `oc`) logged in to the target cluster and a container tool
-(`podman` below — substitute `docker` where it reads `podman`).
+* The install is **per namespace**: the OperatorGroup's single target
+  namespace is where the operator, the node DaemonSets and the
+  `WATCH_NAMESPACE`-scoped workloads live (install modes
+  OwnNamespace/SingleNamespace only — see "How it works" for why
+  AllNamespaces would contradict the RBAC).
+* The namespace needs **no labels**. The only cluster where it needs an
+  administrator's hand is one whose Pod-security policy enforces
+  baseline/restricted by default even on unlabeled namespaces — such a
+  policy rejects the operator's own pod before it could label anything,
+  and it is right to do so; label the namespace privileged (or use your
+  policy's exception mechanism) and the install proceeds normally. The
+  operator keeps the labels converged level-triggered afterwards
+  (covering label loss and reinstalls).
+* The catalog index *references* the bundle, it does not embed it: OLM
+  unpacks the bundle at resolve time, so the node running the catalog's
+  pods must reach `quay.io`.
+* Once the CSV reports `Succeeded`, the section "What the operator
+  creates for you" above lists everything it keeps converged. Clusters
+  upgraded from a
+  bundle older than the self-service install may still list the two CSV
+  service accounts in the privileged SCC users — stale grants from the
+  privileged operator pods of that release, harmless to keep, safe for
+  an administrator to remove.
 
-> **The namespace trap, stated once:** create the `CatalogSource`
-> **in the `openshift-marketplace` namespace**. OLM resolves a
-> catalog only from there or from the Subscription's own namespace; a
-> catalog anywhere else reads READY while every Subscription against it
-> reports `targeted catalogsource … missing` (verified on OpenShift
-> 2026-12-03).
-
-1. **Install `opm`** (one-off; needs no cluster access and no root).
-   Pin the same version as the index base image in step 4:
-
-   ```console
-   $ mkdir -p ~/bin
-   $ curl -sL -o ~/bin/opm \
-       https://github.com/operator-framework/operator-registry/releases/download/v1.74.0/linux-amd64-opm
-   $ chmod +x ~/bin/opm
-   $ opm version   # reports v1.74.0
-   ```
-
-   Many distributions add `~/bin` to `PATH` automatically once the
-   directory exists; if `opm version` says "command not found", export
-   the path for this shell (only steps 1–4 use `opm`):
-
-   ```console
-   $ export PATH="$HOME/bin:$PATH"
-   ```
-
-   (Prefer a system-wide install? Use `/usr/local/bin/opm` and skip
-   the export — that needs root.)
-
-2. **Resolve the public bundle to its digest.** The catalog should pin
-   the digest, not the mutable tag:
-
-   ```console
-   $ podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
-   $ podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1 --format '{{.RepoDigests}}'
-   # → quay.io/kubusan-csi/kubusan-operator-bundle@sha256:…  — use the sha256 value:
-   $ BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<paste-the-sha256>
-   ```
-
-   (Without podman: the `curl -sI` manifest GET in
-   [docs/6-public-migration.md](6-public-migration.md) "Anti-stale
-   gate" returns the digest in the `docker-content-digest` header.)
-
-3. **Choose a pull registry the cluster can reach, and make it
-   pullable by the marketplace.** Any registry you may push to works —
-   log in once (`podman login <registry>`) and set `REGISTRY` to
-   `registry.example.org/kubusan-catalog`. To use the cluster's own
-   internal OpenShift registry instead, query everything you need:
-
-   ```console
-   $ oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}'
-   ```
-
-   If that prints nothing, an administrator enables the route once:
-
-   ```console
-   $ oc patch configs.imageregistry.operator.cluster --type merge -p '{"spec":{"defaultRoute":true}}'
-   $ oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}'   # re-run until non-empty
-   ```
-
-   Then finish the internal-registry setup:
-
-   ```console
-   $ oc new-project kubusan-catalog 2>/dev/null || true    # the project owns the pushed image
-   $ oc registry login                                      # podman/docker credentials for the internal registry
-   $ export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
-   $ oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift-marketplace -n kubusan-catalog
-   ```
-
-   The last command is what lets the catalog's own pods (running as
-   service accounts of `openshift-marketplace`) pull the index from a
-   project they do not own. The subject is the **colon**-separated
-   virtual group `system:serviceaccounts:<namespace>` — the same form
-   the platform's own auto-managed puller bindings use. The command
-   prints `Warning: Group '…' not found` for virtual groups because
-   no Group object exists behind the name; the warning is expected
-   and the binding works (verified on OpenShift 4.22, 2026-12-07:
-   the resulting RoleBinding subject reads
-   `Group system:serviceaccounts:openshift-marketplace`). A dot
-   instead of the colon binds a subject that never matches, and the
-   later index pull fails as *unauthorized*. Note that the node
-   running those pods must also reach `quay.io`: the index
-   *references* the bundle, it does not embed it — OLM unpacks the
-   bundle at resolve time.
-
-   **Push-credential traps** (seen live 2026-12-07): `oc registry
-   login` writes the *current* `oc` login token into the *current
-   user's* container auth file, scoped to the route host — and
-   `podman push` must run with that same tool and user. A
-   `podman push` failing with `authentication required` during the
-   blob copy means one of the credential paths broke:
-
-   * the token expired → `oc login` again, then `oc registry login`
-     again, immediately before pushing;
-   * build/push ran as another user (rootful `sudo podman` reads the
-     *root* auth store, which `oc registry login` never writes) →
-     give that store credentials directly, without leaving the token
-     in shell history:
-
-     ```console
-     $ oc whoami -t | sudo podman login "${REGISTRY%%/*}" \
-         --username "$(oc whoami)" --password-stdin
-     ```
-
-     (`${REGISTRY%%/*}` trims the project path off the route host.)
-
-   Check what any of these stores currently holds with
-   `podman login --get-login <route-host>` (prints the logged-in
-   user, errors when unset).
-
-4. **Build the index image and push it** (steps 1–4 need no further
-   cluster access):
-
-   ```console
-   $ opm index add --bundles "${BUNDLE}" --generate          # writes index.Dockerfile
-   $ sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
-   $ podman build -t "${REGISTRY}/kubusan-catalog-index:v0.17.1" -f index.Dockerfile .
-   $ podman push "${REGISTRY}/kubusan-catalog-index:v0.17.1"
-   ```
-
-5. **Serve it as a CatalogSource** (in `openshift-marketplace` — see
-   the trap above):
-
-   ```console
-   $ kubectl apply -f - <<EOF
-   apiVersion: operators.coreos.com/v1alpha1
-   kind: CatalogSource
-   metadata:
-     name: kubusan-catalog
-     namespace: openshift-marketplace
-   spec:
-     displayName: KubuSAN (beta)
-     publisher: kubusan-csi
-     sourceType: grpc
-     image: ${REGISTRY}/kubusan-catalog-index:v0.17.1
-   EOF
-   ```
-
-6. **Verify the catalog resolves before subscribing:**
-
-   ```console
-   $ kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog \
-       --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s
-   catalogsource.operators.coreos.com/kubusan-catalog condition met
-   $ kubectl get packagemanifest kubusan-csi -n openshift-marketplace -o jsonpath='{.status.defaultChannel}'
-   stable
-   ```
-
-   If the wait times out, the CatalogSource's own image failed to
-   pull: `kubectl -n openshift-marketplace describe catalogsource
-   kubusan-catalog` names the event — on an internal-registry setup
-   the usual suspect is the missing `system:image-puller` grant from
-   step 3.
-
-Then point the Subscription below at `source: kubusan-catalog`,
-`sourceNamespace: openshift-marketplace`. Once the OperatorHub listing
-is live, use `source: redhat-operators` /
-`sourceNamespace: openshift-marketplace` instead. (A configMap-served
-CatalogSource without any image push also works — the layout quirks it
-needs are recorded under "Full OLM install from a catalog" below; the
-image-based index above is the preferred path on OpenShift.)
-
-**Prerequisite 2 — the target namespace exists. That is all.** Create
-it any way you like (`oc new-project kubusan-system`, `kubectl create
-namespace kubusan-system`, or the plain object below) — **no labels are
-needed on it**. The operator's own pods pass restricted admission, and
-its first reconcile pass patches the privileged PSA labels onto the
-namespace *before* it creates any privileged workload (SCC grants next,
-then the DaemonSets; an operand pass that cannot get the labels applied
-aborts early with a log line rather than creating doomed pods):
-
-```yaml
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: kubusan-system
-```
-
-The only cluster where the namespace needs an administrator's hand is
-one whose Pod-security policy enforces baseline/restricted by default
-even on unlabeled namespaces — such a policy rejects the operator's own
-pod before it could label anything, and it is right to do so; label the
-namespace privileged (or use your policy's exception mechanism) and the
-install proceeds normally. The operator keeps the labels converged
-level-triggered afterwards (covering label loss and reinstalls).
-
-Then OperatorGroup + Subscription — after the operator pod is up, it
-does everything else by itself (see "What the operator creates for
-you"):
-
-```yaml
-apiVersion: operators.coreos.com/v1
-kind: OperatorGroup
-metadata:
-  name: kubusan-operator-group
-  namespace: kubusan-system
-spec:
-  targetNamespaces:
-    - kubusan-system
----
-apiVersion: operators.coreos.com/v1alpha1
-kind: Subscription
-metadata:
-  name: kubusan-csi
-  namespace: kubusan-system
-spec:
-  channel: stable
-  name: kubusan-csi
-  source: kubusan-catalog               # name of your CatalogSource; redhat-operators once listed
-  sourceNamespace: openshift-marketplace  # OLM resolves catalogs here
-  startingCSV: kubusan-operator.v0.17.1
-  installPlanApproval: Automatic
-```
-
-Verify (all of it should hold within about a minute of the CSV
-reporting `Succeeded`):
-
-```console
-$ kubectl -n kubusan-system get csv          # kubusan-operator.v0.17.1  Succeeded
-$ kubectl -n kubusan-system get pods         # operator Deployments + all node DaemonSets Ready
-$ kubectl -n kubusan-system get ds -l kubusan.io/managed=true
-$ kubectl get csidriver kubusan.io -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
-true
-$ kubectl get clusterrole aggregate-kubusan-view -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
-true
-$ kubectl get volumesnapshotclass kubusan.io # present once the external-snapshotter CRDs exist
-$ kubectl get scc privileged -o jsonpath='{.users}' | tr ',' '\n' | grep kubusan
-system:serviceaccount:kubusan-system:node-controller-manager
-system:serviceaccount:kubusan-system:csi-node-plugin
-```
-
-(The last command is OpenShift-only; clusters upgraded from a bundle
-older than the self-service install may still list the two CSV service
-accounts in the SCC users — stale grants from the privileged operator
-pods of that release, harmless to keep, safe for an administrator to
-remove.) What the driver still needs from
-the administrator — the shared volume group and the LUNs behind it —
-is in [docs/1-getting-started.md](1-getting-started.md).
+A configMap-served CatalogSource without any image push also works —
+its layout quirks are under "Full OLM install from a catalog" below;
+the image-based index of Step 1A is the preferred path on OpenShift.
 
 ## Upgrading
 
@@ -710,7 +489,8 @@ operator pod itself needs neither, it is restricted); pods rejected at
 admission meant an unlabeled namespace (now patched by the operator
 before any privileged workload — if the operator pod itself is rejected,
 the cluster's Pod-security default is stricter than namespace labels
-can override, see Prerequisite 2); a missing `VolumeSnapshotClass` is almost
+can override, see the namespace bullet in "Install from a
+subscription"); a missing `VolumeSnapshotClass` is almost
 always the snapshot CRDs being absent (the deferral log line).
 
 ## Image references

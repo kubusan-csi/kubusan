@@ -50,7 +50,9 @@ Both supported installations deploy the same workloads (image
 Before either one: present your SAN LUN(s) to **every** node that will
 serve storage (zoning/multipath is your storage administration), and
 after either one: create the shared volume group once and a
-StorageClass — the exact commands are in
+StorageClass — the complete end-to-end guide, every command in
+execution order (install, volume group, StorageClass, first volume,
+per-node verification), is
 [docs/1-getting-started.md](docs/1-getting-started.md).
 
 A note on refs: the quick starts pin the `v0.17.1` tag, and the
@@ -108,10 +110,10 @@ One-time manual steps, then the operator does everything else:
    `openshift-marketplace` namespace** (OLM only resolves a catalog
    from there or from the Subscription's own namespace; a catalog in
    any other namespace reads READY yet never resolves — verified on
-   OpenShift 2026-12-03). The step-by-step recipe is
-   [docs/5-operator.md → "Install from a subscription", Prerequisite
-   1](docs/5-operator.md#install-from-a-subscription). Once listed, use
-   `redhat-operators` / `openshift-marketplace`.
+   OpenShift 2026-12-03). The copy-pasteable recipe is
+   [docs/1-getting-started.md → Step 1A](docs/1-getting-started.md#step-1a--install-with-the-operator-openshift--olm)
+   (steps 1-6). Once listed, use `redhat-operators` /
+   `openshift-marketplace`.
 
 3. That was the installation. Within about a minute the operator
    creates and keeps converged — all labelled `kubusan.io/managed=true`
@@ -124,8 +126,8 @@ One-time manual steps, then the operator does everything else:
    the privileged SCC grants for the two node service accounts. (On a
    cluster whose Pod-security policy enforces restricted even for
    unlabeled namespaces, that policy must be loosened for this
-   namespace first — see [docs/5-operator.md](docs/5-operator.md),
-   "Prerequisite 2".)
+   namespace first — see
+   [docs/1-getting-started.md → Step 1A](docs/1-getting-started.md#step-1a--install-with-the-operator-openshift--olm).)
 
 Verify:
 
