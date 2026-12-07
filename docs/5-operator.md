@@ -7,13 +7,15 @@ the remaining step; until it is live you subscribe through your own
 catalog (see "Install from a subscription" below). The remaining
 OperatorHub-PR tasks are listed at the bottom for maintainers.
 
-Component versions (v0.17.0-beta line): bundle package `kubusan-csi`,
+Component versions: bundle package `kubusan-csi`,
 channel `stable`, CSV `kubusan-operator.v0.17.1`; operand image
 `ghcr.io/kubusan-csi/kubusan:v0.17.1`; CSV `minKubeVersion` 1.31.
 The operand automation described here (the operand reconciler) landed
-in this beta line with PRs #140/#141, and the rolling
-`v0.17.0-beta` tag carries it — the tag is rolled forward on the beta
-line (see the note on refs in the [README](../README.md) quick start).
+with PRs #140/#141.  Releases are fixed-version: every release
+publishes its own bundle image tag
+(`quay.io/kubusan-csi/kubusan-operator-bundle:vX.Y.Z`) built from the
+release tag; the rolling `v0.17.0-beta` tag of the pre-release line is
+history.
 
 ## What exists
 
@@ -221,8 +223,8 @@ catalog" below; for OpenShift prefer the image-based index:
 $ opm index add --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<bundle-digest> \
     --generate                                  # writes index.Dockerfile
 $ sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
-$ podman build -t <registry>/kubusan-catalog-index:v0.17.0-beta -f index.Dockerfile .
-$ podman push <registry>/kubusan-catalog-index:v0.17.0-beta
+$ podman build -t <registry>/kubusan-catalog-index:v0.17.1 -f index.Dockerfile .
+$ podman push <registry>/kubusan-catalog-index:v0.17.1
 ```
 
 ```yaml
@@ -235,7 +237,7 @@ spec:
   displayName: KubuSAN (beta)
   publisher: kubusan-csi
   sourceType: grpc
-  image: <registry>/kubusan-catalog-index:v0.17.0-beta
+  image: <registry>/kubusan-catalog-index:v0.17.1
 ```
 
 Once the OperatorHub listing is live, use
@@ -367,10 +369,11 @@ is in [docs/1-getting-started.md](1-getting-started.md).
   PVCs or the driver's `Volume`/`Snapshot` CRs; the reconciler
   recreates them marked within 60 s. Volumes and snapshots on the
   shared VG are untouched by their Kubernetes objects changing owners.
-* **Rolling beta**: the `v0.17.0-beta` bundle is re-published as the
-  beta line moves (same CSV version). Re-installing the same version
-  can need delete-Subscription + delete-CSV + re-subscribe (OLM v0.46
-  behavior seen in the mini-lab, below). The alpha-compatibility
+* **Same-version reinstalls**: OLM can need delete-Subscription +
+  delete-CSV + re-subscribe when a CSV version is re-published under
+  the same name (OLM v0.46 behavior seen in the mini-lab during the
+  rolling-beta era; released bundles are fixed-version, so normal
+  upgrades move to a new CSV version).  The alpha-compatibility
   warning in [docs/1-getting-started.md](1-getting-started.md) applies
   to every v0.x upgrade.
 
@@ -581,7 +584,7 @@ always the snapshot CRDs being absent (the deferral log line).
 The operand pin lives in exactly one place:
 `deploy/kubernetes/kustomization.yaml` renames the bare `kubusan`
 image to `ghcr.io/kubusan-csi/kubusan` and pins the tag (`newTag`,
-currently `v0.17.0-beta`). `config/operator/kustomization.yaml`
+currently `v0.17.1`). `config/operator/kustomization.yaml`
 deliberately carries **no** `images:` block — as its file comment
 records, an override there "used to rename 'kubusan' and
 'quay.io/kubusan-csi/kubusan' to :latest — both entries matched nothing

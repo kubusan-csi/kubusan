@@ -13,7 +13,7 @@ when a volume is populated or grown.
 
 ## Mode matrix
 
-Today's behavior on the `v0.17.0-beta` line. "Block" / "Filesystem"
+Today's behavior (released v0.17.1). "Block" / "Filesystem"
 refer to the PVC's `volumeMode`.
 
 | Feature | Thin | Linear |
@@ -289,8 +289,8 @@ release commitments:
 - **Watchdog/external fencing** — deliberately off today; evaluated
   as future work in [docs/1](1-getting-started.md#what-stays-manual--the-honest-list).
 - Coexisting with **external freeze agents** (backup hooks running
-  `fsfreeze`) needs a persisted ownership marker, tracked for v0.17
-  (docs/1, "Freeze ownership").
+  `fsfreeze`) needs a persisted ownership marker, tracked as future
+  work (docs/1, "Freeze ownership").
 
 ## See also
 

@@ -4,24 +4,11 @@ KubuSAN provisions Kubernetes volumes from a single shared LVM volume
 group on cluster-wide shared block storage (typically one or more SAN
 LUNs). This guide tells you what you must provide — a cluster, LUNs
 visible on every node, and one shared volume group — and what the
-driver does by itself since the v0.17 automation wave: the shared-VG
-lock stack, kernel modules, per-node identity, and LVM options.
-
-## What changed in the v0.17 automation wave
-
-Earlier editions of this guide asked the administrator to prepare every
-node by hand: `dnf install lvm2-lockd sanlock` (or RHCOS coreos
-layering), an `/etc/lvm/lvm.conf` with `use_lvmlockd = 1` and friends,
-a unique sanlock `host_id` in `/etc/lvm/lvmlocal.conf` per machine, an
-`/etc/sanlock/sanlock.conf`, enabled systemd units, a
-`/etc/modules-load.d` drop-in, and `vgchange --lock-start` after every
-node boot. **All of that is gone.** The driver ships the lock stack as
-its own `kubusan-lockd` pod per node, injects its LVM options into
-every command it runs, reserves and writes the `host_id` itself, loads
-the kernel modules it needs, and starts lockspaces automatically on
-every node.
-The one piece of LVM handwork that remains is creating the shared
-volume group once ([below](#creating-the-shared-volume-group)).
+driver sets up and maintains by itself: the shared-VG lock stack,
+kernel modules, per-node identity, and LVM options (full list under
+*What the driver and operator set up by themselves* below). The one
+piece of LVM handwork that remains is creating the shared volume group
+once ([below](#creating-the-shared-volume-group)).
 
 ## Prerequisites
 
@@ -78,9 +65,10 @@ arrive ([docs/5-operator.md](5-operator.md)).
 
 **NBD data port.** The cross-node NBD data port (TCP 10809 on the
 node-controller-manager pods) serves exports without TLS or
-authentication until the v0.17 work lands; read "Known exposure" in
-[SECURITY.md](../SECURITY.md) and consider applying the
-`deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy template.
+authentication — the planned TLS/authentication work has not landed
+yet; read "Known exposure" in [SECURITY.md](../SECURITY.md) and
+consider applying the `deploy/kubernetes/csi/nbd-restrict.yaml`
+NetworkPolicy template.
 
 ## Choosing an installation path
 
@@ -151,10 +139,9 @@ remove them explicitly (`lvs`/`lvremove` in the shared VG) if the VG is
 meant to start clean.
 
 Note on release refs: the kustomize quick starts pin the
-`v0.17.1` tag, which since 2026-12-02 carries the automation wave
-(the lock DaemonSets and operand reconciler included); the pinned
-*image* tag is `ghcr.io/kubusan-csi/kubusan:v0.17.1` in all
-kustomizations. Beta builds replace the image under that tag, so pin a
+`v0.17.1` tag, and the *image* tag is `ghcr.io/kubusan-csi/kubusan:v0.17.1`
+in all kustomizations.  Released tags are built by the Release
+workflow when the tag is pushed and stay immutable afterwards; pin a
 commit and the image digest if you need byte-exact reproducibility.
 
 ## Creating the shared volume group
@@ -692,7 +679,7 @@ indefinitely" hold across crashes and partitions.  The flip side: an
 external freeze of a KubuSAN mount - e.g. a backup hook running
 `fsfreeze` - is undone by these thaw paths and is not supported.
 Coexisting with other freezers needs a persisted "we froze it" marker;
-tracked for v0.17.  One kernel caveat behind the thaw-before-unmount
+tracked as future work.  One kernel caveat behind the thaw-before-unmount
 rule (measured on 6.19): unmounting a frozen file system *succeeds* but
 pins its block device until something thaws it, so the driver never
 unmounts without thawing first. A device that leaves the cluster still
@@ -724,7 +711,7 @@ invalid value is logged at startup and the default is kept.
 | `KUBUSAN_AUTOEXTEND_THRESHOLD` | `95.0` (percent) | `node-controller-manager` | Usage percentage at which a thin pool is grown. |
 | `KUBUSAN_AUTOEXTEND_PERCENT` | `20.0` (percent) | `node-controller-manager` | Geometric growth step per pass, capped by the free space in the volume group. |
 | `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `node-controller-manager` | `true`/`1`/`yes`/`on` turns in-driver auto-extension off (for hosts where `dmeventd` runs the LVM policy itself). |
-| `KUBUSAN_HOST_CMD_TIMEOUT` | `300` (whole seconds) | all workloads running LVM commands | Hard bound on every host command (issue K12: one hung `lvs` must not wedge a volume's reconciles forever). `0` removes the bound; commands that legitimately run for hours (large `dd` clone population, `blkdiscard`) are exempt. |
+| `KUBUSAN_HOST_CMD_TIMEOUT` | `300` (whole seconds) | all workloads running LVM commands | Hard bound on every host command — one hung `lvs` must not wedge a volume's reconciles forever. `0` removes the bound; commands that legitimately run for hours (large `dd` clone population, `blkdiscard`) are exempt. |
 | `KUBUSAN_DEV_LOGS` | unset | all workloads | `true` selects development-mode logging (stack traces on warnings); intended for debugging, not for production. |
 
 Auto-extension is a safety valve, not a capacity mechanism: without
