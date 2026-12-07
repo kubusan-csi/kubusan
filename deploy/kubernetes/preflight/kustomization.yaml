@@ -7,6 +7,7 @@
 
 resources:
   - ../../namespace
+  - preflight-serviceaccount.yaml
   - preflight-daemonset.yaml
 
 images:

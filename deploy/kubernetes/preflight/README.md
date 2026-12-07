@@ -10,9 +10,18 @@ It changes nothing; creating PVs/VG remains the admin's Runbook job.
 ## Run it
 
 ```console
+$ oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system   # OpenShift only; see below
 $ kubectl apply -k deploy/kubernetes/preflight
 $ tests/preflight/preflight.sh collect
 ```
+
+The `scc` grant is needed on OpenShift only: the DaemonSet runs under
+its own `storage-preflight` service account (shipped by the
+kustomization) and OpenShift admits privileged pods only through the
+`privileged` SCC (issue #204).  When done: delete the DaemonSet first,
+then revoke with `remove-scc-from-user` — revoking while the DaemonSet
+still lives makes rescheduled pods fail until it is gone.  On plain
+Kubernetes no grant exists and nothing is needed.
 
 Before applying, edit `preflight-daemonset.yaml` and replace `kubusan-vg`
 with one `--vg` per shared volume group your StorageClasses reference.

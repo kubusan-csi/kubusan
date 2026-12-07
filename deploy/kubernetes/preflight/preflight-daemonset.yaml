@@ -25,9 +25,13 @@ spec:
       # The preflight needs exactly the driver node pods' privileges to
       # inspect the host through nsenter (hostPID to reach /proc/1's
       # namespaces and root filesystem); it needs NO Kubernetes API
-      # access, so no service account token is mounted.
+      # access, so it runs under its own service account with no token
+      # mounted.  On OpenShift grant that SA the privileged SCC once
+      # before applying (issue #204):
+      #   oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system
       hostPID: true
       automountServiceAccountToken: false
+      serviceAccountName: storage-preflight
       # DaemonSet pods must use restartPolicy: Always (Kubernetes
       # rejects OnFailure there - found live on the lab3 cluster), so
       # after each completed pass kubelet restarts the container with
