@@ -302,13 +302,22 @@ $ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
 $ tests/preflight/preflight.sh collect
 ```
 
-On OpenShift the preflight pods run with the namespace's `default`
-service account and need its admission grant before they create:
-`oc adm policy add-scc-to-user privileged -z default -n <namespace>`
-(run it once before `apply -k`; when done, delete the preflight objects
-first and remove the grant afterwards with `remove-scc-from-user` —
-revoking it while the preflight DaemonSet still lives makes rescheduled
-pods CrashLoop noisily).
+On OpenShift the preflight pods run under their own `storage-preflight`
+service account (shipped by the kustomization) and need its admission
+grant before they create — without it the DaemonSet sits at `READY 0`
+with `FailedCreate` SCC events:
+
+```console
+$ oc adm policy add-scc-to-user privileged -z storage-preflight -n <namespace>
+```
+
+Run it once before `apply -k`; when done, delete the preflight objects
+first (`kubectl delete -k deploy/kubernetes/preflight`) and remove the
+grant afterwards with `remove-scc-from-user` — revoking it while the
+DaemonSet still lives makes rescheduled pods fail until it is gone.
+The dedicated service account (rather than granting the namespace's
+`default` one) keeps the privileged grant scoped to the preflight pods
+themselves (issue #204).
 
 Per node, the pod (`kubusan preflight-storage --vg kubusan-vg`) prints one
 JSON report on stdout and a compact summary on stderr, using no more
