@@ -300,6 +300,31 @@ placeholder the next step uses. Work them on a machine with `kubectl`
    *references* the bundle, it does not embed it — OLM unpacks the
    bundle at resolve time.
 
+   **Push-credential traps** (seen live 2026-12-07): `oc registry
+   login` writes the *current* `oc` login token into the *current
+   user's* container auth file, scoped to the route host — and
+   `podman push` must run with that same tool and user. A
+   `podman push` failing with `authentication required` during the
+   blob copy means one of the credential paths broke:
+
+   * the token expired → `oc login` again, then `oc registry login`
+     again, immediately before pushing;
+   * build/push ran as another user (rootful `sudo podman` reads the
+     *root* auth store, which `oc registry login` never writes) →
+     give that store credentials directly, without leaving the token
+     in shell history:
+
+     ```console
+     $ oc whoami -t | sudo podman login "${REGISTRY%%/*}" \
+         --username "$(oc whoami)" --password-stdin
+     ```
+
+     (`${REGISTRY%%/*}` trims the project path off the route host.)
+
+   Check what any of these stores currently holds with
+   `podman login --get-login <route-host>` (prints the logged-in
+   user, errors when unset).
+
 4. **Build the index image and push it** (steps 1–4 need no further
    cluster access):
 
