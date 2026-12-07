@@ -474,7 +474,7 @@ kind: StorageClass
 metadata:
   annotations:
     cdi.kubevirt.io/clone-strategy: csi-clone
-  name: my-san
+  name: kubusan-csi
 provisioner: kubusan.io
 parameters:
   lvmVolumeGroup: kubusan-vg
@@ -488,7 +488,7 @@ If you are using OpenShift Virtualization, you must also patch the corresponding
 `StorageProfile` as follows:
 
 ```console
-$ kubectl patch storageprofile my-san --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
+$ kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
 ```
 
 Now you can create volumes and snapshots like so:
@@ -499,7 +499,7 @@ kind: PersistentVolumeClaim
 metadata:
   name: my-pvc
 spec:
-  storageClassName: my-san
+  storageClassName: kubusan-csi
   volumeMode: Block
   resources:
     requests:
@@ -565,7 +565,7 @@ following parameters:
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: my-san-xfs
+  name: kubusan-csi-xfs
 provisioner: kubusan.io
 parameters:
   lvmVolumeGroup: kubusan-vg
