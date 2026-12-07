@@ -222,15 +222,27 @@ placeholder the next step uses. Work them on a machine with `kubectl`
 > reports `targeted catalogsource … missing` (verified on OpenShift
 > 2026-12-03).
 
-1. **Install `opm`** (one-off; needs no cluster access). Pin the same
-   version as the index base image in step 4:
+1. **Install `opm`** (one-off; needs no cluster access and no root).
+   Pin the same version as the index base image in step 4:
 
    ```console
-   $ curl -sL -o /usr/local/bin/opm \
+   $ mkdir -p ~/bin
+   $ curl -sL -o ~/bin/opm \
        https://github.com/operator-framework/operator-registry/releases/download/v1.74.0/linux-amd64-opm
-   $ chmod +x /usr/local/bin/opm
+   $ chmod +x ~/bin/opm
    $ opm version   # reports v1.74.0
    ```
+
+   Many distributions add `~/bin` to `PATH` automatically once the
+   directory exists; if `opm version` says "command not found", export
+   the path for this shell (only steps 1–4 use `opm`):
+
+   ```console
+   $ export PATH="$HOME/bin:$PATH"
+   ```
+
+   (Prefer a system-wide install? Use `/usr/local/bin/opm` and skip
+   the export — that needs root.)
 
 2. **Resolve the public bundle to its digest.** The catalog should pin
    the digest, not the mutable tag:
