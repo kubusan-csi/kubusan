@@ -281,14 +281,24 @@ placeholder the next step uses. Work them on a machine with `kubectl`
    $ oc new-project kubusan-catalog 2>/dev/null || true    # the project owns the pushed image
    $ oc registry login                                      # podman/docker credentials for the internal registry
    $ export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
-   $ oc policy add-role-to-group system:image-puller system:serviceaccounts.openshift-marketplace -n kubusan-catalog
+   $ oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift-marketplace -n kubusan-catalog
    ```
 
    The last command is what lets the catalog's own pods (running as
    service accounts of `openshift-marketplace`) pull the index from a
-   project they do not own. Note that the node running those pods must
-   also reach `quay.io`: the index *references* the bundle, it does
-   not embed it — OLM unpacks the bundle at resolve time.
+   project they do not own. The subject is the **colon**-separated
+   virtual group `system:serviceaccounts:<namespace>` — the same form
+   the platform's own auto-managed puller bindings use. The command
+   prints `Warning: Group '…' not found` for virtual groups because
+   no Group object exists behind the name; the warning is expected
+   and the binding works (verified on OpenShift 4.22, 2026-12-07:
+   the resulting RoleBinding subject reads
+   `Group system:serviceaccounts:openshift-marketplace`). A dot
+   instead of the colon binds a subject that never matches, and the
+   later index pull fails as *unauthorized*. Note that the node
+   running those pods must also reach `quay.io`: the index
+   *references* the bundle, it does not embed it — OLM unpacks the
+   bundle at resolve time.
 
 4. **Build the index image and push it** (steps 1–4 need no further
    cluster access):
