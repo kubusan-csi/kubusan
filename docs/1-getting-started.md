@@ -169,6 +169,18 @@ $ sudo lvm vgcreate --config 'global { use_lvmlockd = 1 }' \
 you do not need to put `use_lvmlockd` into the host's `lvm.conf` — every
 KubuSAN command injects the same setting itself.)
 
+Expect the VG to contain one LV you did not ask for: `vgcreate --shared`
+automatically adds a 256 MiB internal LV named `lvmlock` — visible in
+`lsblk` as a device named after the VG with its hyphens doubled
+(`my-vg` → `my--vg-lvmlock`). It is where lvmlockd and sanlock keep the
+lockspace data (disk labels, host leases): part of the VG's structure,
+not a leftover. Never delete it — without it the VG has no lockspace —
+and do not count it toward usable capacity. Related: on a host without
+a running lvmlockd, `vgs`/`lvs` print nothing or "Skipping volume group
+\<vg\>" for a shared VG; that is the host failing to take the shared
+lock, not a missing VG — the `kubusan-lockd` pod starts the lockspace
+per node once the driver is deployed.
+
 KubuSAN assumes that it will be the sole owner of the shared volume
 group; you should not assume that any pre-existing data will be
 preserved.  Keep the volume group name short. KubuSAN itself checks
