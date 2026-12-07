@@ -80,13 +80,14 @@ shrink promptly.
 * Credential policy for anything that could ever have been logged or
   shown up in history: **rotate, never rewrite**.
 
-## Step 2 — flip the repo and packages to public *(user)*
+## Step 2 — flip the repo and packages to public *(user)* — **DONE; verified 2026-12-07**
 
 GitHub package visibility is **not** inherited from the repository
 (GitHub docs), so every asset flips on its own, in this order:
 
 1. **Repository public** — Settings → General → *Change visibility* →
-   Public.
+   Public.  **DONE** (flipped; items 2–4 verified against the live
+   repo on 2026-12-07).
 2. **Private vulnerability reporting** — *immediately afterwards*:
    Settings → Security → Advanced Security → *Private vulnerability
    reporting* → *Enable*.  This cannot precede the flip — GitHub
@@ -101,7 +102,8 @@ GitHub package visibility is **not** inherited from the repository
    one-way** (a public package cannot be made private again), and it
    applies to all versions.  If the old `kubusan-csi/kubesan` package
    still exists, flip or delete it the same way.  Re-tag/re-push any
-   release version that was private-only.
+   release version that was private-only.  **DONE** — the package is
+   public (one-way flip), verified via anonymous pull below.
 4. **Verify anonymous access** — mint an anonymous pull token and GET
    the release manifest by tag *and* by digest; both must return 200,
    not 401/DENIED:
@@ -121,18 +123,26 @@ $ for ref in v0.17.1 sha256:64a0d033d6906b87ac78ef1f848a540a85ba180afbe3e5dbc295
    `release.yml` (confirm against `podman manifest inspect
    ghcr.io/kubusan-csi/kubusan:v0.17.1` right before the flip); the
    digest GET is what proves old pinned references — e.g. the
-   bundle's — keep working.)
+   bundle's — keep working.)  **DONE 2026-12-07** — GETs for the tag
+   and for digest `sha256:64a0d033d6906b87ac78ef1f848a540a85ba180afbe3e5dbc295143de92be7e1`
+   both returned 200 anonymously.
 5. **Social preview** — Settings → General → *Social preview*: upload
    `hack/social-preview.png` (Kubu on white, 1280×640 — GitHub's
    recommended size; rendered from `hack/kubu.svg`).  The section only
    appears once the repository is public; it cannot be set via the API.
+   **OPEN** — `hack/social-preview.png` is ready (rendered from
+   `hack/kubu.svg`); the upload on the Settings page is the one flip
+   action still outstanding (verified absent 2026-12-07).
 6. **Branch protection** — protect `main`: required status checks
    *DCO sign-off*, *Build, lint and unit tests*, *Bundle, extras and
    embedded operands in sync*, *Container image builds* and
    *release.sh dry-run*; allow merge commits only (disable squash and
    rebase merges, per the merge-commit policy in CONTRIBUTING.md).
+   **DONE** — `main` is protected with the five required checks and
+   merge commits only (verified 2026-12-07).
 7. **Delete stale branches** — every already-merged feature/release
-   branch, so the public branch list is clean.
+   branch, so the public branch list is clean.  **DONE** — the remote
+   carries only `main` (verified 2026-12-07).
 8. **OperatorHub (phase 2, independent of the switch)** — the Quay
    bundle is already public and the CSV references the operand image
    by tag, so listing costs nothing but the community-operators pull
@@ -148,7 +158,7 @@ with `git diff -- bundle/ deploy/operator/extras/ | grep -v createdAt`
 (nothing left but the matching +/- lines) instead of chasing the
 timestamp, or pin it via `BUNDLE_CREATED_AT` for a byte-exact rerun.
 
-## Step 3 — Quay bundle image *(user)*
+## Step 3 — Quay bundle image *(user)* — **DONE for `v0.17.1` (2026-12-07)**
 
 OperatorHub pipelines build/validate bundles from Quay; create a
 public application repository under a Quay org:

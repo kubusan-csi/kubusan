@@ -133,7 +133,12 @@ two migration probes listed below.
 ## Latest full acceptance — all 12 VM tests on the ocp4bm trio (2026-12-05/06, image v0.17.0-rc1)
 
 Three-node OpenShift 4.22 (CNV on the masters), shared-LUN VG, the
-release-candidate image from ghcr.  The first run scored 7/12 and every
+release-candidate image from ghcr.  **Released v0.17.1 (2026-12-07)
+differs from this acceptance image only in the version stamp and the
+`kubusan-`-prefixed RBAC names — the rename's survival under the lab's
+live garbage-collecting operator was separately verified (see "Known
+non-product issues") — so these verdicts are the acceptance record for
+v0.17.1.**  The first run scored 7/12 and every
 failure was root-caused outside the driver:
 
 * five tests hit a deletion window of the lab's ACM `hive-operator`

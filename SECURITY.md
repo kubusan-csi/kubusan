@@ -46,7 +46,7 @@ the docs:
 
 ## Known exposure: unauthenticated NBD inside the cluster network
 
-Until the TLS/authentication work planned for v0.17, the KubuSAN NBD
+Until the planned TLS/authentication work lands, the KubuSAN NBD
 data path is **unauthenticated**: the `qemu-storage-daemon` sidecar of
 each `node-controller-manager` pod serves NBD exports on TCP port
 **10809**, bound to all interfaces of the pod network, without TLS and

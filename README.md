@@ -53,11 +53,10 @@ after either one: create the shared volume group once and a
 StorageClass — the exact commands are in
 [docs/1-getting-started.md](docs/1-getting-started.md).
 
-A note on refs: the quick starts pin the `v0.17.1` tag, which
-carries the full automation wave (containerized lock stack, operand
-bootstrap). The tag is rolled forward on the beta line and pre-release
-images replace `ghcr.io/kubusan-csi/kubusan:v0.17.1` under the
-same name; pin a commit and the image digest if you need byte-exact
+A note on refs: the quick starts pin the `v0.17.1` tag, and the
+operand image `ghcr.io/kubusan-csi/kubusan:v0.17.1`.  Released tags
+are built by the Release workflow when the tag is pushed and stay
+immutable; pin a commit and the image digest if you need byte-exact
 reproducibility.
 
 ### Quick start A: install with the operator (OpenShift / OLM)

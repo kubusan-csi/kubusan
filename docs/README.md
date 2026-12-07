@@ -1,0 +1,36 @@
+# Documentation
+
+Numbered in reading order. The current guides (1, 2, 3, 5, 10, 12)
+describe the released driver; the dated records (4, 6, 7, 8, 9, 11)
+capture investigations and the release runbook at the time they were
+written — kept for their evidence, not as living documentation.
+
+## Guides
+
+| Doc | What it covers |
+|---|---|
+| [1-getting-started.md](1-getting-started.md) | The install guide: prerequisites, the two installation paths (operator/OLM and kustomize), creating the shared volume group, the per-node storage preflight, StorageClass parameters, the support matrix, snapshot quiescing, tuning knobs, and the runbooks (keeping a Retain volume, forced takeover from a dead node). |
+| [2-architecture.md](2-architecture.md) | How the driver works and why: volume modes and the blob abstraction, device-mapper plumbing, snapshot/restore mechanics, expansion, the NBD data path, distributed locking (lvmlockd/sanlock, the lock DaemonSet), reconciliation idioms, and the crash-assumption inventory. |
+| [3-development.md](3-development.md) | For contributors: where the code lives, the day-to-day build/test loop, envtest setup, CI jobs and the release flow, and how to run the end-to-end suite. (Mechanics and DCO: [CONTRIBUTING.md](../CONTRIBUTING.md); the test catalogue: [tests/README.md](../tests/README.md).) |
+| [5-operator.md](5-operator.md) | The OLM operator: what is generated and embedded, how the operand reconciler works, installing from a Subscription (including your own CatalogSource while the OperatorHub listing is pending), upgrading, adoption from a kustomize install, clean uninstall ordering, and troubleshooting. |
+| [10-test-status.md](10-test-status.md) | The project's test memory: validation environments, current verdicts per test area, the latest full acceptance run, known non-product issues, and the validation history. A test result that is not in this file did not happen. |
+| [12-storage-modes.md](12-storage-modes.md) | Thin vs Linear in depth: the feature matrix, the pros and cons of each mode for plain and VM workloads, and where each is headed. |
+
+## Dated records
+
+| Doc | What it records |
+|---|---|
+| [4-power-failure-spike.md](4-power-failure-spike.md) | Phase 4a spike (November 2026): observed crash behaviour under power loss on the pre-rename driver — the S1–S7 matrix whose verdicts became the crash assumptions cross-checked in docs/2. |
+| [6-public-migration.md](6-public-migration.md) | The public-migration runbook: history purge, repository flip sequence, Quay bundle publication, and the OperatorHub submission path; individual steps carry DONE/OPEN status stamps. |
+| [7-kubusan-rename.md](7-kubusan-rename.md) | Where the name *KubuSAN* comes from and how the one-sweep rename (API group, images, docs) was planned and executed. |
+| [8-stale-nbd0-connection-lifecycle.md](8-stale-nbd0-connection-lifecycle.md) | Issue #86: a stale `nbd0` connection to a gone export wedged reattachment — symptom, root cause, fix, live validation. |
+| [9-orphaned-snapshot-create-wedge.md](9-orphaned-snapshot-create-wedge.md) | Issue #93: an orphaned `Snapshot` CR stuck in creation blocked deletion of its origin volume — reproduction, root cause, fix, validation. |
+| [11-xfs-clone-duplicate-uuid.md](11-xfs-clone-duplicate-uuid.md) | PR #99: why XFS clone UUID regeneration silently never fired on the bare-metal lab, and what fixed it. |
+
+## See also
+
+- [README.md](../README.md) — project overview and the two quick starts
+- [SECURITY.md](../SECURITY.md) — reporting a vulnerability, the known
+  NBD exposure and its NetworkPolicy mitigation
+- [CHANGELOG.md](../CHANGELOG.md) — release notes
+- [tests/README.md](../tests/README.md) — the test catalogue

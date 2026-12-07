@@ -201,7 +201,8 @@ while an export is served.
 This data path is currently **unauthenticated**: the daemon listens on
 TCP 10809 of the node-controller-manager pod with no TLS and no auth,
 so any workload that can reach that port can read and write every
-export while it is served. Until the v0.17 TLS work lands, run
+export while it is served. The planned TLS/authentication work has
+not landed yet; until it does, run
 KubuSAN in trusted clusters or apply the
 `deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy template; see
 "Known exposure" in [SECURITY.md](../SECURITY.md).
