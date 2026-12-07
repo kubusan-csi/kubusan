@@ -209,39 +209,126 @@ workloads live (install modes OwnNamespace/SingleNamespace only — see
 **Prerequisite 1 — a catalog that serves the package `kubusan-csi`.**
 The operator is **not yet listed on OperatorHub** (remaining steps at
 the bottom); `source`/`sourceNamespace` in the Subscription must point
-at a catalog you serve yourself until it is. Build the bundle
-(`make bundle`, then `podman build -f bundle.Dockerfile` + push) and
-serve it through a `CatalogSource` **created in the
-`openshift-marketplace` namespace** — OLM resolves a catalog only from
-there or from the Subscription's own namespace; a catalog anywhere
-else reads READY while every Subscription against it reports
-`targeted catalogsource … missing` (verified on OpenShift 2026-12-03).
-The verified offline configMap recipe is in "Full OLM install from a
-catalog" below; for OpenShift prefer the image-based index:
+at a catalog you serve yourself until it is. Six numbered steps, each
+copy-pasteable in order; paste the value a step prints into the
+placeholder the next step uses. Work them on a machine with `kubectl`
+(or `oc`) logged in to the target cluster and a container tool
+(`podman` below — substitute `docker` where it reads `podman`).
 
-```console
-$ opm index add --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<bundle-digest> \
-    --generate                                  # writes index.Dockerfile
-$ sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
-$ podman build -t <registry>/kubusan-catalog-index:v0.17.1 -f index.Dockerfile .
-$ podman push <registry>/kubusan-catalog-index:v0.17.1
-```
+> **The namespace trap, stated once:** create the `CatalogSource`
+> **in the `openshift-marketplace` namespace**. OLM resolves a
+> catalog only from there or from the Subscription's own namespace; a
+> catalog anywhere else reads READY while every Subscription against it
+> reports `targeted catalogsource … missing` (verified on OpenShift
+> 2026-12-03).
 
-```yaml
-apiVersion: operators.coreos.com/v1alpha1
-kind: CatalogSource
-metadata:
-  name: kubusan-catalog
-  namespace: openshift-marketplace
-spec:
-  displayName: KubuSAN (beta)
-  publisher: kubusan-csi
-  sourceType: grpc
-  image: <registry>/kubusan-catalog-index:v0.17.1
-```
+1. **Install `opm`** (one-off; needs no cluster access). Pin the same
+   version as the index base image in step 4:
 
-Once the OperatorHub listing is live, use
-`source: redhat-operators` / `sourceNamespace: openshift-marketplace`.
+   ```console
+   $ curl -sL -o /usr/local/bin/opm \
+       https://github.com/operator-framework/operator-registry/releases/download/v1.74.0/linux-amd64-opm
+   $ chmod +x /usr/local/bin/opm
+   $ opm version   # reports v1.74.0
+   ```
+
+2. **Resolve the public bundle to its digest.** The catalog should pin
+   the digest, not the mutable tag:
+
+   ```console
+   $ podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
+   $ podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1 --format '{{.RepoDigests}}'
+   # → quay.io/kubusan-csi/kubusan-operator-bundle@sha256:…  — use the sha256 value:
+   $ BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<paste-the-sha256>
+   ```
+
+   (Without podman: the `curl -sI` manifest GET in
+   [docs/6-public-migration.md](6-public-migration.md) "Anti-stale
+   gate" returns the digest in the `docker-content-digest` header.)
+
+3. **Choose a pull registry the cluster can reach, and make it
+   pullable by the marketplace.** Any registry you may push to works —
+   log in once (`podman login <registry>`) and set `REGISTRY` to
+   `registry.example.org/kubusan-catalog`. To use the cluster's own
+   internal OpenShift registry instead, query everything you need:
+
+   ```console
+   $ oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}'
+   ```
+
+   If that prints nothing, an administrator enables the route once:
+
+   ```console
+   $ oc patch configs.imageregistry.operator.cluster --type merge -p '{"spec":{"defaultRoute":true}}'
+   $ oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}'   # re-run until non-empty
+   ```
+
+   Then finish the internal-registry setup:
+
+   ```console
+   $ oc new-project kubusan-catalog 2>/dev/null || true    # the project owns the pushed image
+   $ oc registry login                                      # podman/docker credentials for the internal registry
+   $ export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
+   $ oc policy add-role-to-group system:image-puller system:serviceaccounts.openshift-marketplace -n kubusan-catalog
+   ```
+
+   The last command is what lets the catalog's own pods (running as
+   service accounts of `openshift-marketplace`) pull the index from a
+   project they do not own. Note that the node running those pods must
+   also reach `quay.io`: the index *references* the bundle, it does
+   not embed it — OLM unpacks the bundle at resolve time.
+
+4. **Build the index image and push it** (steps 1–4 need no further
+   cluster access):
+
+   ```console
+   $ opm index add --bundles "${BUNDLE}" --generate          # writes index.Dockerfile
+   $ sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
+   $ podman build -t "${REGISTRY}/kubusan-catalog-index:v0.17.1" -f index.Dockerfile .
+   $ podman push "${REGISTRY}/kubusan-catalog-index:v0.17.1"
+   ```
+
+5. **Serve it as a CatalogSource** (in `openshift-marketplace` — see
+   the trap above):
+
+   ```console
+   $ kubectl apply -f - <<EOF
+   apiVersion: operators.coreos.com/v1alpha1
+   kind: CatalogSource
+   metadata:
+     name: kubusan-catalog
+     namespace: openshift-marketplace
+   spec:
+     displayName: KubuSAN (beta)
+     publisher: kubusan-csi
+     sourceType: grpc
+     image: ${REGISTRY}/kubusan-catalog-index:v0.17.1
+   EOF
+   ```
+
+6. **Verify the catalog resolves before subscribing:**
+
+   ```console
+   $ kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog \
+       --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s
+   catalogsource.operators.coreos.com/kubusan-catalog condition met
+   $ kubectl get packagemanifest kubusan-csi -n openshift-marketplace -o jsonpath='{.status.defaultChannel}'
+   stable
+   ```
+
+   If the wait times out, the CatalogSource's own image failed to
+   pull: `kubectl -n openshift-marketplace describe catalogsource
+   kubusan-catalog` names the event — on an internal-registry setup
+   the usual suspect is the missing `system:image-puller` grant from
+   step 3.
+
+Then point the Subscription below at `source: kubusan-catalog`,
+`sourceNamespace: openshift-marketplace`. Once the OperatorHub listing
+is live, use `source: redhat-operators` /
+`sourceNamespace: openshift-marketplace` instead. (A configMap-served
+CatalogSource without any image push also works — the layout quirks it
+needs are recorded under "Full OLM install from a catalog" below; the
+image-based index above is the preferred path on OpenShift.)
 
 **Prerequisite 2 — the target namespace exists. That is all.** Create
 it any way you like (`oc new-project kubusan-system`, `kubectl create
