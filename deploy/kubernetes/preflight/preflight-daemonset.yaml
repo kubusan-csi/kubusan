@@ -44,7 +44,7 @@ spec:
             # EDIT: one --vg per shared volume group your StorageClasses
             # reference (the lvmVolumeGroup parameter, docs/1).
             - --vg
-            - my-vg
+            - kubusan-vg
           env:
             - name: NODE_NAME
               valueFrom:

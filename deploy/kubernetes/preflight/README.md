@@ -14,7 +14,7 @@ $ kubectl apply -k deploy/kubernetes/preflight
 $ tests/preflight/preflight.sh collect
 ```
 
-Before applying, edit `preflight-daemonset.yaml` and replace `my-vg`
+Before applying, edit `preflight-daemonset.yaml` and replace `kubusan-vg`
 with one `--vg` per shared volume group your StorageClasses reference.
 A custom image works without editing the manifest:
 

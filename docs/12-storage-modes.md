@@ -205,7 +205,7 @@ metadata:
     cdi.kubevirt.io/clone-strategy: csi-clone
 provisioner: kubusan.io
 parameters:
-  lvmVolumeGroup: my-vg
+  lvmVolumeGroup: kubusan-vg
   mode: Thin
 allowVolumeExpansion: true
 ```
@@ -222,7 +222,7 @@ metadata:
     cdi.kubevirt.io/clone-strategy: copy
 provisioner: kubusan.io
 parameters:
-  lvmVolumeGroup: my-vg
+  lvmVolumeGroup: kubusan-vg
   mode: Linear
 allowVolumeExpansion: true
 ```

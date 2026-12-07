@@ -156,13 +156,13 @@ driver's namespace) already provides one that the host's own `lvm`
 binary talks to through `/run/lvm/lvmlockd.socket` (and
 `pvcreate`/`vgcreate` for a brand-new LUN work the same way).
 
-Here is how to create a VG named `my-vg` with sufficient room to carve
+Here is how to create a VG named `kubusan-vg` with sufficient room to carve
 out well over 10,000 simultaneous PersistentVolumeClaims and
 VolumeSnapshots:
 
 ```console
 $ sudo lvm vgcreate --config 'global { use_lvmlockd = 1 }' \
-    --devicesfile my-vg --metadatasize 64M --shared my-vg /dev/my-san-lun
+    --devicesfile kubusan-vg --metadatasize 64M --shared kubusan-vg /dev/my-san-lun
 ```
 
 (The one-off `--config` flag covers this single administrative command;
@@ -172,7 +172,7 @@ KubuSAN command injects the same setting itself.)
 Expect the VG to contain one LV you did not ask for: `vgcreate --shared`
 automatically adds a 256 MiB internal LV named `lvmlock` — visible in
 `lsblk` as a device named after the VG with its hyphens doubled
-(`my-vg` → `my--vg-lvmlock`). It is where lvmlockd and sanlock keep the
+(`kubusan-vg` → `kubusan--vg-lvmlock`). It is where lvmlockd and sanlock keep the
 lockspace data (disk labels, host leases): part of the VG's structure,
 not a leftover. Never delete it — without it the VG has no lockspace —
 and do not count it toward usable capacity. Related: on a host without
@@ -207,16 +207,16 @@ works best when all io is ultimately directed to the same physical
 location.
 
 About the devices file: KubuSAN restricts its LVM commands to the
-devices listed in `/etc/lvm/devices/my-vg`, reducing the chance of
+devices listed in `/etc/lvm/devices/kubusan-vg`, reducing the chance of
 interference with other users of LVM.  **You do not need to create
 that file**: the node controllers run `vgimportdevices --devicesfile
-my-vg my-vg` themselves when they first see the VG, creating it and
+kubusan-vg kubusan-vg` themselves when they first see the VG, creating it and
 registering the VG's devices.  Pre-create it only if other tooling on
 the host should also see exactly the VG's devices from the start:
 
 ```console
 # the "--lock-opt skipgl" works around a bug fixed in lvm 2.03.25
-$ sudo vgimportdevices --lock-opt skipgl my-vg --devicesfile my-vg
+$ sudo vgimportdevices --lock-opt skipgl kubusan-vg --devicesfile kubusan-vg
 ```
 
 (The legacy `dmeventd.devices` recipe from earlier documentation is
@@ -230,7 +230,7 @@ each time it starts on a node (node boot, driver upgrade or pod
 restart), it runs
 
 ```console
-$ sudo vgchange --devicesfile my-vg --lock-start my-vg
+$ sudo vgchange --devicesfile kubusan-vg --lock-start kubusan-vg
 ```
 
 on its own node and retries until the lockspace is up; while the VG is
@@ -287,7 +287,7 @@ first and remove the grant afterwards with `remove-scc-from-user` —
 revoking it while the preflight DaemonSet still lives makes rescheduled
 pods CrashLoop noisily).
 
-Per node, the pod (`kubusan preflight-storage --vg my-vg`) prints one
+Per node, the pod (`kubusan preflight-storage --vg kubusan-vg`) prints one
 JSON report on stdout and a compact summary on stderr, using no more
 privilege than the driver's own node pods and changing nothing:
 
@@ -295,7 +295,7 @@ privilege than the driver's own node pods and changing nothing:
 preflight node=server ok
   devices: 1 disk(s)
   vgs visible without devices file: 1
-  vg my-vg: visible=true devices-file=/etc/lvm/devices/my-vg shared=true lockspace=started free=21470642176/21470642176 pools=0
+  vg kubusan-vg: visible=true devices-file=/etc/lvm/devices/kubusan-vg shared=true lockspace=started free=21470642176/21470642176 pools=0
 ```
 
 and one line of JSON:
@@ -304,9 +304,9 @@ and one line of JSON:
 {"node":"server","generatedAt":"2026-12-02T10:00:00Z","ok":true,
  "devices":[{"name":"sda","wwn":"0x6001405f30000001",
              "canonical":"6001405f30000001","sizeBytes":21474836480}],
- "volumeGroups":[{"name":"my-vg","visible":true,"shared":true,
+ "volumeGroups":[{"name":"kubusan-vg","visible":true,"shared":true,
    "lockType":"sanlock","lockSpace":"started",
-   "devicesFile":"/etc/lvm/devices/my-vg",
+   "devicesFile":"/etc/lvm/devices/kubusan-vg",
    "pvs":[{"device":"/dev/sda","idType":"sys_wwid",
            "id":"naa.6001405f30000001",
            "canonical":"6001405f30000001"}],"thinPools":[]}]}
@@ -314,8 +314,8 @@ and one line of JSON:
 
 Exit codes: `0` everything checked out on this node, `1` a named
 problem (each problem string names the cause, e.g.
-`devices-file-missing:my-vg`, `vg-not-visible:my-vg`,
-`vg-lockspace-not-started:my-vg`, `vg-missing-pvs:my-vg:1`), `2` usage
+`devices-file-missing:kubusan-vg`, `vg-not-visible:kubusan-vg`,
+`vg-lockspace-not-started:kubusan-vg`, `vg-missing-pvs:kubusan-vg:1`), `2` usage
 error.  A plain (non-`--shared`) volume group, as labs run, is
 reported as a warning, not a failure.
 
@@ -326,10 +326,10 @@ named, not guessed at:
 
 ```
 resource                   agent1      agent2      server
-vg-visible my-vg              yes         yes          no
+vg-visible kubusan-vg              yes         yes          no
 wwid 6001405f30000001         yes         yes          no
-FAIL: node server does NOT see vg-visible my-vg
-FAIL: node server: devices-file-missing:my-vg
+FAIL: node server does NOT see vg-visible kubusan-vg
+FAIL: node server: devices-file-missing:kubusan-vg
 ```
 
 The preflight is read-only by design: creating the PVs and the shared
@@ -443,7 +443,7 @@ per path:
 
 Create a `StorageClass` that uses the KubuSAN CSI plugin and specifies
 the name of the shared volume group that you previously created (here,
-`my-vg`):
+`kubusan-vg`):
 
 ```yaml
 apiVersion: storage.k8s.io/v1
@@ -454,7 +454,7 @@ metadata:
   name: my-san
 provisioner: kubusan.io
 parameters:
-  lvmVolumeGroup: my-vg
+  lvmVolumeGroup: kubusan-vg
 allowVolumeExpansion: true
 ```
 
@@ -545,7 +545,7 @@ metadata:
   name: my-san-xfs
 provisioner: kubusan.io
 parameters:
-  lvmVolumeGroup: my-vg
+  lvmVolumeGroup: kubusan-vg
   csi.storage.k8s.io/fstype: xfs
 allowVolumeExpansion: true
 ```
