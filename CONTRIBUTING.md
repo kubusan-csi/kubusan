@@ -15,6 +15,8 @@ background, see [docs/3-development.md](docs/3-development.md).
 - **kubectl** and **python3** with **PyYAML** — only needed for
   `make bundle` (the bundle generator renders the kustomize manifests
   with `kubectl kustomize` and splits them with a Python script).
+- **shellcheck** — only needed to pre-lint the test suite tree; CI's
+  *Shell lint (shellcheck)* job runs it on every pull request.
 - Nothing else has to be installed by hand: the Makefile downloads its
   tools into `./bin` with pinned versions (controller-gen,
   setup-envtest, golangci-lint, operator-sdk).
@@ -77,6 +79,36 @@ regenerate the derived files — CI fails if they are out of date:
 $ make generate
 ```
 
+The full map of committed generator output — never edit these by hand,
+change the source and re-run the generator in the same commit:
+
+| Generated file(s) | Source | Generator |
+|---|---|---|
+| `deploy/kubernetes/crd/`, `deploy/kubernetes/rbac/role.yaml` | API types and `+kubebuilder:rbac` markers | `make generate` |
+| `bundle/`, `deploy/operator/extras/`, `internal/operator/operands/manifests.yaml` | kustomize manifests under `deploy/kubernetes/` and `config/operator/` | `make bundle` |
+| `hack/icon.png`, `hack/social-preview.png` | `hack/kubu.svg` (the single artwork source) | re-render the SVG (see *Artwork* below) |
+
+## Writing tests
+
+The suite tree is shell; CI lints it with **shellcheck** and runs
+offline **shell selftests** (guest-console parser, kubevirt relay, trio
+ledger, preflight quorum).  Reproduce both locally before pushing:
+
+```console
+$ shellcheck -S warning tests/**/*.sh          # or the CI job's file list
+$ python3 -m unittest discover -s tests/kubevirt   # console harness UTs
+```
+
+Every new or substantially changed test under `tests/` adds **one row
+to the catalogue** in [tests/README.md](tests/README.md): path, a
+one-sentence purpose (link the issue/PR it came from and name any twin
+tests), supported modes, storage classes, and execution form — follow
+the existing rows.  When a test is first validated on a real cluster,
+record the verdict (date, cluster, image, result) in
+[docs/10-test-status.md](docs/10-test-status.md).  That file is the
+project's test memory; an unrecorded verdict effectively did not
+happen.
+
 ## Operator bundle
 
 The OLM bundle under `bundle/` is generated from the kustomize
@@ -99,7 +131,19 @@ the operator's embedded operand manifests
 (`internal/operator/operands/manifests.yaml`) drifted from their
 sources — if you touch `deploy/kubernetes/`, `config/operator/` or
 `hack/generate_bundle.py`, regenerate and commit the output in the
-same pull request.
+same pull request.  The rendering is byte-sensitive to the kustomize
+version, so use the `kubectl` version the CI jobs pin
+(`KUBECTL_VERSION` in `.github/workflows/ci.yml`); if your only diff
+is the CSV `createdAt` line, see the normalisation note in
+[docs/6-public-migration.md](docs/6-public-migration.md).
+
+## Changelog
+
+User-visible changes add an entry under `[Unreleased]` in
+[CHANGELOG.md](CHANGELOG.md) in the same pull request — one paragraph
+per change, Keep-a-Changelog sections (`Added`/`Changed`/`Fixed`/…),
+written for whoever hits the behaviour later, naming the issue or PR.
+Releases date the section; contributors never re-date old entries.
 
 ## End-to-end tests
 
@@ -160,7 +204,9 @@ the codebase changed.  Explain the *why* in the body.
 2. Before pushing, run at least `make test-unit` (and `make generate`
    if you touched types/RBAC).
 3. Open a pull request against `main`.  Describe what changed and
-   why; link related issues.
+   why; link related issues.  A finding that first needs proving —
+   a bug you have to demonstrate, an unexplained failure — gets an
+   issue with the evidence attached before the fix lands.
 4. All CI jobs must pass before merge: build/lint/unit tests, the
    bundle/extras/embedded-operand drift check, the container image
    build, the `release.sh` dry-run guard, and the `dco` check.
@@ -176,6 +222,15 @@ the file type's comment syntax (`# SPDX-License-Identifier: Apache-2.0`
 for shell, YAML and the like; `// SPDX-License-Identifier: Apache-2.0`
 for Go): short, scannable, and machine-readable, so license scanners
 attribute every file without full boilerplate.
+
+## Artwork
+
+Every repository graphic renders from the single source
+`hack/kubu.svg`: `hack/icon.png` (512 px) and
+`hack/social-preview.png` (1280×640, white background — the GitHub
+social-preview size).  Change the SVG and re-render the PNGs in the
+same commit; do not draw replacements by hand, and never create
+project artwork with image generators.
 
 ## Code of conduct
 
