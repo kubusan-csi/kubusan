@@ -248,6 +248,29 @@ this node's sanlock leases — lockspace plus every ACTIVE logical volume
 — so volumes activated before the restart do not stay lockless; watch
 `sanlock lsm -m <host_id>` on the node to see the lease generation move.
 
+To re-trigger from your side: nothing needs restarting for the
+lockspace itself — every pass re-verifies, and the `LockspaceStartFailed`
+events on the `ThinPoolLv` name whatever blocks it. If you want an
+immediate pass anyway, `oc -n kubusan-system rollout restart
+daemonset/node-controller-manager` forces one. What no pod restart can
+fix is a stale *kernel block view*: the kernel keeps a per-device
+partition table and reloads it only on a block-layer change event,
+which does not reliably reach nodes that did not make the change —
+virtio disks deliver none, and neither does every iSCSI/multipath
+setup. Until the kernel reloads, neither `lsblk` nor LVM sees the new
+partitions, on any other node and for the driver alike. Re-read it per
+node as root (e.g. from `oc debug node/<node>`):
+
+```console
+$ blockdev --rereadpt /dev/sdX
+```
+
+`Device or resource busy` means a holder still has the device open —
+the `lsblk` holder tree usually shows an outdated device-mapper
+device; deactivate through the driver or `vgchange -an <vg>` where
+possible, or release an orphan directly with `dmsetup remove
+<dm-name>`, then re-run. (Verified on OCP bare metal 2026-12-07.)
+
 Administrators who run `lvm` against the KubuSAN volume groups by hand
 will get the best results with the same options the driver injects into
 every one of its own LVM commands via `--config` — `use_lvmlockd = 1`
