@@ -144,25 +144,28 @@ _ksan_st_report() {
 }
 
 # Usage: _ksan_st_scrub <shell> <ledger> <seq> <r0> <token> <hash-cmd>
-# Happy-path scrub into the shared scrub.out, with one retry for a run
-# that failed on "tag=<empty>": on the CI runner kernel (7.0.0-1018-aws)
-# a direct read of a freshly written slot can transiently return an
-# empty block although the file provably holds the record (issue #191 -
-# the failure report's own od of the same slot shows KTS1). Injected
-# corruption is permanent state - a hole, a flip or a replay fails
-# identically when re-read - so tolerating exactly the empty-tag
-# symptom once cannot weaken the negative proofs; only the environment
-# race can turn the second run green.
+# Happy-path scrub into the shared scrub.out, with up to three retries
+# (1 s apart) for a run that failed on "tag=<empty>": on the CI runner
+# kernel (7.0.0-1018-aws) a direct read of a freshly written slot can
+# transiently return an empty block although the file provably holds
+# the record (issue #191 - the failure report's own od of the same
+# slot shows KTS1). The original single retry proved insufficient: on
+# 2026-12-07 two consecutive runs (CI runs 47922252346, 47926662507)
+# came back empty twice in a row, so the budget went to four attempts.
+# Injected corruption is permanent state - a hole, a flip or a replay
+# fails identically when re-read - so tolerating exactly the empty-tag
+# symptom cannot weaken the negative proofs; only the environment race
+# can turn a later attempt green.
 _ksan_st_scrub() {
     local sh=$1 ledger=$2 seq=$3 r0=$4 token=$5 hc=$6 attempt rc
-    for attempt in 1 2; do
+    for attempt in 1 2 3 4; do
         ${sh} -c "$( ksan-trio-scrub-cmd "${ledger}" "${seq}" "${r0}" "${token}" "${hc}" "${KSAN_ST_WORK}/rmode" )" \
             > "${KSAN_ST_WORK}/scrub.out" 2>&1
         rc=$?
         if (( rc == 0 )); then
             return 0
         fi
-        if [[ "${attempt}" == 1 ]] &&
+        if (( attempt < 4 )) &&
             grep -q 'tag=<empty>' "${KSAN_ST_WORK}/scrub.out" 2> /dev/null; then
             sleep 1
             continue
