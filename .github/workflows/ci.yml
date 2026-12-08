@@ -42,15 +42,24 @@ jobs:
       - uses: dorny/paths-filter@v3
         id: filter
         with:
+          # `!` exclusions only exclude under quantifier `every`: the
+          # action compiles each pattern on its own and combines them
+          # with this quantifier - under the default `some` a negated
+          # pattern can never veto the positive one (live failure: a
+          # single docs/*.md change still reported code=true, run
+          # 48083915288; the action's own README demonstrates exactly
+          # this - its filters "match markdown files despite the
+          # exclusion syntax UNLESS all of the patterns have to
+          # match").  Under `every`: an .md file matches '**' but not
+          # '!**/*.md' -> false; any other file matches both -> true.
+          predicate-quantifier: every
           filters: |
             code:
               - '**'
-              # minimatch: a globstar is only meaningful as its own
-              # path segment - '**.md' would match root-level files
-              # only and silently keep every docs/** page as "code"
-              # (observed on the first doc-only run after the gate
-              # landed).  '**/*.md' covers every depth including the
-              # root ('**' matches zero segments there).
+              # globstar only as its own path segment: '**.md' would
+              # match root-level files only (observed on run
+              # 48063168160).  '**/*.md' covers every depth including
+              # the root ('**' matches zero segments there).
               - '!**/*.md'
 
   test:
