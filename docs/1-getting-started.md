@@ -674,7 +674,8 @@ Create a `StorageClass` that uses the KubuSAN CSI plugin and specifies
 the name of the shared volume group that you previously created (here,
 `kubusan-vg`):
 
-```yaml
+```console
+$ kubectl apply -f - <<EOF
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -685,10 +686,13 @@ provisioner: kubusan.io
 parameters:
   lvmVolumeGroup: kubusan-vg
 allowVolumeExpansion: true
+EOF
 ```
 
 If you are setting the `mode` parameter to `Linear`, set the StorageClass
-`cdi.kubevirt.io/clone-strategy` annotation to `copy`.
+`cdi.kubevirt.io/clone-strategy` annotation to `copy` — and the
+`cloneStrategy` of the StorageProfile patch below to `copy` too, since
+CDI consults the profile for StorageClasses that have one.
 
 If you are using OpenShift Virtualization, you must also patch the corresponding
 `StorageProfile` as follows:
@@ -697,11 +701,45 @@ If you are using OpenShift Virtualization, you must also patch the corresponding
 $ kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
 ```
 
+What the two `claimPropertySets` say — and which order matters: a
+DataVolume that specifies neither `accessModes` nor `volumeMode`
+(many VM-disk flows omit both) receives the **first set whole**: a
+`Block` volume carrying all three access modes at once. The modes
+inside one list are *not* a preference order — Kubernetes reads a
+claim's access-mode list as "the volume must support all of these",
+and CDI's defaulting copies `claimPropertySets[0].AccessModes`
+verbatim (its `pkg/controller/datavolume/util.go`) — so reordering
+them within a set changes nothing. What matters is which set is
+first, and the first set here already is the virtualization default:
+Block plus the multi-node `ReadWriteMany` capability (the supported
+shared-Block data path, [docs/12](12-storage-modes.md)), while
+single-mode claims (`ReadWriteOnce`, `ReadOnlyMany`) match the same
+set and bind Block as well. The Filesystem set stays
+`ReadWriteOnce`-only on purpose: shared Filesystem volumes are not
+supported yet and the driver refuses them at creation, naming the
+reason.
+
+**Optional: make it the default for virtualization.** With this
+annotation, DataVolumes that omit a `storageClassName` — VM boot
+disks, imported or cloned images — resolve to `kubusan-csi` ahead of
+the cluster-wide default (CDI prefers the virt default for
+virtualization content):
+
+```console
+$ kubectl patch storageclass kubusan-csi -p '{"metadata":{"annotations":{"storageclass.kubevirt.io/is-default-virt-class":"true"}}}'
+```
+
+Ordinary PVCs stay untouched by that. Setting
+`storageclass.kubernetes.io/is-default-class` the same way would add
+them too — a bigger decision: every bare claim in every workload
+would then land on KubuSAN.
+
 ## Step 4 — First volume
 
 Now you can create volumes and snapshots like so:
 
-```yaml
+```console
+$ kubectl apply -f - <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -723,6 +761,7 @@ spec:
   volumeSnapshotClassName: kubusan.io
   source:
     persistentVolumeClaimName: my-pvc
+EOF
 ```
 
 Watch the claim bind — provisioning runs immediately (`Immediate`
