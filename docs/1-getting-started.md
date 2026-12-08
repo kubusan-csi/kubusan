@@ -52,6 +52,56 @@ When you later grow a LUN on the array, present the new size to the
 nodes and grow the physical volume (`sudo pvresize <device>`; the
 volume group's free space follows immediately).
 
+For a **test cluster of VMs on one libvirt host** a real SAN is
+overkill: one image file attached to every VM as a shareable raw disk
+behaves like a shared LUN — all initiators' IO serializes on the single
+host, the same soundness the shared-VG lab gets from a single qemu-nbd
+target (see Step 2). This is a lab recipe, not a production design, and
+it requires the **raw** format — a qcow2-format file must never be
+attached to more than one running VM.
+
+Create the image and derive a stable identity from a fresh UUID:
+
+```console
+$ qemu-img create -f raw images/kubusan-shared.img 200G
+$ UUID=$(uuidgen)
+$ WWN=$(echo "$UUID" | tr -d '-' | cut -c1-16)
+```
+
+Then print the attachment snippet — the heredoc substitutes the two
+identity variables, so what you paste is complete and needs no
+placeholder hunting — and paste it under `<devices>` in *every* VM via
+`virsh edit <vm>` (a reboot picks it up; `virsh attach-device`
+hot-attaches a shareable disk too):
+
+```console
+$ cat <<EOF
+# add this snippet to each VM's <devices>, e.g. via 'virsh edit <vm>'
+<disk type="file" device="disk">
+  <driver name="qemu" type="raw" cache="none" discard="unmap"/>
+  <source file="/home/kvmuser/images/kubusan-shared.img"/>
+  <backingStore/>
+  <target dev="sdc" bus="scsi"/>
+  <shareable/>
+  <address type="drive" controller="0" bus="0" target="2" unit="2"/>
+  <serial>$UUID</serial>
+  <wwn>$WWN</wwn>
+</disk>
+EOF
+```
+
+Three details carry the whole setup: the `shareable` flag is what lets
+libvirt open the file in several domains at once; the identical `serial`
+and `wwn` are what makes the OSes recognise one and the same disk (LVM
+registers the WWN as the PV's `wwid` — the identifier the preflight in
+Step 5 compares across nodes); and `target`/`address` must be adapted
+per VM to a free SCSI slot while `serial`/`wwn` stay identical. The
+`source` path must exist identically on the host for all VMs, readable
+by qemu (for non-standard paths like a home directory under SELinux
+enforcing, use a labelfix/`virt-install`-managed location or set the
+label accordingly). After boot the disk shows up as a `/dev/sdX` with
+the same WWID on every node — continue with Step 2.
+
 **Snapshots (optional).** Volume snapshot and clone support needs the
 external-snapshotter sidecars and CRDs. Some Kubernetes distributions
 ship with them already available (including OpenShift), while others
