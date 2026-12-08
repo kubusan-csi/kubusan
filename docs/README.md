@@ -29,7 +29,7 @@ written — kept for their evidence, not as living documentation.
 
 ## See also
 
-- [README.md](../README.md) — project overview and the two quick starts
+- [README.md](../README.md) — project overview and the pointer into the install guide
 - [SECURITY.md](../SECURITY.md) — reporting a vulnerability, the known
   NBD exposure and its NetworkPolicy mitigation
 - [CHANGELOG.md](../CHANGELOG.md) — release notes

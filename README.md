@@ -20,7 +20,7 @@
 > CSI driver name, derived metadata keys); releases ship plain kustomize
 > manifests and an OLM operator bundle. Since v0.17 the node hosts need
 > **no handwork at all** — the lock stack, kernel modules and per-node
-> LVM identity are automated (see the quick starts below).
+> LVM identity are automated ([docs/1-getting-started.md](docs/1-getting-started.md)).
 
 [KubeSAN project]: https://gitlab.com/kubesan/kubesan
 
@@ -43,183 +43,32 @@ vendor CSI plugin.
 
 ![Diagram showing KubuSAN volumes backed by a SAN LUN](img/overview.png)
 
-## Quick starts
+## Get started
 
-Both supported installations deploy the same workloads (image
-`ghcr.io/kubusan-csi/kubusan:v0.17.1`); pick one per cluster.
-Before either one: present your SAN LUN(s) to **every** node that will
-serve storage (zoning/multipath is your storage administration), and
-after either one: create the shared volume group once and a
-StorageClass — the complete end-to-end guide, every command in
-execution order (install, volume group, StorageClass, first volume,
-per-node verification), is
-[docs/1-getting-started.md](docs/1-getting-started.md).
+One install path, end to end in execution order, in
+[docs/1-getting-started.md](docs/1-getting-started.md):
 
-A note on refs: the quick starts pin the `v0.17.1` tag, and the
-operand image `ghcr.io/kubusan-csi/kubusan:v0.17.1`.  Released tags
-are built by the Release workflow when the tag is pushed and stay
-immutable; pin a commit and the image digest if you need byte-exact
-reproducibility.
+1. **Install the driver** — with the operator on OpenShift/OLM
+   (Step 1A, including how to serve the package while the OperatorHub
+   listing is pending) or plain kustomize (Step 1B, one `kubectl
+   apply -k`).
+2. **Create the shared volume group** on the SAN LUN(s) — the one
+   piece of LVM handwork.
+3. **Create a StorageClass**, provision a **first volume**, and
+   optionally **verify every node** with the storage preflight.
 
-### Quick start A: install with the operator (OpenShift / OLM)
+The prerequisites in the same document tell you what the cluster and
+the LUNs must provide before Step 1 (they include presenting the
+LUN(s) to *every* node — zoning/multipath is your storage
+administration).
 
-One-time manual steps, then the operator does everything else:
+Volume modes in one line: **Thin** (the default) is the mode for VMs —
+snapshots, cloning, online resize; **Linear** is the thick-provisioning
+alternative — hard capacity guarantees and overhead-free multi-node
+Block sharing, no snapshots. The full comparison and ready-to-paste
+StorageClasses are in [docs/12-storage-modes.md](docs/12-storage-modes.md).
 
-1. Create the install namespace — any way you like, **no labels
-   needed** (`oc new-project kubusan-system`, or the plain object
-   below). The operator's own pods pass restricted admission, and its
-   first reconcile pass patches the privileged PSA labels onto the
-   namespace *before* it creates any privileged workload:
-
-   ```yaml
-   apiVersion: v1
-   kind: Namespace
-   metadata:
-     name: kubusan-system
-   ```
-
-2. Subscribe (channel `stable`, package `kubusan-csi`):
-
-   ```yaml
-   apiVersion: operators.coreos.com/v1
-   kind: OperatorGroup
-   metadata:
-     name: kubusan-operator-group
-     namespace: kubusan-system
-   spec:
-     targetNamespaces:
-       - kubusan-system
-   ---
-   apiVersion: operators.coreos.com/v1alpha1
-   kind: Subscription
-   metadata:
-     name: kubusan-csi
-     namespace: kubusan-system
-   spec:
-     channel: stable
-     name: kubusan-csi
-     source: kubusan-catalog               # name of your CatalogSource; redhat-operators once listed
-     sourceNamespace: openshift-marketplace  # OLM resolves catalogs here
-     startingCSV: kubusan-operator.v0.17.1
-     installPlanApproval: Automatic
-   ```
-
-   Honest status: the operator is **not yet listed on OperatorHub** —
-   until the listing is live, you serve the catalog yourself: build an
-   index around the bundle and create the `CatalogSource` **in the
-   `openshift-marketplace` namespace** (OLM only resolves a catalog
-   from there or from the Subscription's own namespace; a catalog in
-   any other namespace reads READY yet never resolves — verified on
-   OpenShift 2026-12-03). The copy-pasteable recipe is
-   [docs/1-getting-started.md → Step 1A](docs/1-getting-started.md#step-1a--install-with-the-operator-openshift--olm)
-   (steps 1-6). Once listed, use `redhat-operators` /
-   `openshift-marketplace`.
-
-3. That was the installation. Within about a minute the operator
-   creates and keeps converged — all labelled `kubusan.io/managed=true`
-   — three node DaemonSets (CSI node plugin, node volume controller,
-   and the lock stack: containerized `sanlock` + `lvmlockd` in their own
-   `kubusan-lockd` DaemonSet, no host packages needed), the `CSIDriver`
-   `kubusan.io`, the `VolumeSnapshotClass` `kubusan.io` (as soon as the
-   external-snapshotter CRDs exist), the `aggregate-kubusan-view`
-   ClusterRole, the namespace's privileged PSA labels, and on OpenShift
-   the privileged SCC grants for the two node service accounts. (On a
-   cluster whose Pod-security policy enforces restricted even for
-   unlabeled namespaces, that policy must be loosened for this
-   namespace first — see
-   [docs/1-getting-started.md → Step 1A](docs/1-getting-started.md#step-1a--install-with-the-operator-openshift--olm).)
-
-Verify:
-
-```console
-$ kubectl -n kubusan-system get csv          # kubusan-operator.v0.17.1  Succeeded
-$ kubectl -n kubusan-system get pods         # operator + all node DaemonSets Ready
-$ kubectl -n kubusan-system get ds -l kubusan.io/managed=true
-$ kubectl get csidriver kubusan.io -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
-true
-$ kubectl get volumesnapshotclass kubusan.io # present once the snapshot CRDs exist
-```
-
-Full semantics — adoption matrix, upgrade behavior, troubleshooting the
-operand log — are in [docs/5-operator.md](docs/5-operator.md).
-
-### Quick start B: install without an operator (kustomize)
-
-For plain Kubernetes — `kubectl apply -k` against the release
-kustomization (creates its own plain `kubusan-system` namespace — no
-PSA labels needed, the cluster-controller-manager of the same apply
-patches them in its first pass; needs `kubectl` ≥ 1.27 for the kustomize
-`labels` fields, any recent one qualifies):
-
-```console
-$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.1"
-```
-
-On OpenShift there is no operator involved here, so OLM's SCC
-automation is not either — but you do not need `oc adm policy` either:
-the dedicated overlay ships its own `kubusan`
-SecurityContextConstraint with grants for the four driver service
-accounts baked in. It installs into the `openshift-storage` namespace
-(so the usual LVMS-era namespace is reused); the operator patches PSA
-labels in its first pass, but since this path applies the privileged
-DaemonSets in the same `kubectl apply`, pre-labeling the namespace
-avoids a short admission-rejection window for them:
-
-```console
-$ kubectl create namespace openshift-storage   # skip if it already exists
-$ kubectl label namespace openshift-storage \
-    pod-security.kubernetes.io/enforce=privileged \
-    pod-security.kubernetes.io/audit=privileged \
-    pod-security.kubernetes.io/warn=privileged
-$ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.1"
-```
-
-(If you insist on a different namespace with the plain
-`deploy/kubernetes` overlay, grant the privileged SCC yourself —
-`oc adm policy add-scc-to-user privileged -z node-controller-manager
--z csi-node-plugin -n <namespace>`; since the self-service install the
-controller pods do not need it — the namespace's privileged PSA labels
-the operator patches itself, but pre-labeling avoids the same short
-rejection window described above.)
-
-Verify:
-
-```console
-$ kubectl -n kubusan-system get pods         # or -n openshift-storage for the OpenShift overlay
-$ kubectl get csidriver kubusan.io
-$ kubectl get volumesnapshotclass kubusan.io # present once the snapshot CRDs exist; create the class by hand per docs/1 if you skipped the CRDs
-```
-
-Everything the DaemonSets set up on the nodes themselves (kernel
-modules, sanlock `host_id`, `lvmlocal.conf`, lockspace start) is part
-of the driver and works identically on both paths — see "What the
-driver and operator set up by themselves" in
-[docs/1-getting-started.md](docs/1-getting-started.md), which also
-lists honestly what remains manual.
-
-### Which mode? (short answer: Thin for VMs)
-
-The driver has one name (`kubusan.io`) and two volume modes, selected
-per StorageClass via the `mode` parameter: **Thin** (default) and
-**Linear**. For virtual machines the short answer is *Thin* — it is
-the only mode with snapshots and CSI cloning, it resizes while the VM
-runs, and its shared-access model is tuned for KubeVirt live
-migration. Linear is the thick-provisioning alternative: hard
-capacity guarantees and overhead-free multi-node Block sharing, no
-snapshots. The full comparison — feature matrix, trade-offs, ready to
-paste StorageClass YAMLs — is in
-[docs/12-storage-modes.md](docs/12-storage-modes.md).
-
-### Where to go next
-
-| Document | Topic |
-|---|---|
-| [docs/1-getting-started.md](docs/1-getting-started.md) | Prerequisites, creating the shared VG (the one piece of LVM handwork), StorageClasses, what stays manual |
-| [docs/2-architecture.md](docs/2-architecture.md) | How the driver works |
-| [docs/3-development.md](docs/3-development.md) | Building, testing, contributing code |
-| [docs/4-power-failure-spike.md](docs/4-power-failure-spike.md) | Power-failure recovery design & validation matrix |
-| [docs/5-operator.md](docs/5-operator.md) | OLM operator: subscription install, operand bootstrap, bundle tooling |
-| [docs/6-public-migration.md](docs/6-public-migration.md) | Public-repository migration runbook (maintainers) |
+The [documentation index](docs/README.md) lists every guide.
 
 ## Features
 
@@ -258,18 +107,9 @@ Roadmap:
 
 ### Documentation
 
-1. [Getting started](docs/1-getting-started.md)
-2. [Architecture](docs/2-architecture.md)
-3. [Development](docs/3-development.md)
-4. [Power-failure recovery: design spike & validation matrix](docs/4-power-failure-spike.md)
-5. [OLM operator (bundle, scorecard, OpenShift)](docs/5-operator.md)
-6. [Public migration runbook](docs/6-public-migration.md)
-7. [Why *KubuSAN* — rename plan and name story](docs/7-kubusan-rename.md)
-8. [Issue #86: stale nbd0 connections to gone/dead exports](docs/8-stale-nbd0-connection-lifecycle.md)
-9. [Issue #93: an orphaned Snapshot CR stuck in creation wedged origin Volume deletion](docs/9-orphaned-snapshot-create-wedge.md)
-10. [Test & validation status (clusters, VMs, crash scenarios)](docs/10-test-status.md)
-11. [PR #99: why xfs UUID regeneration never fired on a lab cluster (and what fixed it)](docs/11-xfs-clone-duplicate-uuid.md)
-12. [Storage modes: Thin vs. Linear (feature matrix, VM guidance)](docs/12-storage-modes.md)
+The [documentation index](docs/README.md) is the map: numbered guides
+(getting started, architecture, development, operator, test status,
+storage modes) and the dated investigation records.
 
 ### Reporting issues
 
