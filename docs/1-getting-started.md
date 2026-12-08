@@ -541,10 +541,16 @@ binary talks to through `/run/lvm/lvmlockd.socket` (and
 
 Here is how to create a VG named `kubusan-vg` with sufficient room to carve
 out well over 10,000 simultaneous PersistentVolumeClaims and
-VolumeSnapshots:
+VolumeSnapshots. These commands run **on a node**, not against the
+API — log into any one node that sees the LUN (on OpenShift the
+SSH user is `core`; where SSH is closed, `oc debug node/<node>` and
+`chroot /host` get you the same shell). *One* node is all it takes:
+the VG lives on the shared disk itself, the other nodes pick it up
+from there.
 
 ```console
-$ sudo lvm vgcreate --config 'global { use_lvmlockd = 1 }' \
+$ ssh core@<any-node-that-sees-the-lun>
+[core@kubusan-node1 ~]$ sudo lvm vgcreate --config 'global { use_lvmlockd = 1 }' \
     --devicesfile kubusan-vg --metadatasize 64M --shared kubusan-vg /dev/my-san-lun
 ```
 
@@ -606,43 +612,39 @@ $ sudo vgimportdevices --lock-opt skipgl kubusan-vg --devicesfile kubusan-vg
 not needed: KubuSAN extends thin pools with its own auto-extend
 controller, not the host's dmeventd.)
 
-The lockspace must be started on every node that will use the shared
-LVM volume group — LVM documents this as a per-boot operation, and lvm2
-never does it by itself. **KubuSAN's node controller automates it**:
-each time it starts on a node (node boot, driver upgrade or pod
-restart), it runs
+**The other nodes need nothing from you.** Once Step 1 is deployed,
+every node's `node-controller-manager` pod performs the lockspace
+start — the per-node `vgchange --lock-start` LVM would otherwise make
+an administrator run boot by boot — on its own node each time its pod
+starts (node boot, driver upgrade, pod restart) and re-verifies it on
+every pass while the VG is referenced, so a lockspace that died
+mid-operation (killed daemon, lease loss) recovers without a restart
+too. No manual step, no extra systemd unit. To force an immediate pass
+everywhere anyway:
 
 ```console
-$ sudo vgchange --devicesfile kubusan-vg --lock-start kubusan-vg
+$ kubectl -n kubusan-system rollout restart daemonset/node-controller-manager
 ```
 
-on its own node and retries until the lockspace is up; while the VG is
-referenced by driver objects, every pass re-verifies the lock-start, so
-a lockspace that died in the middle (killed daemon, lease loss)
-recovers without a pod restart too. No manual step, no extra systemd
-unit. The command remains useful as a diagnostic and manual fallback:
-if a node cannot start the lockspace (the `kubusan-lockd` pod's
-lvmlockd not up, no `host_id` in lvmlocal.conf, VG not visible), the
-node controller records a `LockspaceStartFailed` event on the ThinPoolLv
-naming the cause and keeps retrying — fix the cause and the node
-recovers without a restart. The lock pod itself is also self-healing:
-when it restarts (upgrade, eviction, crash), its supervisor re-takes
-this node's sanlock leases — lockspace plus every ACTIVE logical volume
-— so volumes activated before the restart do not stay lockless; watch
-`sanlock lsm -m <host_id>` on the node to see the lease generation move.
+If a node still does not get there, its node controller records a
+`LockspaceStartFailed` event on the `ThinPoolLv` naming the cause
+(that node's `kubusan-lockd` pod not up, no `host_id` in the host's
+`lvmlocal.conf`, VG not visible); fix the cause and the next pass
+recovers without a restart. Manual fallback on that node (same shell as
+the `vgcreate` above): `sudo vgchange --devicesfile kubusan-vg
+--lock-start kubusan-vg`. The lock pod is self-healing too: when it
+restarts, its supervisor re-takes this node's sanlock leases —
+lockspace plus every ACTIVE logical volume — so volumes activated
+before the restart do not stay lockless; `sanlock lsm -m <host_id>` on
+the node shows the lease generation move.
 
-To re-trigger from your side: nothing needs restarting for the
-lockspace itself — every pass re-verifies, and the `LockspaceStartFailed`
-events on the `ThinPoolLv` name whatever blocks it. If you want an
-immediate pass anyway, `oc -n kubusan-system rollout restart
-daemonset/node-controller-manager` forces one. What no pod restart can
-fix is a stale *kernel block view*: the kernel keeps a per-device
-partition table and reloads it only on a block-layer change event,
-which does not reliably reach nodes that did not make the change —
-virtio disks deliver none, and neither does every iSCSI/multipath
-setup. Until the kernel reloads, neither `lsblk` nor LVM sees the new
-partitions, on any other node and for the driver alike. Re-read it per
-node as root (e.g. from `oc debug node/<node>`):
+What no pod restart can fix is a stale *kernel block view*: the kernel
+keeps a per-device partition table and reloads it only on a block-layer
+change event, which does not reliably reach nodes that did not make the
+change — virtio disks deliver none, and neither does every
+iSCSI/multipath setup. Until the kernel reloads, neither `lsblk` nor
+LVM sees the new partitions, on any other node and for the driver
+alike. Re-read it per node as root (e.g. from `oc debug node/<node>`):
 
 ```console
 $ blockdev --rereadpt /dev/sdX
