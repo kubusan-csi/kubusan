@@ -151,7 +151,12 @@ _ksan_st_report() {
 # the record (issue #191 - the failure report's own od of the same
 # slot shows KTS1). The original single retry proved insufficient: on
 # 2026-12-07 two consecutive runs (CI runs 47922252346, 47926662507)
-# came back empty twice in a row, so the budget went to four attempts.
+# came back empty twice in a row, so the budget went to four attempts -
+# and on 2026-12-08 (run 48110250208, both attempts) even that budget
+# exhausted, showing the empties are persistent on such stacks rather
+# than transient.  The functional read probe above is the actual cure
+# (such hosts now scrub buffered); the budget stays as insurance for
+# genuinely transient variants.
 # Injected corruption is permanent state - a hole, a flip or a replay
 # fails identically when re-read - so tolerating exactly the empty-tag
 # symptom cannot weaken the negative proofs; only the environment race
@@ -240,6 +245,11 @@ _ksan_st_proofs() {
         shift 2
         cp "${ledger}.good" "${ledger}"
         dd "$@" 2> /dev/null
+        # flush restore+corruption: on a stack whose direct reads miss
+        # dirty page-cache data (#191), an unsynced injection could make
+        # the scrubber read the pre-injection state - the sync keeps the
+        # demanded FAIL about the injected record, not the cache.
+        sync
         if ${sh} -c "$( ksan-trio-scrub-cmd "${ledger}" "${seq}" "${r0}" "${token}" "${hc}" "${KSAN_ST_WORK}/rmode" )" > "${KSAN_ST_WORK}/scrub.out" 2>&1; then
             _ksan_st_report "${label}[${tag}]" fail "scrubber passed the corrupted ledger" || return 1
         elif grep -q "SCRUB FAIL seq=${expect} " "${KSAN_ST_WORK}/scrub.out"; then
@@ -271,6 +281,7 @@ _ksan_st_proofs() {
     wpid=$!
     sleep 1.5
     dd if=/dev/zero of="${ledger}" bs=512 seek=0 count=1 conv=notrunc 2> /dev/null
+    sync
     sleep 2.5
     touch "${KSAN_ST_WORK}/w.stop"
     wait "${wpid}" 2> /dev/null || true
@@ -359,12 +370,29 @@ ksan-trio-ledger-selftest() {
 
     # dd flag probe for THIS platform, in the exact shape the writer uses
     # (printf-piped dd; guest-side the same probe runs per VM).
-    if printf probe | dd of="${KSAN_ST_LEDGER}" bs=512 count=1 seek=64 conv=notrunc oflag=direct 2> /dev/null; then
+    # Both probes are FUNCTIONAL: not "does O_DIRECT open?" but "does a
+    # read after a write return the bytes?".  Issue #191 proved the
+    # mechanical read probe insufficient twice over: on runner kernel
+    # 7.0.0-1018-aws it passed while direct reads of freshly written
+    # slots returned empty bytes - deterministically enough to exhaust
+    # the scrub retry budget in two consecutive attempts on 2026-12-08
+    # (run 48110250208), while od through the page cache always read the
+    # records back.  The read probe writes its marker exactly the way
+    # Round-0 is written (buffered + fsync, the observed failure shape);
+    # the write probe demands the direct write be visible to a plain
+    # read (the scrubber's fallback).  A broken stack falls back to
+    # buffered mode and every ledger assertion still holds - byte-offset
+    # dd semantics are mode-independent, and the guests' own
+    # direct-vs-fsync choice is probed per-VM against the real device
+    # (vm-migration-trio-integrity.sh), untouched by this harness.
+    if printf probe | dd of="${KSAN_ST_LEDGER}" bs=512 count=1 seek=64 conv=notrunc oflag=direct 2> /dev/null &&
+        [ "$( dd if="${KSAN_ST_LEDGER}" bs=512 count=1 skip=64 2> /dev/null | head -c 5 )" = probe ]; then
         printf 'oflag=direct' > "${work}/wmode"
     else
         printf 'conv=fsync' > "${work}/wmode"
     fi
-    if dd if="${KSAN_ST_LEDGER}" bs=512 count=1 iflag=direct 2> /dev/null > /dev/null; then
+    if printf 'KTS1|PROBE' | dd of="${KSAN_ST_LEDGER}" bs=512 count=1 seek=65 conv=notrunc,fsync 2> /dev/null &&
+        [ "$( dd if="${KSAN_ST_LEDGER}" bs=512 count=1 skip=65 iflag=direct 2> /dev/null | head -c 10 )" = 'KTS1|PROBE' ]; then
         printf 'iflag=direct' > "${work}/rmode"
     else
         : > "${work}/rmode"
