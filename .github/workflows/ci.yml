@@ -22,8 +22,35 @@ permissions:
   contents: read
 
 jobs:
+  # Doc-only changes must not pay for the build-centric jobs below:
+  # this gate classifies every run.  Jobs skipped by a condition still
+  # report a conclusion ("skipped") and therefore satisfy the required
+  # status checks in branch protection — unlike workflow-level `paths:`
+  # filters, which never report at all and would block the merge.
+  # Everything that is not a Markdown file counts as code; on push
+  # events the comparison runs against the previously pushed revision.
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # push-event diffs need history to reach the previous HEAD
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            code:
+              - '**'
+              - '!**.md'
+
   test:
     name: Build, lint and unit tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,6 +103,8 @@ jobs:
   # machine defaults under /tmp/opencode.
   shell-selftests:
     name: Shell selftests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,6 +151,8 @@ jobs:
   # both are used (verified with 0.11, conservative forms).
   shellcheck:
     name: Shell lint (shellcheck)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -141,6 +172,8 @@ jobs:
   # kubectl's kustomize and python3+PyYAML.
   bundle:
     name: Bundle, extras and embedded operands in sync
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
       # The rendered YAML must byte-match what maintainers generate; the
@@ -183,6 +216,8 @@ jobs:
   # script has no publish path and --dry-run skips even the commit.
   release-dry-run:
     name: release.sh dry-run
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
       KUBECTL_VERSION: v1.36.2
@@ -225,6 +260,8 @@ jobs:
 
   container:
     name: Container image builds
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -241,6 +278,8 @@ jobs:
   # kustomization of their own.  Client-only: no cluster, no registry.
   deploy-overlays:
     name: Deploy overlays parse
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
       # Pinned to the same version as the existing bundle/release.sh
