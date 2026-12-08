@@ -794,27 +794,33 @@ state it inspects — the VG's LVM device file, a started lockspace — is
 maintained by the driver only for VGs that its objects reference, so on
 a brand-new VG every node but the VG's creator legitimately fails.
 
+Everything lands in **`kubusan-system`**: the kustomization pins the
+namespace of every object (it reuses the driver's own namespace
+resource), so where your `oc`/`kubectl` context happens to point —
+`kubusan-catalog` after Step 1A, `default`, anywhere — changes nothing,
+and `preflight.sh` reads from the same namespace by default
+(`KUBUSAN_PREFLIGHT_NS` overrides). No project switch needed.
+
+On OpenShift, give the admission grant **first**. The pods run under
+their own `storage-preflight` service account (shipped by the
+kustomization) and without the grant every pod creation is rejected —
+the DaemonSet sits at `READY 0` with `FailedCreate` SCC events, and
+undoing an apply you have to redo is avoidable work. The grant targets
+the same `kubusan-system`:
+
 ```console
+$ oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system
 $ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
 $ tests/preflight/preflight.sh collect
 ```
 
-On OpenShift the preflight pods run under their own `storage-preflight`
-service account (shipped by the kustomization) and need its admission
-grant before they create — without it the DaemonSet sits at `READY 0`
-with `FailedCreate` SCC events:
-
-```console
-$ oc adm policy add-scc-to-user privileged -z storage-preflight -n <namespace>
-```
-
-Run it once before `apply -k`; when done, delete the preflight objects
-first (`kubectl delete -k deploy/kubernetes/preflight`) and remove the
-grant afterwards with `remove-scc-from-user` — revoking it while the
-DaemonSet still lives makes rescheduled pods fail until it is gone.
-The dedicated service account (rather than granting the namespace's
-`default` one) keeps the privileged grant scoped to the preflight pods
-themselves (issue #204).
+When done, delete the preflight objects first
+(`kubectl delete -k deploy/kubernetes/preflight`) and remove the grant
+afterwards (same `-n kubusan-system`) with `remove-scc-from-user` —
+revoking it while the DaemonSet still lives makes rescheduled pods fail
+until it is gone. The dedicated service account (rather than granting
+the namespace's `default` one) keeps the privileged grant scoped to
+the preflight pods themselves (issue #204).
 
 Per node, the pod (`kubusan preflight-storage --vg kubusan-vg`) prints one
 JSON report on stdout and a compact summary on stderr, using no more
