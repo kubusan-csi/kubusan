@@ -804,12 +804,14 @@ state it inspects — the VG's LVM device file, a started lockspace — is
 maintained by the driver only for VGs that its objects reference, so on
 a brand-new VG every node but the VG's creator legitimately fails.
 
-Everything lands in **`kubusan-system`**: the kustomization pins the
-namespace of every object (it reuses the driver's own namespace
-resource), so where your `oc`/`kubectl` context happens to point —
-`kubusan-catalog` after Step 1A, `default`, anywhere — changes nothing,
-and `preflight.sh` reads from the same namespace by default
-(`KUBUSAN_PREFLIGHT_NS` overrides). No project switch needed.
+Everything lands in **`kubusan-system`**: every preflight manifest
+carries that namespace explicitly, so where your `oc`/`kubectl`
+context happens to point — `kubusan-catalog` after Step 1A, `default`,
+anywhere — changes nothing, and `preflight.sh` reads from the same
+namespace by default (`KUBUSAN_PREFLIGHT_NS` overrides). No project
+switch needed. The namespace itself is **not created here** — it is
+the driver's own, put there by Step 1; applying the preflight against
+a cluster without that install fails with a named NotFound.
 
 On OpenShift, give the admission grant **first**. The pods run under
 their own `storage-preflight` service account (shipped by the
@@ -828,9 +830,14 @@ When done, delete the preflight objects first
 (`kubectl delete -k deploy/kubernetes/preflight`) and remove the grant
 afterwards (same `-n kubusan-system`) with `remove-scc-from-user` —
 revoking it while the DaemonSet still lives makes rescheduled pods fail
-until it is gone. The dedicated service account (rather than granting
-the namespace's `default` one) keeps the privileged grant scoped to
-the preflight pods themselves (issue #204).
+until it is gone. That `delete -k` removes exactly the preflight's own
+ServiceAccount and DaemonSet; the namespace and everything else in it
+survive, because the kustomization deliberately carries no Namespace
+object (until 2026-12-08 it did, and `delete -k` then tore down the
+whole driver namespace along with the diagnostic — don't reintroduce
+it). The dedicated service account (rather than granting the
+namespace's `default` one) keeps the privileged grant scoped to the
+preflight pods themselves (issue #204).
 
 Per node, the pod (`kubusan preflight-storage --vg kubusan-vg`) prints one
 JSON report on stdout and a compact summary on stderr, using no more

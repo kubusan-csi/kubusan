@@ -4,9 +4,16 @@
 # the main deploy/kubernetes kustomization: it is a one-shot diagnostic
 # you run before or instead of fighting the Runbook, not a component of
 # the driver.
+#
+# Deliberately contains NO Namespace object: its manifests carry an
+# explicit metadata.namespace (kubusan-system), created by the driver's
+# own install (docs/1 Steps 1A/1B).  Including the shared namespace
+# resource here once made 'kubectl delete -k' tear down the whole
+# driver namespace along with the preflight objects (2026-12-08).
+# Applying this kustomization against a cluster without kubusan-system
+# fails with a named NotFound - that is the point: run the install first.
 
 resources:
-  - ../../namespace
   - preflight-serviceaccount.yaml
   - preflight-daemonset.yaml
 
