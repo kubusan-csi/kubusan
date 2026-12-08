@@ -257,10 +257,19 @@ steps 1-6 and use `source: redhat-operators`.
 
    ```console
    $ podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
-   $ podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1 --format '{{.RepoDigests}}'
-   # → quay.io/kubusan-csi/kubusan-operator-bundle@sha256:…  — use the sha256 value:
-   $ BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<paste-the-sha256>
+   $ BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect \
+       quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1 --format '{{.Digest}}')
+   $ echo "$BUNDLE"
+   quay.io/kubusan-csi/kubusan-operator-bundle@sha256:…   (your value differs)
    ```
+
+   (Why not read `.RepoDigests`: Quay serves the tag with more than one
+   manifest variant, and podman records a digest for each — the list
+   shows two sha256 values and leaves you guessing. `{{.Digest}}`
+   names the single digest the pull actually resolved, which is the
+   pin `opm` and OLM want. Verified against the live bundle 2026-12-08:
+   `.Digest` equals the first `RepoDigests` entry, while the image
+   config digest (`.Id`) is a third value.)
 
    (Without podman: the `curl -sI` manifest GET in
    [docs/6-public-migration.md](6-public-migration.md) "Anti-stale
@@ -388,18 +397,20 @@ path on OpenShift.)
 
 7. **Create the target namespace. That is all.** Create
 it any way you like (`oc new-project kubusan-system`, `kubectl create
-namespace kubusan-system`, or the plain object below) — **no labels are
+namespace kubusan-system`, or the apply below) — **no labels are
 needed on it**. The operator's own pods pass restricted admission, and
 its first reconcile pass patches the privileged PSA labels onto the
 namespace *before* it creates any privileged workload (SCC grants next,
 then the DaemonSets; an operand pass that cannot get the labels applied
 aborts early with a log line rather than creating doomed pods):
 
-```yaml
+```console
+$ kubectl apply -f - <<EOF
 apiVersion: v1
 kind: Namespace
 metadata:
   name: kubusan-system
+EOF
 ```
 
 The only cluster where the namespace needs an administrator's hand is
@@ -410,11 +421,12 @@ namespace privileged (or use your policy's exception mechanism) and the
 install proceeds normally. The operator keeps the labels converged
 level-triggered afterwards (covering label loss and reinstalls).
 
-8. **OperatorGroup + Subscription.** — after the operator pod is up, it
-does everything else by itself (see "What the operator creates for
-you"):
+8. **OperatorGroup + Subscription** — this apply starts the operator;
+after the operator pod is up, it does everything else by itself (see
+"What the operator creates for you"):
 
-```yaml
+```console
+$ kubectl apply -f - <<EOF
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
 metadata:
@@ -436,6 +448,7 @@ spec:
   sourceNamespace: openshift-marketplace  # OLM resolves catalogs here
   startingCSV: kubusan-operator.v0.17.1
   installPlanApproval: Automatic
+EOF
 ```
 
 Verify (all of it should hold within about a minute of the CSV
