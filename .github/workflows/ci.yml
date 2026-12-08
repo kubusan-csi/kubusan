@@ -45,7 +45,13 @@ jobs:
           filters: |
             code:
               - '**'
-              - '!**.md'
+              # minimatch: a globstar is only meaningful as its own
+              # path segment - '**.md' would match root-level files
+              # only and silently keep every docs/** page as "code"
+              # (observed on the first doc-only run after the gate
+              # landed).  '**/*.md' covers every depth including the
+              # root ('**' matches zero segments there).
+              - '!**/*.md'
 
   test:
     name: Build, lint and unit tests
