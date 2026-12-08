@@ -719,20 +719,30 @@ set and bind Block as well. The Filesystem set stays
 supported yet and the driver refuses them at creation, naming the
 reason.
 
-**Optional: make it the default for virtualization.** With this
-annotation, DataVolumes that omit a `storageClassName` — VM boot
-disks, imported or cloned images — resolve to `kubusan-csi` ahead of
-the cluster-wide default (CDI prefers the virt default for
-virtualization content):
+**Optional: make it the default.** Two independent settings:
+
+*For virtualization only* — DataVolumes that omit a `storageClassName`
+(VM boot disks, imported or cloned images) resolve to `kubusan-csi`
+even while another StorageClass owns the cluster default; CDI applies
+this preference to virtualization content only:
 
 ```console
 $ kubectl patch storageclass kubusan-csi -p '{"metadata":{"annotations":{"storageclass.kubevirt.io/is-default-virt-class":"true"}}}'
 ```
 
-Ordinary PVCs stay untouched by that. Setting
-`storageclass.kubernetes.io/is-default-class` the same way would add
-them too — a bigger decision: every bare claim in every workload
-would then land on KubuSAN.
+*Cluster-wide* — every claim that omits a `storageClassName`, ordinary
+workloads included:
+
+```console
+$ kubectl patch storageclass kubusan-csi -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+```
+
+The second is the bigger decision: every bare PVC in every namespace
+then lands on KubuSAN — including `Filesystem` claims, which this
+driver serves single-node only. Both annotations combine freely, and
+each is reverted by setting it to `"false"`. If several classes carry
+the cluster-wide annotation Kubernetes keeps them all and picks the
+newest, so demote the previous default explicitly.
 
 ## Step 4 — First volume
 
