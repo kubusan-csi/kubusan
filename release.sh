@@ -39,8 +39,8 @@
 # Version references the script bumps: the image pins in
 # deploy/kubernetes and deploy/kubernetes/preflight, the Makefile's
 # BUNDLE_VERSION, the install URLs and the current-version prose in
-# README.md ("current line" banner, quick starts, CSV names) and in
-# docs/1-getting-started.md and docs/5-operator.md.  What it does NOT
+# README.md ("current line" banner) and in docs/1-getting-started.md
+# (install URLs, tag pins, CSV name) and docs/5-operator.md.  What it does NOT
 # touch: historical statements (CHANGELOG, "since v..." sentences) and
 # docs/6-public-migration.md (its pins document the one-time public
 # flip); review those two kinds of mentions manually in the release
@@ -155,15 +155,16 @@ require "newTag: ${VERSION}\$" deploy/kubernetes/preflight/kustomization.yaml
 
 # Getting-started install commands must reference the new tag.  The
 # URLs look like github.com/kubusan-csi/kubusan//deploy/<dir>?ref=vX.Y.Z
-# and live in README.md's quick starts, quoted inside the console
-# fences (an unquoted "?" is a zsh glob - keep the quoting, CI's
-# release.sh dry-run job checks this script against it).
+# and live in docs/1 Step 1B (the README quick starts were folded into
+# the linear guide), quoted inside the console fences (an unquoted "?"
+# is a zsh glob - keep the quoting, CI's release.sh dry-run job checks
+# this script against it).
 sed -i -E "s#(kubusan-csi/kubusan//deploy/(openshift|kubernetes)\?ref=)v[0-9][^\"' )]*#\1${VERSION}#g" \
-    README.md
-require "kubusan//deploy/openshift[?]ref=${VERSION}\"" README.md
-require "kubusan//deploy/kubernetes[?]ref=${VERSION}\"" README.md
-grep -ohP 'kubusan//deploy/(?:openshift|kubernetes)\?ref=\K[^"[:space:]]+' README.md \
-    | require_current "$VERSION" 'README quick-start refs'
+    docs/1-getting-started.md
+require "kubusan//deploy/openshift[?]ref=${VERSION}\"" docs/1-getting-started.md
+require "kubusan//deploy/kubernetes[?]ref=${VERSION}\"" docs/1-getting-started.md
+grep -ohP 'kubusan//deploy/(?:openshift|kubernetes)\?ref=\K[^"[:space:]]+' docs/1-getting-started.md \
+    | require_current "$VERSION" 'docs/1 Step 1B refs'
 
 # Current-version prose and YAML in the docs: the README banner and
 # quick-start note, the backticked release *tag*, the operand image
@@ -180,10 +181,26 @@ sed -i "s|ghcr\.io/kubusan-csi/kubusan:v[^\`\"' ()<]*|ghcr.io/kubusan-csi/kubusa
 grep -ohP 'ghcr\.io/kubusan-csi/kubusan:\Kv[^`"[:space:])<]+' \
     README.md docs/1-getting-started.md docs/5-operator.md \
     | require_current "$VERSION" 'operand image references'
+# (docs/1 joined the file list: the Step 1A Subscription YAML carries
+# startingCSV since the install flow was linearized.)
 sed -i "s|kubusan-operator\.v[^\`\"' ()<]*|kubusan-operator.${VERSION}|g" \
-    README.md docs/5-operator.md
-grep -ohP 'kubusan-operator\.\Kv[^`"[:space:])<]+' README.md docs/5-operator.md \
+    README.md docs/1-getting-started.md docs/5-operator.md
+grep -ohP 'kubusan-operator\.\Kv[^`"[:space:])<]+' README.md docs/1-getting-started.md docs/5-operator.md \
     | require_current "$VERSION" 'CSV name references'
+
+# Step 1A's Quay bundle pull (digest verification) and the catalog
+# index tag in docs/1 are current-version references too - they
+# arrived with the linearized guide and must follow each release.
+# (docs/6 keeps its bundle pins: they document the one-time public
+# flip and stay historical by design.)
+sed -i "s|kubusan-operator-bundle:v[^\`\"' ()<]*|kubusan-operator-bundle:${VERSION}|g" \
+    docs/1-getting-started.md
+grep -ohP 'kubusan-operator-bundle:\Kv[^`"[:space:])<]+' docs/1-getting-started.md \
+    | require_current "$VERSION" 'Step 1A bundle image references'
+sed -i "s|kubusan-catalog-index:v[^\`\"' ()<]*|kubusan-catalog-index:${VERSION}|g" \
+    docs/1-getting-started.md
+grep -ohP 'kubusan-catalog-index:\Kv[^`"[:space:])<]+' docs/1-getting-started.md \
+    | require_current "$VERSION" 'Step 1A catalog index tag references'
 
 # The operator bundle must carry the same version: pin BUNDLE_VERSION
 # in the Makefile (it wants the bare X.Y.Z) and regenerate from the
