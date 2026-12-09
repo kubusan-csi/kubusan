@@ -235,7 +235,7 @@ With OpenShift Virtualization, also patch the matching
 [docs/1](1-getting-started.md#storage-classes-and-claims)):
 
 ```console
-kubectl patch storageprofile kubusan-thin --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
+kubectl patch storageprofile kubusan-thin --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
 ```
 
 ### Snapshots of running VMs and backup automation

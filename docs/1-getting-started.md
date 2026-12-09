@@ -152,7 +152,7 @@ parameters:
 allowVolumeExpansion: true
 EOF
 # OpenShift Virtualization only - teach CDI about this volume type (detail Step 3 explains the sets)
-kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
+kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
 ```
 
 ### Step 4 — First volume
@@ -878,23 +878,24 @@ If you are using OpenShift Virtualization, you must also patch the corresponding
 `StorageProfile` as follows:
 
 ```console
-kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
+kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
 ```
 
-What the two `claimPropertySets` say — and which order matters: a
+What the three `claimPropertySets` say — and why the order matters: a
 DataVolume that specifies neither `accessModes` nor `volumeMode`
-(many VM-disk flows omit both) receives the **first set whole**: a
-`Block` volume carrying all three access modes at once. The modes
-inside one list are *not* a preference order — Kubernetes reads a
-claim's access-mode list as "the volume must support all of these",
-and CDI's defaulting copies `claimPropertySets[0].AccessModes`
-verbatim (its `pkg/controller/datavolume/util.go`) — so reordering
-them within a set changes nothing. What matters is which set is
-first, and the first set here already is the virtualization default:
-Block plus the multi-node `ReadWriteMany` capability (the supported
-shared-Block data path, [docs/12](12-storage-modes.md)), while
-single-mode claims (`ReadWriteOnce`, `ReadOnlyMany`) match the same
-set and bind Block as well. The Filesystem set stays
+(many VM-disk flows omit both) receives the **first set whole**: here a
+`Block` volume with `ReadWriteMany` — the virtualization default, the
+multi-node shared-Block data path live migration needs
+([docs/12](12-storage-modes.md)). The modes inside one list are *not*
+alternatives — Kubernetes reads a claim's access-mode list as "the
+volume must support all of these", and CDI's defaulting copies
+`claimPropertySets[0].AccessModes` verbatim
+(`pkg/controller/datavolume/util.go`). The second set exists so an
+explicit `Block` + `ReadWriteOnce` claim (the VM wizard's new-disk
+default) still matches — with only an RWX set CDI would reject it. A
+bare PVC cannot omit `accessModes` at all: the API rejects it ("at
+least 1 access mode is required"); StorageProfile defaulting is a
+DataVolume/CDI feature, not a PVC feature. The Filesystem set stays
 `ReadWriteOnce`-only on purpose: shared Filesystem volumes are not
 supported yet and the driver refuses them at creation, naming the
 reason.
