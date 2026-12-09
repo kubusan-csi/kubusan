@@ -7,5 +7,5 @@ kind: Namespace
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.1
+    app.kubernetes.io/version: v0.17.2
   name: kubusan-system

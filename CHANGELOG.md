@@ -3,6 +3,68 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.17.2 — 2026-12-09
+
+### Fixed
+
+- **Clones from a thin pool whose metadata spans a contiguous
+  multi-extent segment no longer hang (issue #224, PR #225).**  The
+  pre-activation check derived the `_tmeta` image length from a
+  `(peStart-peEnd)` range in `lvs --segments -o devices`, which LVM
+  2.03.33-RHEL9 only prints for the first PE of a segment - so an
+  8 MiB metadata LV was read as 4 MiB, `thin_check` failed on the
+  truncated image, and the node controller looped in
+  `REFUSING ACTIVATION` while CSI clones sat in
+  `CSICloneInProgress` forever.  The image length now comes from
+  `seg_size`; an unreadable `seg_size` is an error, not a silent
+  truncation.  Pools laid out by auto-extend (golden-image imports)
+  were affected.
+
+- Preflight: its kustomize carried a `Namespace`, so
+  `kubectl delete -k` tore down the driver namespace too; the
+  namespace is gone from the overlay (the grant names it explicitly).
+
+- CI path filters: the Markdown-only exclusion was a no-op under the
+  default quantifier (globs and negations now use
+  `predicate-quantifier: every`), and the glob matched only root
+  files; image assets (`*.png`, `*.svg`, `*.excalidraw`, `img/**`)
+  additionally classify as non-code (PR #232).
+
+### Added
+
+- VM regression test `tests/t/vm-clone-meta-extend.sh` (PR #230):
+  grows a source pool's thin metadata out-of-band across several PEs
+  (the auto-extend operation), asserts the multi-extent `_tmeta`
+  layout, then CSI-clones a VM root volume and boots the clone -
+  red exactly on the #224 regression.
+
+- docs/1 Quickstart: Step 1B for the kustomize path and a bold
+  either-or rule before the steps (operator xor kustomize, never
+  both); linked Contents at the top (detail sub-headings indexed,
+  Quickstart steps deliberately not).
+
+### Changed
+
+- StorageProfile guidance defaults virtualization claims to
+  `Block` + `ReadWriteMany` (live-migration path), keeps an explicit
+  `Block`+`ReadWriteOnce` set and refuses shared Filesystem; the
+  conjunctive semantics of access-mode lists and the bare-PVC
+  behaviour are spelled out (PRs #227, docs/12 synced).
+
+- docs/1 is the linearized install runbook (Steps 1-5) with every
+  command block directly pasteable (no shell prompts), the operator
+  path first, preflight report layout `./preflight-report-<stamp>/`
+  (pure-JSON `.json`, prose `.txt`), internal-registry push
+  credential traps documented, and the shared-LUN libvirt simulation
+  for VM-based labs.
+
+- Overview diagram redrawn left-to-right: SAN outside on the left
+  exporting a LUN into the Kubernetes Environment, which contains
+  the KubuSAN box (VG + lockspace + LVs) and the hosts with their
+  VMs and a container; artwork moved from `hack/` to `img/` with
+  `kubu-`-prefixed render names (README, CONTRIBUTING, docs/5/6/7
+  and the bundle generator follow).
+
 ## v0.17.1 — 2026-12-06
 
 ### Added
