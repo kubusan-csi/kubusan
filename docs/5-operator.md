@@ -290,6 +290,59 @@ the image-based index of Step 1A is the preferred path on OpenShift.
   warning in [docs/1-getting-started.md](1-getting-started.md) applies
   to every v0.x upgrade.
 
+### Upgrading through a self-hosted catalog (vN -> vN+1)
+
+OLM steps an installed operator from vN to vN+1 only when both hold:
+
+* the newer CSV **chains** to the installed one - `spec.replaces:
+  kubusan-operator.vN` (or a `spec.skipRange` covering the skipped
+  versions), and
+* the **catalog serves both bundles** - the installed vN and the
+  target vN+1.
+
+The released CSV deliberately ships without the chain: a fresh
+install from a single-version index (the docs/1 flow) must not fail
+resolution on a `replaces` target the catalog lacks. A release that
+must be upgradeable is therefore cut with the flag:
+
+    ./release.sh --replaces v0.17.2 v0.17.3
+
+which bakes `spec.replaces: kubusan-operator.v0.17.2` into the CSV
+and verifies it next to the CSV name check. The community-operators
+copy of such a release inherits the edge - docs/6 Step 4 needs no
+manual CSV surgery.
+
+To serve the upgrade, rebuild the docs/1 Step 1A index so it carries
+**both** versions, and repoint the CatalogSource:
+
+```console
+# resolve each bundle to its digest (same recipe as docs/1 Step 1A)
+podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.2
+BUNDLE_V0172=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.2 --format '{{.Digest}}')
+podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.3
+BUNDLE_V0173=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.3 --format '{{.Digest}}')
+# one index carrying both bundles
+opm index add --bundles "${BUNDLE_V0172},${BUNDLE_V0173}" --generate
+sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
+podman build -t "${REGISTRY}/kubusan-catalog-index:v0.17.3" -f index.Dockerfile .
+podman push "${REGISTRY}/kubusan-catalog-index:v0.17.3"
+kubectl -n openshift-marketplace patch catalogsource kubusan-catalog \
+    -p '{"spec":{"image":"'"${REGISTRY}/kubusan-catalog-index:v0.17.3"'"}}'
+# with installPlanApproval: Automatic the upgrade plan runs by itself
+kubectl -n kubusan-system get csv    # kubusan-operator.v0.17.3, Succeeded
+```
+
+`opm` pulls the bundles with the container tool it finds - for a
+registry that needs auth, log that tool in first (rootful podman:
+point `REGISTRY_AUTH_FILE` at the right auth file).
+
+Verified end-to-end on the ocp4bm trio (OpenShift 4.22, 2026-12-09,
+v0.17.1 -> v0.17.2): index rebuilt from the two bundles, CatalogSource
+repointed, the CSV stepped within a minute and every marked operand
+moved to the new embedded spec. Unmarked operands keep running their
+own spec (adoption matrix above); an operand image override survives
+the step (next subsection).
+
 ### Overriding the operand image (emergency and dev builds)
 
 The operand image is pinned into the operator binary (the embedded
