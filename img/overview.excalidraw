@@ -595,7 +595,7 @@
       "type": "arrow",
       "x": 294,
       "y": 400,
-      "width": 130,
+      "width": 152,
       "height": 0,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -624,7 +624,7 @@
           0
         ],
         [
-          130,
+          152,
           0
         ]
       ],
@@ -638,7 +638,7 @@
     {
       "id": "lun-label",
       "type": "text",
-      "x": 333,
+      "x": 345,
       "y": 366,
       "width": 52,
       "height": 25.0,
@@ -674,8 +674,8 @@
     {
       "id": "ksa-box",
       "type": "rectangle",
-      "x": 430,
-      "y": 170,
+      "x": 450,
+      "y": 200,
       "width": 430,
       "height": 470,
       "angle": 0,
@@ -703,8 +703,8 @@
     {
       "id": "ksa-title",
       "type": "text",
-      "x": 556,
-      "y": 184,
+      "x": 576,
+      "y": 214,
       "width": 178,
       "height": 31.25,
       "angle": 0,
@@ -739,8 +739,8 @@
     {
       "id": "vg-box",
       "type": "rectangle",
-      "x": 455,
-      "y": 230,
+      "x": 475,
+      "y": 260,
       "width": 380,
       "height": 380,
       "angle": 0,
@@ -768,8 +768,8 @@
     {
       "id": "vg-label",
       "type": "text",
-      "x": 470,
-      "y": 240,
+      "x": 490,
+      "y": 270,
       "width": 130,
       "height": 22.5,
       "angle": 0,
@@ -804,8 +804,8 @@
     {
       "id": "lock-chip",
       "type": "rectangle",
-      "x": 690,
-      "y": 238,
+      "x": 710,
+      "y": 268,
       "width": 130,
       "height": 32,
       "angle": 0,
@@ -838,8 +838,8 @@
     {
       "id": "lock-chip-text",
       "type": "text",
-      "x": 717.2,
-      "y": 245.25,
+      "x": 737.2,
+      "y": 275.25,
       "width": 75.6,
       "height": 17.5,
       "angle": 0,
@@ -874,8 +874,8 @@
     {
       "id": "lv-0",
       "type": "rectangle",
-      "x": 480,
-      "y": 290,
+      "x": 500,
+      "y": 320,
       "width": 330,
       "height": 64,
       "angle": 0,
@@ -908,8 +908,8 @@
     {
       "id": "lv-0-text",
       "type": "text",
-      "x": 621.0,
-      "y": 309.5,
+      "x": 641.0,
+      "y": 339.5,
       "width": 48.0,
       "height": 25.0,
       "angle": 0,
@@ -944,8 +944,8 @@
     {
       "id": "lv-1",
       "type": "rectangle",
-      "x": 480,
-      "y": 370,
+      "x": 500,
+      "y": 400,
       "width": 330,
       "height": 64,
       "angle": 0,
@@ -978,8 +978,8 @@
     {
       "id": "lv-1-text",
       "type": "text",
-      "x": 621.0,
-      "y": 389.5,
+      "x": 641.0,
+      "y": 419.5,
       "width": 48.0,
       "height": 25.0,
       "angle": 0,
@@ -1014,8 +1014,8 @@
     {
       "id": "lv-2",
       "type": "rectangle",
-      "x": 480,
-      "y": 450,
+      "x": 500,
+      "y": 480,
       "width": 330,
       "height": 64,
       "angle": 0,
@@ -1048,8 +1048,8 @@
     {
       "id": "lv-2-text",
       "type": "text",
-      "x": 621.0,
-      "y": 469.5,
+      "x": 641.0,
+      "y": 499.5,
       "width": 48.0,
       "height": 25.0,
       "angle": 0,
@@ -1084,8 +1084,8 @@
     {
       "id": "lv-3",
       "type": "rectangle",
-      "x": 480,
-      "y": 530,
+      "x": 500,
+      "y": 560,
       "width": 330,
       "height": 64,
       "angle": 0,
@@ -1118,8 +1118,8 @@
     {
       "id": "lv-3-text",
       "type": "text",
-      "x": 621.0,
-      "y": 549.5,
+      "x": 641.0,
+      "y": 579.5,
       "width": 48.0,
       "height": 25.0,
       "angle": 0,
@@ -1154,10 +1154,10 @@
     {
       "id": "k8s-box",
       "type": "rectangle",
-      "x": 1100,
-      "y": 130,
-      "width": 360,
-      "height": 600,
+      "x": 400,
+      "y": 110,
+      "width": 1010,
+      "height": 640,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -1183,8 +1183,8 @@
     {
       "id": "k8s-title",
       "type": "text",
-      "x": 1160,
-      "y": 142,
+      "x": 785,
+      "y": 122,
       "width": 240,
       "height": 25.0,
       "angle": 0,
@@ -1219,7 +1219,7 @@
     {
       "id": "host-A",
       "type": "rectangle",
-      "x": 1130,
+      "x": 930,
       "y": 180,
       "width": 300,
       "height": 180,
@@ -1248,7 +1248,7 @@
     {
       "id": "host-A-label",
       "type": "text",
-      "x": 1145,
+      "x": 945,
       "y": 190,
       "width": 72,
       "height": 22.5,
@@ -1284,7 +1284,7 @@
     {
       "id": "host-B",
       "type": "rectangle",
-      "x": 1130,
+      "x": 930,
       "y": 380,
       "width": 300,
       "height": 180,
@@ -1313,7 +1313,7 @@
     {
       "id": "host-B-label",
       "type": "text",
-      "x": 1145,
+      "x": 945,
       "y": 390,
       "width": 72,
       "height": 22.5,
@@ -1349,7 +1349,7 @@
     {
       "id": "host-C",
       "type": "rectangle",
-      "x": 1130,
+      "x": 930,
       "y": 580,
       "width": 300,
       "height": 115,
@@ -1378,7 +1378,7 @@
     {
       "id": "host-C-label",
       "type": "text",
-      "x": 1145,
+      "x": 945,
       "y": 590,
       "width": 72,
       "height": 22.5,
@@ -1414,7 +1414,7 @@
     {
       "id": "vm-a1",
       "type": "rectangle",
-      "x": 1210,
+      "x": 1010,
       "y": 215,
       "width": 90,
       "height": 56,
@@ -1448,7 +1448,7 @@
     {
       "id": "vm-a1-text",
       "type": "text",
-      "x": 1243.0,
+      "x": 1043.0,
       "y": 230.5,
       "width": 24.0,
       "height": 25.0,
@@ -1484,7 +1484,7 @@
     {
       "id": "vm-a2",
       "type": "rectangle",
-      "x": 1210,
+      "x": 1010,
       "y": 285,
       "width": 90,
       "height": 56,
@@ -1518,7 +1518,7 @@
     {
       "id": "vm-a2-text",
       "type": "text",
-      "x": 1243.0,
+      "x": 1043.0,
       "y": 300.5,
       "width": 24.0,
       "height": 25.0,
@@ -1554,7 +1554,7 @@
     {
       "id": "vm-b",
       "type": "rectangle",
-      "x": 1210,
+      "x": 1010,
       "y": 415,
       "width": 90,
       "height": 56,
@@ -1588,7 +1588,7 @@
     {
       "id": "vm-b-text",
       "type": "text",
-      "x": 1243.0,
+      "x": 1043.0,
       "y": 430.5,
       "width": 24.0,
       "height": 25.0,
@@ -1624,7 +1624,7 @@
     {
       "id": "ctr-b",
       "type": "rectangle",
-      "x": 1210,
+      "x": 1010,
       "y": 485,
       "width": 140,
       "height": 56,
@@ -1658,7 +1658,7 @@
     {
       "id": "ctr-b-text",
       "type": "text",
-      "x": 1236.8,
+      "x": 1036.8,
       "y": 503.0,
       "width": 86.4,
       "height": 20.0,
@@ -1694,7 +1694,7 @@
     {
       "id": "vm-c",
       "type": "rectangle",
-      "x": 1210,
+      "x": 1010,
       "y": 610,
       "width": 90,
       "height": 56,
@@ -1728,7 +1728,7 @@
     {
       "id": "vm-c-text",
       "type": "text",
-      "x": 1243.0,
+      "x": 1043.0,
       "y": 625.5,
       "width": 24.0,
       "height": 25.0,
@@ -1764,10 +1764,10 @@
     {
       "id": "lv1-a1",
       "type": "arrow",
-      "x": 814,
-      "y": 322,
-      "width": 392,
-      "height": 79,
+      "x": 834,
+      "y": 352,
+      "width": 172,
+      "height": 109,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -1795,8 +1795,8 @@
           0
         ],
         [
-          392,
-          -79
+          172,
+          -109
         ]
       ],
       "lastCommittedPoint": null,
@@ -1809,10 +1809,10 @@
     {
       "id": "lv2-a2",
       "type": "arrow",
-      "x": 814,
-      "y": 402,
-      "width": 392,
-      "height": 89,
+      "x": 834,
+      "y": 432,
+      "width": 172,
+      "height": 119,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -1840,8 +1840,8 @@
           0
         ],
         [
-          392,
-          -89
+          172,
+          -119
         ]
       ],
       "lastCommittedPoint": null,
@@ -1854,10 +1854,10 @@
     {
       "id": "lv3-b",
       "type": "arrow",
-      "x": 814,
-      "y": 482,
-      "width": 392,
-      "height": 39,
+      "x": 834,
+      "y": 512,
+      "width": 172,
+      "height": 69,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -1885,8 +1885,8 @@
           0
         ],
         [
-          392,
-          -39
+          172,
+          -69
         ]
       ],
       "lastCommittedPoint": null,
@@ -1899,10 +1899,10 @@
     {
       "id": "lv4-ctr",
       "type": "arrow",
-      "x": 814,
-      "y": 552,
-      "width": 392,
-      "height": 39,
+      "x": 834,
+      "y": 582,
+      "width": 172,
+      "height": 69,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -1930,8 +1930,8 @@
           0
         ],
         [
-          392,
-          -39
+          172,
+          -69
         ]
       ],
       "lastCommittedPoint": null,
@@ -1944,10 +1944,10 @@
     {
       "id": "lv4-c",
       "type": "arrow",
-      "x": 814,
-      "y": 572,
-      "width": 392,
-      "height": 66,
+      "x": 834,
+      "y": 602,
+      "width": 172,
+      "height": 36,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -1975,8 +1975,8 @@
           0
         ],
         [
-          392,
-          66
+          172,
+          36
         ]
       ],
       "lastCommittedPoint": null,
