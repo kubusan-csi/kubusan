@@ -193,12 +193,13 @@ otherwise SKIP); DataVolumes are created via `ksan-vm-dv` on
 | preflight/preflight.sh | Cross-node quorum through the preflight DaemonSet from `deploy/kubernetes/preflight`: collect one completed report per planned node and evaluate the VG/PV/LV/WWID views as a quorum table (planned node without report = FAIL; shared VGs must be visible and agree). | n.a. | n.a. | manual (cluster; `apply\|collect\|all`) |
 | preflight/quorum_test.sh | Offline unit tests of the quorum evaluation of `preflight.sh collect` with fake-kubectl stubs and JSON fixtures (a–f incl. regressions): no false PASS through silent nodes, no empty tables. | n.a. | n.a. | offline selftest |
 
-## 11. Failure & takeover — external clusters (manual)
+## 11. Failure, takeover & OLM lifecycle — external clusters (manual)
 
 | Script | Purpose | Modes | StorageClass(es) | Runner |
 |---|---|---|---|---|
 | power-fail-external.sh | Power-loss scenarios S1/S2/S4/S6/S7 (docs/4) against an external cluster: hard-crash a node via `oc debug node/…` + sysrq with bootID proof; one “S? RESULT: PASS\|FAIL” line each (T3 acceptance runner). Uses the shared crash machinery `t/lib/crash.sh`. | n.a. | `kubusan-thin` + `kubusan-thin-large` (script-owned PVCs) | manual (KUBECONFIG) |
 | takeover-external.sh | Forced takeover (issue #65): writer pod on an RWO FS PVC, node V hard-crashed and down; force-delete the pod + annotation `kubusan.io/force-activate=<survivor>` → the survivor takes over the activation (event ActivationForcedTakeover), data intact, V stays quiet after reboot. Uses `t/lib/crash.sh`. | n.a. | `kubusan-thin` (script-owned PVC) | manual (KUBECONFIG) |
+| upgrade-vn-external.sh | OLM upgrade story (issue #226): install FROM from a single-version index (docs/1 Step 1A flow), rebuild the catalog with FROM+TO, and let OLM step across via the released `spec.replaces` chain (release.sh --replaces, #240); asserts the CSV flip, operator + operand image convergence and a provisioning smoke (“UPGRADE-VN PASSED”). | n.a. | `kubusan-thin` (script-owned smoke PVC) | manual (KUBECONFIG) |
 
 ## 12. Lab acceptance (local QEMU labs, manual)
 
