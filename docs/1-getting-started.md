@@ -17,12 +17,6 @@ Reference material follows after the steps.
 **Contents**
 
 - [Quickstart — one block per step](#quickstart--one-block-per-step)
-  - [Step 1A — Catalog and operator](#step-1a--catalog-and-operator)
-  - [Step 1B — Kustomize install instead of the operator](#step-1b--kustomize-install-instead-of-the-operator)
-  - [Step 2 — Shared volume group](#step-2--shared-volume-group)
-  - [Step 3 — StorageClass](#step-3--storageclass)
-  - [Step 4 — First volume](#step-4--first-volume)
-  - [Step 5 — Verify every node (optional)](#step-5--verify-every-node-optional)
 - [Prerequisites](#prerequisites)
 - [Choosing an installation path](#choosing-an-installation-path)
 - [Step 1 — Install the driver](#step-1--install-the-driver)
