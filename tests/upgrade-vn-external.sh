@@ -24,7 +24,12 @@
 #
 # Prerequisites: logged-in oc (cluster-admin), opm in PATH (the
 # docs/1 pin v1.74.0), both bundle tags live on quay.io, and the VG
-# behind the storage classes already shared per docs/1.  The script
+# behind the storage classes already shared per docs/1.  The push
+# registry must be logged in for the container CLI - for the
+# cluster-internal registry: <cli> login -u kube -p "$(oc whoami -t)"
+# <route>; where the CLI runs under sudo (rootless broken), pass its
+# --authfile through --push-opts as well, because sudo drops the
+# REGISTRY_AUTH_FILE environment.  The script
 # TEARS DOWN any existing KubuSAN operator/operand workloads in the
 # namespace (volumes, PVCs and the VG itself are never touched) and
 # leaves the cluster on the TO release.
@@ -121,7 +126,7 @@ wait_csv() { # $1 = CSV name, $2 = timeout seconds
 	local deadline phase
 	deadline=$(( $(date +%s) + $2 ))
 	while true; do
-		phase="$( oc -n "${namespace}" get csv "$1" \
+		phase="$( oc -n "${namespace}" get clusterserviceversions.operators.coreos.com "$1" \
 			-o jsonpath='{.status.phase}' 2>/dev/null || true )"
 		test "${phase}" = "Succeeded" && return 0
 		test "${phase}" = "Failed" && fail "CSV $1 entered Failed"
@@ -132,7 +137,7 @@ wait_csv() { # $1 = CSV name, $2 = timeout seconds
 }
 
 sub_installed() {
-	oc -n "${namespace}" get subscription kubusan-csi \
+	oc -n "${namespace}" get subscriptions.operators.coreos.com kubusan-csi \
 		-o jsonpath='{.status.installedCSV}' 2>/dev/null || true
 }
 
@@ -143,7 +148,19 @@ operand_image() { # the node plugin's driver container image
 
 # --- 1) clean slate -------------------------------------------------------
 note "tearing down any existing KubuSAN install in ${namespace} (data untouched)"
-oc -n "${namespace}" delete subscription kubusan-csi --ignore-not-found >/dev/null
+# Group-qualified everywhere: ACM clusters carry a second
+# subscriptions CRD (apps.open-cluster-management.io) that shadows the
+# short form.  Names kubusan-csi and kubusan-operator by hand plus a
+# package-label sweep, because an operator-era subscription under any
+# other name would leave OLM with two subscriptions for one package
+# (ambiguous resolution, CSV never created).
+oc -n "${namespace}" delete subscriptions.operators.coreos.com \
+	kubusan-csi kubusan-operator --ignore-not-found >/dev/null
+oc -n "${namespace}" delete subscriptions.operators.coreos.com \
+	-l "operators.coreos.com/kubusan-csi.${namespace}" --ignore-not-found >/dev/null
+# stale InstallPlans for the package (RequiresApproval leftovers)
+oc -n "${namespace}" delete installplans.operators.coreos.com \
+	-l "operators.coreos.com/kubusan-csi.${namespace}" --ignore-not-found >/dev/null
 csvs="$( oc -n "${namespace}" get csv -o name 2>/dev/null | grep 'kubusan-operator\.' || true )"
 if test -n "${csvs}"; then
 	# shellcheck disable=SC2086  # one object name per line, word-split wanted
