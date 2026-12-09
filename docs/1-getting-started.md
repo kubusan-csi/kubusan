@@ -67,8 +67,10 @@ oc new-project kubusan-catalog 2>/dev/null || true
 oc registry login
 export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
 oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift-marketplace -n kubusan-catalog
-# build the catalog index and push it
-opm index add --bundles "${BUNDLE}" --generate
+# build the catalog index and push it (--permissive: releases from
+# v0.17.3 up carry an upgrade-chain edge to their predecessor, which a
+# single-bundle index leaves dangling - opm warns, OLM installs fine)
+opm index add --bundles "${BUNDLE}" --generate --permissive
 sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
 podman build -t "${REGISTRY}/kubusan-catalog-index:v0.17.4" -f index.Dockerfile .
 podman push "${REGISTRY}/kubusan-catalog-index:v0.17.4"
@@ -559,7 +561,7 @@ steps 1-6 and use `source: redhat-operators`.
    cluster access):
 
    ```console
-   opm index add --bundles "${BUNDLE}" --generate          # writes index.Dockerfile
+   opm index add --bundles "${BUNDLE}" --generate --permissive   # writes index.Dockerfile; --permissive tolerates the dangling chain edge a single-bundle index of a v0.17.3+ release carries
    sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
    podman build -t "${REGISTRY}/kubusan-catalog-index:v0.17.4" -f index.Dockerfile .
    podman push "${REGISTRY}/kubusan-catalog-index:v0.17.4"
