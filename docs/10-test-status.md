@@ -113,13 +113,15 @@ One command covers pods + VMs; VM tests self-SKIP without CNV.
 Acceptance run 2026-11-26: **10/10 PASS** on the PR #90 canon (the
 ten `tests/t/vm-*.sh` it added), FS test green with its feature gate
 (`KUBUSAN_FEATURE_FS_SNAPSHOTS=1`); the table has since gained the
-two migration probes listed below.
+two migration probes and the #224 metadata-extension regression
+listed below.
 
 | Test | What the VM does | Status |
 |---|---|---|
 | vm-boot-reattach | DataVolume FS root, boot, marker + 32 MiB hash, stop, re-attach, verify | PASS (227 s; boot ~10 s) |
 | vm-block | Block-mode DV as virtio disk, dd region + sha256 across stop/start | PASS (206 s) |
 | vm-clone | clone via PVC `dataSource`, VM sees identical data | PASS (235 s) |
+| vm-clone-meta-extend | grow the source pool's thin metadata out-of-band until one `_tmeta` segment spans >= 2 PEs, then CSI-clone the root volume and boot the clone (regression #224) | PASS — first run 2026-12-09 on the ocp4bm trio with v0.17.2 (232 s; `_tmeta` 4 -> 20 MiB, 2 multi-PE segments, clone marker + sha256 identical; two test fixes landed on the way, #241/#242) |
 | vm-snapshot-restore-block | snapshot -> CDI DV-from-snapshot -> clone VM boots, hash matches | PASS (251 s) |
 | vm-snapshot-restore (FS) | same for filesystem DVs (#85), gate `KUBUSAN_FEATURE_FS_SNAPSHOTS=1` | PASS (265 s; VS readyToUse ~3 s) |
 | vm-live-migration | RWX DV, `virtctl migrate`, node changes, uptime + data preserved | PASS (165 s; migration 12 s) |
