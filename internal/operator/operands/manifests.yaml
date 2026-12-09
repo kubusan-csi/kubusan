@@ -13,7 +13,7 @@ kind: CSIDriver
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.3
+    app.kubernetes.io/version: v0.17.4
   name: kubusan.io
 spec:
   attachRequired: false
@@ -23,7 +23,7 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.3
+    app.kubernetes.io/version: v0.17.4
     rbac.authorization.k8s.io/aggregate-to-view: 'true'
   name: aggregate-kubusan-view
 rules:
@@ -44,7 +44,7 @@ kind: DaemonSet
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.3
+    app.kubernetes.io/version: v0.17.4
   name: csi-node-plugin
 spec:
   selector:
@@ -58,7 +58,7 @@ spec:
       labels:
         app.kubernetes.io/component: csi-node-plugin
         app.kubernetes.io/name: kubusan
-        app.kubernetes.io/version: v0.17.3
+        app.kubernetes.io/version: v0.17.4
     spec:
       containers:
       - args:
@@ -78,7 +78,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
-        image: ghcr.io/kubusan-csi/kubusan:v0.17.3
+        image: ghcr.io/kubusan-csi/kubusan:v0.17.4
         livenessProbe:
           failureThreshold: 5
           httpGet:
@@ -163,7 +163,7 @@ kind: DaemonSet
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.3
+    app.kubernetes.io/version: v0.17.4
   name: kubusan-lockd
 spec:
   selector:
@@ -175,7 +175,7 @@ spec:
       labels:
         app.kubernetes.io/component: lockd
         app.kubernetes.io/name: kubusan
-        app.kubernetes.io/version: v0.17.3
+        app.kubernetes.io/version: v0.17.4
     spec:
       automountServiceAccountToken: false
       containers:
@@ -186,7 +186,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: spec.nodeName
-        image: ghcr.io/kubusan-csi/kubusan:v0.17.3
+        image: ghcr.io/kubusan-csi/kubusan:v0.17.4
         name: lockd
         resources:
           requests:
@@ -221,7 +221,7 @@ kind: DaemonSet
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.3
+    app.kubernetes.io/version: v0.17.4
   name: node-controller-manager
 spec:
   selector:
@@ -235,7 +235,7 @@ spec:
       labels:
         app.kubernetes.io/component: node-controller-manager
         app.kubernetes.io/name: kubusan
-        app.kubernetes.io/version: v0.17.3
+        app.kubernetes.io/version: v0.17.4
     spec:
       containers:
       - args:
@@ -259,7 +259,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
-        image: ghcr.io/kubusan-csi/kubusan:v0.17.3
+        image: ghcr.io/kubusan-csi/kubusan:v0.17.4
         livenessProbe:
           httpGet:
             path: /healthz
@@ -295,7 +295,7 @@ spec:
         - chardev=qmp-sock
         - --nbd-server
         - addr.type=inet,addr.host=0.0.0.0,addr.port=10809,max-connections=0
-        image: ghcr.io/kubusan-csi/kubusan:v0.17.3
+        image: ghcr.io/kubusan-csi/kubusan:v0.17.4
         name: qemu-storage-daemon
         ports:
         - containerPort: 10809
@@ -341,7 +341,7 @@ kind: PriorityClass
 metadata:
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.3
+    app.kubernetes.io/version: v0.17.4
   name: kubusan-node-critical
 preemptionPolicy: PreemptLowerPriority
 value: 900000000
@@ -355,5 +355,5 @@ metadata:
     snapshot.storage.kubernetes.io/is-default-class: 'true'
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.17.3
+    app.kubernetes.io/version: v0.17.4
   name: kubusan.io
