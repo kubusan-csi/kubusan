@@ -40,6 +40,149 @@ first command-line argument (`cmd/main.go`):
 | `node-controller-manager` | DaemonSet, with a `qemu-storage-daemon` sidecar | Does the actual LVM work on its node — pool LV create/remove included (`ThinPoolLv` reconcile) — keeps `ThinPoolLv.Status` current, serves `NBDExport` objects via QMP (`internal/manager/node`) |
 | `lvmlockd` | DaemonSet `kubusan-lockd` (container `lockd`) | Supervises `sanlock` + `lvmlockd` as one unit on every node, publishes their sockets under the host's `/run`, honors an admin-provided host daemon instead of fighting it, and re-takes the node's leases (lockspace + active LVs) after a pod restart (`internal/lockd`) |
 
+## Lifecycles in sequence
+
+The table above answers *what runs where*; this section answers
+*what happens when*. Three shapes cover the daily reality: attaching a
+thin volume to its first consumer, a second consumer turning it into a
+served (shared) volume, and a KubeVirt live migration handing the
+volume's activation to a new node. The prose below each diagram names
+the guarantees and failure branches; each mechanism links to its own
+deep-dive section. All three are exercised end-to-end by the lab VM
+tests (`tests/t/vm-live-migration.sh`, `vm-migration-trio-integrity.sh`,
+`vm-migration-zero-eio.sh`; verdicts in docs/10).
+
+### Attach: first consumer (Thin)
+
+Provisioning and first attach — note that **no NBD export is created**;
+a single interested node activates the LV directly:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant USR as admin/workload
+    participant API as API server (CRs)
+    participant PRO as external-provisioner
+    participant CTR as csi-controller-plugin
+    participant CCM as cluster-controller
+    participant KLT as kubelet (node A)
+    participant NPD as csi-node-plugin (A)
+    participant NCA as node-controller (A)
+    participant LVM as LVM/lvmlockd on A
+
+    USR->>API: create PVC
+    PRO->>CTR: CreateVolume
+    CTR->>API: create Volume CR, wait for status
+    CCM->>API: ThinPoolLv gains a ThinLvSpec (size, contents)
+    Note over CCM,API: pending pool work claims ThinPoolLv.Spec.ActiveOnNode<br/>(level-triggered, never steals an owner)
+    NCA->>LVM: lvcreate thin LV + pool (pool-activation gates)
+    NCA->>API: ThinLv status, ActiveOnNode cleared when work is pending nothing
+    Note over KLT: pod using the PVC is scheduled to node A
+    API->>KLT: VolumeAttachment appears
+    KLT->>NPD: NodeStageVolume
+    NPD->>API: append A to Volume.spec.attachToNodes
+    NCA->>LVM: A claims activation, activates pool + thin LV (exclusive lease via sanlock)
+    NCA->>NCA: build dm stack kubusan-lower/upper, upper = linear-on-LV
+    NPD-->>KLT: stage success (device resolved locally)
+    KLT->>NPD: NodePublishVolume (symlink for Block, format+mount for Filesystem)
+    Note over NCA,API: exactly one interested node -> no NBDExport is created.<br/>kubectl get nbdexports empty is the expected shape.
+```
+
+`spec.attachToNodes` is the cross-node guard: it records which nodes
+consume the volume, and activation follows its order (pinned to the
+node actually holding `Status.ActiveOnNode` while it is interested).
+Every step is idempotent; a retried stage re-reads reality instead of
+tripping over half-built state.
+
+### Share: the second consumer turns on NBD
+
+The moment a second node stages the same thin volume, the owner-node +
+NBD design engages — this is also the setup a live migration builds on:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant API as API server (CRs)
+    participant KLTB as kubelet (node B)
+    participant NPDB as csi-node-plugin (B)
+    participant NCB as node-controller (B)
+    participant NCA as node-controller (A, activation owner)
+    participant QSD as qemu-storage-daemon (A, sidecar)
+    participant KER as kernel nbd (B)
+
+    KLTB->>NPDB: NodeStageVolume (same volume, node B)
+    NPDB->>API: append B to Volume.spec.attachToNodes
+    NCA->>API: sees len(interested) >= 2, activation local -> create NBDExport "{A}-thin-{volume}"
+    NCA->>QSD: QMP blockdev-add (the LV) + block-export-add (export name = volume)
+    NCA->>API: export Status: URI nbd://A:10809/{volume}, condition Available
+    NCB->>API: watch sees the export (status may be read directly from the API if the cache is stale)
+    NCB->>KER: nbd-client --identifier {uri} --connections 8
+    Note over KER: netlink connect allocates /dev/nbdN on demand<br/>(nbds_max does not cap this - kernel >= 5.14 records the URI<br/>as the device's backend identifier)
+    NCB->>NCB: dm upper table -> linear-on-/dev/nbdN
+    NPDB-->>KLTB: stage success - B's I/O is served by A's LV over TCP 10809
+    KLTB->>NPDB: NodePublishVolume
+```
+
+One device per (node, export URI) — connections are deduplicated, not
+re-allocated per mount. The export serves **only while ≥ 2 nodes are
+interested**, and it is unauthenticated today (TCP 10809): run in
+trusted clusters or apply `deploy/kubernetes/csi/nbd-restrict.yaml`,
+see the [NBD data path](#nbd-data-path) exposure note.
+
+### Live migration: activation follows the VM
+
+A KubeVirt live migration on shared storage keeps the PVC attached to
+both nodes during the copy — that window is exactly the shape of the
+diagram above, and the handover at its end is the
+[activation handoff](#activation-handoff-drain-handshake):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant KV as KubeVirt
+    participant API as API server (CRs)
+    participant A as node A (source)
+    participant B as node B (target)
+    participant EXP as NBDExport CR
+
+    Note over A,B: phase 1 - prepare (mirrors the share diagram):<br/>B stages the volume, A serves it, B writes over NBD
+    KV->>API: migration target pod on B, volume attached on A and B
+    Note over KV: memory + dirty-page copy, B's guest disk I/O takes the NBD hop
+    KV->>A: phase 2 - switchover: pause domain on A
+    KV->>B: resume domain on B (guest never rebooted, uptime keeps running)
+    KV->>A: detach: unpublish + unstage on A
+    A->>API: remove A from Volume.spec.attachToNodes
+    A->>EXP: phase 3 - A is the serving activation host, no local consumer left,<br/>set condition Draining (event ActivationDrainStarted), export keeps serving
+    B->>B: observe Draining: suspend dm stack<br/>(in-flight I/O completes against the healthy export, rest queues)
+    B->>EXP: disconnect nbd-client, remove B from spec.clients
+    Note over EXP: spec.clients empty == every consumer's I/O path is gone (ack log)
+    A->>A: stop export (block-export-del, blockdev-del), deactivate LV/pool
+    A->>API: delete NBDExport CR
+    B->>API: claim Spec.ActiveOnNode (refused while a Draining export still held clients)
+    B->>B: activate pool + LV locally
+    B->>B: swap dm lower nbd -> local LV (atomic load + resume --noflush):<br/>queued I/O completes, guest sees a bounded pause, never EIO
+    Note over B,API: steady state: no export, no NBD device on either node,<br/>B serves the volume natively (see vm-live-migration + trio ledger, PASS)
+```
+
+Failure branches on this path:
+
+- **Target never acks the drain.** `Draining`'s `lastTransitionTime` is
+  a 30 s deadline; then event `ActivationHandoffTimeout` is recorded
+  and the abrupt (pre-handshake) teardown proceeds. Clients on provably
+  dead nodes are pruned from `spec.clients` meanwhile
+  (`ActivationDrainPrunedClients`); clients on Ready nodes are never
+  pruned.
+- **Source node died before detaching.** Nothing to handshake with —
+  the volume stays pinned to the dead node until an operator asserts a
+  [forced takeover](#forced-takeover) (`kubusan.io/force-activate`);
+  precondition is confirmed fencing, not driver knowledge.
+- **Mid-drain crash anywhere.** Every step is level-triggered and
+  observable in the CRs; whichever controller restarts, the next
+  reconcile continues the handshake from the recorded state.
+- **Linear mode has none of this.** Linear LVs are active natively on
+  every node (docs/12), so a migration simply stops I/O on the old
+  node and continues on the new one — no export, no drain, no handoff.
+
 ## Volume modes and the blob abstraction
 
 `internal/manager/common/blobs.BlobManager` abstracts the two volume

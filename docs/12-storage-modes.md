@@ -176,6 +176,9 @@ crash tests — runs against it):
   storage live-migration briefly runs two nodes against the volume,
   then detaches the old one — exactly the short shared window Thin's
   owner-node + NBD design is tuned for (vm-live-migration: PASS).
+  The full timed flow — export setup, drain handshake, activation
+  handover — is sequenced in
+  [docs/2, Live migration](2-architecture.md#live-migration-activation-follows-the-vm).
 - **Resizing a VM disk works while the VM runs.** Expand the
   PVC/DataVolume; the driver grows the block device online and the
   guest sees the larger disk (the guest grows its own partition
