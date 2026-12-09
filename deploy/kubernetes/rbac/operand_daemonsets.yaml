@@ -37,6 +37,15 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, delete]
+  # configmaps: read the ONE declaration ConfigMap of the
+  # operator-managed storage classes feature
+  # (kubusan-storageclasses, storageclasses.go).  Read-only and
+  # name-agnostic is deliberate: the operator never writes here, and
+  # pinning resourceNames would break renaming the feed without an
+  # RBAC release.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
 
 ---
 kind: RoleBinding

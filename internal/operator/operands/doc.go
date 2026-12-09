@@ -24,4 +24,11 @@
 //   - Everything is level-triggered: the pass runs at startup, after each
 //     pass again (ReconcileInterval), and early after a failed pass
 //     (RetryInterval), so manual repair converges without a restart.
+//
+// Beyond the embedded set, the reconciler also reconciles
+// administrator-declared StorageClasses from the kubusan-storageclasses
+// ConfigMap in the driver namespace (storageclasses.go, docs/5
+// "Operator-managed storage classes"): the one cluster object class a
+// released CSV cannot carry, folded into the same create/adopt/update
+// contract so an upgrade re-creates a deleted class.
 package operands

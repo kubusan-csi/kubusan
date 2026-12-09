@@ -96,10 +96,19 @@ resolve_bundle() { # $1 = version tag -> echoes repo@sha256:...
 }
 
 build_index() { # $1 = comma-joined bundle refs, $2 = index image
-	opm index add --bundles "$1" --generate >/dev/null ||
+	# opm writes its temp dirs and index.Dockerfile into the CWD and
+	# cleans up only on a normal exit: generate in a scratch directory
+	# (which is also the docker build context opm's COPY expects),
+	# never in the caller's tree.
+	local build_dir
+	build_dir="$(mktemp -d)"
+	# shellcheck disable=SC2064  # expand build_dir now, not at trap time
+	trap 'rm -rf "${build_dir}"' RETURN
+	(cd "${build_dir}" && opm index add --bundles "$1" --generate >/dev/null) ||
 		fail "opm index add failed"
-	sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
-	"${container_cli[@]}" build -t "$2" -f index.Dockerfile . >/dev/null ||
+	sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' \
+		"${build_dir}/index.Dockerfile"
+	(cd "${build_dir}" && "${container_cli[@]}" build -t "$2" -f index.Dockerfile . 		>/dev/null) ||
 		fail "index image build failed"
 	# shellcheck disable=SC2086  # push_opts is an intentional word list
 	"${container_cli[@]}" push ${push_opts} "$2" >/dev/null ||
