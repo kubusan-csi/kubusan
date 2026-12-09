@@ -826,22 +826,28 @@ $ kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
 $ tests/preflight/preflight.sh collect
 ```
 
-When done, delete the preflight objects first
-(`kubectl delete -k deploy/kubernetes/preflight`) and remove the grant
-afterwards (same `-n kubusan-system`) with `remove-scc-from-user` —
-revoking it while the DaemonSet still lives makes rescheduled pods fail
-until it is gone. That `delete -k` removes exactly the preflight's own
-ServiceAccount and DaemonSet; the namespace and everything else in it
-survive, because the kustomization deliberately carries no Namespace
-object (until 2026-12-08 it did, and `delete -k` then tore down the
-whole driver namespace along with the diagnostic — don't reintroduce
-it). The dedicated service account (rather than granting the
-namespace's `default` one) keeps the privileged grant scoped to the
-preflight pods themselves (issue #204).
+`preflight.sh` waits until every node the DaemonSet plans has completed
+a pass, collects the reports, and prints a QUORUM table — one row per
+shared-LUN WWID and per requested volume group, one column per planned
+node — so a half-configured node is named, not guessed at:
 
-Per node, the pod (`kubusan preflight-storage --vg kubusan-vg`) prints one
-JSON report on stdout and a compact summary on stderr, using no more
-privilege than the driver's own node pods and changing nothing:
+```
+resource                   agent1      agent2      server
+vg-visible kubusan-vg              yes         yes          no
+wwid 6001405f30000001         yes         yes          no
+FAIL: node server does NOT see vg-visible kubusan-vg
+FAIL: node server: devices-file-missing:kubusan-vg
+```
+
+The table ends in a `PREFLIGHT PASSED` or `PREFLIGHT FAILED` verdict,
+and `preflight.sh` exits `0` for the first, `1` for the second — every
+finding is also spelled out as a `FAIL:` line, so nothing passes by
+silence.
+
+The raw per-node reports land in `./preflight-report-<date-and-time>/`
+under your current directory (override with `KUBUSAN_PREFLIGHT_OUT`):
+per reporting node a `<node>.txt` — the pod's human summary, printed
+per node like this —
 
 ```
 preflight node=server ok
@@ -850,7 +856,8 @@ preflight node=server ok
   vg kubusan-vg: visible=true devices-file=/etc/lvm/devices/kubusan-vg shared=true lockspace=started free=21470642176/21470642176 pools=0
 ```
 
-and one line of JSON:
+and a `<node>.json` — the machine-readable report, exactly one JSON
+line (broken across lines here for readability):
 
 ```json
 {"node":"server","generatedAt":"2026-12-02T10:00:00Z","ok":true,
@@ -864,30 +871,26 @@ and one line of JSON:
            "canonical":"6001405f30000001"}],"thinPools":[]}]}
 ```
 
-Exit codes: `0` everything checked out on this node, `1` a named
-problem (each problem string names the cause, e.g.
-`devices-file-missing:kubusan-vg`, `vg-not-visible:kubusan-vg`,
-`vg-lockspace-not-started:kubusan-vg`, `vg-missing-pvs:kubusan-vg:1`), `2` usage
-error.  A plain (non-`--shared`) volume group, as labs run, is
-reported as a warning, not a failure.
+Each problem the pod found on its node is a `problems` entry in that
+JSON and a `FAIL:` line in the table (`devices-file-missing:kubusan-vg`,
+`vg-not-visible:kubusan-vg`, `vg-lockspace-not-started:kubusan-vg`,
+`vg-missing-pvs:kubusan-vg:1`, …); a plain (non-`--shared`) volume
+group, as labs run, is a warning, not a failure. A node whose log
+carried no JSON line at all keeps its raw log in the `.txt`, produces
+no `.json`, and is named by a `FAIL:` line.
 
-`tests/preflight/preflight.sh` then aggregates the per-node reports
-into a QUORUM table — one row per shared-LUN WWID and per requested
-volume group, one column per node — so a half-configured node is
-named, not guessed at:
-
-```
-resource                   agent1      agent2      server
-vg-visible kubusan-vg              yes         yes          no
-wwid 6001405f30000001         yes         yes          no
-FAIL: node server does NOT see vg-visible kubusan-vg
-FAIL: node server: devices-file-missing:kubusan-vg
-```
-
-The preflight is read-only by design: creating the PVs and the shared
-VG remains the administrator's explicit action above (a wizard for it
-is planned, [issue #131](https://github.com/kubusan-csi/kubusan/issues/131));
-see `deploy/kubernetes/preflight/README.md`.
+When done, delete the preflight objects first
+(`kubectl delete -k deploy/kubernetes/preflight`) and remove the grant
+afterwards (same `-n kubusan-system`) with `remove-scc-from-user` —
+revoking it while the DaemonSet still lives makes rescheduled pods fail
+until it is gone. That `delete -k` removes exactly the preflight's own
+ServiceAccount and DaemonSet; the namespace and everything else in it
+survive, because the kustomization deliberately carries no Namespace
+object (until 2026-12-08 it did, and `delete -k` then tore down the
+whole driver namespace along with the diagnostic — don't reintroduce
+it). The dedicated service account (rather than granting the
+namespace's `default` one) keeps the privileged grant scoped to the
+preflight pods themselves (issue #204).
 
 ## What the driver and operator set up by themselves
 
