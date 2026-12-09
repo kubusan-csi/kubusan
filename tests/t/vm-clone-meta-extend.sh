@@ -15,8 +15,10 @@
 # created and the DataVolume hung in CSICloneInProgress forever.
 #
 # Deterministic reproduction instead of gambling on auto-extend timing:
-# grow the pool metadata out-of-band with `lvextend
-# --poolmetadatasize` (same operation the auto-extend performs) and
+# grow the source volume's POOL metadata out-of-band with `lvextend
+# --poolmetadatasize` (same operation the auto-extend performs; the
+# driver names each volume's thin pool after its PV, pvc-<uid>, and
+# the thin volume inside it thin-pvc-<uid>) and
 # assert the `_tmeta` really spans at least two physical extents in one
 # segment before cloning.
 #
@@ -70,15 +72,15 @@ pod="$( ksan-node-controller-manager-pod "${node}" )"
 layout="$( kubectl exec --namespace kubusan-system "${pod}" -- \
     nsenter --target 1 --all sh -c "
 lvm lvextend --config 'global { use_lvmlockd = 1 }' --devicesfile ${vg} \
-    --poolmetadatasize +16M ${vg}/thin-${pv_name} 2>&1
+    --poolmetadatasize +16M ${vg}/${pv_name} 2>&1
 echo \"EXTEND-RC=\$?\"
 lvm lvs -a --segments -o segtype,seg_size --nosuffix --units b --noheadings \
-    ${vg}/thin-${pv_name}_tmeta 2>&1 | awk '{print \"SEG\", \$2}'
+    ${vg}/${pv_name}_tmeta 2>&1 | awk '{print \"SEG\", \$2}'
 lvm vgs -o extent_size --nosuffix --units b --noheadings ${vg} 2>&1 | awk '{print \"EXT\", \$1}'
 " 2>&1 )"
 echo "${layout}"
 [[ "${layout}" == *"EXTEND-RC=0"* ]] || {
-    echo "lvextend --poolmetadatasize on ${vg}/thin-${pv_name} failed" >&2
+    echo "lvextend --poolmetadatasize on ${vg}/${pv_name} failed" >&2
     exit 1
 }
 extent="$( printf '%s\n' "${layout}" | awk '$1 == "EXT" { print $2; exit }' )"
