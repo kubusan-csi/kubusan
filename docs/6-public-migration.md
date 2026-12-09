@@ -217,6 +217,10 @@ PR template at submission time — it has moved before).
    `metadata/` and `tests/` from this repo's `bundle/` (scorecard
    config already pins the test image by digest).
 2. First version: `replaces`/`skipRange` empty, `supersedes` omitted.
+   Every later version: cut the release with
+   `./release.sh --replaces vPREV vX.Y.Z` (docs/5-operator.md,
+   "Upgrading through a self-hosted catalog") so the submitted copy
+   already carries `spec.replaces` - no manual CSV edits here.
 3. CSV annotations: `containerImage` = the Quay bundle image,
    `categories: Storage`, capability/feature bars honest
    (`basic install`), description already carries the privileged
