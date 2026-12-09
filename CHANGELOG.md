@@ -3,6 +3,33 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.17.4 — 2026-12-09
+
+### Added
+
+- **Operator-managed storage classes (PR #249).**  An optional
+  `kubusan-storageclasses` ConfigMap in the install namespace: every
+  data key holds one complete `StorageClass` manifest, and the operand
+  reconciler applies the standard adoption semantics per class -
+  missing is created (with the `kubusan.io/managed=true` marker),
+  marked moves toward the declaration, unmarked stays with its owner,
+  nothing is ever deleted.  Bad entries (wrong kind, no
+  `metadata.name`, unparseable) fail the pass loudly, naming the key.
+  An absent ConfigMap means zero behavior change - docs/1 Step 3
+  handwork stays canonical.  The point: a deleted declared class is
+  re-created at install or upgrade time, so the startup pass of a new
+  operator version is the repair
+  (docs/5-operator.md, "Operator-managed storage classes").
+
+- **`tests/upgrade-vn-external.sh` (PR #246, hardened by #247/#248).**
+  External-cluster runner proving the *released* OLM upgrade chain:
+  fresh FROM install from a single-version index, index rebuilt with
+  both bundles, CatalogSource repointed, OLM steps across via the
+  CSV's own `spec.replaces` edge (the `release.sh --replaces` chain),
+  operator/operand convergence asserted, provisioning smoke on a
+  script-owned storage class - administrator classes are never
+  touched.  First live PASS v0.17.2 -> v0.17.3 on ocp4bm
+  (docs/10-test-status.md).
 ## v0.17.3 — 2026-12-09
 
 ### Added
