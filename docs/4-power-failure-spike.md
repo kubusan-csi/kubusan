@@ -432,7 +432,7 @@ scenario:
 ## Reproducing
 
 ```console
-$ tests/lab/power-fail.sh s1   # or s2 … s7; exit code = PASS/FAIL
+tests/lab/power-fail.sh s1   # or s2 … s7; exit code = PASS/FAIL
 ```
 
 Each scenario is self-cleaning and starts from a running VM (it boots

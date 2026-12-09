@@ -39,15 +39,15 @@ anymore (local clones predating the rewrite still *show* the old tags
 — stale objects, re-clone).  Commands, kept for the record:
 
 ```console
-$ pip install --user git-filter-repo
-$ git clone --mirror git@github.com:kubusan-csi/kubusan.git kubusan-mirror
-$ cd kubusan-mirror
-$ git count-objects -v        # note size-in-packfile
-$ git filter-repo --path artifacts/ --invert-paths
-$ git count-objects -v        # should drop by ~127 MB
-$ git fsck
-$ git push --force --all origin
-$ git push --force --tags origin
+pip install --user git-filter-repo
+git clone --mirror git@github.com:kubusan-csi/kubusan.git kubusan-mirror
+cd kubusan-mirror
+git count-objects -v        # note size-in-packfile
+git filter-repo --path artifacts/ --invert-paths
+git count-objects -v        # should drop by ~127 MB
+git fsck
+git push --force --all origin
+git push --force --tags origin
 ```
 
 GH support can run `git gc` on the backend if the repo size does not
@@ -109,9 +109,9 @@ GitHub package visibility is **not** inherited from the repository
    not 401/DENIED:
 
 ```console
-$ TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubusan:pull" \
+TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:kubusan-csi/kubusan:pull" \
     | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-$ for ref in v0.17.1 sha256:64a0d033d6906b87ac78ef1f848a540a85ba180afbe3e5dbc295143de92be7e1; do
+for ref in v0.17.1 sha256:64a0d033d6906b87ac78ef1f848a540a85ba180afbe3e5dbc295143de92be7e1; do
     curl -s -o /dev/null -w "%{http_code}  ${ref}\n" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
@@ -169,10 +169,10 @@ public application repository under a Quay org:
 * Build and push:
 
 ```console
-$ make bundle                                   # from the release tag
-$ podman build -f bundle.Dockerfile \
+make bundle                                   # from the release tag
+podman build -f bundle.Dockerfile \
     -t quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
-$ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
+podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
 ```
 
 * `operator-sdk bundle validate <image> --image-builder podman \
@@ -192,10 +192,10 @@ $ podman push quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
   actually serves, from outside, before believing the push:
 
 ```console
-$ TOKEN=$(curl -s "https://quay.io/v2/auth?scope=repository:\
+TOKEN=$(curl -s "https://quay.io/v2/auth?scope=repository:\
     kubusan-csi/kubusan-operator-bundle:pull&service=quay.io" \
     | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-$ curl -sI -H "Authorization: Bearer ${TOKEN}" \
+curl -sI -H "Authorization: Bearer ${TOKEN}" \
     -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
     "https://quay.io/v2/kubusan-csi/kubusan-operator-bundle/manifests/v0.17.1" \
     | grep -i docker-content-digest

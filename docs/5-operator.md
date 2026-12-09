@@ -34,9 +34,9 @@ Regenerate after any change to `deploy/kubernetes/**`, and commit the
 result:
 
 ```console
-$ make bundle             # or: hack/generate-bundle.sh --version X.Y.Z --image ghcr.io/kubusan-csi/kubusan:v0.17.1
-$ make bundle-validate    # downloads operator-sdk to bin/, runs the OperatorHub validator
-$ make bundle-build       # podman build -t localhost/kubusan-bundle:vX.Y.Z -f bundle.Dockerfile .
+make bundle             # or: hack/generate-bundle.sh --version X.Y.Z --image ghcr.io/kubusan-csi/kubusan:v0.17.1
+make bundle-validate    # downloads operator-sdk to bin/, runs the OperatorHub validator
+make bundle-build       # podman build -t localhost/kubusan-bundle:vX.Y.Z -f bundle.Dockerfile .
 ```
 
 `createdAt` in the CSV defaults to the git committer date, so
@@ -467,7 +467,7 @@ The reconciler runs inside the `cluster-controller-manager` Deployment
 under the logger name `operand-reconciler`:
 
 ```console
-$ kubectl -n kubusan-system logs deploy/cluster-controller-manager | grep operand-reconciler
+kubectl -n kubusan-system logs deploy/cluster-controller-manager | grep operand-reconciler
 ```
 
 | Log line | Meaning / action |
