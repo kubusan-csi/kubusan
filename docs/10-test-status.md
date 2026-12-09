@@ -94,6 +94,21 @@ canon.
 Runner-level external scripts (lab A): `takeover-external.sh`(force take-over, issue #65) and `power-fail-external.sh`
 (crash scenarios) — see next section.
 
+## Current state — OLM lifecycle runner on lab A
+
+`tests/upgrade-vn-external.sh` proves the released OLM upgrade chain
+on a live cluster (issue #226): fresh FROM install from an index
+carrying its complete replaces chain (`--predecessors`), catalog
+rebuilt with both releases, OLM steps across via the CSV's own
+`spec.replaces` edge (cut by `release.sh --replaces`), operator and
+marked operands converge, provisioning smoke on a script-owned class
+(administrator classes and volumes are never touched).
+
+| Run | Status |
+|---|---|
+| v0.17.2 → v0.17.3 (2026-12-09) | PASS — first chain resolved from a **released** CSV, no bundle surgery; CSV flip, `csi-node-plugin`/`cluster-controller-manager` on v0.17.3, smoke PVC Bound. Teardown hardening landed on the way: group-qualified Subscription sweep against the ACM CRD collision (#247), administrator StorageClasses never deleted (#248) |
+| v0.17.3 → v0.17.4 (2026-12-10) | PASS — and with it the **declared-class restore proof** (feature #249): the administrator-declared `kubusan-csi` class, absent before the upgrade, was re-created by the new operator from the `kubusan-storageclasses` ConfigMap with the `kubusan.io/managed=true` marker, VG/expansion/CDI annotation intact. The run chain also pinned the index rule (an index must resolve the replaces chain completely; `--permissive` silences opm but ships an empty channel — #251 corrected by #252) |
+
 ## Current state — power-failure scenarios on lab A
 
 `tests/power-fail-external.sh`, real node crashes (sysrq-b from a
