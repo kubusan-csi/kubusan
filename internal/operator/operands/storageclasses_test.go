@@ -27,13 +27,15 @@ func fakeBuilder(t *testing.T, objs ...client.Object) *fake.ClientBuilder {
 		WithObjects(append([]client.Object{&namespaceObject}, objs...)...)
 }
 
-// scDecl is one ConfigMap entry in the shape an administrator writes.
-func scDecl(name, provisioner, vg string) string {
+// scDecl is one ConfigMap entry in the shape an administrator writes
+// (the provisioner is the driver's by definition; the interesting
+// per-declaration knobs are name and volume group).
+func scDecl(name, vg string) string {
 	return `apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: ` + name + `
-provisioner: ` + provisioner + `
+provisioner: kubusan.io
 parameters:
   lvmVolumeGroup: ` + vg + `
 allowVolumeExpansion: true
@@ -66,8 +68,8 @@ func getStorageClass(t *testing.T, cl client.Client, name string) *unstructured.
 func TestDeclaredStorageClassesCreate(t *testing.T) {
 	ctx := context.Background()
 	cl := fakeBuilder(t, declConfigMap(map[string]string{
-		"kubusan-csi": scDecl("kubusan-csi", "kubusan.io", "kubusan-vg"),
-		"extra-class": scDecl("extra-class", "kubusan.io", "other-vg"),
+		"kubusan-csi": scDecl("kubusan-csi", "kubusan-vg"),
+		"extra-class": scDecl("extra-class", "other-vg"),
 	})).Build()
 	r := &operands.Reconciler{
 		Client:      cl,
@@ -112,7 +114,7 @@ func TestDeclaredStorageClassesLeaveUnmarked(t *testing.T) {
 		Provisioner: "legacy.csi",
 	}
 	cl := fakeBuilder(t, existing, declConfigMap(map[string]string{
-		"01": scDecl("kubusan-csi", "kubusan.io", "kubusan-vg"),
+		"01": scDecl("kubusan-csi", "kubusan-vg"),
 	})).Build()
 	r := &operands.Reconciler{
 		Client: cl, APIPresence: sccStub(), Namespace: testNamespace,
@@ -144,7 +146,7 @@ func TestDeclaredStorageClassesUpdateMarked(t *testing.T) {
 		Parameters:  map[string]string{"lvmVolumeGroup": "old-vg"},
 	}
 	cl := fakeBuilder(t, existing, declConfigMap(map[string]string{
-		"01": scDecl("kubusan-csi", "kubusan.io", "new-vg"),
+		"01": scDecl("kubusan-csi", "new-vg"),
 	})).Build()
 	r := &operands.Reconciler{
 		Client: cl, APIPresence: sccStub(), Namespace: testNamespace,
