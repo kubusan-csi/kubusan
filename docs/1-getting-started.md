@@ -16,8 +16,9 @@ Reference material follows after the steps.
 
 **Contents**
 
-- [Quickstart — the operator path, one block per step](#quickstart--the-operator-path-one-block-per-step)
+- [Quickstart — one block per step](#quickstart--one-block-per-step)
   - [Step 1A — Catalog and operator](#step-1a--catalog-and-operator)
+  - [Step 1B — Kustomize install instead of the operator](#step-1b--kustomize-install-instead-of-the-operator)
   - [Step 2 — Shared volume group](#step-2--shared-volume-group)
   - [Step 3 — StorageClass](#step-3--storageclass)
   - [Step 4 — First volume](#step-4--first-volume)
@@ -40,15 +41,21 @@ Reference material follows after the steps.
 - [Keeping a Retain volume](#keeping-a-retain-volume)
 - [Recovering a volume pinned to a dead node (forced takeover)](#recovering-a-volume-pinned-to-a-dead-node-forced-takeover)
 
-## Quickstart — the operator path, one block per step
+## Quickstart — one block per step
 
 The shortest complete route to a first volume, for those who want to
-run it now: five copy-paste blocks in order, from a machine with `oc`
-logged in to the target OpenShift cluster and `podman` available. It
-assumes the [Prerequisites](#prerequisites) below are met — read them,
-and the detail steps these five blocks distill, before anything beyond
-a lab depends on this run. The placeholders: `<any-node-that-sees-the-lun>`,
-`/dev/<your-lun>`, and `REGISTRY` (here: the cluster's internal one).
+run it now: copy-paste the blocks in order, from a machine with `oc`
+(or `kubectl`) logged in to the target cluster and `podman` available
+for Step 1A. It assumes the [Prerequisites](#prerequisites) below are
+met — read them, and the detail steps these blocks distill, before
+anything beyond a lab depends on this run. The placeholders:
+`<any-node-that-sees-the-lun>`, `/dev/<your-lun>`, and `REGISTRY`
+(here: the cluster's internal one).
+
+**Step 1 is an either/or: use *either* Step 1A (operator/OLM) *or*
+Step 1B (kustomize) — never both on one cluster.** Both deploy the
+same workloads; only who owns and maintains the objects differs.
+Whichever you ran, the guide continues with the same Step 2.
 
 ### Step 1A — Catalog and operator
 
@@ -120,6 +127,39 @@ EOF
 # verify: the CSV reads Succeeded, then all pods Ready (about a minute)
 kubectl -n kubusan-system get csv
 kubectl -n kubusan-system get pods
+```
+
+### Step 1B — Kustomize install instead of the operator
+
+The same workloads without OLM — you own and update the objects
+yourself (re-apply the same command on every release). Pick the block
+that matches your platform. On OpenShift this path installs into
+`openshift-storage` and ships its own SCC with the driver grants
+baked in; pre-label the namespace so the privileged DaemonSets do not
+bounce off PSA for a moment:
+
+```console
+kubectl create namespace openshift-storage   # skip if it already exists
+kubectl label namespace openshift-storage \
+    pod-security.kubernetes.io/enforce=privileged \
+    pod-security.kubernetes.io/audit=privileged \
+    pod-security.kubernetes.io/warn=privileged
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.17.1"
+```
+
+On plain Kubernetes one apply is all — it creates its own
+`kubusan-system` namespace:
+
+```console
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.17.1"
+```
+
+Verify either way — all pods Ready after about a minute (in
+`openshift-storage` for the OpenShift overlay, `kubusan-system` for
+plain Kubernetes), driver registered:
+
+```console
+kubectl get csidriver kubusan.io
 ```
 
 ### Step 2 — Shared volume group
