@@ -70,7 +70,7 @@ pod="$( ksan-node-controller-manager-pod "${node}" )"
 layout="$( kubectl exec --namespace kubusan-system "${pod}" -- \
     nsenter --target 1 --all sh -c "
 lvm lvextend --config 'global { use_lvmlockd = 1 }' --devicesfile ${vg} \
-    --poolmetadatasize+16M ${vg}/thin-${pv_name} 2>&1
+    --poolmetadatasize +16M ${vg}/thin-${pv_name} 2>&1
 echo \"EXTEND-RC=\$?\"
 lvm lvs -a --segments -o segtype,seg_size --nosuffix --units b --noheadings \
     ${vg}/thin-${pv_name}_tmeta 2>&1 | awk '{print \"SEG\", \$2}'
