@@ -52,7 +52,6 @@ Per node, the pod prints one JSON report on stdout and a compact
 summary on stderr; the exit code is 0 when the local node is ok and 1
 otherwise.  `tests/preflight/preflight.sh` collects the JSON from all
 node logs and prints the cross-node QUORUM TABLE:
-
 ```
 resource                        agent1      agent2      server
 vg kubusan                         yes         yes         yes
@@ -65,6 +64,12 @@ FAIL: node server: devices-file-missing:kubusan
 
 Exit code 0 means every node saw every shared resource and every local
 report passed.
+
+The collected reports live in `./preflight-report-<date-and-time>/`
+(`KUBUSAN_PREFLIGHT_OUT` overrides): per reporting node a `<node>.json`
+with exactly the JSON document and a `<node>.txt` with the human
+summary — a node whose log carried no JSON line keeps its raw log in
+the `.txt` and is named in the FAIL lines.
 
 ## Teardown
 

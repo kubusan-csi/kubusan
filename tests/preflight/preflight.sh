@@ -41,8 +41,16 @@
 #   KUBUSAN_PREFLIGHT_IMAGE    image override for the DaemonSet
 #   KUBUSAN_PREFLIGHT_NS       namespace, default kubusan-system
 #   KUBUSAN_PREFLIGHT_TIMEOUT  seconds to wait per node pass, default 180
-#   KUBUSAN_PREFLIGHT_OUT      directory for the collected JSON files
-#                              (default: a fresh mktemp dir, printed)
+#   KUBUSAN_PREFLIGHT_OUT      report directory (default: a fresh
+#                              ./preflight-report-<YYYYmmdd-HHMMSS>/ in
+#                              the current directory, printed).  Per
+#                              reporting node it holds <node>.json with
+#                              the machine-readable report - exactly
+#                              one JSON line - and <node>.txt with the
+#                              pod's human summary; a node whose log
+#                              carried no JSON line keeps the raw log
+#                              in its .txt and is named in the FAIL
+#                              lines.
 #
 # Needs python3 and (kubectl access of the human running this; the
 # preflight pods themselves get no API access at all).
@@ -61,7 +69,7 @@ action="${1:-all}"
 # shellcheck disable=SC2206 # deliberate word splitting into argv
 kubectl_cmd=(${PREFLIGHT_KUBECTL:-kubectl})
 
-outdir="${KUBUSAN_PREFLIGHT_OUT:-$(mktemp -d)}"
+outdir="${KUBUSAN_PREFLIGHT_OUT:-preflight-report-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "${outdir}"
 
 apply() {
@@ -84,6 +92,7 @@ apply() {
 
 collect() {
 	echo "==> waiting for one completed preflight pass per node"
+	echo "==> reports go to ${outdir}/"
 	python3 - "${ns}" "${wait_secs}" "${outdir}" \
 		"${kubectl_cmd[@]}" <<'PYTHON'
 import json
@@ -199,25 +208,33 @@ for node, pod in sorted(done.items()):
         silent[node] = ("completed pass has an empty log (pod "
                         + pod["metadata"]["name"] + ")")
         continue
-    with open(f"{outdir}/{node}.json", "w") as handle:
-        handle.write(text + "\n")
     # kubectl logs merges the pod's stdout+stderr streams: the report
     # is the one JSON line, the human summary lines around it are not.
+    # Keep the two apart in the report dir - <node>.json holds exactly
+    # the JSON document, <node>.txt the human summary, and the raw log
+    # when no JSON line exists at all (that node is a FAIL anyway).
     report = None
+    report_line = ""
     for line in text.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
+        candidate = line.strip()
+        if not candidate.startswith("{"):
             continue
         try:
-            report = json.loads(line)
+            report = json.loads(candidate)
         except json.JSONDecodeError:
-            pass
-        if report is not None:
-            break
+            continue
+        report_line = candidate
+        break
+    with open(f"{outdir}/{node}.txt", "w") as handle:
+        for line in text.splitlines():
+            if line.strip() != report_line:
+                handle.write(line + "\n")
     if report is None:
         silent[node] = ("completed pass logged no JSON report (pod "
                         + pod["metadata"]["name"] + ")")
         continue
+    with open(f"{outdir}/{node}.json", "w") as handle:
+        handle.write(report_line + "\n")
     reports[node] = report
 
 for pod in pending:

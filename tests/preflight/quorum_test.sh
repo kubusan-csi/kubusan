@@ -295,6 +295,45 @@ expect "f: inconsistent VG views exit 1" 1 .
 expect "f: FAIL names the vg row and both sizes" 1 \
 	"FAIL: vg my-vg reports conflicting sizes"
 
+# --- case g: a completed pass whose log holds no JSON line -----------------
+# The raw log must still be inspectable (.txt) while the node FAILs; no
+# .json may be produced from a non-report (report-file contract,
+# 2026-12-09).
+fc="${workdir}/case-g"
+write_case "${fc}" 1 "$(pod_done n9)"
+mkdir -p "${fc}/logs"
+printf 'preflight node=n9 failed\nno json here\n' >"${fc}/logs/storage-preflight-n9.log"
+rc=0
+out="$(run_collector "${fc}")" || rc=$?
+expect "g: log without a JSON report exits 1" 1 .
+expect "g: FAIL names the no-JSON pass" 1 "logged no JSON report"
+check() { # check DESC COND — plain file-layout assertion
+	local desc="$1"
+	if eval "${2}"; then
+		echo "ok - ${desc}"
+		pass_count=$((pass_count + 1))
+	else
+		echo "NOT OK - ${desc}"
+		fail_count=$((fail_count + 1))
+	fi
+}
+check "g: raw log kept in n9.txt" \
+	"grep -q 'no json here' '${workdir}/out-case-g/n9.txt'"
+check "g: no n9.json from a non-report" \
+	"[[ ! -e '${workdir}/out-case-g/n9.json' ]]"
+
+# --- case c doubles as the report-file purity regression (2026-12-09) ------
+# The complaint this guards: the collected .json held the merged pod log
+# (human summary lines included), so it parsed as nothing. .json is the
+# JSON document alone, .txt the human summary without the JSON line.
+check "c: n1.json parses as JSON" \
+	"python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \
+	'${workdir}/out-case-c/n1.json' 2>/dev/null"
+check "c: n1.txt holds the human summary" \
+	"grep -q 'preflight node=n1' '${workdir}/out-case-c/n1.txt'"
+check "c: n1.txt excludes the JSON line" \
+	"! grep -q '{' '${workdir}/out-case-c/n1.txt'"
+
 # --- summary ---------------------------------------------------------------
 echo
 echo "${pass_count} check(s) passed, ${fail_count} failed"
