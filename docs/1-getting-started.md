@@ -14,6 +14,32 @@ finished: install the driver (Step 1), create the shared volume group
 first volume (Step 4), and an optional per-node verification (Step 5).
 Reference material follows after the steps.
 
+**Contents**
+
+- [Quickstart — the operator path, one block per step](#quickstart--the-operator-path-one-block-per-step)
+  - [Step 1A — Catalog and operator](#step-1a--catalog-and-operator)
+  - [Step 2 — Shared volume group](#step-2--shared-volume-group)
+  - [Step 3 — StorageClass](#step-3--storageclass)
+  - [Step 4 — First volume](#step-4--first-volume)
+  - [Step 5 — Verify every node (optional)](#step-5--verify-every-node-optional)
+- [Prerequisites](#prerequisites)
+- [Choosing an installation path](#choosing-an-installation-path)
+- [Step 1 — Install the driver](#step-1--install-the-driver)
+  - [Step 1A — Install with the operator (OpenShift / OLM)](#step-1a--install-with-the-operator-openshift--olm)
+  - [Step 1B — Install without an operator (kustomize)](#step-1b--install-without-an-operator-kustomize)
+- [Step 2 — Create the shared volume group](#step-2--create-the-shared-volume-group)
+- [Step 3 — Create a StorageClass](#step-3--create-a-storageclass)
+- [Step 4 — First volume](#step-4--first-volume-1)
+- [Step 5 (optional) — Verify every node: the storage preflight](#step-5-optional--verify-every-node-the-storage-preflight)
+- [What the driver and operator set up by themselves](#what-the-driver-and-operator-set-up-by-themselves)
+- [What stays manual — the honest list](#what-stays-manual--the-honest-list)
+- [Storage classes and claims](#storage-classes-and-claims)
+- [Read-only mounts](#read-only-mounts)
+- [Snapshots of Filesystem volumes](#snapshots-of-filesystem-volumes)
+- [Tuning](#tuning)
+- [Keeping a Retain volume](#keeping-a-retain-volume)
+- [Recovering a volume pinned to a dead node (forced takeover)](#recovering-a-volume-pinned-to-a-dead-node-forced-takeover)
+
 ## Quickstart — the operator path, one block per step
 
 The shortest complete route to a first volume, for those who want to
