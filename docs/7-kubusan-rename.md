@@ -99,6 +99,6 @@ lab rebuilds and docs polish.
 ## Author
 
 Maintained by Joachim von Thadden — `kubusan-csi@kubusan.io`.  Mascot
-artwork `hack/kubu.svg` is original to this project (Apache-2.0); the
+artwork `img/kubu.svg` is original to this project (Apache-2.0); the
 name-story sources above belong to their authors and are linked, not
 copied.

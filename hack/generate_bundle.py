@@ -244,15 +244,15 @@ ALM_EXAMPLES = [
 
 
 def make_icon_bytes():
-    """Return the bytes of the committed project icon (hack/icon.png).
+    """Return the bytes of the committed project icon (img/kubu-icon.png).
 
     "Kubu", the hippo whose body is a SAN storage array, is a 512x512
-    transparent PNG committed alongside this script and embedded
-    base64-encoded in the CSV.  Reading a fixed file (instead of drawing
-    the glyph per run) keeps bundle regeneration reproducible.
+    transparent PNG committed with the project artwork in img/ and
+    embedded base64-encoded in the CSV.  Reading a fixed file (instead
+    of drawing the glyph per run) keeps bundle regeneration reproducible.
     """
-    icon = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "icon.png")
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    icon = os.path.join(repo_root, "img", "kubu-icon.png")
     with open(icon, "rb") as fh:
         return fh.read()
 
