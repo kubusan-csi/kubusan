@@ -24,6 +24,10 @@
 #     --vg VG               volume group for the script-owned smoke
 #                           storage class (default kubusan-vg, the
 #                           docs/1 worked example)
+#     --predecessors A,B    bundle versions completing the replaces
+#                           chain in both indexes (required when FROM
+#                           or its ancestors carry spec.replaces:
+#                           releases from v0.17.3 up do)
 #
 # Prerequisites: logged-in oc (cluster-admin), opm in PATH (the
 # docs/1 pin v1.74.0), both bundle tags live on quay.io, and the VG
@@ -40,6 +44,7 @@
 set -o errexit -o pipefail -o nounset
 
 from="" to="" registry="" namespace="kubusan-system" vg="kubusan-vg"
+predecessors=""
 read -r -a container_cli <<< "${CONTAINER_CLI:-podman}"
 push_opts="${PUSH_OPTS:-}"
 catalog_ns="${CATALOG_NS:-openshift-marketplace}"
@@ -55,6 +60,7 @@ while test $# -gt 0; do
 	--registry) test $# -ge 2 || fail "--registry needs a value"; registry="$2"; shift 2 ;;
 	--namespace) test $# -ge 2 || fail "--namespace needs a value"; namespace="$2"; shift 2 ;;
 	--vg) test $# -ge 2 || fail "--vg needs a value"; vg="$2"; shift 2 ;;
+	--predecessors) test $# -ge 2 || fail "--predecessors needs a value"; predecessors="$2"; shift 2 ;;
 	--container-cli) test $# -ge 2 || fail "--container-cli needs a value"; read -r -a container_cli <<< "$2"; shift 2 ;;
 	--push-opts) test $# -ge 2 || fail "--push-opts needs a value"; push_opts="$2"; shift 2 ;;
 	*) fail "unknown argument: $1 (see the header)" ;;
@@ -94,6 +100,22 @@ resolve_bundle() { # $1 = version tag -> echoes repo@sha256:...
 	test -n "${digest}" || fail "no digest for ${tag}"
 	echo "quay.io/kubusan-csi/kubusan-operator-bundle@${digest}"
 }
+
+# A release cut with 'release.sh --replaces' carries a chain edge to
+# its predecessor, and an index must resolve EVERY edge completely:
+# opm index add rejects a dangling replaces by default, and with
+# --permissive it builds but silently drops the bundle from the
+# channel - OLM then reports "no operators found" (both verified live
+# on the v0.17.3 -> v0.17.4 run, 2026-12-10).  So both indexes carry
+# --predecessors: every chained ancestor down to the first release
+# without spec.replaces.
+chain=""
+if test -n "${predecessors}"; then
+	IFS=',' read -r -a preds <<< "${predecessors}"
+	for p in "${preds[@]}"; do
+		chain="$(resolve_bundle "${p}"),${chain}"
+	done
+fi
 
 build_index() { # $1 = comma-joined bundle refs, $2 = index image,
                 # $3 = extra opm flags (optional, e.g. --permissive)
@@ -203,13 +225,7 @@ fi
 bundle_from="$( resolve_bundle "${from}" )"
 note "installing ${from} from a single-version index (${bundle_from})"
 index_from="${registry}/kubusan-catalog-index:${from}-upgradetest"
-# A release cut with 'release.sh --replaces' carries a chain edge to
-# its predecessor; a FROM-only index leaves that edge dangling, which
-# opm rejects by default ("replaces nonexistent bundle" - hit live on
-# the v0.17.3 -> v0.17.4 run).  --permissive still builds it: the
-# single channel head installs fine under OLM with a dangling
-# replaces, and this index only ever serves the fresh FROM install.
-build_index "${bundle_from}" "${index_from}" --permissive
+build_index "${chain}${bundle_from}" "${index_from}"
 apply_catalog "${index_from}"
 
 oc create namespace "${namespace}" --dry-run=client -o yaml | oc apply -f - >/dev/null
@@ -254,7 +270,7 @@ note "${from} installed (CSV Succeeded, operand on ${from})"
 bundle_to="$( resolve_bundle "${to}" )"
 note "rebuilding the index with ${from}+${to} and repointing the catalog"
 index_to="${registry}/kubusan-catalog-index:${to}-upgradetest"
-build_index "${bundle_from},${bundle_to}" "${index_to}"
+build_index "${chain}${bundle_from},${bundle_to}" "${index_to}"
 apply_catalog "${index_to}"
 
 # installPlanApproval Automatic: the upgrade plan approves itself
