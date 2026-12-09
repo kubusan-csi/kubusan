@@ -414,11 +414,11 @@ steps 1-6 and use `source: redhat-operators`.
    Pin the same version as the index base image in step 4:
 
    ```console
-   $ mkdir -p ~/bin
-   $ curl -sL -o ~/bin/opm \
+   mkdir -p ~/bin
+   curl -sL -o ~/bin/opm \
        https://github.com/operator-framework/operator-registry/releases/download/v1.74.0/linux-amd64-opm
-   $ chmod +x ~/bin/opm
-   $ opm version   # reports v1.74.0
+   chmod +x ~/bin/opm
+   opm version   # reports v1.74.0
    ```
 
    Many distributions add `~/bin` to `PATH` automatically once the
@@ -426,7 +426,7 @@ steps 1-6 and use `source: redhat-operators`.
    the path for this shell (only steps 1–4 use `opm`):
 
    ```console
-   $ export PATH="$HOME/bin:$PATH"
+   export PATH="$HOME/bin:$PATH"
    ```
 
    (Prefer a system-wide install? Use `/usr/local/bin/opm` and skip
@@ -436,11 +436,10 @@ steps 1-6 and use `source: redhat-operators`.
    the digest, not the mutable tag:
 
    ```console
-   $ podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
-   $ BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect \
+   podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
+   BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect \
        quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1 --format '{{.Digest}}')
-   $ echo "$BUNDLE"
-   quay.io/kubusan-csi/kubusan-operator-bundle@sha256:…   (your value differs)
+   echo "$BUNDLE"   # prints the digest-pinned reference (your value differs)
    ```
 
    (Why not read `.RepoDigests`: Quay serves the tag with more than one
@@ -462,23 +461,23 @@ steps 1-6 and use `source: redhat-operators`.
    internal OpenShift registry instead, query everything you need:
 
    ```console
-   $ oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}'
+   oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}'
    ```
 
    If that prints nothing, an administrator enables the route once:
 
    ```console
-   $ oc patch configs.imageregistry.operator.cluster --type merge -p '{"spec":{"defaultRoute":true}}'
-   $ oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}'   # re-run until non-empty
+   oc patch configs.imageregistry.operator.cluster --type merge -p '{"spec":{"defaultRoute":true}}'
+   oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}'   # re-run until non-empty
    ```
 
    Then finish the internal-registry setup:
 
    ```console
-   $ oc new-project kubusan-catalog 2>/dev/null || true    # the project owns the pushed image
-   $ oc registry login                                      # podman/docker credentials for the internal registry
-   $ export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
-   $ oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift-marketplace -n kubusan-catalog
+   oc new-project kubusan-catalog 2>/dev/null || true    # the project owns the pushed image
+   oc registry login                                      # podman/docker credentials for the internal registry
+   export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
+   oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift-marketplace -n kubusan-catalog
    ```
 
    The last command is what lets the catalog's own pods (running as
@@ -512,7 +511,7 @@ steps 1-6 and use `source: redhat-operators`.
      in shell history:
 
      ```console
-     $ oc whoami -t | sudo podman login "${REGISTRY%%/*}" \
+     oc whoami -t | sudo podman login "${REGISTRY%%/*}" \
          --username "$(oc whoami)" --password-stdin
      ```
 
@@ -526,17 +525,17 @@ steps 1-6 and use `source: redhat-operators`.
    cluster access):
 
    ```console
-   $ opm index add --bundles "${BUNDLE}" --generate          # writes index.Dockerfile
-   $ sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
-   $ podman build -t "${REGISTRY}/kubusan-catalog-index:v0.17.1" -f index.Dockerfile .
-   $ podman push "${REGISTRY}/kubusan-catalog-index:v0.17.1"
+   opm index add --bundles "${BUNDLE}" --generate          # writes index.Dockerfile
+   sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
+   podman build -t "${REGISTRY}/kubusan-catalog-index:v0.17.1" -f index.Dockerfile .
+   podman push "${REGISTRY}/kubusan-catalog-index:v0.17.1"
    ```
 
 5. **Serve it as a CatalogSource** (in `openshift-marketplace` — see
    the trap above):
 
    ```console
-   $ kubectl apply -f - <<EOF
+   kubectl apply -f - <<EOF
    apiVersion: operators.coreos.com/v1alpha1
    kind: CatalogSource
    metadata:
@@ -553,10 +552,10 @@ steps 1-6 and use `source: redhat-operators`.
 6. **Verify the catalog resolves before subscribing:**
 
    ```console
-   $ kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog \
+   kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog \
        --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s
    catalogsource.operators.coreos.com/kubusan-catalog condition met
-   $ kubectl get packagemanifest kubusan-csi -n openshift-marketplace -o jsonpath='{.status.defaultChannel}'
+   kubectl get packagemanifest kubusan-csi -n openshift-marketplace -o jsonpath='{.status.defaultChannel}'
    stable
    ```
 

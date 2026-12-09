@@ -323,7 +323,7 @@ they keep running until an administrator removes them. The order:
    down).
 
    ```console
-   $ kubectl -n kubusan-system get volumes,snapshots,thinpoollvs   # must end up empty
+   kubectl -n kubusan-system get volumes,snapshots,thinpoollvs   # must end up empty
    ```
 
 2. **Subscription and CSV away.** OLM owns the two controller
@@ -332,8 +332,8 @@ they keep running until an administrator removes them. The order:
    removes them with the CSV:
 
    ```console
-   $ kubectl -n kubusan-system delete subscription.operators.coreos.com kubusan-csi
-   $ kubectl -n kubusan-system get csv                    # delete it by name if the cascade left it
+   kubectl -n kubusan-system delete subscription.operators.coreos.com kubusan-csi
+   kubectl -n kubusan-system get csv                    # delete it by name if the cascade left it
    ```
 
    The operand reconciler dies with the operator pod — from here on,
@@ -343,7 +343,7 @@ they keep running until an administrator removes them. The order:
    created carries the marker `kubusan.io/managed=true`:
 
    ```console
-   $ kubectl -n kubusan-system delete daemonsets -l kubusan.io/managed=true
+   kubectl -n kubusan-system delete daemonsets -l kubusan.io/managed=true
    ```
 
    This includes `kubusan-lockd`, whose containers are the node's
@@ -359,9 +359,9 @@ they keep running until an administrator removes them. The order:
    list; take them out again and verify:
 
    ```console
-   $ oc adm policy remove-scc-from-user privileged -z node-controller-manager -n kubusan-system
-   $ oc adm policy remove-scc-from-user privileged -z csi-node-plugin -n kubusan-system
-   $ kubectl get scc privileged -o jsonpath='{.users}' | tr ',' '\n' | grep kubusan   # must print nothing
+   oc adm policy remove-scc-from-user privileged -z node-controller-manager -n kubusan-system
+   oc adm policy remove-scc-from-user privileged -z csi-node-plugin -n kubusan-system
+   kubectl get scc privileged -o jsonpath='{.users}' | tr ',' '\n' | grep kubusan   # must print nothing
    ```
 
    The belt half — the `use` rule on the ClusterRole
@@ -371,11 +371,11 @@ they keep running until an administrator removes them. The order:
 5. **Cluster-scoped operands, then the CRDs — CRDs last.**
 
    ```console
-   $ kubectl delete volumesnapshotclass kubusan.io
-   $ kubectl delete csidriver kubusan.io
-   $ kubectl delete priorityclass kubusan-node-critical
-   $ kubectl delete clusterrole aggregate-kubusan-view
-   $ kubectl delete crd volumes.kubusan.io snapshots.kubusan.io \
+   kubectl delete volumesnapshotclass kubusan.io
+   kubectl delete csidriver kubusan.io
+   kubectl delete priorityclass kubusan-node-critical
+   kubectl delete clusterrole aggregate-kubusan-view
+   kubectl delete crd volumes.kubusan.io snapshots.kubusan.io \
        thinpoollvs.kubusan.io nbdexports.kubusan.io
    ```
 
