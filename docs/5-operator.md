@@ -378,7 +378,12 @@ copy of such a release inherits the edge - docs/6 Step 4 needs no
 manual CSV surgery.
 
 To serve the upgrade, rebuild the docs/1 Step 1A index so it carries
-**both** versions, and repoint the CatalogSource:
+**both** versions, and repoint the CatalogSource.  (A chain release's
+bundle always references its predecessor; an index that omits that
+predecessor gets rejected by `opm index add` with "replaces
+nonexistent bundle" unless it passes `--permissive` - which is exactly
+what the docs/1 single-bundle recipe does, and why OLM installs a
+single channel head with a dangling edge without trouble.)
 
 ```console
 # resolve each bundle to its digest (same recipe as docs/1 Step 1A)

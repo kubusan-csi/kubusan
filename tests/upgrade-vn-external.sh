@@ -95,7 +95,8 @@ resolve_bundle() { # $1 = version tag -> echoes repo@sha256:...
 	echo "quay.io/kubusan-csi/kubusan-operator-bundle@${digest}"
 }
 
-build_index() { # $1 = comma-joined bundle refs, $2 = index image
+build_index() { # $1 = comma-joined bundle refs, $2 = index image,
+                # $3 = extra opm flags (optional, e.g. --permissive)
 	# opm writes its temp dirs and index.Dockerfile into the CWD and
 	# cleans up only on a normal exit: generate in a scratch directory
 	# (which is also the docker build context opm's COPY expects),
@@ -104,8 +105,10 @@ build_index() { # $1 = comma-joined bundle refs, $2 = index image
 	build_dir="$(mktemp -d)"
 	# shellcheck disable=SC2064  # expand build_dir now, not at trap time
 	trap 'rm -rf "${build_dir}"' RETURN
-	(cd "${build_dir}" && opm index add --bundles "$1" --generate >/dev/null) ||
-		fail "opm index add failed"
+	# shellcheck disable=SC2086  # $3 is an intentional word list
+	(cd "${build_dir}" && opm index add --bundles "$1" --generate \
+		${3:-} >/dev/null) ||
+		fail "opm index add failed (see opm output above)"
 	sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' \
 		"${build_dir}/index.Dockerfile"
 	(cd "${build_dir}" && "${container_cli[@]}" build -t "$2" -f index.Dockerfile . 		>/dev/null) ||
@@ -200,7 +203,13 @@ fi
 bundle_from="$( resolve_bundle "${from}" )"
 note "installing ${from} from a single-version index (${bundle_from})"
 index_from="${registry}/kubusan-catalog-index:${from}-upgradetest"
-build_index "${bundle_from}" "${index_from}"
+# A release cut with 'release.sh --replaces' carries a chain edge to
+# its predecessor; a FROM-only index leaves that edge dangling, which
+# opm rejects by default ("replaces nonexistent bundle" - hit live on
+# the v0.17.3 -> v0.17.4 run).  --permissive still builds it: the
+# single channel head installs fine under OLM with a dangling
+# replaces, and this index only ever serves the fresh FROM install.
+build_index "${bundle_from}" "${index_from}" --permissive
 apply_catalog "${index_from}"
 
 oc create namespace "${namespace}" --dry-run=client -o yaml | oc apply -f - >/dev/null
