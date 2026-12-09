@@ -25,6 +25,13 @@ func coreNamespaceGVK() schema.GroupVersionKind {
 	return schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}
 }
 
+// configMapGVK backs the administrator-declared StorageClasses feed
+// (storageclasses.go): the declaration ConfigMap in the driver
+// namespace, read unstructured like the rest of the operand state.
+func configMapGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+}
+
 // daemonSetGVK and podListGVK back the lockd migration gate and the
 // planned-rollout step (reconciler.go) on unstructured clients.
 func daemonSetGVK() schema.GroupVersionKind {

@@ -143,7 +143,8 @@ func TestOperandBootstrapNoUnscopedEscalation(t *testing.T) {
 }
 
 // TestOperandDaemonSetRoleScoped pins the namespaced half: exactly the
-// DaemonSet verbs, bound to the reconciler's own service account, in
+// DaemonSet verbs plus the read-only configmaps rule of the
+// declaration feed, bound to the reconciler's own service account, in
 // the installation-namespace idiom of this directory.
 func TestOperandDaemonSetRoleScoped(t *testing.T) {
 	var roles []rbacv1.Role
@@ -172,6 +173,13 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 		{
 			APIGroups: []string{""}, Resources: []string{"pods"},
 			Verbs: []string{"get", "list", "watch", "delete"},
+		},
+		// Read-only access to the kubusan-storageclasses
+		// declaration ConfigMap (storageclasses.go); the
+		// operator never writes ConfigMaps.
+		{
+			APIGroups: []string{""}, Resources: []string{"configmaps"},
+			Verbs: []string{"get"},
 		},
 	}
 	if !reflect.DeepEqual(role.Rules, want) {

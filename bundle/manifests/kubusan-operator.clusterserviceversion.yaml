@@ -402,6 +402,12 @@ spec:
           - list
           - watch
           - delete
+        - apiGroups:
+          - ''
+          resources:
+          - configmaps
+          verbs:
+          - get
         - &id003
           apiGroups:
           - coordination.k8s.io
@@ -554,6 +560,17 @@ spec:
           - storage.k8s.io
           resources:
           - csidrivers
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+        - apiGroups:
+          - storage.k8s.io
+          resources:
+          - storageclasses
           verbs:
           - get
           - list

@@ -117,6 +117,7 @@ CI `bundle` job fails on drift).
 | PriorityClass `kubusan-node-critical` | cluster | the node workloads' pod templates reference it and kubelet/cluster-autoscaler take it seriously: below the 1e9 user ceiling, above every default workload class (system-node-critical is reserved for kube-system, so it cannot be used). Applied **before** the DaemonSets — pods referencing a missing class are rejected |
 | privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive |
 | privileged **SCC grants** (OpenShift only) | cluster | the two **node** service accounts (`node-controller-manager`, `csi-node-plugin`) are added to the `privileged` SCC's users — the same change `oc adm policy add-scc-to-user privileged -z <sa>` makes, so the principals show up where admins expect them. The two CSV service accounts are deliberately *not* granted: their pods are restricted and must be admitted by restricted-v2 |
+| `StorageClass`es you declare | cluster | only what the optional `kubusan-storageclasses` ConfigMap in the install namespace declares — see [Operator-managed storage classes](#operator-managed-storage-classes) below; absent ConfigMap, the operator creates none |
 
 The semantics:
 
@@ -194,6 +195,69 @@ is reserved for kube-system). Real clusters should tune the numbers
 for their node sizes via a GitOps overlay over
 `deploy/kubernetes` (operator installs: the specs are regenerated
 truth, live edits get reverted — see Upgrading).
+
+### Operator-managed storage classes
+
+A `StorageClass` is the one cluster object class the embedded operand
+set cannot carry usefully: its parameters (`lvmVolumeGroup`!) are
+per-cluster handwork, which is why [docs/1 Step 3](1-getting-started.md#step-3--create-a-storageclass)
+makes creating one administrator work. That left a gap in the
+otherwise complete restore story: after an accident (or an aggressive
+teardown), nothing re-created a deleted class until a human applied
+the manifest again — an *upgrade* restored the DaemonSets but not the
+class the workloads' consumers need.
+
+Declare the classes you want the operator to own in a ConfigMap named
+`kubusan-storageclasses` in the install namespace. Every data key
+holds one complete `StorageClass` manifest (key names are free — the
+class is named by the manifest's `metadata.name`):
+
+```console
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubusan-storageclasses
+  namespace: kubusan-system
+data:
+  kubusan-csi: |
+    apiVersion: storage.k8s.io/v1
+    kind: StorageClass
+    metadata:
+      name: kubusan-csi
+    provisioner: kubusan.io
+    parameters:
+      lvmVolumeGroup: kubusan-vg
+    allowVolumeExpansion: true
+EOF
+```
+
+Semantics — exactly the adoption matrix above, per declared class:
+
+* **missing → created**, stamped `kubusan.io/managed=true`; the
+  startup pass of a new operator version re-creates a class deleted
+  since, so **an upgrade (or any operator pod restart) is the repair**
+  with no human in the loop.
+* **marked → moved toward the declaration** within one pass;
+  admin-added labels and annotations survive, an immutable-field
+  conflict (e.g. changing `provisioner`) is a loud log line, never a
+  silent overwrite.
+* **present, unmarked → left alone**: the docs/1-created class you
+  already run keeps its owner; delete it once to hand it over.
+* **never deleted.** Removing a key (or the ConfigMap) stops future
+  reconciliation; it does not delete live classes — deleting classes
+  stays explicit administrator work.
+* **bad entries fail loudly**: an entry that is not a `StorageClass`,
+  lacks `metadata.name`, or does not parse makes the pass report the
+  offending key and retry in 10 s, until the ConfigMap is fixed.
+
+An absent ConfigMap means no behavior change at all: installs that
+manage classes by hand keep the old contract. The reconciler only
+*reads* the ConfigMap (`get` on `configmaps` in the install namespace,
+`storageclasses` cluster-wide in the operand-bootstrap roles), so a
+stale declaration cannot be exploited to write anything else. The RBAC
+flows through both install paths identically (kustomize applies the
+roles; on the OLM path the CSV carries the grants).
 
 ## Install from a subscription
 

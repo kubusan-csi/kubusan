@@ -902,6 +902,12 @@ allowVolumeExpansion: true
 EOF
 ```
 
+Running the operator? Instead of (or in addition to) applying classes by
+hand, you can declare them in the operator's `kubusan-storageclasses`
+ConfigMap and let it own them — a deleted class is then re-created by
+the next install or upgrade. See
+[docs/5, Operator-managed storage classes](5-operator.md#operator-managed-storage-classes).
+
 If you are setting the `mode` parameter to `Linear`, set the StorageClass
 `cdi.kubevirt.io/clone-strategy` annotation to `copy` — and the
 `cloneStrategy` of the StorageProfile patch below to `copy` too, since

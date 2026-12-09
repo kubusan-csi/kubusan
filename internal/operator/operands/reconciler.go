@@ -279,6 +279,15 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		}
 	}
 
+	// Administrator-declared StorageClasses (ConfigMap feed, see
+	// storageclasses.go): after the embedded loop so the CSIDriver the
+	// classes reference already exists, and never when the ConfigMap
+	// is absent — installs that manage classes by hand (docs/1 Step 3)
+	// keep behaving exactly as before the feature.
+	if err := r.ensureDeclaredStorageClasses(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("ensuring declared storage classes: %w", err))
+	}
+
 	// The kubusan-lockd DaemonSet updates OnDelete (an accidental
 	// template restart would drop a node's lease stack); the planned
 	// rollout is this reconciler's job - one old-revision pod per pass
