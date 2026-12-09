@@ -50,9 +50,14 @@ func OverrideOperandImages(objs []*unstructured.Unstructured, override string) (
 	}
 	n := 0
 	for _, obj := range objs {
-		containers, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")
-		initContainers, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "initContainers")
-		for _, list := range [][]any{containers, initContainers} {
+		for _, key := range []string{"containers", "initContainers"} {
+			// NestedSlice returns a deep copy; the edited slice must be
+			// written back with SetNestedSlice for the change to stick.
+			list, found, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", key)
+			if err != nil || !found {
+				continue
+			}
+			changed := false
 			for _, item := range list {
 				c, ok := item.(map[string]any)
 				if !ok {
@@ -65,6 +70,12 @@ func OverrideOperandImages(objs []*unstructured.Unstructured, override string) (
 				if image == repo || strings.HasPrefix(image, repo+":") || strings.HasPrefix(image, repo+"@") {
 					c["image"] = override
 					n++
+					changed = true
+				}
+			}
+			if changed {
+				if err := unstructured.SetNestedSlice(obj.Object, list, "spec", "template", "spec", key); err != nil {
+					return n, fmt.Errorf("writing back %s after image override: %w", key, err)
 				}
 			}
 		}
