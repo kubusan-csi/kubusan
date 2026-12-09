@@ -141,7 +141,7 @@ The semantics:
 |---|---|---|
 | none | fresh OLM install | operator creates it, stamped with the marker; later operator versions update it |
 | marked `kubusan.io/managed=true` | earlier operator version | updated toward the embedded spec of the running release; admin-added labels/annotations survive, the spec is the generated truth |
-| present, unmarked | kustomize install, or a manual `kubectl apply` of `deploy/operator/extras/` | left untouched — the installer stays owner; the operator only fills what is missing. Delete the object to hand it over (it is recreated, marked, within one pass) |
+| present, unmarked | kustomize install, or a manual `kubectl apply` of `deploy/operator/extras/` | left untouched — the installer stays owner; the operator only fills what is missing. This survives operator upgrades: an unmarked workload keeps running its own spec (including an old operand image) while marked siblings move to the new release. Delete the object to hand it over (it is recreated, marked, within one pass, at the embedded version of the running release — verified live on the v0.17.1 → v0.17.2 upgrade) |
 
 The CSV's own pods — the operator and the CSI controller plugin — carry
 no privileged container, no host PID namespace and no hostPath
