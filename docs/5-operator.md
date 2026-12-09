@@ -290,6 +290,46 @@ the image-based index of Step 1A is the preferred path on OpenShift.
   warning in [docs/1-getting-started.md](1-getting-started.md) applies
   to every v0.x upgrade.
 
+### Overriding the operand image (emergency and dev builds)
+
+The operand image is pinned into the operator binary (the embedded
+manifest set), so shipping a hotfix used to mean label surgery: remove
+`kubusan.io/managed`, patch the image, accept that OLM keeps fighting
+you (issue #226). The supported knob instead: set the environment
+variable **`RELATED_IMAGE_KUBUSAN`** and the operand reconciler points
+every marked workload container that ships the driver image (the
+`csi-plugin` and `manager` containers, the `qemu-storage-daemon`
+sidecar, `lockd`) at that reference — every pass, like any other
+drift. Sidecars from other registries are never touched.
+
+On an OLM install, set it through the Subscription (its `config.env`
+wins over the `relatedImages` default OLM injects):
+
+```yaml
+spec:
+  config:
+    env:
+      - name: RELATED_IMAGE_KUBUSAN
+        value: registry.example.com/dev/kubusan:hotfix-123
+```
+
+On a kustomize install, on the cluster controller-manager directly:
+
+```console
+kubectl set env deployment/cluster-controller-manager -n kubusan-system \
+  RELATED_IMAGE_KUBUSAN=registry.example.com/dev/kubusan:hotfix-123
+```
+
+Both converge the DaemonSets within one pass (60 s; the lock stack
+rolls one node at a time, as above). Removing the variable/environment
+entry makes the next pass converge back to the embedded image. What
+the override deliberately does **not** cover: the two workloads OLM
+owns — the operator itself and `csi-controller-plugin` — stay pinned to
+the CSV, because patching them outside a new CSV is exactly the
+unsupportable state this knob replaces. An override is a supported
+state, not an upgrade: record it, and plan the release that carries
+the fix.
+
 ## Removing the driver cleanly
 
 The driver's custom resources — `Volume`, `Snapshot`, `ThinPoolLv` —
