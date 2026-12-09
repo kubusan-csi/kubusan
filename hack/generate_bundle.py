@@ -432,6 +432,11 @@ def build_csv(args, split, permissions, cluster_permissions):
                  "mediatype": "image/png"},
             ],
             "version": args.version,
+            # Optional upgrade-chain edge (release.sh --replaces).  Left
+            # unset by default: a fresh install from a single-version
+            # catalog would fail resolution on a replaces target the
+            # catalog does not carry.
+            **({"replaces": args.replaces} if args.replaces else {}),
             # OLM injects one RELATED_IMAGE_<NAME> environment variable per
             # entry into the CSV's own operator deployment; the operand
             # reconciler reads RELATED_IMAGE_KUBUSAN to redirect the operand
@@ -525,6 +530,9 @@ def main():
                         default="kubusan-csi@kubusan.io",
                         help="placeholder until the community sets up a real address")
     parser.add_argument("--min-kube-version", default="1.31.0")
+    parser.add_argument("--replaces", default="",
+                        help="CSV name this release replaces (empty keeps "
+                             "the chain unset for fresh-install catalogs)")
     parser.add_argument("--package", default="kubusan-csi")
     parser.add_argument("--channel", default="stable")
     args = parser.parse_args()
