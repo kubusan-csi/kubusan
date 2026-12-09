@@ -10,9 +10,9 @@ It changes nothing; creating PVs/VG remains the admin's Runbook job.
 ## Run it
 
 ```console
-$ oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system   # OpenShift only; see below
-$ kubectl apply -k deploy/kubernetes/preflight
-$ tests/preflight/preflight.sh collect
+oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system   # OpenShift only; see below
+kubectl apply -k deploy/kubernetes/preflight
+tests/preflight/preflight.sh collect
 ```
 
 The `scc` grant is needed on OpenShift only: the DaemonSet runs under
@@ -28,7 +28,7 @@ with one `--vg` per shared volume group your StorageClasses reference.
 A custom image works without editing the manifest:
 
 ```console
-$ kubectl kustomize deploy/kubernetes/preflight |
+kubectl kustomize deploy/kubernetes/preflight |
     sed -E 's#image: ghcr.io/kubusan-csi/kubusan:.*#image: my.registry/kubusan:tag#' |
     kubectl apply -f -
 ```
@@ -74,5 +74,5 @@ the `.txt` and is named in the FAIL lines.
 ## Teardown
 
 ```console
-$ kubectl -n kubusan-system delete daemonset/storage-preflight
+kubectl -n kubusan-system delete daemonset/storage-preflight
 ```
