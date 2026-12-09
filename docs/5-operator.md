@@ -626,9 +626,9 @@ is in [6-public-migration.md](6-public-migration.md).
    OperatorHub PRs closed.
 2. **Icon** — settled: "Kubu", the hippo whose body is a SAN storage
    array, is original project artwork: hand-drawn vector geometry in
-   `hack/kubu.svg` (Apache-2.0, copyright the KubuSAN CSI Community —
+   `img/kubu.svg` (Apache-2.0, copyright the KubuSAN CSI Community —
    no third-party or traced material; an early reference image was
-   fully replaced).  `hack/icon.png` is the 512x512 transparent render
+   fully replaced).  `img/kubu-icon.png` is the 512x512 transparent render
    embedded base64 by `make_icon_bytes()`; regenerate it with the
    cairosvg command in the SVG header comment after design changes.
 3. **community-operators PR** — the procedure canon is

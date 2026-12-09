@@ -1,6 +1,6 @@
 # The KubuSAN CSI Plugin
 
-<img src="hack/icon.png" align="right" width="128"
+<img src="img/kubu-icon.png" align="right" width="128"
      alt="Kubu, the KubuSAN mascot: a hippo whose body is a SAN storage array">
 
 > **This is a community fork.** It continues development of the original
@@ -130,7 +130,7 @@ with sources, is in
 [docs/7-kubusan-rename.md](docs/7-kubusan-rename.md).
 
 The artwork
-([hack/kubu.svg](hack/kubu.svg)) is original to this project, under the
+([img/kubu.svg](img/kubu.svg)) is original to this project, under the
 same Apache 2.0 license; please don't reuse it outside the project
 without attribution.
 

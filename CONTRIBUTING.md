@@ -86,7 +86,7 @@ change the source and re-run the generator in the same commit:
 |---|---|---|
 | `deploy/kubernetes/crd/`, `deploy/kubernetes/rbac/role.yaml` | API types and `+kubebuilder:rbac` markers | `make generate` |
 | `bundle/`, `deploy/operator/extras/`, `internal/operator/operands/manifests.yaml` | kustomize manifests under `deploy/kubernetes/` and `config/operator/` | `make bundle` |
-| `hack/icon.png`, `hack/social-preview.png` | `hack/kubu.svg` (the single artwork source) | re-render the SVG (see *Artwork* below) |
+| `img/kubu-icon.png`, `img/kubu-social-preview.png` | `img/kubu.svg` (the single artwork source) | re-render the SVG (see *Artwork* below) |
 
 ## Writing tests
 
@@ -226,9 +226,10 @@ attribute every file without full boilerplate.
 ## Artwork
 
 Every repository graphic renders from the single source
-`hack/kubu.svg`: `hack/icon.png` (512 px) and
-`hack/social-preview.png` (1280×640, white background — the GitHub
-social-preview size).  Change the SVG and re-render the PNGs in the
+`img/kubu.svg`: `img/kubu-icon.png` (512 px) and
+`img/kubu-social-preview.png` (1280×640, white background — the GitHub
+social-preview size); the overview diagram lives beside them with its
+`overview.excalidraw` source.  Change the SVG and re-render the PNGs in the
 same commit; do not draw replacements by hand, and never create
 project artwork with image generators.
 
