@@ -50,7 +50,7 @@ populated (linear mode, some restore paths) the node controller runs
   via `KUBEBUILDER_ASSETS`.  The equivalent manual invocation:
 
   ```console
-  $ WATCH_NAMESPACE=kubusan-system \
+  WATCH_NAMESPACE=kubusan-system \
       KUBEBUILDER_ASSETS="$(bin/setup-envtest-release-0.20 use 1.29.0 --bin-dir bin -p path)" \
       go test ./...
   ```
