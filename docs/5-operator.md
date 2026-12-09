@@ -294,9 +294,9 @@ the image-based index of Step 1A is the preferred path on OpenShift.
 
 OLM steps an installed operator from vN to vN+1 only when both hold:
 
-* the newer CSV **chains** to the installed one - `spec.replaces:
-  kubusan-operator.vN` (or a `spec.skipRange` covering the skipped
-  versions), and
+* the newer CSV **chains** to the installed one - `spec.replaces`
+  naming the installed CSV (or a `spec.skipRange` covering the
+  skipped versions), and
 * the **catalog serves both bundles** - the installed vN and the
   target vN+1.
 
@@ -305,10 +305,11 @@ install from a single-version index (the docs/1 flow) must not fail
 resolution on a `replaces` target the catalog lacks. A release that
 must be upgradeable is therefore cut with the flag:
 
-    ./release.sh --replaces v0.17.2 v0.17.3
+    ./release.sh --replaces v0.17.3 v0.17.2
 
-which bakes `spec.replaces: kubusan-operator.v0.17.2` into the CSV
-and verifies it next to the CSV name check. The community-operators
+which bakes a `spec.replaces` naming the previous CSV (here
+v0.17.2) into the new one, and verifies it next to the CSV name
+check. The community-operators
 copy of such a release inherits the edge - docs/6 Step 4 needs no
 manual CSV surgery.
 
@@ -329,7 +330,7 @@ podman push "${REGISTRY}/kubusan-catalog-index:v0.17.3"
 kubectl -n openshift-marketplace patch catalogsource kubusan-catalog \
     -p '{"spec":{"image":"'"${REGISTRY}/kubusan-catalog-index:v0.17.3"'"}}'
 # with installPlanApproval: Automatic the upgrade plan runs by itself
-kubectl -n kubusan-system get csv    # kubusan-operator.v0.17.3, Succeeded
+kubectl -n kubusan-system get csv    # the new CSV (v0.17.3) reads Succeeded
 ```
 
 `opm` pulls the bundles with the container tool it finds - for a
