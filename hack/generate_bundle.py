@@ -432,6 +432,15 @@ def build_csv(args, split, permissions, cluster_permissions):
                  "mediatype": "image/png"},
             ],
             "version": args.version,
+            # OLM injects one RELATED_IMAGE_<NAME> environment variable per
+            # entry into the CSV's own operator deployment; the operand
+            # reconciler reads RELATED_IMAGE_KUBUSAN to redirect the operand
+            # image without label surgery (issue #226).  An admin override
+            # goes through the Subscription's spec.config.env, which wins
+            # over this injected default.
+            "relatedImages": [
+                {"name": "kubusan", "image": args.image},
+            ],
             "minKubeVersion": args.min_kube_version,
             "installModes": [
                 # KubuSAN installs per namespace (docs/5-operator.md):

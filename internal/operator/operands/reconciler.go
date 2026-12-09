@@ -152,6 +152,13 @@ func SetUpOperandReconciler(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
+	// Emergency/dev images become a supported state without label
+	// surgery (issue #226): RELATED_IMAGE_KUBUSAN, set by OLM from the
+	// CSV's relatedImages or directly on the operator deployment,
+	// redirects the operand image used for the marked workloads.
+	if err := applyOperandImageOverride(objs); err != nil {
+		return err
+	}
 	// Deliberately uncached clients: cluster-scoped objects are outside
 	// the manager cache, and the pass must see live state, not a stale
 	// informer snapshot.
