@@ -61,6 +61,16 @@ jobs:
               # 48063168160).  '**/*.md' covers every depth including
               # the root ('**' matches zero segments there).
               - '!**/*.md'
+              # artwork and diagram sources carry no executable
+              # surface: a PNG/SVG/Excalidraw change cannot break the
+              # build, the container, the bundle or the overlays (the
+              # full chain for img/overview.png in PR #231 proved the
+              # waste).  img/** catches any future asset type in the
+              # image directory.
+              - '!**/*.png'
+              - '!**/*.svg'
+              - '!**/*.excalidraw'
+              - '!img/**'
 
   test:
     name: Build, lint and unit tests
