@@ -378,12 +378,15 @@ copy of such a release inherits the edge - docs/6 Step 4 needs no
 manual CSV surgery.
 
 To serve the upgrade, rebuild the docs/1 Step 1A index so it carries
-**both** versions, and repoint the CatalogSource.  (A chain release's
-bundle always references its predecessor; an index that omits that
-predecessor gets rejected by `opm index add` with "replaces
-nonexistent bundle" unless it passes `--permissive` - which is exactly
-what the docs/1 single-bundle recipe does, and why OLM installs a
-single channel head with a dangling edge without trouble.)
+**both** versions, and repoint the CatalogSource.  An index must
+resolve the replaces chain **completely**: `opm index add` rejects a
+bundle whose `spec.replaces` target is absent ("replaces nonexistent
+bundle"), and with `--permissive` it builds but silently drops the
+bundle from the channel - OLM then reports "no operators found"
+(both failure modes verified on the v0.17.3 → v0.17.4 test,
+2026-12-10).  Releases cut with `release.sh --replaces` therefore
+need every chained predecessor in the index, down to the first
+release without `spec.replaces` (as of v0.17.4: v0.17.2, v0.17.3).
 
 ```console
 # resolve each bundle to its digest (same recipe as docs/1 Step 1A)
