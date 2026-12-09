@@ -73,7 +73,7 @@ func TestOverrideOperandImagesRepoMatching(t *testing.T) {
 				"name": "node-controller-manager",
 			},
 		}}
-		var containers []any
+		containers := make([]any, 0, len(images))
 		for i, image := range images {
 			name := "manager"
 			if i > 0 {

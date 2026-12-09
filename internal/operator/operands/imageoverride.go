@@ -3,6 +3,7 @@
 package operands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -34,7 +35,7 @@ const OperandImageOverrideEnv = "RELATED_IMAGE_KUBUSAN"
 // the same anchor shape).
 func OverrideOperandImages(objs []*unstructured.Unstructured, override string) (int, error) {
 	if strings.TrimSpace(override) == "" {
-		return 0, fmt.Errorf("operand image override must not be empty")
+		return 0, errors.New("operand image override must not be empty")
 	}
 	if strings.ContainsAny(override, " \t\n") {
 		return 0, fmt.Errorf("operand image override %q contains whitespace", override)
