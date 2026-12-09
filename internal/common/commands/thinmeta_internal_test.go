@@ -54,10 +54,10 @@ func TestParsePoolMetaReport(t *testing.T) {
 }
 
 func TestParseTmetaLayout(t *testing.T) {
-	pvs := "/dev/loop0,1048576\n/dev/sdb1,2097152.00\n"
+	pvs := "/dev/loop0,1048576\n/dev/sdb1,2097152.00\n/dev/sdd,68157440\n"
 	extent := "  4194304\n"
 	t.Run("single PE", func(t *testing.T) {
-		regions, total, skip, err := parseTmetaLayout([]byte("  linear,/dev/loop0(407)\n"), []byte(extent), []byte(pvs))
+		regions, total, skip, err := parseTmetaLayout([]byte("  linear,/dev/loop0(407),4194304\n"), []byte(extent), []byte(pvs))
 		if err != nil || skip != "" {
 			t.Fatalf("skip=%q err=%v", skip, err)
 		}
@@ -69,8 +69,24 @@ func TestParseTmetaLayout(t *testing.T) {
 			t.Fatalf("region = %+v, want offset %d", regions[0], want)
 		}
 	})
+	t.Run("multi-extent segment shown only by its first PE keeps its seg_size (issue #224)", func(t *testing.T) {
+		// LVM 2.03.33-RHEL9 reports "linear,/dev/sdd(1863)" for an 8 MiB
+		// contiguous _tmeta; deriving the length from the absent PE range
+		// truncated the image to 4 MiB and thin_check refused healthy
+		// metadata with "mapping top-level: node error: io error".
+		regions, total, skip, err := parseTmetaLayout([]byte("  linear,/dev/sdd(1863),8388608\n"), []byte(extent), []byte(pvs))
+		if err != nil || skip != "" {
+			t.Fatalf("skip=%q err=%v", skip, err)
+		}
+		if len(regions) != 1 || total != 8388608 || regions[0].length != 8388608 {
+			t.Fatalf("regions=%v total=%d, want one 8388608-byte region", regions, total)
+		}
+		if want := int64(68157440 + 1863*4194304); regions[0].offset != want {
+			t.Fatalf("offset = %d, want %d", regions[0].offset, want)
+		}
+	})
 	t.Run("PE range and multi-segment across PVs concatenate in order", func(t *testing.T) {
-		segs := "linear,/dev/loop0(0-3)\nlinear,/dev/sdb1(10-11)\n"
+		segs := "linear,/dev/loop0(0-3),16777216\nlinear,/dev/sdb1(10-11),8388608\n"
 		regions, total, skip, err := parseTmetaLayout([]byte(segs), []byte(extent), []byte(pvs))
 		if err != nil || skip != "" || len(regions) != 2 || total != 6*4194304 {
 			t.Fatalf("skip=%q err=%v regions=%v total=%d", skip, err, regions, total)
@@ -80,26 +96,32 @@ func TestParseTmetaLayout(t *testing.T) {
 		}
 	})
 	t.Run("non-linear segments are a skip, not an error", func(t *testing.T) {
-		_, _, skip, err := parseTmetaLayout([]byte("raid1,/dev/loop0(0-3)\n"), []byte(extent), []byte(pvs))
+		_, _, skip, err := parseTmetaLayout([]byte("raid1,/dev/loop0(0-3),16777216\n"), []byte(extent), []byte(pvs))
 		if err != nil || skip == "" {
 			t.Fatalf("skip=%q err=%v", skip, err)
 		}
 	})
 	t.Run("unknown PV is an error", func(t *testing.T) {
-		_, _, _, err := parseTmetaLayout([]byte("linear,/dev/sdz(0-3)\n"), []byte(extent), []byte(pvs))
+		_, _, _, err := parseTmetaLayout([]byte("linear,/dev/sdz(0-3),16777216\n"), []byte(extent), []byte(pvs))
 		if err == nil {
 			t.Fatal("a PV missing from the pvs report must error")
 		}
 	})
+	t.Run("unreadable segment size is an error", func(t *testing.T) {
+		_, _, _, err := parseTmetaLayout([]byte("linear,/dev/loop0(0),??\n"), []byte(extent), []byte(pvs))
+		if err == nil {
+			t.Fatal("an unreadable seg_size must error rather than truncate the image")
+		}
+	})
 	t.Run("garbage extent size is an error", func(t *testing.T) {
-		_, _, _, err := parseTmetaLayout([]byte("linear,/dev/loop0(0)\n"), []byte("  ??\n"), []byte(pvs))
+		_, _, _, err := parseTmetaLayout([]byte("linear,/dev/loop0(0),4194304\n"), []byte("  ??\n"), []byte(pvs))
 		if err == nil {
 			t.Fatal("an unreadable extent size must error")
 		}
 	})
 	t.Run("advisory lines are skipped", func(t *testing.T) {
 		_, _, skip, err := parseTmetaLayout(
-			[]byte("  Reading VG shared without a lock\nlinear,/dev/loop0(7)\n"), []byte(extent), []byte(pvs))
+			[]byte("  Reading VG shared without a lock\nlinear,/dev/loop0(7),4194304\n"), []byte(extent), []byte(pvs))
 		if err != nil || skip != "" {
 			t.Fatalf("skip=%q err=%v", skip, err)
 		}
@@ -145,7 +167,7 @@ func TestValidateZeroSuperblock(t *testing.T) {
 	pv := withTempPV(t, pattern)
 	fake.AddSequence("lvm",
 		fakeexec.Result{ExitCode: 0, Stdout: "  twi---tz--,,[pool_tmeta]"},
-		fakeexec.Result{ExitCode: 0, Stdout: "  linear," + pv + "(0-1)"},
+		fakeexec.Result{ExitCode: 0, Stdout: "  linear," + pv + "(0-1),2097152"},
 		fakeexec.Result{ExitCode: 0, Stdout: "  1048576"}, // vg_extent_size
 		fakeexec.Result{ExitCode: 0, Stdout: "  " + pv + ",4096"},
 	)
@@ -171,7 +193,7 @@ func TestValidateFreshPoolProceeds(t *testing.T) {
 	pv := withTempPV(t, nil) // all zeros
 	fake.AddSequence("lvm",
 		fakeexec.Result{ExitCode: 0, Stdout: "  twi---tz--,,[pool_tmeta]"},
-		fakeexec.Result{ExitCode: 0, Stdout: "  linear," + pv + "(0-1)"},
+		fakeexec.Result{ExitCode: 0, Stdout: "  linear," + pv + "(0-1),2097152"},
 		fakeexec.Result{ExitCode: 0, Stdout: "  1048576"},
 		fakeexec.Result{ExitCode: 0, Stdout: "  " + pv + ",4096"},
 	)
@@ -191,7 +213,7 @@ func TestValidateRunsThinCheck(t *testing.T) {
 	segs := func(pv string) []fakeexec.Result {
 		return []fakeexec.Result{
 			{ExitCode: 0, Stdout: "  twi---tz--,,[pool_tmeta]"},
-			{ExitCode: 0, Stdout: "  linear," + pv + "(0-1)"},
+			{ExitCode: 0, Stdout: "  linear," + pv + "(0-1),2097152"},
 			{ExitCode: 0, Stdout: "  1048576"},
 			{ExitCode: 0, Stdout: "  " + pv + ",4096"},
 		}
@@ -279,7 +301,7 @@ func TestSuperblockGone(t *testing.T) {
 		pv := withTempPV(t, nil)
 		fake.AddSequence("lvm",
 			fakeexec.Result{ExitCode: 0, Stdout: "  twi-a-tz--,active,[pool_tmeta]"},
-			fakeexec.Result{ExitCode: 0, Stdout: "  linear," + pv + "(0-1)"},
+			fakeexec.Result{ExitCode: 0, Stdout: "  linear," + pv + "(0-1),2097152"},
 			fakeexec.Result{ExitCode: 0, Stdout: "  1048576"},
 			fakeexec.Result{ExitCode: 0, Stdout: "  " + pv + ",4096"},
 		)
@@ -293,7 +315,7 @@ func TestSuperblockGone(t *testing.T) {
 		pv := withTempPV(t, []byte{9, 9, 9})
 		fake.AddSequence("lvm",
 			fakeexec.Result{ExitCode: 0, Stdout: "  twi-a-tz--,active,[pool_tmeta]"},
-			fakeexec.Result{ExitCode: 0, Stdout: "  linear," + pv + "(0-1)"},
+			fakeexec.Result{ExitCode: 0, Stdout: "  linear," + pv + "(0-1),2097152"},
 			fakeexec.Result{ExitCode: 0, Stdout: "  1048576"},
 			fakeexec.Result{ExitCode: 0, Stdout: "  " + pv + ",4096"},
 		)
