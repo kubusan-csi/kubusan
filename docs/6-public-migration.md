@@ -130,9 +130,8 @@ for ref in v0.17.1 sha256:64a0d033d6906b87ac78ef1f848a540a85ba180afbe3e5dbc29514
    `img/kubu-social-preview.png` (Kubu on white, 1280×640 — GitHub's
    recommended size; rendered from `img/kubu.svg`).  The section only
    appears once the repository is public; it cannot be set via the API.
-   **OPEN** — `img/kubu-social-preview.png` is ready (rendered from
-   `img/kubu.svg`); the upload on the Settings page is the one flip
-   action still outstanding (verified absent 2026-12-07).
+   **Done 2026-12-09** — `img/kubu-social-preview.png` (rendered from
+   `img/kubu.svg`) uploaded on the Settings page.
 6. **Branch protection** — protect `main`: required status checks
    *DCO sign-off*, *Build, lint and unit tests*, *Bundle, extras and
    embedded operands in sync*, *Container image builds* and
