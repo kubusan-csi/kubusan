@@ -21,6 +21,9 @@
 #     --push-opts "OPTS"    extra flags for index pushes (e.g.
 #                           "--tls-verify=false" for an internal registry
 #                           without a trusted cert)
+#     --vg VG               volume group for the script-owned smoke
+#                           storage class (default kubusan-vg, the
+#                           docs/1 worked example)
 #
 # Prerequisites: logged-in oc (cluster-admin), opm in PATH (the
 # docs/1 pin v1.74.0), both bundle tags live on quay.io, and the VG
@@ -36,7 +39,7 @@
 
 set -o errexit -o pipefail -o nounset
 
-from="" to="" registry="" namespace="kubusan-system"
+from="" to="" registry="" namespace="kubusan-system" vg="kubusan-vg"
 read -r -a container_cli <<< "${CONTAINER_CLI:-podman}"
 push_opts="${PUSH_OPTS:-}"
 catalog_ns="${CATALOG_NS:-openshift-marketplace}"
@@ -51,6 +54,7 @@ while test $# -gt 0; do
 	--to) test $# -ge 2 || fail "--to needs a value"; to="$2"; shift 2 ;;
 	--registry) test $# -ge 2 || fail "--registry needs a value"; registry="$2"; shift 2 ;;
 	--namespace) test $# -ge 2 || fail "--namespace needs a value"; namespace="$2"; shift 2 ;;
+	--vg) test $# -ge 2 || fail "--vg needs a value"; vg="$2"; shift 2 ;;
 	--container-cli) test $# -ge 2 || fail "--container-cli needs a value"; read -r -a container_cli <<< "$2"; shift 2 ;;
 	--push-opts) test $# -ge 2 || fail "--push-opts needs a value"; push_opts="$2"; shift 2 ;;
 	*) fail "unknown argument: $1 (see the header)" ;;
@@ -177,11 +181,11 @@ if test -n "${vscs}"; then
 	# shellcheck disable=SC2086
 	oc delete ${vscs} --ignore-not-found >/dev/null
 fi
-scs="$( oc get storageclass -o name 2>/dev/null | grep 'kubusan' || true )"
-if test -n "${scs}"; then
-	# shellcheck disable=SC2086
-	oc delete ${scs} --ignore-not-found >/dev/null
-fi
+# StorageClasses are administrator-owned (docs/1 Step 3 is handwork by
+# design - the operator owns CSIDriver/VolumeSnapshotClass but never a
+# StorageClass), so this teardown NEVER deletes one: an administrator's
+# classes must survive a test run untouched.  The smoke below brings
+# its own script-owned class instead.
 
 # --- 2) fresh install of FROM (single-version catalog, docs/1 flow) ------
 bundle_from="$( resolve_bundle "${from}" )"
@@ -220,8 +224,6 @@ test "$( sub_installed )" = "kubusan-operator.${from}" ||
 oc -n "${namespace}" wait --for=condition=Ready pod \
 	-l app.kubernetes.io/name=kubusan --timeout=300s >/dev/null ||
 	fail "no Ready kubusan pod after installing ${from}"
-oc get storageclass kubusan-thin >/dev/null 2>&1 ||
-	fail "storage class kubusan-thin missing after installing ${from}"
 
 # the installed operand image really is FROM before the step
 case "$( operand_image )" in
@@ -266,6 +268,16 @@ esac
 
 note "provisioning smoke on ${to}"
 oc create namespace kubusan-upgrade-test >/dev/null 2>&1 || true
+oc apply -f - <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kubusan-upgradetest
+provisioner: kubusan.io
+parameters:
+  lvmVolumeGroup: ${vg}
+allowVolumeExpansion: true
+EOF
 oc -n kubusan-upgrade-test apply -f - <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -273,7 +285,7 @@ metadata:
   name: upg-smoke
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: kubusan-thin
+  storageClassName: kubusan-upgradetest
   resources:
     requests:
       storage: 16Mi
@@ -288,5 +300,6 @@ while true; do
 	sleep 5
 done
 oc delete namespace kubusan-upgrade-test --wait=false >/dev/null
+oc delete storageclass kubusan-upgradetest --ignore-not-found >/dev/null
 
 echo "UPGRADE-VN PASSED (${from} -> ${to})"
