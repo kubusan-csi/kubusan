@@ -3,6 +3,39 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.17.3 — 2026-12-09
+
+### Added
+
+- **Operand image override through the Subscription (issue #226,
+  PR #239).**  The CSV now carries a `relatedImages` entry
+  (`kubusan`), and the operand reconciler honours the
+  `RELATED_IMAGE_KUBUSAN` variable OLM injects from it: set it in the
+  Subscription's `spec.config.env` and every operand container drawn
+  from the release's own image repository (Deployments and
+  DaemonSets) moves to the override - emergency fixes and dev builds
+  without label surgery.  Images from other repositories and the
+  CSV-owned operator/controller deployments stay pinned by design
+  (docs/5-operator.md, "Overriding the operand image").
+
+- **`release.sh --replaces` (PR #240)** cuts the OLM upgrade chain
+  into the released CSV at cut time - `spec.replaces:
+  kubusan-operator.vPREV`, verified next to the CSV name check -
+  instead of leaving it as bundle surgery after the fact.  Opt-in:
+  a flag-less cut keeps the CSV fresh-installable from
+  single-version catalogs (docs/5-operator.md, "Upgrading through a
+  self-hosted catalog").
+
+### Fixed
+
+- `tests/t/vm-clone-meta-extend.sh` (the v0.17.2 regression probe)
+  found its way through its first live runs: `lvextend` long options
+  take their value as a separate word (PR #241), and the metadata to
+  grow lives on the PV-named thin pool (`pvc-<uid>`), not the
+  `thin-pvc-<uid>` volume inside it (PR #242).  First clean PASS
+  2026-12-09 on the three-node ocp4bm lab
+  (docs/10-test-status.md).
+
 ## v0.17.2 — 2026-12-09
 
 ### Fixed
