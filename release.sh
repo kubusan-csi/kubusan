@@ -21,14 +21,14 @@
 #      build bundle/ as quay.io/kubusan-csi/kubusan-operator-bundle:vX.Y.Z,
 #      push it and verify with operator-sdk bundle validate
 #      --select-optional name=operatorhub.
-#   5. OLM upgrade path (manual, at community-operators submission
-#      time - docs/6-public-migration.md Step 4): the first listed
-#      version ships without replaces/skipRange.  Every later release
-#      must set spec.replaces: kubusan-operator.vPREV (or a
-#      spec.skipRange covering the versions it skips) in the
-#      community-operators copy of the CSV before opening that PR.
-#      The CSV generated here carries neither field; this script only
-#      prints the reminder.
+#   5. OLM upgrade path (issue #226): the first listed version ships
+#      without replaces/skipRange.  Pass --replaces to this script to
+#      cut the release with spec.replaces: kubusan-operator.vPREV baked
+#      into the CSV - what self-hosted catalogs (docs/1 flow) and the
+#      community-operators copy (docs/6-public-migration.md Step 4)
+#      both need to resolve vN -> vN+1.  Without the flag the CSV
+#      carries no chain, which is correct for fresh installs from
+#      single-version catalogs.
 #
 # --dry-run performs every step of a real release - all edits, make
 # generate, make bundle, every verification - but commits nothing: it
@@ -61,17 +61,28 @@ RED='\033[0;31m'
 RESET='\033[0m'
 
 DRY_RUN=0
-if test "${1:-}" = "--dry-run"; then
-    DRY_RUN=1
-    shift
-fi
+REPLACES=0
+while test $# -gt 0; do
+    case "$1" in
+        --dry-run) DRY_RUN=1; shift ;;
+        --replaces) REPLACES=1; shift ;;
+        *) break ;;
+    esac
+done
 
 if test $# != 2; then
-    echo "Usage: $0 [--dry-run] VERS PREV_VERS" >&2
+    echo "Usage: $0 [--dry-run] [--replaces] VERS PREV_VERS" >&2
     exit 1
 fi
 VERSION=$1
 PREV_VERSION=$2
+
+# --replaces writes spec.replaces: kubusan-operator.PREV_VERSION into the
+# CSV (the OLM upgrade chain, issue #226).  Opt-in by design: the default
+# empty chain keeps fresh installs from single-version catalogs working
+# (a replaces target the catalog lacks fails resolution).  Cut with
+# --replaces when the release must be upgradeable from PREV_VERSION in
+# catalogs that carry both (self-hosted index, community-operators).
 
 # Prerelease suffixes (v0.17.0-beta) are valid semver and valid OCI tags.
 if ! [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -219,12 +230,22 @@ require "^BUNDLE_VERSION ?[?]= ${NUMERIC_VERSION}$" Makefile
 # sync" job fails on the release merge.
 printf '%b\n' "${GREEN}Regenerating derived files and the operator bundle for ${VERSION}${RESET}"
 make generate
-make bundle
+if test "$REPLACES" = 1; then
+    printf '%b\n' "${GREEN}with upgrade chain: replaces kubusan-operator.${PREV_VERSION}${RESET}"
+    make bundle BUNDLE_REPLACES="kubusan-operator.${PREV_VERSION}"
+else
+    make bundle
+fi
 
 # The CSV is named for the version; a bundle that did not pick up the
 # new version must fail the release right here.
 require "name: kubusan-operator.${VERSION}" \
     bundle/manifests/kubusan-operator.clusterserviceversion.yaml
+
+if test "$REPLACES" = 1; then
+    require "replaces: kubusan-operator.${PREV_VERSION}" \
+        bundle/manifests/kubusan-operator.clusterserviceversion.yaml
+fi
 
 if test "$DRY_RUN" = 1; then
     printf '%b\n' "${GREEN}Dry run passed: every edit landed, every check matched, generators ran clean.${RESET}"
@@ -248,9 +269,10 @@ echo "  git tag ${VERSION} && git push <github-remote> ${VERSION}"
 echo "and push the operator bundle image for ${VERSION} (see the flow header)."
 printf '%b\n' "${YELLOW}Manual review in the release PR:${RESET}"
 echo "  - README banner: the wording around **${VERSION}** (pre-release phrasing) must fit this release."
-echo "  - OLM upgrade path: for the community-operators submission after the first,"
-echo "    set spec.replaces: kubusan-operator.${PREV_VERSION} (or a skipRange) in that"
-echo "    repository's CSV before opening the PR (docs/6-public-migration.md Step 4)."
+echo "  - OLM upgrade path: ${YELLOW}if this cut did not use --replaces${RESET}, set"
+echo "    spec.replaces: kubusan-operator.${PREV_VERSION} (or a skipRange) in the"
+echo "    community-operators CSV copy before opening that PR"
+echo "    (docs/6-public-migration.md Step 4)."
 echo "  - OLM containerImage: the community-operators CSV copy must set containerImage"
 echo "    to the Quay BUNDLE image (docs/6-public-migration.md Step 4). 'make bundle'"
 echo "    pins the OPERAND image in this repo's CSV, so the two copies diverge by"

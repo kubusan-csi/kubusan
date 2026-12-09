@@ -19,12 +19,13 @@ repo_root="$(realpath -e "${script_dir}/..")"
 version="${BUNDLE_VERSION:-}"
 image="${BUNDLE_IMAGE:-}"
 min_kube_version="${MIN_KUBE_VERSION:-1.31.0}"
+replaces="${BUNDLE_REPLACES:-}"
 created_at="${BUNDLE_CREATED_AT:-}"
 kubectl="${KUBECTL:-kubectl}"
 
 usage() {
 	cat <<EOF
-Usage: $(basename "$0") [--version X.Y.Z] [--image REF] [--min-kube-version V]
+Usage: $(basename "$0") [--version X.Y.Z] [--image REF] [--min-kube-version V] [--replaces CSV-NAME]
 
 --version/--image (or BUNDLE_VERSION/BUNDLE_IMAGE) are required.
 Other environment variables: MIN_KUBE_VERSION, BUNDLE_CREATED_AT
@@ -40,6 +41,7 @@ while [[ $# -gt 0 ]]; do
 		--version) version="$2"; shift 2 ;;
 		--image) image="$2"; shift 2 ;;
 		--min-kube-version) min_kube_version="$2"; shift 2 ;;
+		--replaces) replaces="$2"; shift 2 ;;
 		-h|--help) usage; exit 0 ;;
 		*) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
 	esac
@@ -72,6 +74,9 @@ args=(
 	--image "${image}"
 	--min-kube-version "${min_kube_version}"
 )
+if [[ -n "${replaces}" ]]; then
+	args+=(--replaces "${replaces}")
+fi
 if [[ -z "${created_at}" ]]; then
 	# Deterministic default: the committer date (releases re-run the
 	# generator without producing timestamp churn in git).

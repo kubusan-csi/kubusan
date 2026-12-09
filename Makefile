@@ -186,7 +186,7 @@ operands: ## Regenerate the operator's embedded operand manifests.
 
 .PHONY: bundle
 bundle: ## Regenerate the OLM bundle, the extras and the embedded operands.
-	hack/generate-bundle.sh --version $(BUNDLE_VERSION) --image $(BUNDLE_IMAGE)
+	hack/generate-bundle.sh --version $(BUNDLE_VERSION) --image $(BUNDLE_IMAGE) $(if $(BUNDLE_REPLACES),--replaces $(BUNDLE_REPLACES),)
 
 .PHONY: bundle-build
 bundle-build: bundle ## Build the operator bundle image $(BUNDLE_IMG).
