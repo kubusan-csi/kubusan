@@ -8,8 +8,8 @@ catalog (see "Install from a subscription" below). The remaining
 OperatorHub-PR tasks are listed at the bottom for maintainers.
 
 Component versions: bundle package `kubusan-csi`,
-channel `stable`, CSV `kubusan-operator.v0.17.2`; operand image
-`ghcr.io/kubusan-csi/kubusan:v0.17.2`; CSV `minKubeVersion` 1.31.
+channel `stable`, CSV `kubusan-operator.v0.17.3`; operand image
+`ghcr.io/kubusan-csi/kubusan:v0.17.3`; CSV `minKubeVersion` 1.31.
 The operand automation described here (the operand reconciler) landed
 with PRs #140/#141.  Releases are fixed-version: every release
 publishes its own bundle image tag
@@ -21,7 +21,7 @@ history.
 
 | Path | What |
 |---|---|
-| `bundle/manifests/` | Generated CSV `kubusan-operator.v0.17.2` + the 4 owned CRDs. Never hand-edit. |
+| `bundle/manifests/` | Generated CSV `kubusan-operator.v0.17.3` + the 4 owned CRDs. Never hand-edit. |
 | `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubusan-csi`, channel `stable`). |
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
 | `config/operator/kustomization.yaml` | Rendering input: renders the `deploy/kubernetes` base unchanged; the image pin lives in the base and the bundle's operand ref comes via `--image`/`BUNDLE_IMAGE` (see Image references). |
@@ -34,7 +34,7 @@ Regenerate after any change to `deploy/kubernetes/**`, and commit the
 result:
 
 ```console
-make bundle             # or: hack/generate-bundle.sh --version X.Y.Z --image ghcr.io/kubusan-csi/kubusan:v0.17.2
+make bundle             # or: hack/generate-bundle.sh --version X.Y.Z --image ghcr.io/kubusan-csi/kubusan:v0.17.3
 make bundle-validate    # downloads operator-sdk to bin/, runs the OperatorHub validator
 make bundle-build       # podman build -t localhost/kubusan-bundle:vX.Y.Z -f bundle.Dockerfile .
 ```
@@ -294,9 +294,9 @@ the image-based index of Step 1A is the preferred path on OpenShift.
 
 OLM steps an installed operator from vN to vN+1 only when both hold:
 
-* the newer CSV **chains** to the installed one - `spec.replaces:
-  kubusan-operator.vN` (or a `spec.skipRange` covering the skipped
-  versions), and
+* the newer CSV **chains** to the installed one - `spec.replaces`
+  naming the installed CSV (or a `spec.skipRange` covering the
+  skipped versions), and
 * the **catalog serves both bundles** - the installed vN and the
   target vN+1.
 
@@ -305,10 +305,11 @@ install from a single-version index (the docs/1 flow) must not fail
 resolution on a `replaces` target the catalog lacks. A release that
 must be upgradeable is therefore cut with the flag:
 
-    ./release.sh --replaces v0.17.2 v0.17.3
+    ./release.sh --replaces v0.17.3 v0.17.2
 
-which bakes `spec.replaces: kubusan-operator.v0.17.2` into the CSV
-and verifies it next to the CSV name check. The community-operators
+which bakes a `spec.replaces` naming the previous CSV (here
+v0.17.2) into the new one, and verifies it next to the CSV name
+check. The community-operators
 copy of such a release inherits the edge - docs/6 Step 4 needs no
 manual CSV surgery.
 
@@ -329,7 +330,7 @@ podman push "${REGISTRY}/kubusan-catalog-index:v0.17.3"
 kubectl -n openshift-marketplace patch catalogsource kubusan-catalog \
     -p '{"spec":{"image":"'"${REGISTRY}/kubusan-catalog-index:v0.17.3"'"}}'
 # with installPlanApproval: Automatic the upgrade plan runs by itself
-kubectl -n kubusan-system get csv    # kubusan-operator.v0.17.3, Succeeded
+kubectl -n kubusan-system get csv    # the new CSV (v0.17.3) reads Succeeded
 ```
 
 `opm` pulls the bundles with the container tool it finds - for a
@@ -603,7 +604,7 @@ The bundle's operand reference is a mandatory generator input:
 Makefile's `BUNDLE_IMAGE` default, the operand repo at tag
 `v$(BUNDLE_VERSION)`. The
 generated CSV therefore shows on the pinned operand tag (currently
-`ghcr.io/kubusan-csi/kubusan:v0.17.2`), never on `:latest`.
+`ghcr.io/kubusan-csi/kubusan:v0.17.3`), never on `:latest`.
 
 To cut a release: bump the version string in
 `internal/common/config/config.go`, copy it to `newTag` in

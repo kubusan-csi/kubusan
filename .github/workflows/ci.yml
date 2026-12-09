@@ -226,6 +226,12 @@ jobs:
           # would become separate argv entries and truncate the program.
           BUNDLE_CREATED_AT=$(python3 -c 'import yaml; print(yaml.safe_load(open("bundle/manifests/kubusan-operator.clusterserviceversion.yaml"))["metadata"]["annotations"]["createdAt"])')
           export BUNDLE_CREATED_AT
+          # The upgrade-chain edge is opt-in at cut time (release.sh
+          # --replaces); a plain make bundle must not drop it, so pin
+          # it to the committed CSV's value too (empty when the CSV
+          # carries no chain).
+          BUNDLE_REPLACES=$(python3 -c 'import yaml; print(yaml.safe_load(open("bundle/manifests/kubusan-operator.clusterserviceversion.yaml"))["spec"].get("replaces",""))')
+          export BUNDLE_REPLACES
           make bundle
           git diff --exit-code -- bundle deploy/operator/extras internal/operator/operands || {
             echo '::error::bundle, extras or embedded operand manifests are out of date; run "make bundle" and commit'
