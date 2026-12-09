@@ -919,8 +919,10 @@ func lvmTmetaRegions(vgName, tmetaName string) ([]metaRegion, int64, string, err
 		"--segments",
 		"--devicesfile", vgName,
 		"--noheadings",
+		"--nosuffix",
+		"--units", "b",
 		"--separator", ",",
-		"--options", "segtype,devices",
+		"--options", "segtype,devices,seg_size",
 		vgName+"/"+tmetaName,
 	)
 	if err != nil {
@@ -957,9 +959,16 @@ func lvmTmetaRegions(vgName, tmetaName string) ([]metaRegion, int64, string, err
 }
 
 // parseTmetaLayout is the pure reader of lvmTmetaRegions.  A metadata
-// LV row looks like "linear,/dev/loop0(407)" or
-// "linear,/dev/sdb1(0-3)" - one device per linear segment, PE numbers
-// inclusive; LVM pads rows with leading blanks.
+// LV row looks like "linear,/dev/loop0(407),4194304" - one row per
+// linear segment: the devices field names the PV and the segment's
+// FIRST PE, and seg_size (bytes, --nosuffix --units b) is the segment's
+// true length.  The length must come from seg_size, never from a PE
+// range in the devices field: LVM 2.03.33-RHEL9 lists only the first PE
+// even for a multi-extent segment, and deriving the length from the
+// missing range truncated the image to one extent - thin_check then
+// refused the healthy metadata with a mapping-tree read error past the
+// image end and the pool could never activate again (issue #224).
+// LVM pads rows with leading blanks.
 func parseTmetaLayout(segments, extentSize, pvStarts []byte) ([]metaRegion, int64, string, error) {
 	extent, err := parseReportBytes(extentSize)
 	if err != nil {
@@ -985,11 +994,15 @@ func parseTmetaLayout(segments, extentSize, pvStarts []byte) ([]metaRegion, int6
 	var total int64
 	for _, line := range segRows {
 		fields := strings.Split(strings.TrimSpace(line), ",")
-		if len(fields) != 2 {
+		if len(fields) != 3 {
 			continue
 		}
 		if fields[0] != "linear" {
 			return nil, 0, fmt.Sprintf("metadata LV has %s segments: no static metadata image can be built", fields[0]), nil
+		}
+		length, err := parseReportBytes([]byte(fields[2]))
+		if err != nil || length <= 0 {
+			return nil, 0, "", fmt.Errorf("could not read the byte size of metadata segment %q", line)
 		}
 		devs := strings.Fields(fields[1])
 		if len(devs) != 1 {
@@ -1003,18 +1016,10 @@ func parseTmetaLayout(segments, extentSize, pvStarts []byte) ([]metaRegion, int6
 		if err != nil {
 			return nil, 0, "", fmt.Errorf("could not parse PE range of %q: %w", devs[0], err)
 		}
-		peEnd := peStart
-		if m[3] != "" {
-			peEnd, err = strconv.ParseInt(m[3], 10, 64)
-			if err != nil {
-				return nil, 0, "", fmt.Errorf("could not parse PE range of %q: %w", devs[0], err)
-			}
-		}
 		start, known := starts[m[1]]
 		if !known {
 			return nil, 0, "", fmt.Errorf("metadata segment device %q is not a PV with a readable pe_start", m[1])
 		}
-		length := (peEnd - peStart + 1) * extent
 		regions = append(regions, metaRegion{pvName: m[1], offset: start + peStart*extent, length: length})
 		total += length
 	}
@@ -1025,7 +1030,10 @@ func parseTmetaLayout(segments, extentSize, pvStarts []byte) ([]metaRegion, int6
 }
 
 // metaDevicesPattern matches the lvs "devices" spelling
-// "/dev/sdb1(0-3)" (single PE: "/dev/sdb1(4)").
+// "/dev/sdb1(0-3)" where a range is shown and, on the LVM builds that
+// show only a segment's first PE (2.03.33-RHEL9), "/dev/sdb1(4)".  The
+// start PE is the only number the parser uses; the length comes from
+// seg_size (see parseTmetaLayout and issue #224).
 var metaDevicesPattern = regexp.MustCompile(`^(.+)\((\d+)(?:-(\d+))?\)$`)
 
 // parseReportBytes reads an "--nosuffix --units b" report number; LVM
