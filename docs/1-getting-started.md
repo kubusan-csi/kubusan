@@ -124,6 +124,123 @@ yet; read "Known exposure" in [SECURITY.md](../SECURITY.md) and
 consider applying the `deploy/kubernetes/csi/nbd-restrict.yaml`
 NetworkPolicy template.
 
+## Quickstart — the operator path in one block
+
+The shortest complete route from "logged in to an OpenShift cluster
+with a shared LUN" to a first volume. Every comment line names the
+detail step below it; the details carry the explanations, the traps
+and the alternatives (other registries, the catalog variants, Linear
+mode) — read them before anything beyond a lab depends on this run.
+Two placeholders only, both in the Step 2 line: the node and the LUN.
+
+```console
+# Step 1A.1 - install opm (one-off, no cluster access needed)
+$ mkdir -p ~/bin
+$ curl -sL -o ~/bin/opm https://github.com/operator-framework/operator-registry/releases/download/v1.74.0/linux-amd64-opm
+$ chmod +x ~/bin/opm
+$ export PATH="$HOME/bin:$PATH"
+# Step 1A.2 - resolve the public bundle to its digest (podman; docker works where it reads podman)
+$ podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1
+$ BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.1 --format '{{.Digest}}')
+# Step 1A.3 - serve from the cluster's internal registry (any registry you can push to works - see Step 1A.3)
+$ oc new-project kubusan-catalog 2>/dev/null || true
+$ oc registry login
+$ export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
+$ oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift-marketplace -n kubusan-catalog
+# Step 1A.4 - build the catalog index and push it
+$ opm index add --bundles "${BUNDLE}" --generate
+$ sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
+$ podman build -t "${REGISTRY}/kubusan-catalog-index:v0.17.1" -f index.Dockerfile .
+$ podman push "${REGISTRY}/kubusan-catalog-index:v0.17.1"
+# Step 1A.5 - serve the index (the namespace is load-bearing: openshift-marketplace)
+$ kubectl apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: kubusan-catalog
+  namespace: openshift-marketplace
+spec:
+  displayName: KubuSAN (beta)
+  publisher: kubusan-csi
+  sourceType: grpc
+  image: ${REGISTRY}/kubusan-catalog-index:v0.17.1
+EOF
+# Step 1A.6 - wait for the catalog to resolve
+$ kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s
+# Step 1A.7 - the driver namespace: plain is right, the operator labels it itself
+$ kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubusan-system
+EOF
+# Step 1A.8 - start the operator; from its pod being up it deploys everything else
+$ kubectl apply -f - <<EOF
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kubusan-operator-group
+  namespace: kubusan-system
+spec:
+  targetNamespaces:
+    - kubusan-system
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: kubusan-csi
+  namespace: kubusan-system
+spec:
+  channel: stable
+  name: kubusan-csi
+  source: kubusan-catalog
+  sourceNamespace: openshift-marketplace
+  startingCSV: kubusan-operator.v0.17.1
+  installPlanApproval: Automatic
+EOF
+# Step 1A.9 - verify: the CSV reads Succeeded, then all pods Ready (about a minute)
+$ kubectl -n kubusan-system get csv
+$ kubectl -n kubusan-system get pods
+# Step 2 - shared VG: ONE node that sees the LUN creates it (the VG lives on the shared disk - every other node picks it up without any manual step; SSH closed? oc debug node/<node> + chroot /host)
+$ ssh core@<any-node-that-sees-the-lun> 'sudo lvm vgcreate --config "global { use_lvmlockd = 1 }" --devicesfile kubusan-vg --metadatasize 64M --shared kubusan-vg /dev/<your-lun>'
+# Step 3 - the StorageClass (VG name from Step 2)
+$ kubectl apply -f - <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  annotations:
+    cdi.kubevirt.io/clone-strategy: csi-clone
+  name: kubusan-csi
+provisioner: kubusan.io
+parameters:
+  lvmVolumeGroup: kubusan-vg
+allowVolumeExpansion: true
+EOF
+# Step 3, OpenShift Virtualization only - teach CDI about this volume type (Step 3 explains the sets)
+$ kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
+# Step 4 - the first volume
+$ kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: my-pvc
+spec:
+  storageClassName: kubusan-csi
+  volumeMode: Block
+  resources:
+    requests:
+      storage: 100Gi
+  accessModes:
+    - ReadWriteOnce
+EOF
+$ kubectl get pvc my-pvc   # STATUS Bound within a few seconds
+# Step 5 (optional) - verify every node's shared-storage state from a checkout of this release
+# (grant BEFORE apply, or every pod creation is rejected; details and teardown in Step 5)
+$ oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system
+$ kubectl apply -k deploy/kubernetes/preflight   # edit --vg in preflight-daemonset.yaml first
+$ tests/preflight/preflight.sh collect           # QUORUM table; reports under ./preflight-report-<time>/
+```
+
 ## Choosing an installation path
 
 Both paths deploy the identical workloads (two controller Deployments,
