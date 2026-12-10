@@ -82,7 +82,14 @@ func pickByIDPath(links []string, canonical string) (string, error) {
 // must not re-pvcreate), a PV of a FOREIGN vg is a hard refusal, and
 // anything else falls through to the content gate.
 func (r *KubuSanStorageNodeReconciler) deviceIsPV(path string) (vg string, isPV bool, err error) {
-	out, err := r.lvm("pvs", "--noheadings", "--separator", "|", "-o", "vg_name", path)
+	// The scan must NOT consult any devices file: this check's whole
+	// subject is a device that is in no devices file yet (a raw LUN),
+	// and hosts with use_devicesfile on answer the scoped query with
+	// "Cannot use ...: device is not in devices file" - an error this
+	// function has no clean answer for (issue #265, wedged grow on
+	// ocp4bm).  Create verbs bypass the filter on their own; only the
+	// label scan needs the unscoped seam.
+	out, err := r.lvmUnscoped("pvs", "--noheadings", "--separator", "|", "-o", "vg_name", path)
 	if err != nil {
 		// "Failed to find physical volume" is the clean no-label answer.
 		if strings.Contains(string(out.Stdout)+string(out.Stderr), "Failed to find physical volume") {

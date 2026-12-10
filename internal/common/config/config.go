@@ -92,8 +92,9 @@ const (
 	//
 	// Deliberately NOT in here: devices/global_filter and any devicesfile
 	// setting - the driver keeps scoping every command with its own
-	// "--devicesfile <vg>" convention; and local/host_id, which belongs
-	// into the host's lvmlocal.conf (written from the central
+	// "--devicesfile <vg>" convention (the one exception is
+	// LvmLockdConfigUnscoped, see there); and local/host_id, which
+	// belongs into the host's lvmlocal.conf (written from the central
 	// host-id ConfigMap by the node controller, see
 	// internal/manager/node/hostid.go) so that admin tools and the
 	// sidecar see the same identity.
@@ -101,7 +102,30 @@ const (
 		"thin_check_options = [ \"-q\", \"--clear-needs-check-flag\", \"--skip-mappings\" ] } " +
 		"config { validate_metadata = \"none\" } " +
 		"devices { multipath_component_detection = 0 md_component_detection = 0 } " +
-		"backup { backup = 0 archive = 0 } " +
+		lvmConfigTail
+
+	// LvmLockdConfigUnscoped is LvmLockdConfig plus
+	// devices/use_devicesfile = 0, for the one query that must see a
+	// device OUTSIDE every devices file: the wizard's pre-pvcreate PV
+	// check on a raw LUN (internal/manager/node deviceIsPV).  On hosts
+	// with use_devicesfile on - the lvm2 2.03 default, and KubuSAN's
+	// lockspace starter maintains per-VG devices files - a plain
+	// `lvm pvs <path>` consults the host's active devices file and
+	// answers with "Cannot use ...: device is not in devices file"
+	// instead of the clean no-label verdict, which wedged the first
+	// live grow (issue #265).  Create verbs (pvcreate, vgextend) take
+	// their command-line device past the filter themselves, so ONLY
+	// this label scan needs the unscoped variant; everything else
+	// keeps the driver's --devicesfile scoping.
+	LvmLockdConfigUnscoped = "global { use_lvmlockd = 1 io_memory_size = 32768 " +
+		"thin_check_options = [ \"-q\", \"--clear-needs-check-flag\", \"--skip-mappings\" ] } " +
+		"config { validate_metadata = \"none\" } " +
+		"devices { multipath_component_detection = 0 md_component_detection = 0 use_devicesfile = 0 } " +
+		lvmConfigTail
+
+	// lvmConfigTail is the trailing sections shared by both LVM config
+	// variants above.
+	lvmConfigTail = "backup { backup = 0 archive = 0 } " +
 		"activation { reserved_memory = 0 }"
 
 	// HostIDConfigMapName is the ConfigMap (in the driver namespace)

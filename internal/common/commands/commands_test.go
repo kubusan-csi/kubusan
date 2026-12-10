@@ -10,6 +10,28 @@ import (
 	"time"
 )
 
+func TestWithUnscopedLvmConfig(t *testing.T) {
+	t.Parallel()
+	// Shape mirrors WithLvmConfig: injected right after the verb,
+	// exactly one --config, non-lvm argv untouched.
+	got := WithUnscopedLvmConfig("lvm", "pvs", "-o", "vg_name", "/dev/x")
+	if got[0] != "lvm" || got[1] != "pvs" || got[2] != "--config" {
+		t.Fatalf("injection shape wrong: %v", got)
+	}
+	if n := strings.Count(strings.Join(got, " "), "--config"); n != 1 {
+		t.Fatalf("exactly one --config expected, got %d: %v", n, got)
+	}
+	if !strings.Contains(got[3], "use_devicesfile = 0") {
+		t.Errorf("unscoped config must disable the devices file, got %q", got[3])
+	}
+	if !strings.Contains(got[3], "use_lvmlockd = 1") {
+		t.Errorf("unscoped config must keep the shared-VG settings, got %q", got[3])
+	}
+	if out := WithUnscopedLvmConfig("lsblk", "-d"); !reflect.DeepEqual(out, []string{"lsblk", "-d"}) {
+		t.Errorf("non-lvm argv must pass through unchanged, got %v", out)
+	}
+}
+
 func TestMunge(t *testing.T) {
 	t.Parallel()
 
