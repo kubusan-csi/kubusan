@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Important: Run "make generate" to regenerate code after modifying this file
+// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
+
+// KubuSanStorageSpec defines the desired storage onboarding state: one
+// shared LVM volume group and the block devices it should span, plus
+// runtime tuning overrides for the node workloads (issue #131).
+//
+// Onboarding is deliberately opt-in.  Creating the CR is safe: the
+// controllers discover devices and report coverage, and nothing on a
+// host changes until spec.enableSetup is true.  Setup is destructive to
+// the listed devices' label areas (pvcreate), so a device that carries
+// detectable content needs its own confirmation (StorageDevice).
+type KubuSanStorageSpec struct {
+	// Name of the shared volume group to manage.  Must match the
+	// lvmVolumeGroup parameter of the StorageClasses that will use it
+	// (docs/1 Step 3).
+	//
+	// The length limit is below lvm2's own VG-name limit on purpose:
+	// lvmlockd derives the lockspace name "lvm_<vgname>" and rejects
+	// names beyond its fixed 64-byte field, and with sanlock the name
+	// is shortened again to SANLK_NAME_LEN (48 bytes) with silent
+	// truncation rather than an error (docs/1 Step 2).
+	// + Should be set from creation and never updated.
+	// +kubebuilder:validation:XValidation:rule=oldSelf==self
+	// + This pattern is only barely more permissive than lvm VG naming rules, other than a shorter length.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9_][-a-zA-Z0-9+_.]*$"
+	// +required
+	VgName string `json:"vgName"`
+
+	// LVM metadata area size per device in MiB (vgcreate
+	// --metadatasize).  The docs/1 Runbook value is the default.
+	// + Should be set from creation and never updated: changing the
+	// + metadata size of an existing VG is a separate pvchange/vgextend
+	// + decision per device.
+	// +kubebuilder:validation:XValidation:rule=oldSelf==self
+	// +kubebuilder:default=64
+	// +kubebuilder:validation:Minimum=8
+	// +kubebuilder:validation:Maximum=4096
+	// +optional
+	MetadataSize int32 `json:"metadataSize,omitempty"`
+
+	// The shared block devices (LUNs) this volume group should span,
+	// identified by the storage device id the discovery reports
+	// (status.nodes[].deviceWWIDs: the WWID part of a stable
+	// /dev/disk/by-id name, or the full by-id name).
+	//
+	// The list is grow-only: entries may be added (the VG then grows
+	// via vgextend once setup is enabled and coverage agrees), but an
+	// entry can never be removed - shrinking a shared VG is out of
+	// scope (issue #131) and removing an entry would silently stop
+	// watching a PV that still holds data.
+	// +kubebuilder:validation:XValidation:rule="oldSelf.all(e, self.exists(d, d.wwid == e.wwid))"
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=1024
+	// +listType=map
+	// +listMapKey=wwid
+	// +required
+	Devices []StorageDevice `json:"devices"`
+
+	// Authorizes the destructive onboarding actions this CR describes:
+	// pvcreate/vgcreate for a not-yet-existing volume group, and
+	// pvcreate/vgextend for listed devices that are not part of it
+	// yet.  False (the default) keeps the controllers strictly
+	// read-only: discovery and coverage reporting only.
+	//
+	// Turning this on is the single explicit opt-in the onboarding
+	// needs (issue #131 design point 4); all actions stay idempotent,
+	// and a device with detectable content additionally needs
+	// StorageDevice.allowExistingContent.
+	// +optional
+	EnableSetup bool `json:"enableSetup,omitempty"`
+
+	// Runtime tuning overrides for the node workloads.  These replace
+	// the KUBUSAN_* environment-variable knobs as the primary
+	// configuration path; the variables keep working as a fallback, an
+	// unset field never injects an environment override (issue #131).
+	// +optional
+	Tuning *StorageTuning `json:"tuning,omitempty"`
+}
+
+// StorageDevice is one shared block device declared as part of the
+// volume group.
+type StorageDevice struct {
+	// Storage device id as reported by discovery.  A WWID
+	// ("36001405...") identifies the LUN across all nodes; the
+	// controllers only consider a device provisionable when the same
+	// id is visible on every node that must see it.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern="^[0-9A-Za-z][0-9A-Za-z._:-]*$"
+	// +required
+	WWID string `json:"wwid"`
+
+	// Confirms that this device may be onboarded even though the
+	// probe detects existing content on it (partition table,
+	// filesystem, LVM PV or other metadata).  pvcreate wipes the
+	// label area; without this flag such a device blocks setup with a
+	// condition naming it.  Devices that look completely empty are
+	// onboarded without this flag.
+	// +optional
+	AllowExistingContent bool `json:"allowExistingContent,omitempty"`
+}
+
+// StorageTuning overrides the runtime knobs the node workloads read
+// from their environment.  Every field maps 1:1 to one environment
+// variable that keeps working as the fallback: the operator injects
+// the CR value into the operand workloads, which beats any value set
+// directly on the workloads.  Removing a field re-converges the
+// workloads to their built-in defaults on the next reconcile pass.
+type StorageTuning struct {
+	// Turn off the node thin-pool autoextend watcher
+	// (KUBUSAN_AUTOEXTEND_DISABLED).
+	// +optional
+	AutoextendDisabled bool `json:"autoextendDisabled,omitempty"`
+
+	// How often the autoextend watcher evaluates pool usage
+	// (KUBUSAN_AUTOEXTEND_INTERVAL, e.g. "2m").
+	// +optional
+	AutoextendInterval *metav1.Duration `json:"autoextendInterval,omitempty"`
+
+	// Pool usage percentage at which autoextend fires
+	// (KUBUSAN_AUTOEXTEND_THRESHOLD, e.g. 95).  Integer on the CR
+	// surface; the KUBUSAN_AUTOEXTEND_THRESHOLD fallback accepts
+	// fractions.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == null || (self >= 1 && self <= 100)"
+	AutoextendThreshold *int32 `json:"autoextendThreshold,omitempty"`
+
+	// By how much (percentage of the pool's current virtual size)
+	// autoextend grows the pool (KUBUSAN_AUTOEXTEND_PERCENT, e.g. 20).
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == null || (self >= 1 && self <= 100)"
+	AutoextendPercent *int32 `json:"autoextendPercent,omitempty"`
+
+	// Upper bound for one host command execution
+	// (KUBUSAN_HOST_CMD_TIMEOUT, e.g. "90s").
+	// +optional
+	HostCmdTimeout *metav1.Duration `json:"hostCmdTimeout,omitempty"`
+}
+
+// KubuSanStorageStatus reports what the controllers observed; it is
+// written by the system, never by users.
+type KubuSanStorageStatus struct {
+	// The generation of the spec used to produce this status.  Useful
+	// as a witness when waiting for status to change.
+	// +kubebuilder:validation:XValidation:rule=self>=oldSelf
+	// +required
+	ObservedGeneration int64 `json:"observedGeneration"`
+
+	// Conditions
+	// Covered: every reporting node sees every declared device (and
+	//   the message names the nodes that do not, when it is False).
+	// Configured: the volume group exists and its PV set matches
+	//   spec.devices exactly.
+	// Abnormal: something needs an administrator: a device with
+	//   detected content awaiting allowExistingContent, a refused or
+	//   failed mutation, a stale probe.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// Per-node discovery reports, one entry per node that runs the
+	// operator's node workload.  Each node-controller-manager writes
+	// only its own entry.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Nodes []NodeStorageState `json:"nodes,omitempty"`
+
+	// Last observed facts about the managed volume group itself;
+	// absent until some node reports seeing it.
+	// +optional
+	Vg *VolumeGroupState `json:"vg,omitempty"`
+}
+
+// NodeStorageState is one node's read-only view of the storage the CR
+// manages.
+type NodeStorageState struct {
+	// Name of the Kubernetes node this report belongs to.
+	// +required
+	Name string `json:"name"`
+
+	// When this report was produced; an old observedAt with a live
+	// node indicates a failing probe (Abnormal names it).
+	// +required
+	ObservedAt metav1.Time `json:"observedAt"`
+
+	// Storage device ids (the spec.devices.wwid domain) visible on
+	// this node right now.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=4096
+	DeviceWWIDs []string `json:"deviceWWIDs,omitempty"`
+
+	// Whether this node can see and activate the volume group named
+	// in the spec.
+	// +required
+	VgVisible bool `json:"vgVisible"`
+
+	// Last probe failure (empty means the probe succeeded).  A node
+	// that cannot report at all never appears in status.nodes - the
+	// Covered condition counts those too.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Error string `json:"error,omitempty"`
+}
+
+// VolumeGroupState aggregates what the cluster knows about the managed
+// volume group.
+type VolumeGroupState struct {
+	// Whether the volume group exists (seen on at least one node).
+	// +required
+	Exists bool `json:"exists"`
+
+	// Storage device ids of the devices whose PVs make up the volume
+	// group.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=1024
+	PvWWIDs []string `json:"pvWWIDs,omitempty"`
+
+	// Total size of the volume group in bytes, 0 while absent.
+	// +required
+	SizeBytes int64 `json:"sizeBytes"`
+
+	// Free (allocatable) space in the volume group in bytes.
+	// +optional
+	FreeBytes int64 `json:"freeBytes,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:categories=kubusan,shortName=kstorages
+// +kubebuilder:printcolumn:name="VG",type=string,JSONPath=`.spec.vgName`,description='Shared volume group name'
+// +kubebuilder:printcolumn:name="Configured",type=date,JSONPath=`.status.conditions[?(@.type=="Configured")].lastTransitionTime`,description='Time since the volume group last matched the spec'
+// +kubebuilder:printcolumn:name="Covered",type=string,JSONPath=`.status.conditions[?(@.type=="Covered")].status`,description='Whether every node sees every declared device'
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,description='Time since resource was created'
+// +kubebuilder:selectablefield:JSONPath=`.spec.vgName`
+
+// KubuSanStorage manages the onboarding of the shared volume group the
+// driver provisions from: discovery of shared block devices across
+// nodes, coverage checks, opt-in creation and growth of the volume
+// group, and runtime tuning of the node workloads (issue #131).
+type KubuSanStorage struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   KubuSanStorageSpec   `json:"spec,omitempty"`
+	Status KubuSanStorageStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// KubuSanStorageList contains a list of KubuSanStorage
+type KubuSanStorageList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []KubuSanStorage `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&KubuSanStorage{}, &KubuSanStorageList{})
+}

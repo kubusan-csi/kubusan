@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 resources:
+- kubusan.io_kubusanstorages.yaml
 - kubusan.io_nbdexports.yaml
 - kubusan.io_snapshots.yaml
 - kubusan.io_thinpoollvs.yaml

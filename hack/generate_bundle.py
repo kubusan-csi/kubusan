@@ -101,6 +101,16 @@ CRD_DESCRIPTIONS = {
         "can attach it over the network. Internal plumbing, rarely "
         "hand-written."
     ),
+    "kubusanstorages.kubusan.io": (
+        "A KubuSanStorage onboards the shared volume group the driver "
+        "provisions from: it discovers shared block devices on every "
+        "node, checks that all nodes see the declared devices, and - "
+        "only after an explicit opt-in - creates and grows the volume "
+        "group (pvcreate/vgcreate/vgextend). It also carries runtime "
+        "tuning overrides (thin-pool autoextend, host command "
+        "timeout) that the operator injects into the node workloads. "
+        "Creating the CR alone changes nothing on any host."
+    ),
 }
 
 CRD_DISPLAY_NAMES = {
@@ -108,6 +118,7 @@ CRD_DISPLAY_NAMES = {
     "snapshots.kubusan.io": "Snapshot",
     "thinpoollvs.kubusan.io": "Thin Pool LV",
     "nbdexports.kubusan.io": "NBD Export",
+    "kubusanstorages.kubusan.io": "Storage Setup",
 }
 
 # The workloads that reconcile the owned CRs, listed in every CRD's

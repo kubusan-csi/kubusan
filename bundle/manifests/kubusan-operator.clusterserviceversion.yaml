@@ -848,6 +848,64 @@ spec:
         - *id012
   customresourcedefinitions:
     owned:
+    - name: kubusanstorages.kubusan.io
+      version: v1alpha1
+      kind: KubuSanStorage
+      displayName: Storage Setup
+      description: 'A KubuSanStorage onboards the shared volume group the driver
+        provisions from: it discovers shared block devices on every node, checks
+        that all nodes see the declared devices, and - only after an explicit
+        opt-in - creates and grows the volume group (pvcreate/vgcreate/vgextend).
+        It also carries runtime tuning overrides (thin-pool autoextend, host command
+        timeout) that the operator injects into the node workloads. Creating the
+        CR alone changes nothing on any host.'
+      specDescriptors:
+      - path: devices
+        displayName: Devices
+        description: 'The shared block devices (LUNs) this volume group should
+          span, identified by the storage device id the discovery reports (status.nodes[].deviceWWIDs:
+          the WWID part of a stable /dev/disk/by-id name, or the full by-id name).
+          The list is grow-only: entries may be added (the VG then grows via vgextend
+          once setup is enabled and coverage agrees), but an entry can never be
+          removed - shrinking a shared VG is out of scope (issue #131) and removing
+          an entry would silently stop watching a PV that still holds data.'
+      - path: enableSetup
+        displayName: Enable Setup
+        description: 'Authorizes the destructive onboarding actions this CR describes:
+          pvcreate/vgcreate for a not-yet-existing volume group, and pvcreate/vgextend
+          for listed devices that are not part of it yet. False (the default)
+          keeps the controllers strictly read-only: discovery and coverage reporting
+          only. Turning this on is the single explicit opt-in the onboarding needs
+          (issue #131 design point 4); all actions stay idempotent, and a device
+          with detectable content additionally needs StorageDevice.allowExistingContent.'
+      - path: metadataSize
+        displayName: Metadata Size
+        description: LVM metadata area size per device in MiB (vgcreate --metadatasize).
+          The docs/1 Runbook value is the default.
+      - path: tuning
+        displayName: Tuning
+        description: 'Runtime tuning overrides for the node workloads. These replace
+          the KUBUSAN_* environment-variable knobs as the primary configuration
+          path; the variables keep working as a fallback, an unset field never
+          injects an environment override (issue #131).'
+      - path: vgName
+        displayName: Vg Name
+        description: 'Name of the shared volume group to manage. Must match the
+          lvmVolumeGroup parameter of the StorageClasses that will use it (docs/1
+          Step 3). The length limit is below lvm2''s own VG-name limit on purpose:
+          lvmlockd derives the lockspace name "lvm_<vgname>" and rejects names
+          beyond its fixed 64-byte field, and with sanlock the name is shortened
+          again to SANLK_NAME_LEN (48 bytes) with silent truncation rather than
+          an error (docs/1 Step 2).'
+      resources:
+      - &id013
+        name: cluster-controller-manager
+        version: v1
+        kind: Deployment
+      - &id014
+        name: node-controller-manager
+        version: v1
+        kind: DaemonSet
     - name: nbdexports.kubusan.io
       version: v1alpha1
       kind: NBDExport
@@ -874,14 +932,8 @@ spec:
         displayName: Size Bytes
         description: The size of the export. Write-once at creation.
       resources:
-      - &id013
-        name: cluster-controller-manager
-        version: v1
-        kind: Deployment
-      - &id014
-        name: node-controller-manager
-        version: v1
-        kind: DaemonSet
+      - *id013
+      - *id014
     - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
