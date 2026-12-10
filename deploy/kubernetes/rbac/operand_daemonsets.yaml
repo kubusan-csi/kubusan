@@ -46,6 +46,14 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [get]
+  # kubusanstorages: read the storage wizard's spec.tuning section to
+  # inject the KUBUSAN_* runtime knobs onto the node workload
+  # (tuning.go, issue #131).  Read-only: the operand pass never
+  # touches spec or status; the controllers own those through their
+  # own (manager-role) grants.
+  - apiGroups: [kubusan.io]
+    resources: [kubusanstorages]
+    verbs: [get, list, watch]
 
 ---
 kind: RoleBinding

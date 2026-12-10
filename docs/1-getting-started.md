@@ -171,7 +171,10 @@ kubectl get csidriver kubusan.io
 One node that sees the LUN creates it — the VG lives on the shared
 disk, every other node picks it up without any manual step. SSH
 closed? `oc debug node/<node>` + `chroot /host` gives the same shell
-for the `lvm vgcreate` below.
+for the `lvm vgcreate` below. Prefer to let the driver do it? The
+storage onboarding wizard (a `KubuSanStorage` CR) discovers the LUNs,
+checks every node's view, and runs these commands for you — see
+"Step 2 alternative" in the Step 2 detail section.
 
 ```console
 ssh core@<any-node-that-sees-the-lun> 'sudo lvm vgcreate --config "global { use_lvmlockd = 1 }" --devicesfile kubusan-vg --metadatasize 64M --shared kubusan-vg /dev/<your-lun>'
@@ -756,9 +759,11 @@ driver and operator set up by themselves" below.
 
 ## Step 2 — Create the shared volume group
 
-This is the one genuinely manual part of the setup, and it is
+This is the one step with a genuinely manual form, and it is
 deliberately installation-method-independent: an administrator who owns
-the SAN creates the VG, the driver consumes it. The VG and lockspace
+the SAN creates the VG, the driver consumes it. If you prefer the
+driver to do it, the storage onboarding wizard at the end of this
+section automates exactly the commands below. The VG and lockspace
 are created on any node with access to the LUN *after the
 driver is deployed (Step 1)* — `vgcreate --shared` needs a running lvmlockd, and on a
 KubuSAN node the `kubusan-lockd` pod (a dedicated DaemonSet in the
@@ -894,6 +899,90 @@ the driver never edits the host's `lvm.conf`. `global/sanlock_align_size
 = 2` (faster sanlock leases on 4k-native SANs, lvm 2.03.28+) is a
 host-side-only tuning the driver does not inject because it is
 storage-dependent.
+
+### Step 2 alternative — the storage onboarding wizard
+
+The driver can run the commands above for you. A `KubuSanStorage` CR
+(one per volume group) declares which LUNs belong to the group, and
+the controllers discover, verify, and — only after an explicit
+opt-in — create and grow the volume group. The full field reference
+lives in docs/5 ("The KubuSanStorage resource"); this is the
+procedure.
+
+**1. Look first (nothing mutates).** Start with an empty device list
+and let discovery report what the cluster sees:
+
+```console
+cat <<'EOF' | kubectl apply -f -
+apiVersion: kubusan.io/v1alpha1
+kind: KubuSanStorage
+metadata:
+  name: kubusan-vg
+  namespace: kubusan-system
+spec:
+  vgName: kubusan-vg
+  devices: []
+EOF
+
+# after at most a minute: what every node sees, per node and aggregated
+kubectl -n kubusan-system get kubusanstorage kubusan-vg -o yaml
+```
+
+`status.candidateWWIDs` lists the devices **every** expected node can
+see (empty while any node has not reported yet — the wizard never
+suggests what one optimistic node saw alone). `status.nodes[]` is the
+per-node view: device ids, whether the VG is visible, content found on
+disks, probe errors. `status.conditions` tell the coverage story with
+names: a `Covered=False` message lists exactly which node is silent or
+blind for which device.
+
+**2. Declare the devices** you want in the group (copy them from
+`candidateWWIDs` — the ids are the cross-node join key, so what one
+node reports is what every node matches):
+
+```console
+kubectl -n kubusan-system patch kubusanstorage kubusan-vg --type=merge \
+  -p '{"spec":{"devices":[{"wwid":"36001405f2a..."}]}}'
+```
+
+`Covered` must go back to True: every node has to see every declared
+device before anything may happen on any of them.
+
+**3. Opt in, watch, done.** Until `enableSetup` is true the
+controllers report `Setup=False/NotAuthorized` and act read-only.
+Turning it on authorizes exactly three commands (`pvcreate`,
+`vgcreate --shared --metadatasize 64M`, `vgextend`) run by a
+deterministically elected node under the fresh coverage verdict:
+
+```console
+kubectl -n kubusan-system patch kubusanstorage kubusan-vg --type=merge \
+  -p '{"spec":{"enableSetup":true}}'
+
+kubectl -n kubusan-system get kubusanstorage kubusan-vg -w
+```
+
+Expect `Setup` to run through `Running` (the message names the
+executor node) to `Completed`, and `Configured` to True when the VG
+spans exactly the declared PV set. If a device carries a filesystem,
+partition table, or foreign PV label, setup refuses it by name
+(`Setup=False/BlockedContent`) — wiping it needs the per-device
+`allowExistingContent: true` release value on top of `enableSetup`;
+foreign PVs of *another* volume group are refused outright, the device
+must leave that group first. A failed attempt keeps its error quoted
+in the condition until the situation demonstrably improved.
+
+**Growing the group later** is step 2 again: add another entry to
+`spec.devices`, wait for `Covered=True`, and the elected node runs
+`vgextend` — with `enableSetup` already true, no further step. The
+device list is grow-only and entries are immutable: removing an entry
+never shrinks the VG, and a declared-then-forgotten PV would
+misreport the group forever (the API schema keeps the list
+consistent).
+
+The lockspace start and the devices files on the *other* nodes need
+nothing from you in either path — the node controllers do them per
+node as described above, and a wizard-created VG is picked up the same
+way.
 
 ## Step 3 — Create a StorageClass
 
