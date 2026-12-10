@@ -3,6 +3,49 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.19.0 — 2026-12-11
+
+### Added
+
+- **Per-device visibility: which LUN is in which VG (issue #270,
+  PR #275).**  Every node report now carries `hostPVs` (every PV on
+  the node with its owning VG, scanned devices-file-blind) and the
+  distilled `deviceVGs` pairs, and `status.devices` aggregates them
+  fleet-wide: one entry per device id with the owning VG and the nodes
+  that see a PV on it.  The wizard answer to "is this LUN already in
+  use, and by what?" no longer requires logging into nodes.
+- **`KubuSanDeviceInventory` (issue #272, PR #276).**  A cluster
+  singleton CR (short name `kdevinv`) that each node writes its raw
+  disk inventory into (per-node SSA ownership, 60 s cadence,
+  `spec.pause` brake), while the cluster controller distills the
+  cross-node view: `seenOnNodes`, `pvOnNodes`, sizes and VG
+  attribution for every device any node can see.
+- **Web-console story (issue #271, PR #277).**  The CSV now declares
+  `specDescriptors`/`statusDescriptors` for both CRs and ships
+  `alm-examples`, so the OpenShift console forms render meaningfully;
+  docs/5 gained a "Working from the web console" recipe for the
+  look-first → declare → grow flow.
+- **Printer columns and `status.vg.usedPercent` (issue #273,
+  PR #274).**  `oc get kubusanstorage` now shows CONFIGURED, COVERED,
+  SIZE, FREE and USED% directly - the capacity answer the grow wizard
+  needs is one `oc get` away.
+
+### Fixed
+
+- **The device join no longer depends on `pv_device_id` alone
+  (issue #279, PRs #280, #281, #282).**  A PV only carries LVM's
+  `pv_device_id` when a devices file registered it: foreign PVs never
+  are, and a devices-file rewrite can drop the binding even for
+  managed PVs.  Both joins that were built on it - the host-wide PV
+  scan (foreign PVs stayed invisible, the wizard's showcase case) and
+  the scoped VG scan feeding `status.vg.pvWWIDs` (emptied, and the
+  setup plan hammered `vgextend` for PVs already in the VG) - now
+  resolve the join key from the block device (WWN, else serial)
+  through `lsblk -P` pair output (the `--separator` form does not
+  exist on util-linux < 2.38).  Verified live end-to-end on ocp4bm:
+  foreign-VG attribution, the named declaration refusal, and a clean
+  grow of the same LUN into the managed VG.
+
 ## v0.18.1 — 2026-12-10
 
 ### Fixed
