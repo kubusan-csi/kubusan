@@ -83,6 +83,51 @@ func TestKubuSanStorageStatusSSAConcurrentNodes(t *testing.T) {
 	if len(byName["node-b"].DeviceWWIDs) != 2 || byName["node-b"].DeviceWWIDs[1] != "ww-b" {
 		t.Errorf("node-b entry was touched: %+v", byName["node-b"])
 	}
+
+	// Issue #270: the per-node deviceVGs list rides the very same
+	// partial apply, and the cluster-owned status.devices aggregate
+	// coexists with every node entry - separate field owners must
+	// not evict each other's fields.
+	withVGs := &v1alpha1.KubuSanStorage{}
+	withVGs.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("KubuSanStorage"))
+	withVGs.Name = cr.Name
+	withVGs.Namespace = cr.Namespace
+	withVGs.Status.Nodes = []v1alpha1.NodeStorageState{{
+		Name:       "node-a",
+		ObservedAt: metav1.Now(),
+		DeviceVGs:  []v1alpha1.DeviceVG{{WWID: "ww-a", VgName: "kubusan-vg"}},
+	}}
+	if err := apiClient.Status().Patch(ctx, withVGs, client.Apply,
+		client.FieldOwner("kubusan-storage-probe/node-a"), client.ForceOwnership); err != nil {
+		t.Fatalf("apply deviceVGs: %v", err)
+	}
+	clusterOwn := &v1alpha1.KubuSanStorage{}
+	clusterOwn.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("KubuSanStorage"))
+	clusterOwn.Name = cr.Name
+	clusterOwn.Namespace = cr.Namespace
+	clusterOwn.Status.Devices = []v1alpha1.DevicePoolEntry{
+		{WWID: "ww-a", VgName: "kubusan-vg", PvOnNodes: []string{"node-a"}},
+	}
+	if err := apiClient.Status().Patch(ctx, clusterOwn, client.Apply,
+		client.FieldOwner("kubusan-storage-controller"), client.ForceOwnership); err != nil {
+		t.Fatalf("apply cluster devices: %v", err)
+	}
+	if err := apiClient.Get(ctx, client.ObjectKeyFromObject(cr), &got); err != nil {
+		t.Fatal(err)
+	}
+	byName = map[string]v1alpha1.NodeStorageState{}
+	for _, n := range got.Status.Nodes {
+		byName[n.Name] = n
+	}
+	if len(byName["node-a"].DeviceVGs) != 1 || byName["node-a"].DeviceVGs[0].VgName != "kubusan-vg" {
+		t.Errorf("node-a deviceVGs did not land: %+v", byName["node-a"])
+	}
+	if len(byName["node-b"].DeviceWWIDs) != 2 {
+		t.Errorf("cluster apply touched node-b: %+v", byName["node-b"])
+	}
+	if len(got.Status.Devices) != 1 || got.Status.Devices[0].WWID != "ww-a" {
+		t.Errorf("cluster-owned devices did not land: %+v", got.Status.Devices)
+	}
 }
 
 // The second half of the two-writer contract: the cluster manager

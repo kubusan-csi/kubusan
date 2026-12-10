@@ -240,6 +240,51 @@ type KubuSanStorageStatus struct {
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
 	CandidateWWIDs []string `json:"candidateWWIDs,omitempty"`
+
+	// Fleet-wide device inventory: one entry per storage device id
+	// that any fresh node report knows about, naming the volume
+	// group its PV belongs to (empty while no reporting node sees a
+	// PV on it) and which nodes see it as a PV (issue #270 - "which
+	// LUN is already in which pool, also before spec.devices
+	// declares it").  Computed by the cluster-controller-manager as
+	// the union over fresh reports; like candidateWWIDs it only
+	// reflects nodes that reported recently.  Bounded well below the
+	// per-node raw-id lists because one entry covers the whole
+	// fleet, not one node's view.
+	// +optional
+	// +listType=map
+	// +listMapKey=wwid
+	// +kubebuilder:validation:MaxItems=128
+	Devices []DevicePoolEntry `json:"devices,omitempty"`
+}
+
+// DevicePoolEntry is the cluster-aggregated view of one storage
+// device: its owning volume group and which nodes see its PV.
+type DevicePoolEntry struct {
+	// Storage device id (the spec.devices.wwid domain).
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern="^[0-9A-Za-z][0-9A-Za-z._:-]*$"
+	// +required
+	WWID string `json:"wwid"`
+
+	// Volume group the device's PV belongs to as reported by the
+	// nodes that see a PV on it; empty while no fresh report sees
+	// a PV on this device (raw LUN or unlabelled).  Foreign VGs are
+	// named just like the managed one - that is the point.
+	// +optional
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9_][-a-zA-Z0-9+_.]*$"
+	VgName string `json:"vgName,omitempty"`
+
+	// Names of the nodes whose fresh reports see a PV on this
+	// device.  A shared LUN should show every node using it;
+	// nodes that see only the raw device are not listed (they say
+	// nothing about the PV's VG).
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=256
+	PvOnNodes []string `json:"pvOnNodes,omitempty"`
 }
 
 // NodeStorageState is one node's read-only view of the storage the CR
@@ -284,6 +329,17 @@ type NodeStorageState struct {
 	// +kubebuilder:validation:MaxItems=32
 	PVWWIDs []string `json:"pvWWIDs,omitempty"`
 
+	// Every PV this node sees, as device id and owning volume
+	// group - including foreign VGs and devices the spec does not
+	// declare (issue #270).  The cluster distills status.devices
+	// from these.  Devices without an LVM device id cannot be
+	// matched across nodes and are left out.
+	// +optional
+	// +listType=map
+	// +listMapKey=wwid
+	// +kubebuilder:validation:MaxItems=256
+	DeviceVGs []DeviceVG `json:"deviceVGs,omitempty"`
+
 	// Total/free size of the volume group in bytes as this node sees
 	// it, 0 while VgVisible is false.  The VG lives on the shared
 	// disks, so reporting nodes agree; each node reports its own
@@ -310,10 +366,31 @@ type NodeStorageState struct {
 	SetupError string `json:"setupError,omitempty"`
 }
 
+// DeviceVG is one node's pairing of a storage device id with the
+// volume group its PV belongs to, from a scan that ignores the
+// devices files (issue #270).  It rides the per-node partial SSA
+// apply, so both fields follow the #258 discipline: only Name,
+// ObservedAt and VgVisible stay required on this path.
+type DeviceVG struct {
+	// Storage device id (the spec.devices.wwid domain).
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern="^[0-9A-Za-z][0-9A-Za-z._:-]*$"
+	// +required
+	WWID string `json:"wwid"`
+
+	// Owning volume group as this node's unscoped scan reports it;
+	// empty for an orphan PV whose VG cannot be resolved (lvm
+	// answers "[unknown]" there).
+	// +optional
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9_][-a-zA-Z0-9+_.]*$"
+	VgName string `json:"vgName,omitempty"`
+}
+
 // VolumeGroupState aggregates what the cluster knows about the managed
 // volume group.
-type VolumeGroupState struct {
-	// Whether the volume group exists (seen on at least one node).
+type VolumeGroupState struct { // Whether the volume group exists (seen on at least one node).
 	// +required
 	Exists bool `json:"exists"`
 

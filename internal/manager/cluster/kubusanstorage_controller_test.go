@@ -119,6 +119,52 @@ func TestStatusVGUsedPercent(t *testing.T) {
 	}
 }
 
+// Issue #270: status.devices is the union over fresh reports - one
+// entry per device id with owning VG and the fresh nodes that see a
+// PV on it.  Raw-only and stale-only devices stay out.
+func TestStatusDevicePoolInventory(t *testing.T) {
+	now := time.Now()
+	n1 := nodeEntry("n1", 0, []string{"ww-a", "ww-b"}, true, []string{"ww-a"})
+	n1.DeviceVGs = []v1alpha1.DeviceVG{
+		{WWID: "ww-a", VgName: "kubusan-vg"},
+		{WWID: "ww-c", VgName: "other-vg"},
+	}
+	n2 := nodeEntry("n2", 0, []string{"ww-a", "ww-b"}, true, []string{"ww-a"})
+	n2.DeviceVGs = []v1alpha1.DeviceVG{
+		{WWID: "ww-a", VgName: "kubusan-vg"},
+	}
+	stale := nodeEntry("n3", 10*time.Minute, []string{"ww-a"}, true, []string{"ww-a"})
+	stale.DeviceVGs = []v1alpha1.DeviceVG{{WWID: "ww-d", VgName: "ghost-vg"}}
+
+	status := computeKubuSanStorageStatus(testCR([]string{"ww-a"}, n1, n2, stale),
+		[]string{"n1", "n2"}, now)
+
+	want := []v1alpha1.DevicePoolEntry{
+		{WWID: "ww-a", VgName: "kubusan-vg", PvOnNodes: []string{"n1", "n2"}},
+		{WWID: "ww-c", VgName: "other-vg", PvOnNodes: []string{"n1"}},
+	}
+	if len(status.Devices) != len(want) {
+		t.Fatalf("Devices = %+v, want %+v", status.Devices, want)
+	}
+	for i := range want {
+		if status.Devices[i].WWID != want[i].WWID ||
+			status.Devices[i].VgName != want[i].VgName ||
+			strings.Join(status.Devices[i].PvOnNodes, ",") != strings.Join(want[i].PvOnNodes, ",") {
+			t.Errorf("Devices[%d] = %+v, want %+v", i, status.Devices[i], want[i])
+		}
+	}
+
+	// No pairs anywhere: the aggregate is nil, not an empty list.
+	plain := computeKubuSanStorageStatus(testCR([]string{"ww-a"}, n1Raw()), []string{"n1"}, now)
+	if plain.Devices != nil {
+		t.Errorf("Devices without pairs = %+v, want nil", plain.Devices)
+	}
+}
+
+func n1Raw() v1alpha1.NodeStorageState {
+	return nodeEntry("n1", 0, []string{"ww-a"}, true, []string{"ww-a"})
+}
+
 func TestStatusSilentNode(t *testing.T) {
 	now := time.Now()
 	cr := testCR([]string{"ww-a"},

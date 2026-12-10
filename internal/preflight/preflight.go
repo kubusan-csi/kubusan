@@ -60,10 +60,13 @@ type Device struct {
 	SizeBytes int64  `json:"sizeBytes"`
 }
 
-// PV is one physical volume of a queried VG, with the LVM device id
-// (typically sys_wwid) that makes it matchable across nodes.
+// PV is one physical volume with the LVM device id (typically
+// sys_wwid) that makes it matchable across nodes.  VG is filled by the
+// host-wide scan (issue #270); the per-VG queries leave it empty
+// because there the owning VG is the query itself.
 type PV struct {
 	Device    string `json:"device"`
+	VG        string `json:"vg,omitempty"`
 	IDType    string `json:"idType,omitempty"`
 	ID        string `json:"id,omitempty"`
 	Canonical string `json:"canonical,omitempty"`
@@ -108,6 +111,15 @@ type Report struct {
 	// pass --devicesfile, docs/1) do not.
 	AllVGs       []VGCheck `json:"allVgs"`
 	VolumeGroups []VGCheck `json:"volumeGroups"`
+	// HostPVs lists every PV on this node with its owning VG -
+	// including devices no devices file lists (foreign VGs, spare
+	// PVs) - from a scan that ignores the devices file
+	// (issue #270; hosts with use_devicesfile on would otherwise
+	// answer the plain query with "device is not in devices file",
+	// the #265 reason).  Supplementary inventory: its failure is a
+	// warning, never a problem, so the OK verdict keeps meaning
+	// "the managed-VG story is clean".
+	HostPVs []PV `json:"hostPvs,omitempty"`
 }
 
 // Env isolates the outside world for testability: Run executes a command
@@ -115,10 +127,11 @@ type Report struct {
 // (the lock-daemon probe, see lockSpace), FileExists stats a path on the
 // host.
 type Env struct {
-	Run        func(command ...string) (commands.Output, error)
-	RunLocal   func(command ...string) (commands.Output, error)
-	FileExists func(hostPath string) (bool, error)
-	NodeName   string
+	Run         func(command ...string) (commands.Output, error)
+	RunLocal    func(command ...string) (commands.Output, error)
+	RunUnscoped func(command ...string) (commands.Output, error)
+	FileExists  func(hostPath string) (bool, error)
+	NodeName    string
 }
 
 // NewEnv returns the production Env: bounded host commands through the
@@ -137,6 +150,15 @@ func NewEnv() Env {
 		},
 		RunLocal: func(command ...string) (commands.Output, error) {
 			return commands.RunInContainerWithTimeout(cmdBound, command...)
+		},
+		// RunUnscoped injects the devices-file-blind variant of the
+		// driver settings (config.LvmLockdConfigUnscoped): the host-
+		// wide PV scan must see devices that no devices file lists
+		// (issue #270, same reason the pre-pvcreate check got it in
+		// #265).
+		RunUnscoped: func(command ...string) (commands.Output, error) {
+			return commands.RunOnHostWithTimeout(cmdBound,
+				commands.WithUnscopedLvmConfig(command...)...)
 		},
 		FileExists: commands.PathExistsOnHost,
 		NodeName:   detectNodeName(),
@@ -250,6 +272,7 @@ func (e Env) Check(vgNames []string) Report {
 
 	report.Devices = e.blockDevices(&report)
 	report.AllVGs = e.listAllVGs(&report)
+	report.HostPVs = e.listHostPVs(&report)
 	plainNames := make(map[string]bool, len(report.AllVGs))
 	for _, vg := range report.AllVGs {
 		plainNames[vg.Name] = true
@@ -320,6 +343,44 @@ func (e Env) listAllVGs(report *Report) []VGCheck {
 		}
 	}
 	return list
+}
+
+// listHostPVs scans EVERY PV on the host with its owning VG, ignoring
+// the devices files (issue #270 - the wizard answer to "which LUN is
+// already a PV of which VG").  A scoped scan would be blind to exactly
+// the foreign devices this is about (#265), so this runs through
+// RunUnscoped.  Supplementary inventory: errors are a warning, never
+// a problem - the OK verdict must keep describing the managed VG.
+func (e Env) listHostPVs(report *Report) []PV {
+	if e.RunUnscoped == nil {
+		return nil
+	}
+	pvs := []PV{}
+	out, err := e.RunUnscoped("lvm", "pvs", "-o", pvReportFields,
+		"--separator", "|", "--noheadings", "--units", "b", "--nosuffix")
+	if err != nil {
+		report.Warnings = append(report.Warnings,
+			"host-pvs-scan-failed: "+commandError(out, err))
+		return pvs
+	}
+	for _, line := range strings.Split(string(out.Stdout), "\n") {
+		fields := trimmedFields(line)
+		if len(fields) < 6 || fields[0] == "" || fields[1] == "" {
+			continue
+		}
+		size, _ := strconv.ParseInt(fields[4], 10, 64)
+		free, _ := strconv.ParseInt(fields[5], 10, 64)
+		pvs = append(pvs, PV{
+			Device:    fields[0],
+			VG:        fields[1],
+			IDType:    dashToEmpty(fields[2]),
+			ID:        dashToEmpty(fields[3]),
+			Canonical: canonicalID(dashToEmpty(fields[3])),
+			SizeBytes: size,
+			FreeBytes: free,
+		})
+	}
+	return pvs
 }
 
 // checkVG builds the node-local finding for one requested VG.  The

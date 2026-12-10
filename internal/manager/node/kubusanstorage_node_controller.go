@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -283,6 +284,28 @@ func nodeStateFromReport(report preflight.Report, vgName string) v1alpha1.NodeSt
 		}
 		problems = append(problems, vg.Problems...)
 	}
+
+	// Host-wide device->VG inventory (issue #270).  Devices without
+	// an LVM id cannot be matched across nodes, so they stay out;
+	// "[unknown]" (orphan PV) becomes an empty vgName rather than
+	// failing the schema pattern.  Sorted so repeated probes apply
+	// the same order and do not churn the object.
+	pairSeen := map[string]bool{}
+	for _, pv := range report.HostPVs {
+		if pv.Canonical == "" || pairSeen[pv.Canonical] {
+			continue
+		}
+		pairSeen[pv.Canonical] = true
+		ownVg := pv.VG
+		if ownVg == "[unknown]" {
+			ownVg = ""
+		}
+		state.DeviceVGs = append(state.DeviceVGs,
+			v1alpha1.DeviceVG{WWID: pv.Canonical, VgName: ownVg})
+	}
+	sort.Slice(state.DeviceVGs, func(i, j int) bool {
+		return state.DeviceVGs[i].WWID < state.DeviceVGs[j].WWID
+	})
 	problems = wizardLens(problems, vgName, state.VgVisible)
 	if len(problems) > 0 {
 		state.Error = truncate1024(strings.Join(problems, "; "))
