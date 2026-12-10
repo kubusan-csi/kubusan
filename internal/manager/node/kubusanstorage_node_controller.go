@@ -281,10 +281,65 @@ func nodeStateFromReport(report preflight.Report, vgName string) v1alpha1.NodeSt
 		}
 		problems = append(problems, vg.Problems...)
 	}
+	problems = wizardLens(problems, vgName, state.VgVisible)
 	if len(problems) > 0 {
 		state.Error = truncate1024(strings.Join(problems, "; "))
 	}
 	return state
+}
+
+// wizardLens translates the preflight problem list for the wizard.
+//
+// preflight.Check is the lens of an OPERATED cluster, where a
+// declared-but-absent volume group is a genuine problem. For the
+// wizard CR the invisible target VG is the documented starting state
+// - it is what enableSetup would create - and the Configured
+// condition already tells that story (VGNotFound) while the Setup
+// gates name the next step. Reporting the absence itself as a probe
+// error flagged EVERY node (Abnormal=True/ProbeErrors) on exactly the
+// fresh-creation path the wizard exists for (issue #260, measured on
+// ocp4bm). While the target VG is not visible, its own absence
+// problems are therefore dropped; everything else - an unavailable
+// lock daemon, content findings, other volume groups' problems -
+// keeps reporting. The list is also deduplicated: preflight promotes
+// the VG stanza's problems to the report level, and both levels are
+// collected here, so each problem arrived twice.
+func wizardLens(problems []string, vgName string, vgVisible bool) []string {
+	if len(problems) == 0 {
+		return nil
+	}
+	drop := []string{}
+	if !vgVisible {
+		for _, kind := range []string{
+			"vg-not-visible:",
+			"vg-not-visible-with-devices-file:",
+			"devices-file-missing:",
+		} {
+			drop = append(drop, kind+vgName)
+		}
+	}
+	out := make([]string, 0, len(problems))
+	seen := map[string]bool{}
+	for _, p := range problems {
+		// Prefix, not equality: vg-not-visible-with-devices-file
+		// carries an explanatory suffix after "<kind>:<vg>".
+		dropped := false
+		for _, d := range drop {
+			if strings.HasPrefix(p, d) {
+				dropped = true
+				break
+			}
+		}
+		if dropped || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // truncate1024 clips to the status field's MaxLength (1024, counted in

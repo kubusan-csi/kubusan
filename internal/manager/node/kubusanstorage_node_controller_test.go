@@ -60,12 +60,17 @@ func TestNodeStateFromReport(t *testing.T) {
 }
 
 func TestNodeStateFromReportProblems(t *testing.T) {
-	// Report-level and VG-level problems must surface joined in
-	// Error (that is what the cluster controller names nodes for),
-	// and the requested-VG lookup must ignore other VGs.
+	// Report-level problems surface joined in Error (that is what the
+	// cluster controller names nodes for) - but NOT the target VG's
+	// own absence: while the wizard's VG is invisible that is the
+	// documented starting state (Configured=VGNotFound tells it), and
+	// a daemon that cannot answer stays a problem either way.
 	report := preflight.Report{
-		Node:     "node-b",
-		Problems: []string{"lsblk-failed: boom"},
+		Node: "node-b",
+		Problems: []string{
+			"lsblk-failed: boom",
+			"lvmlockd-unavailable:kubusan-vg: no lock daemon answering",
+		},
 		VolumeGroups: []preflight.VGCheck{
 			{Name: "other-vg", Visible: true},
 			{Name: "kubusan-vg", Visible: false, Problems: []string{"vg-not-visible:kubusan-vg"}},
@@ -75,10 +80,56 @@ func TestNodeStateFromReportProblems(t *testing.T) {
 	if state.VgVisible {
 		t.Error("VgVisible = true, want false")
 	}
-	for _, want := range []string{"lsblk-failed: boom", "vg-not-visible:kubusan-vg"} {
+	for _, want := range []string{
+		"lsblk-failed: boom",
+		"lvmlockd-unavailable:kubusan-vg",
+	} {
 		if !strings.Contains(state.Error, want) {
 			t.Errorf("Error %q must contain %q", state.Error, want)
 		}
+	}
+	if strings.Contains(state.Error, "vg-not-visible") {
+		t.Errorf("an invisible target VG is the wizard's starting state, not a probe error (issue #260): %q", state.Error)
+	}
+}
+
+func TestNodeStateFromReportAbsentTargetVGNotAnError(t *testing.T) {
+	// The exact ocp4bm live-E2E evidence of issue #260: the
+	// fresh-creation CR produced these preflight problems, EACH TWICE
+	// because preflight promotes the VG stanza's problems to the
+	// report level and the translation collects both levels.  None
+	// may reach status.nodes[].error - Abnormal must stay quiet while
+	// the wizard is simply waiting for its devices declaration and
+	// enableSetup.
+	report := preflight.Report{
+		Node:     "node-d",
+		Problems: []string{"devices-file-missing:lookfirst-vg", "vg-not-visible:lookfirst-vg"},
+		VolumeGroups: []preflight.VGCheck{
+			{Name: "lookfirst-vg", Visible: false,
+				Problems: []string{"devices-file-missing:lookfirst-vg", "vg-not-visible:lookfirst-vg"}},
+		},
+	}
+	state := nodeStateFromReport(report, "lookfirst-vg")
+	if state.Error != "" {
+		t.Errorf("Error = %q, want empty", state.Error)
+	}
+}
+
+func TestWizardLensDedupAndStaleDevicesFile(t *testing.T) {
+	// Dedup applies to problems that are NOT absence-cased, and the
+	// suffixed vg-not-visible-with-devices-file spelling is dropped
+	// too (prefix match).  Once the VG IS visible, a stale devices
+	// file is a real problem again.
+	got := wizardLens([]string{"dup", "dup", "other"}, "my-vg", true)
+	if want := []string{"dup", "other"}; !equalStrings(got, want) {
+		t.Errorf("wizardLens dedup = %v, want %v", got, want)
+	}
+	stale := "vg-not-visible-with-devices-file:my-vg (visible without --devicesfile: the devices file is stale or empty)"
+	if got := wizardLens([]string{stale}, "my-vg", false); got != nil {
+		t.Errorf("stale-devices-file absence must drop, got %v", got)
+	}
+	if got := wizardLens([]string{stale}, "my-vg", true); len(got) != 1 {
+		t.Errorf("with the VG visible the stale devices file must keep reporting, got %v", got)
 	}
 }
 
