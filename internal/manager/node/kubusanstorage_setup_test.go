@@ -219,11 +219,29 @@ func TestPlanGate(t *testing.T) {
 	if got := actionsForMe(cr, "n1", now); len(got) == 0 {
 		t.Error("fresh Covered=True + authorized must act")
 	}
-	// Stale verdict: the cluster stopped watching.
+	// A long-steady True verdict must keep acting: LastTransitionTime
+	// only moves on flips, and the opt-in normally comes minutes after
+	// the last one (issue #263 - gating on the flip wedged setup
+	// forever in the live grow E2E).
 	setCondOn(cr, v1alpha1.StorageConditionCovered, metav1.ConditionTrue, "x", "x",
-		now.Add(-setupCoveredStaleness-time.Minute))
+		now.Add(-setupCoveredStaleness-time.Hour))
+	if got := actionsForMe(cr, "n1", now); len(got) == 0 {
+		t.Error("steadily-True Covered with fresh reports must act (issue #263)")
+	}
+	// Stale evidence: a node stopped reporting, so the verdict behind
+	// it is no longer recomputed and must not authorize anything.
+	cr.Status.Nodes = []v1alpha1.NodeStorageState{
+		{Name: "n1", ObservedAt: metav1.NewTime(now), DeviceWWIDs: []string{"ww-a"}},
+		{Name: "n2", ObservedAt: metav1.NewTime(now.Add(-setupCoveredStaleness - time.Minute)),
+			DeviceWWIDs: []string{"ww-a"}},
+	}
 	if actionsForMe(cr, "n1", now) != nil {
-		t.Error("stale Covered verdict must block actions")
+		t.Error("stale node reports must block actions")
+	}
+	// True verdict but no reports at all: nothing was ever watched.
+	cr.Status.Nodes = nil
+	if actionsForMe(cr, "n1", now) != nil {
+		t.Error("Covered=True without any node report must block actions")
 	}
 }
 
