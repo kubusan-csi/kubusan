@@ -347,6 +347,23 @@ func (s *LockspaceStarter) listVGs(ctx context.Context) (map[string]client.Objec
 		}
 	}
 
+	// The storage wizard (#131) declares VGs before any volume exists:
+	// a fresh KubuSanStorage CR must get its lockspace started (and its
+	// devices file created, see the vgimportdevices pass) even while
+	// the VG holds no ThinPoolLv or Volume yet.
+	storages := &v1alpha1.KubuSanStorageList{}
+	if err := s.Client.List(ctx, storages, client.InNamespace(config.Namespace)); err != nil {
+		return nil, fmt.Errorf("could not list KubuSanStorages: %w", err)
+	}
+	for i := range storages.Items {
+		storage := &storages.Items[i]
+		if storage.Spec.VgName != "" {
+			if _, ok := targets[storage.Spec.VgName]; !ok {
+				targets[storage.Spec.VgName] = storage
+			}
+		}
+	}
+
 	return targets, nil
 }
 

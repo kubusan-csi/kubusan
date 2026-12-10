@@ -244,6 +244,11 @@ func (in *NodeStorageState) DeepCopyInto(out *NodeStorageState) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.DevicesWithContent != nil {
+		in, out := &in.DevicesWithContent, &out.DevicesWithContent
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.PVWWIDs != nil {
 		in, out := &in.PVWWIDs, &out.PVWWIDs
 		*out = make([]string, len(*in))

@@ -24,6 +24,7 @@ import (
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/manager/common/storageplan"
 )
 
 // The KubuSanStorage cluster-side reconciler (issue #131): it turns
@@ -42,18 +43,20 @@ const (
 	// never collide.
 	storageReconcilerFieldOwner = "kubusan-storage-controller"
 
-	// storageProbeInterval / storageReportStaleness: a node's entry
-	// is fresh while its probe is at most this many intervals behind.
-	// Three intervals tolerate one dropped or slow probe without
-	// flapping the Covered condition.
+	// storageReconcileRequeue bounds how long time-based transitions
+	// (a node going silent) take to be noticed without events.
 	storageReconcileRequeue = 60 * time.Second
-	storageReportStaleness  = 3 * 60 * time.Second
 
 	// nodeComponentLabel selects the driver's node workload pods;
 	// their union (over pending+running pods) is the expected-node
 	// set the coverage is judged over.
 	nodeComponentLabel = "app.kubernetes.io/component"
 	nodeComponentValue = "node-controller-manager"
+
+	// storageReportStaleness is the shared freshness window from the
+	// storageplan package, aliased so the computation below reads
+	// naturally.
+	storageReportStaleness = storageplan.FreshWindow
 )
 
 type KubuSanStorageReconciler struct {
@@ -175,11 +178,14 @@ func storageStatusChanged(current, candidate v1alpha1.KubuSanStorageStatus) bool
 		!equality.Semantic.DeepEqual(current.CandidateWWIDs, candidate.CandidateWWIDs)
 }
 
-// Condition types owned by this controller (documented on the type).
+// Condition types owned by this controller (documented on the type);
+// aliased to the API package constants so node and cluster cannot
+// drift apart.
 const (
-	StorageConditionCovered    = "Covered"
-	StorageConditionConfigured = "Configured"
-	StorageConditionAbnormal   = "Abnormal"
+	StorageConditionCovered    = v1alpha1.StorageConditionCovered
+	StorageConditionConfigured = v1alpha1.StorageConditionConfigured
+	StorageConditionSetup      = v1alpha1.StorageConditionSetup
+	StorageConditionAbnormal   = v1alpha1.StorageConditionAbnormal
 )
 
 // computeKubuSanStorageStatus derives the aggregate status from the
@@ -195,7 +201,7 @@ func computeKubuSanStorageStatus(cr *v1alpha1.KubuSanStorage, expected []string,
 	}
 
 	fresh := map[string]v1alpha1.NodeStorageState{}
-	var silent, errored []string
+	var silent, errored, setupFailed []string
 	for _, node := range cr.Status.Nodes {
 		if now.Sub(node.ObservedAt.Time) > storageReportStaleness {
 			silent = append(silent, node.Name)
@@ -204,6 +210,9 @@ func computeKubuSanStorageStatus(cr *v1alpha1.KubuSanStorage, expected []string,
 		fresh[node.Name] = node
 		if node.Error != "" {
 			errored = append(errored, node.Name)
+		}
+		if node.SetupError != "" {
+			setupFailed = append(setupFailed, node.Name)
 		}
 	}
 	sort.Strings(silent)
@@ -252,6 +261,12 @@ func computeKubuSanStorageStatus(cr *v1alpha1.KubuSanStorage, expected []string,
 	// set matches the declared device set exactly.
 	updateConfigured(&status, cr, fresh)
 
+	// Setup: the authorized onboarding actions' gate-and-progress
+	// view, evaluated over the just-set Covered/Configured verdicts.
+	covered := meta.IsStatusConditionTrue(status.Conditions, StorageConditionCovered)
+	configured := meta.IsStatusConditionTrue(status.Conditions, StorageConditionConfigured)
+	updateSetup(&status, cr, fresh, covered, configured)
+
 	// The volume-group aggregate from the fresh VG-visible reports:
 	// the VG lives on the shared disks, so reporting nodes agree;
 	// union/max just rides out a node that is mid-scan.
@@ -270,12 +285,122 @@ func computeKubuSanStorageStatus(cr *v1alpha1.KubuSanStorage, expected []string,
 		setCond(&status, StorageConditionAbnormal, metav1.ConditionTrue,
 			"ProbeErrors",
 			"storage probe reported problems on: "+strings.Join(errored, ", "))
+	case len(setupFailed) > 0:
+		setCond(&status, StorageConditionAbnormal, metav1.ConditionTrue,
+			"SetupFailures",
+			"storage setup actions failed on: "+strings.Join(setupFailed, ", "))
 	default:
 		setCond(&status, StorageConditionAbnormal, metav1.ConditionFalse,
 			"AsExpected", "no storage probe reports problems")
 	}
 
 	return status
+}
+
+// updateSetup derives the Setup condition: the single place an
+// administrator reads why the onboarding has not happened (or what
+// it is doing).  Gate order matters: coverage first (a mutation on a
+// cluster where some node cannot see the LUN would create exactly
+// the half-onboarded state the wizard exists to prevent), then the
+// content gate, then the opt-in itself, then executor failures,
+// then the running verdict.  The executor named here is the SAME
+// deterministic election the nodes use (storageplan package), so the
+// message cannot point at a node that will not act.
+func updateSetup(status *v1alpha1.KubuSanStorageStatus, cr *v1alpha1.KubuSanStorage,
+	fresh map[string]v1alpha1.NodeStorageState, covered, configured bool) {
+	if configured {
+		setCond(status, StorageConditionSetup, metav1.ConditionTrue,
+			"Completed", "the volume group matches the spec; no actions pending")
+		return
+	}
+
+	pvUnion := storageplan.PVUnion(fresh)
+	missing := storageplan.Missing(cr, pvUnion)
+	vgNeeded := !storageplan.VGExists(fresh)
+	if !vgNeeded && len(missing) == 0 {
+		// Nothing to mutate (yet): e.g. the VG is hidden on one node
+		// (Configured says why) or reports are mid-flight.
+		setCond(status, StorageConditionSetup, metav1.ConditionTrue,
+			"NoActionsPending", "nothing to create or extend right now")
+		return
+	}
+
+	if !covered {
+		setCond(status, StorageConditionSetup, metav1.ConditionFalse,
+			"BlockedCoverage",
+			"setup refused: not every node sees every declared device (see the Covered condition)")
+		return
+	}
+
+	// Content gate: a missing device reported with content on any
+	// fresh node and lacking its per-device release value.
+	allowed := map[string]bool{}
+	for _, dev := range cr.Spec.Devices {
+		allowed[dev.WWID] = dev.AllowExistingContent
+	}
+	var blocked []string
+	for _, wwid := range missing {
+		if allowed[wwid] {
+			continue
+		}
+		for _, node := range fresh {
+			if containsWWID(node.DevicesWithContent, wwid) {
+				blocked = append(blocked, wwid)
+				break
+			}
+		}
+	}
+	if len(blocked) > 0 {
+		sort.Strings(blocked)
+		setCond(status, StorageConditionSetup, metav1.ConditionFalse,
+			"BlockedContent",
+			"devices carry content and need allowExistingContent: "+strings.Join(blocked, ", "))
+		return
+	}
+
+	if !cr.Spec.EnableSetup {
+		setCond(status, StorageConditionSetup, metav1.ConditionFalse,
+			"NotAuthorized",
+			"actions pending but spec.enableSetup is false; set it to true to run pvcreate/vgcreate/vgextend")
+		return
+	}
+
+	// Executor already failed this pass or the last one: quote it.
+	for _, name := range sortedKeys(fresh) {
+		if msg := fresh[name].SetupError; msg != "" {
+			setCond(status, StorageConditionSetup, metav1.ConditionFalse,
+				"Failed", fmt.Sprintf("executor %s: %s", name, msg))
+			return
+		}
+	}
+
+	executor := ""
+	if vgNeeded {
+		executor = storageplan.VGCreateExecutor(cr, fresh)
+	} else {
+		executor = storageplan.ExecutorForDevice(missing[0], fresh)
+	}
+	if executor == "" {
+		// Covered says this cannot happen; report honestly if it ever does.
+		setCond(status, StorageConditionSetup, metav1.ConditionFalse,
+			"NoExecutor", "no fresh report can reach every device needed")
+		return
+	}
+	verb := "extending"
+	if vgNeeded {
+		verb = "creating"
+	}
+	setCond(status, StorageConditionSetup, metav1.ConditionTrue,
+		"Running", fmt.Sprintf("%s volume group %q on executor %s", verb, cr.Spec.VgName, executor))
+}
+
+func sortedKeys(fresh map[string]v1alpha1.NodeStorageState) []string {
+	keys := make([]string, 0, len(fresh))
+	for k := range fresh {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func updateConfigured(status *v1alpha1.KubuSanStorageStatus, cr *v1alpha1.KubuSanStorage,
