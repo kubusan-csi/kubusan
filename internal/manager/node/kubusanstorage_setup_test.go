@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -49,6 +50,14 @@ func (l *lvmRecorder) lvm(args ...string) (commands.Output, error) {
 	return commands.Output{}, nil
 }
 
+// lvmUnscoped answers the unscoped seam with the same canned facts;
+// deviceIsPV's ROUTING through it is what TestDeviceIsPVUnscoped pins
+// (issue #265: the scoped pvs cannot see a raw LUN on hosts with
+// use_devicesfile on).
+func (l *lvmRecorder) lvmUnscoped(args ...string) (commands.Output, error) {
+	return l.lvm(args...)
+}
+
 func (l *lvmRecorder) runHost(args ...string) (commands.Output, error) {
 	l.calls = append(l.calls, strings.Join(args, " "))
 	switch args[0] {
@@ -71,6 +80,36 @@ func (l *lvmRecorder) runHostWithContent(args ...string) (commands.Output, error
 	return l.runHost(args...)
 }
 
+func TestDeviceIsPVUsesUnscopedSeam(t *testing.T) {
+	// Issue #265: the pre-pvcreate scan must go through lvmUnscoped -
+	// on hosts with use_devicesfile on, the scoped pvs answers a raw
+	// LUN with "Cannot use ...: device is not in devices file", which
+	// deviceIsPV can only surface as an error (wedge on ocp4bm).
+	var scoped, unscoped bool
+	r := &KubuSanStorageNodeReconciler{
+		lvm: func(args ...string) (commands.Output, error) {
+			scoped = true
+			return commands.Output{}, nil
+		},
+		lvmUnscoped: func(args ...string) (commands.Output, error) {
+			unscoped = true
+			if args[0] != "pvs" {
+				t.Errorf("expected a pvs query, got %v", args)
+			}
+			// The live unscoped answer for an unlabeled device.
+			return commands.Output{Stderr: []byte("  Failed to find physical volume \"/dev/sdd\".\n")},
+				errors.New("exit code 5")
+		},
+	}
+	vg, isPV, err := r.deviceIsPV("/dev/disk/by-id/wwn-0xdeadbeef")
+	if err != nil || isPV || vg != "" {
+		t.Errorf("clean no-label answer must read as plain not-a-PV, got vg=%q isPV=%v err=%v", vg, isPV, err)
+	}
+	if scoped || !unscoped {
+		t.Errorf("deviceIsPV must query the unscoped seam (scoped=%v unscoped=%v)", scoped, unscoped)
+	}
+}
+
 func TestPickByIDPath(t *testing.T) {
 	links := []string{"scsi-SDISK_X", "wwn-0x6001405BBBB", "naa.6001405aaaa"}
 	if got, err := pickByIDPath(links, "6001405aaaa"); err != nil || got != "/dev/disk/by-id/naa.6001405aaaa" {
@@ -87,7 +126,7 @@ func TestPickByIDPath(t *testing.T) {
 
 func TestRunSetupActionsVGCreateSequence(t *testing.T) {
 	rec := &lvmRecorder{}
-	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHost,
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped, runHost: rec.runHost,
 		importDevices: func(vg string) (commands.Output, error) {
 			rec.calls = append(rec.calls, "importdevices "+vg)
 			return commands.Output{}, nil
@@ -131,7 +170,8 @@ func TestRunSetupActionsVGCreateSequence(t *testing.T) {
 
 func TestRunSetupContentGateLive(t *testing.T) {
 	rec := &lvmRecorder{}
-	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHostWithContent,
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped,
+		runHost:       rec.runHostWithContent,
 		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
 	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa"})
 
@@ -149,7 +189,7 @@ func TestRunSetupContentGateLive(t *testing.T) {
 
 func TestRunSetupSkipsAlreadyPV(t *testing.T) {
 	rec := &lvmRecorder{pvsVg: "kubusan-vg"}
-	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHost,
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped, runHost: rec.runHost,
 		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
 	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa"})
 
@@ -166,7 +206,7 @@ func TestRunSetupSkipsAlreadyPV(t *testing.T) {
 
 func TestRunSetupForeignPVRefused(t *testing.T) {
 	rec := &lvmRecorder{pvsVg: "other-vg"}
-	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHost,
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped, runHost: rec.runHost,
 		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
 	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa", AllowExistingContent: true})
 
@@ -185,7 +225,7 @@ func TestRunSetupVGCreateAlreadyExistsTolerated(t *testing.T) {
 		"vgcreate": `  Volume group "kubusan-vg" already exists`,
 	}}
 	var imported bool
-	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHost,
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped, runHost: rec.runHost,
 		importDevices: func(vg string) (commands.Output, error) {
 			imported = true
 			return commands.Output{}, nil

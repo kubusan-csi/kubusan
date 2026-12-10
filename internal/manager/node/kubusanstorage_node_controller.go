@@ -78,6 +78,7 @@ type KubuSanStorageNodeReconciler struct {
 	// unit tests inject transcripts. Same convention as the other
 	// node reconcilers' command stubs.
 	lvm           func(args ...string) (commands.Output, error)
+	lvmUnscoped   func(args ...string) (commands.Output, error)
 	runHost       func(args ...string) (commands.Output, error)
 	importDevices func(vgName string) (commands.Output, error)
 }
@@ -88,6 +89,7 @@ func SetUpKubuSanStorageNodeReconciler(mgr ctrl.Manager) error {
 		Scheme:        mgr.GetScheme(),
 		nodeName:      config.LocalNodeName,
 		lvm:           commands.Lvm,
+		lvmUnscoped:   commands.LvmUnscoped,
 		runHost:       commands.RunOnHost,
 		importDevices: commands.LvmImportDevices,
 	}

@@ -446,12 +446,28 @@ func writeManagedFileOnHost(dirName, fileName, contents string) error {
 // It follows the verb, not precedes it: the lvm binary refuses global
 // options before the command name ("Specify options after a command",
 // verified on Fedora 44's lvm2 2.03.38 against a live shared VG).
+// lvmBinary is the host's lvm verb every injected command runs
+// through (commands.WithLvmConfig recognises it as the argv[0] that
+// needs the --config injection).
+const lvmBinary = "lvm"
+
 func Lvm(args ...string) (Output, error) {
 	log := log.FromContext(context.Background())
 	log.Info("LVM command", "args", args)
 	// Use the host's lvm, with the driver's config injected right after
 	// the verb.
-	return RunOnHost(WithLvmConfig(append([]string{"lvm"}, args...)...)...)
+	return RunOnHost(WithLvmConfig(append([]string{lvmBinary}, args...)...)...)
+}
+
+// LvmUnscoped runs an LVM command that must see devices OUTSIDE the
+// host's active devices file - the wizard's pre-pvcreate PV check on a
+// raw LUN (config.LvmLockdConfigUnscoped explains why the plain Lvm()
+// scoping makes such a device invisible, issue #265).  Everything else
+// about the injection matches Lvm().
+func LvmUnscoped(args ...string) (Output, error) {
+	log := log.FromContext(context.Background())
+	log.Info("LVM command (unscoped)", "args", args)
+	return RunOnHost(WithUnscopedLvmConfig(append([]string{lvmBinary}, args...)...)...)
 }
 
 // WithLvmConfig injects the driver's settings (config.LvmLockdConfig)
@@ -471,12 +487,25 @@ func Lvm(args ...string) (Output, error) {
 // argv must not carry its own --config (LVM global switches are
 // last-wins).
 func WithLvmConfig(argv ...string) []string {
-	if len(argv) < 2 || argv[0] != "lvm" {
+	return injectLvmConfig(argv, config.LvmLockdConfig)
+}
+
+// WithUnscopedLvmConfig injects config.LvmLockdConfigUnscoped (the
+// LvmLockdConfig settings plus devices/use_devicesfile = 0) in exactly
+// the shape WithLvmConfig uses - for the one class of queries that
+// must see devices no devices file lists yet (see
+// config.LvmLockdConfigUnscoped and LvmUnscoped).
+func WithUnscopedLvmConfig(argv ...string) []string {
+	return injectLvmConfig(argv, config.LvmLockdConfigUnscoped)
+}
+
+func injectLvmConfig(argv []string, cfg string) []string {
+	if len(argv) < 2 || argv[0] != lvmBinary {
 		return argv
 	}
 	out := make([]string, 0, len(argv)+2)
 	out = append(out, argv[0], argv[1])
-	out = append(out, "--config", config.LvmLockdConfig)
+	out = append(out, "--config", cfg)
 	return append(out, argv[2:]...)
 }
 
