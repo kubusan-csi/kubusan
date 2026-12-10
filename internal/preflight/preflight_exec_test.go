@@ -264,3 +264,47 @@ func TestNewEnvHostPVsScanIsUnscoped(t *testing.T) {
 		t.Errorf("HostPVs[0] = %+v", pv)
 	}
 }
+
+func TestNewEnvHostPVsForeignPVJoinKey(t *testing.T) {
+	// Issue #279: a PV no devices file ever registered reports an
+	// empty pv_device_id - the very foreign PVs the host-wide scan
+	// exists for.  Their join key must come from the block device
+	// (lsblk WWN/serial), with partitions joining through the parent
+	// disk.
+	withProcRoot(t, emptyProc(t))
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0,
+		"/dev/sdf|fremd-vg|||10733223936|10464788480\n"+
+			"/dev/sdg1|alt-vg|-|-|5368709120|1048576\n")
+	fake.AddSequence("lsblk",
+		// the whole-disk scan (blockDevices)
+		fakeexec.Result{Stdout: "sda disk 21474836480 0x6001405f30000001 KUBUSAN-LAB3"},
+		// fallback lookup for the foreign whole-disk PV: no WWN, serial only
+		fakeexec.Result{Stdout: "sdf|disk|||SER-FOREIGN-1"},
+		// fallback lookup for the partition PV: joins via parent sdg
+		fakeexec.Result{Stdout: "sdg1|part|sdg||"},
+		fakeexec.Result{Stdout: "sdg|disk||0x6000c29fabcdef01|"},
+	)
+
+	env := NewEnv()
+	env.FileExists = func(string) (bool, error) { return true, nil }
+
+	report := env.Check([]string{"kubusan"})
+	if len(report.HostPVs) != 2 {
+		t.Fatalf("HostPVs = %+v, want two entries", report.HostPVs)
+	}
+	if got := report.HostPVs[0]; got.Device != "/dev/sdf" ||
+		got.Canonical != "ser-foreign-1" {
+		t.Errorf("foreign whole-disk PV = %+v", got)
+	}
+	if got := report.HostPVs[1]; got.Device != "/dev/sdg1" ||
+		got.Canonical != "6000c29fabcdef01" {
+		t.Errorf("foreign partition PV = %+v", got)
+	}
+	// one whole-disk scan plus one lookup per distinct foreign path
+	// (sdg1 and its parent sdg)
+	if calls := fake.Calls("lsblk"); len(calls) != 4 {
+		t.Errorf("lsblk calls = %d, want 4: %v", len(calls), calls)
+	}
+	assertNoConfig(t, fake, "lsblk")
+}

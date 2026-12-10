@@ -380,7 +380,55 @@ func (e Env) listHostPVs(report *Report) []PV {
 			FreeBytes: free,
 		})
 	}
+	// A PV no devices file ever registered - precisely the foreign PV
+	// this scan exists for (issue #279) - reports an empty
+	// pv_device_id and so carries no join key.  Resolve those rows from
+	// the block device itself; managed PVs keep the zero-call path.
+	resolved := map[string]string{}
+	for i := range pvs {
+		if pvs[i].Canonical != "" || pvs[i].Device == "" {
+			continue
+		}
+		canon, ok := resolved[pvs[i].Device]
+		if !ok {
+			canon = e.canonicalForPath(pvs[i].Device)
+			resolved[pvs[i].Device] = canon
+		}
+		pvs[i].Canonical = canon
+	}
 	return pvs
+}
+
+// canonicalForPath resolves the cross-node join key of the disk behind
+// a PV path from its WWN or serial - the same normalization
+// blockDevices applies to the disk list.  One lsblk per path; a PV on
+// a partition joins through its parent disk (PKNAME).  Empty on any
+// failure: the row stays un-joinable inventory, never an error (the
+// host-PV scan is supplementary).
+func (e Env) canonicalForPath(path string) string {
+	out, err := e.Run("lsblk", "-n", "--separator", "|",
+		"-o", "NAME,TYPE,PKNAME,WWN,SERIAL", path)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(out.Stdout), "\n") {
+		fields := trimmedFields(line)
+		if len(fields) < 5 || fields[0] == "" {
+			continue
+		}
+		switch fields[1] {
+		case "disk":
+			if canon := canonicalID(fields[3]); canon != "" {
+				return canon
+			}
+			return canonicalID(fields[4])
+		case "part":
+			if fields[2] != "" && fields[2] != "-" {
+				return e.canonicalForPath("/dev/" + fields[2])
+			}
+		}
+	}
+	return ""
 }
 
 // checkVG builds the node-local finding for one requested VG.  The
