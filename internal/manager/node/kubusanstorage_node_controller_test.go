@@ -34,10 +34,7 @@ func TestNodeStateFromReport(t *testing.T) {
 		},
 	}
 
-	state, err := nodeStateFromReport(report, "kubusan-vg")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	state := nodeStateFromReport(report, "kubusan-vg")
 	if state.Name != "node-a" {
 		t.Errorf("Name = %q, want node-a", state.Name)
 	}
@@ -74,10 +71,7 @@ func TestNodeStateFromReportProblems(t *testing.T) {
 			{Name: "kubusan-vg", Visible: false, Problems: []string{"vg-not-visible:kubusan-vg"}},
 		},
 	}
-	state, err := nodeStateFromReport(report, "kubusan-vg")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	state := nodeStateFromReport(report, "kubusan-vg")
 	if state.VgVisible {
 		t.Error("VgVisible = true, want false")
 	}
@@ -92,10 +86,7 @@ func TestNodeStateFromReportMissingVGEntry(t *testing.T) {
 	// Check() only omits the requested VG on programmer error, but
 	// the translation must not panic and must stay honest.
 	report := preflight.Report{Node: "node-c", Devices: []preflight.Device{}}
-	state, err := nodeStateFromReport(report, "kubusan-vg")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	state := nodeStateFromReport(report, "kubusan-vg")
 	if state.VgVisible || len(state.PVWWIDs) != 0 || state.Error != "" {
 		t.Errorf("unexpected state %+v", state)
 	}

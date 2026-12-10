@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/preflight"
 )
@@ -70,13 +72,24 @@ type KubuSanStorageNodeReconciler struct {
 	// Production is hostProbe (preflight through nsenter); unit tests
 	// inject canned facts.
 	probe func(vgName string) (v1alpha1.NodeStorageState, error)
+
+	// Host mutation seams (setup/grow execution): production is
+	// commands.Lvm / commands.RunOnHost / commands.LvmImportDevices;
+	// unit tests inject transcripts. Same convention as the other
+	// node reconcilers' command stubs.
+	lvm           func(args ...string) (commands.Output, error)
+	runHost       func(args ...string) (commands.Output, error)
+	importDevices func(vgName string) (commands.Output, error)
 }
 
 func SetUpKubuSanStorageNodeReconciler(mgr ctrl.Manager) error {
 	r := &KubuSanStorageNodeReconciler{
-		Client:   client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
-		Scheme:   mgr.GetScheme(),
-		nodeName: config.LocalNodeName,
+		Client:        client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
+		Scheme:        mgr.GetScheme(),
+		nodeName:      config.LocalNodeName,
+		lvm:           commands.Lvm,
+		runHost:       commands.RunOnHost,
+		importDevices: commands.LvmImportDevices,
 	}
 	r.probe = r.hostProbe
 
@@ -121,6 +134,38 @@ func (r *KubuSanStorageNodeReconciler) Reconcile(ctx context.Context, req ctrl.R
 		state.ObservedAt = metav1.Now()
 	}
 
+	// SetupError is sticky until the node's own view shows the CR
+	// fully onboarded (or a setup run of this node succeeds): a
+	// failure an administrator has not "seen through" yet must keep
+	// being quoted by the Setup condition instead of vanishing on the
+	// next probe.
+	if prev := selfEntry(cr.Status.Nodes, r.nodeName); prev != nil {
+		state.SetupError = prev.SetupError
+	}
+	if fullyOnboarded(&cr, state) {
+		state.SetupError = ""
+	}
+
+	// The mutation pass (issue #131 design points 4/5): only for
+	// authorized CRs, only under a fresh Covered verdict, only for
+	// the deterministically elected executor.
+	if cr.Spec.EnableSetup {
+		if actions := actionsForMe(&cr, r.nodeName, time.Now()); len(actions) > 0 {
+			if msg := r.runSetupActions(ctx, &cr, actions); msg != "" {
+				logger.Error(fmt.Errorf("%s", msg), "storage setup failed", "vg", cr.Spec.VgName)
+				state.SetupError = msg
+			} else if setupNeedsReprobe(actions) {
+				// The probe ran before the mutations: refresh once so
+				// the applied entry reflects the new reality and the
+				// cluster can flip Configured/Setup in the same wave.
+				if fresh, err := r.probe(cr.Spec.VgName); err == nil {
+					fresh.Name = r.nodeName
+					state = fresh
+				}
+			}
+		}
+	}
+
 	// Server-side apply of only our own entry: the CRD declares
 	// status.nodes listType=map keyed on name, so SSA merges entries
 	// per key and the other nodes' entries stay under their own
@@ -143,17 +188,66 @@ func (r *KubuSanStorageNodeReconciler) Reconcile(ctx context.Context, req ctrl.R
 // VG, translated into this node's status entry.  preflight.Check is
 // exactly the read-only lens the standalone storage-preflight
 // DaemonSet publishes (v0.17.x precursor of this wizard), which keeps
-// the two views of a node consistent by construction.
+// the two views of a node consistent by construction.  The content
+// scan is the wizard's one addition: whole-disk FSTYPE/PTTYPE per
+// canonical id, feeding the allowExistingContent gate.
 func (r *KubuSanStorageNodeReconciler) hostProbe(vgName string) (v1alpha1.NodeStorageState, error) {
 	env := preflight.NewEnv()
 	report := env.Check([]string{vgName})
-	return nodeStateFromReport(report, vgName)
+	state := nodeStateFromReport(report, vgName)
+	state.DevicesWithContent = deviceContentIDs(env, report)
+	return state, nil
+}
+
+// deviceContentIDs returns the canonical ids of whole disks carrying
+// detectable content (filesystem, partition table, PV label) -
+// minus the devices that are already PVs of the managed VG (those
+// carry LVM2_member labels BY DESIGN; the wizard's content question
+// is about devices not yet onboarded).
+func deviceContentIDs(env preflight.Env, report preflight.Report) []string {
+	out, err := env.Run("lsblk", "-b", "-d", "-n",
+		"-o", "NAME,WWN,SERIAL,FSTYPE,PTTYPE")
+	if err != nil {
+		// Content detection is best-effort: a failing scan leaves
+		// the gate closed for nothing (unknown content still fails
+		// the executor's own pre-pvcreate check, which is the
+		// authoritative one).
+		return nil
+	}
+	managed := map[string]bool{}
+	for _, vg := range report.VolumeGroups {
+		for _, pv := range vg.PVs {
+			managed[pv.Canonical] = true
+		}
+	}
+	seen := map[string]bool{}
+	var ids []string
+	for _, line := range strings.Split(string(out.Stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 || fields[1] == "" {
+			continue
+		}
+		fstype, pttype := fields[4], fields[5]
+		if fstype == "" && pttype == "" {
+			continue
+		}
+		canonical := preflight.CanonicalID(fields[1])
+		if canonical == "" {
+			canonical = preflight.CanonicalID(fields[2])
+		}
+		if canonical == "" || managed[canonical] || seen[canonical] {
+			continue
+		}
+		seen[canonical] = true
+		ids = append(ids, canonical)
+	}
+	return ids
 }
 
 // nodeStateFromReport translates one preflight report into the
 // CR-shaped entry.  Pure function: canned reports make it unit
 // testable without a host or an API server.
-func nodeStateFromReport(report preflight.Report, vgName string) (v1alpha1.NodeStorageState, error) {
+func nodeStateFromReport(report preflight.Report, vgName string) v1alpha1.NodeStorageState {
 	state := v1alpha1.NodeStorageState{
 		Name:        report.Node,
 		ObservedAt:  metav1.Now(),
@@ -190,7 +284,7 @@ func nodeStateFromReport(report preflight.Report, vgName string) (v1alpha1.NodeS
 	if len(problems) > 0 {
 		state.Error = truncate1024(strings.Join(problems, "; "))
 	}
-	return state, nil
+	return state
 }
 
 // truncate1024 clips to the status field's MaxLength (1024, counted in

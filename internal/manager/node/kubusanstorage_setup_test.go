@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/manager/common/storageplan"
+)
+
+func setupCR(devices ...v1alpha1.StorageDevice) *v1alpha1.KubuSanStorage {
+	cr := &v1alpha1.KubuSanStorage{}
+	cr.Name = "wizard"
+	cr.Namespace = "kubusan-system"
+	cr.Spec.VgName = "kubusan-vg"
+	cr.Spec.MetadataSize = 64
+	cr.Spec.EnableSetup = true
+	cr.Spec.Devices = devices
+	return cr
+}
+
+// recorder captures the command sequence; canned errors are keyed by
+// the command verb.  pvsVg makes the pvs seam answer "this device is
+// a PV of <vg>" ("" = no PV label at all); runHostContent makes the
+// lsblk content scan answer "content present".
+type lvmRecorder struct {
+	calls          []string
+	errs           map[string]string // verb -> error text
+	pvsVg          string
+	runHostContent bool
+}
+
+func (l *lvmRecorder) lvm(args ...string) (commands.Output, error) {
+	l.calls = append(l.calls, strings.Join(args, " "))
+	if msg, bad := l.errs[args[0]]; bad {
+		return commands.Output{Stderr: []byte(msg)}, fmt.Errorf("exit: %s", msg)
+	}
+	if args[0] == "pvs" && l.pvsVg != "" {
+		return commands.Output{Stdout: []byte(l.pvsVg + "\n")}, nil
+	}
+	return commands.Output{}, nil
+}
+
+func (l *lvmRecorder) runHost(args ...string) (commands.Output, error) {
+	l.calls = append(l.calls, strings.Join(args, " "))
+	switch args[0] {
+	case "ls":
+		return commands.Output{Stdout: []byte("naa.6001405aaaa\nwwn-0x6001405BBBB\nscsi-SOTHER\n")}, nil
+	case "lsblk":
+		// content scan: empty (no content) unless runHostContent.
+		if l.runHostContent {
+			return commands.Output{Stdout: []byte("ext4\n")}, nil
+		}
+		return commands.Output{Stdout: []byte("\n")}, nil
+	}
+	return commands.Output{}, nil
+}
+
+// runHostWithContent is runHost with the content scan always answering
+// "content present" (the live content-gate test).
+func (l *lvmRecorder) runHostWithContent(args ...string) (commands.Output, error) {
+	l.runHostContent = true
+	return l.runHost(args...)
+}
+
+func TestPickByIDPath(t *testing.T) {
+	links := []string{"scsi-SDISK_X", "wwn-0x6001405BBBB", "naa.6001405aaaa"}
+	if got, err := pickByIDPath(links, "6001405aaaa"); err != nil || got != "/dev/disk/by-id/naa.6001405aaaa" {
+		t.Errorf("naa match: got %q, err %v", got, err)
+	}
+	// canonical is lowercase; the wwn link carries uppercase hex.
+	if got, err := pickByIDPath(links, "6001405bbbb"); err != nil || got != "/dev/disk/by-id/wwn-0x6001405BBBB" {
+		t.Errorf("wwn match (case-insensitive): got %q, err %v", got, err)
+	}
+	if _, err := pickByIDPath(links, "6001405ffff"); err == nil {
+		t.Error("unknown id must error")
+	}
+}
+
+func TestRunSetupActionsVGCreateSequence(t *testing.T) {
+	rec := &lvmRecorder{}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHost,
+		importDevices: func(vg string) (commands.Output, error) {
+			rec.calls = append(rec.calls, "importdevices "+vg)
+			return commands.Output{}, nil
+		}}
+	cr := setupCR(
+		v1alpha1.StorageDevice{WWID: "6001405aaaa"},
+		v1alpha1.StorageDevice{WWID: "6001405bbbb", AllowExistingContent: true})
+
+	actions := []storageplan.Action{
+		{Kind: storageplan.ActionPVCreate, WWID: "6001405aaaa"},
+		{Kind: storageplan.ActionPVCreate, WWID: "6001405bbbb", Force: true},
+		{Kind: storageplan.ActionVGCreate, WWID: "6001405aaaa"},
+	}
+	if msg := r.runSetupActions(context.Background(), cr, actions); msg != "" {
+		t.Fatalf("unexpected failure: %s", msg)
+	}
+
+	want := []string{
+		"pvcreate --devicesfile kubusan-vg /dev/disk/by-id/naa.6001405aaaa",
+		"pvcreate --devicesfile kubusan-vg -ff -y /dev/disk/by-id/wwn-0x6001405BBBB",
+		"vgcreate --devicesfile kubusan-vg --metadatasize 64M --shared kubusan-vg " +
+			"/dev/disk/by-id/naa.6001405aaaa /dev/disk/by-id/wwn-0x6001405BBBB",
+		"importdevices kubusan-vg",
+	}
+	// pvs/lsblk/ls are the executor's read-only checks; the assertion
+	// is about the mutation sequence.
+	mutation := func(c string) bool {
+		return strings.HasPrefix(c, "pvcreate") || strings.HasPrefix(c, "vgcreate") ||
+			strings.HasPrefix(c, "vgextend") || strings.HasPrefix(c, "importdevices")
+	}
+	var seen []string
+	for _, c := range rec.calls {
+		if mutation(c) {
+			seen = append(seen, c)
+		}
+	}
+	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
+		t.Errorf("command sequence:\n%v\nwant:\n%v", seen, want)
+	}
+}
+
+func TestRunSetupContentGateLive(t *testing.T) {
+	rec := &lvmRecorder{}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHostWithContent,
+		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa"})
+
+	actions := []storageplan.Action{{Kind: storageplan.ActionPVCreate, WWID: "6001405aaaa"}}
+	msg := r.runSetupActions(context.Background(), cr, actions)
+	if !strings.Contains(msg, "allowExistingContent") {
+		t.Errorf("content without release value must refuse, got %q", msg)
+	}
+	for _, c := range rec.calls {
+		if strings.HasPrefix(c, "pvcreate") {
+			t.Errorf("must not pvcreate past the live content check: %v", rec.calls)
+		}
+	}
+}
+
+func TestRunSetupSkipsAlreadyPV(t *testing.T) {
+	rec := &lvmRecorder{pvsVg: "kubusan-vg"}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHost,
+		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa"})
+
+	actions := []storageplan.Action{{Kind: storageplan.ActionPVCreate, WWID: "6001405aaaa"}}
+	if msg := r.runSetupActions(context.Background(), cr, actions); msg != "" {
+		t.Fatalf("device already PV of the managed VG must skip cleanly, got %q", msg)
+	}
+	for _, c := range rec.calls {
+		if strings.HasPrefix(c, "pvcreate") {
+			t.Errorf("already-PV device must not be re-pvcreated: %v", rec.calls)
+		}
+	}
+}
+
+func TestRunSetupForeignPVRefused(t *testing.T) {
+	rec := &lvmRecorder{pvsVg: "other-vg"}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHost,
+		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa", AllowExistingContent: true})
+
+	actions := []storageplan.Action{{Kind: storageplan.ActionPVCreate, WWID: "6001405aaaa", Force: true}}
+	msg := r.runSetupActions(context.Background(), cr, actions)
+	if !strings.Contains(msg, "other-vg") {
+		t.Errorf("foreign PV must be refused naming the vg, got %q", msg)
+	}
+}
+
+func TestRunSetupVGCreateAlreadyExistsTolerated(t *testing.T) {
+	// Status-skew race: another node's executor won. The wanted end
+	// state exists, so the pass must succeed (and still create our
+	// own devices file).
+	rec := &lvmRecorder{errs: map[string]string{
+		"vgcreate": `  Volume group "kubusan-vg" already exists`,
+	}}
+	var imported bool
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, runHost: rec.runHost,
+		importDevices: func(vg string) (commands.Output, error) {
+			imported = true
+			return commands.Output{}, nil
+		}}
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa"})
+
+	actions := []storageplan.Action{{Kind: storageplan.ActionVGCreate, WWID: "6001405aaaa"}}
+	if msg := r.runSetupActions(context.Background(), cr, actions); msg != "" {
+		t.Errorf("already-existing VG must be tolerated, got %q", msg)
+	}
+	if !imported {
+		t.Error("devices file must still be created on this node")
+	}
+}
+
+func TestPlanGate(t *testing.T) {
+	now := time.Now()
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "ww-a"})
+	if actionsForMe(cr, "n1", now) != nil {
+		t.Error("no Covered condition must block actions")
+	}
+	setCondOn(cr, v1alpha1.StorageConditionCovered, metav1.ConditionFalse, "x", "x", now)
+	if actionsForMe(cr, "n1", now) != nil {
+		t.Error("Covered=False must block actions")
+	}
+	setCondOn(cr, v1alpha1.StorageConditionCovered, metav1.ConditionTrue, "x", "x", now)
+	cr.Status.Nodes = []v1alpha1.NodeStorageState{{
+		Name: "n1", ObservedAt: metav1.NewTime(now),
+		DeviceWWIDs: []string{"ww-a"},
+	}}
+	if got := actionsForMe(cr, "n1", now); len(got) == 0 {
+		t.Error("fresh Covered=True + authorized must act")
+	}
+	// Stale verdict: the cluster stopped watching.
+	setCondOn(cr, v1alpha1.StorageConditionCovered, metav1.ConditionTrue, "x", "x",
+		now.Add(-setupCoveredStaleness-time.Minute))
+	if actionsForMe(cr, "n1", now) != nil {
+		t.Error("stale Covered verdict must block actions")
+	}
+}
+
+func setCondOn(cr *v1alpha1.KubuSanStorage, condType string, status metav1.ConditionStatus,
+	reason, msg string, ts time.Time) {
+	for i := range cr.Status.Conditions {
+		if cr.Status.Conditions[i].Type == condType {
+			cr.Status.Conditions[i].Status = status
+			cr.Status.Conditions[i].LastTransitionTime = metav1.NewTime(ts)
+			return
+		}
+	}
+	cr.Status.Conditions = append(cr.Status.Conditions, metav1.Condition{
+		Type: condType, Status: status, Reason: reason, Message: msg,
+		LastTransitionTime: metav1.NewTime(ts),
+	})
+}
+
+func TestFullyOnboarded(t *testing.T) {
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "ww-a"}, v1alpha1.StorageDevice{WWID: "ww-b"})
+	state := v1alpha1.NodeStorageState{VgVisible: true, PVWWIDs: []string{"ww-a"}}
+	if fullyOnboarded(cr, state) {
+		t.Error("ww-b missing must not count as onboarded")
+	}
+	state.PVWWIDs = []string{"ww-a", "ww-b"}
+	if !fullyOnboarded(cr, state) {
+		t.Error("complete VG with both devices must be onboarded")
+	}
+	state.VgVisible = false
+	if fullyOnboarded(cr, state) {
+		t.Error("invisible VG must not count")
+	}
+}

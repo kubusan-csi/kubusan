@@ -9,6 +9,28 @@ import (
 // Important: Run "make generate" to regenerate code after modifying this file
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// Condition types of KubuSanStorageStatus, named here (the API
+// package) because the node reconcilers read them as gates and the
+// cluster reconciler writes them.
+const (
+	// StorageConditionCovered: every expected node reports fresh and
+	// sees every declared device.
+	StorageConditionCovered = "Covered"
+
+	// StorageConditionConfigured: the volume group exists, is visible
+	// on every reporting node, and its PV set matches spec.devices
+	// exactly.
+	StorageConditionConfigured = "Configured"
+
+	// StorageConditionSetup: the state of the authorized onboarding
+	// actions (pvcreate/vgcreate/vgextend) - see the status
+	// conditions comment for the reasons.
+	StorageConditionSetup = "Setup"
+
+	// StorageConditionAbnormal: a human needs to look at something.
+	StorageConditionAbnormal = "Abnormal"
+)
+
 // KubuSanStorageSpec defines the desired storage onboarding state: one
 // shared LVM volume group and the block devices it should span, plus
 // runtime tuning overrides for the node workloads (issue #131).
@@ -167,6 +189,11 @@ type KubuSanStorageStatus struct {
 	//   the message names the nodes that do not, when it is False).
 	// Configured: the volume group exists and its PV set matches
 	//   spec.devices exactly.
+	// Setup: the authorized onboarding actions (pvcreate/vgcreate/
+	//   vgextend) - Running while they are due, BlockedCoverage or
+	//   BlockedContent while a gate refuses them (named),
+	//   NotAuthorized while enableSetup is false, Completed when
+	//   Configured holds.
 	// Abnormal: something needs an administrator: a device with
 	//   detected content awaiting allowExistingContent, a refused or
 	//   failed mutation, a stale probe.
@@ -219,6 +246,17 @@ type NodeStorageState struct {
 	// +kubebuilder:validation:MaxItems=4096
 	DeviceWWIDs []string `json:"deviceWWIDs,omitempty"`
 
+	// Storage device ids (the spec.devices.wwid domain) that carry
+	// detectable content on this node: a filesystem, a partition
+	// table, or an LVM PV label.  Setup refuses such a device unless
+	// its spec entry sets allowExistingContent (issue #131 design
+	// point 4); devices that are already PVs of the managed VG are
+	// content-free in this sense.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=4096
+	DevicesWithContent []string `json:"devicesWithContent,omitempty"`
+
 	// Whether this node can see and activate the volume group named
 	// in the spec.
 	// +required
@@ -247,6 +285,14 @@ type NodeStorageState struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
 	Error string `json:"error,omitempty"`
+
+	// Last setup/grow action failure this node executed as the wizard
+	// executor (empty when no attempt failed or none was made).  The
+	// Setup condition quotes it; the next successful attempt or pass
+	// without a failure clears it.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	SetupError string `json:"setupError,omitempty"`
 }
 
 // VolumeGroupState aggregates what the cluster knows about the managed

@@ -652,6 +652,13 @@ func canonicalID(raw string) string {
 	return id
 }
 
+// CanonicalID exposes the cross-node join key (the WWID/serial
+// normalized so LVM's "naa.<hex>" and lsblk's "0x<hex>" spellings of
+// the same LUN match) to the storage wizard, so discovery, the
+// standalone preflight and the setup executor join device identities
+// by exactly one rule.
+func CanonicalID(raw string) string { return canonicalID(raw) }
+
 func trimmedFields(line string) []string {
 	line = strings.TrimSpace(line)
 	if line == "" {

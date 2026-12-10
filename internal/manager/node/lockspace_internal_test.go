@@ -114,6 +114,14 @@ func testVolume(name, vg string) *v1alpha1.Volume {
 	}
 }
 
+func testStorageCR(name, vg string) *v1alpha1.KubuSanStorage {
+	cr := &v1alpha1.KubuSanStorage{}
+	cr.Name = name
+	cr.Namespace = config.Namespace
+	cr.Spec.VgName = vg
+	return cr
+}
+
 func runLockspacePass(t *testing.T, s *LockspaceStarter) {
 	t.Helper()
 	if err := s.pass(context.Background(), logr.Discard()); err != nil {
@@ -201,6 +209,38 @@ func TestLockspaceStarterStartsEachVGOnce(t *testing.T) {
 	}
 	if n := len(rec.find(EventReasonLockspaceStartFailed)); n != 0 {
 		t.Fatalf("silent re-verification must not warn, got %d", n)
+	}
+}
+
+// The storage wizard (#131) declares a VG in a KubuSanStorage CR long
+// before any ThinPoolLv or Volume exists in it.  Such a VG must still
+// get its lockspace started (and later its devices file via the same
+// pass), otherwise the executor's vgcreate and every provisioning
+// command after it would run against an unstarted lockspace.
+func TestLockspaceStartsWizardVGWithoutVolumes(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "  Global lock for VG vg9 started for node node-a (1)")
+
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testStorageCR("wizard", "vg9"))
+
+	runLockspacePass(t, s)
+
+	if !s.started["vg9"] {
+		t.Fatalf("VG known only from a KubuSanStorage CR must be started, started=%v", s.started)
+	}
+	calls := fake.Calls("lvm")
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 lvm call, got %v", calls)
+	}
+	want := []string{"vgchange", "--config", config.LvmLockdConfig,
+		"--devicesfile", "vg9", "--lock-start", "vg9"}
+	if strings.Join(calls[0], " ") != strings.Join(want, " ") {
+		t.Fatalf("unexpected invocation: %v", calls[0])
+	}
+	ok := rec.find(EventReasonLockspaceStarted)
+	if len(ok) != 1 || ok[0].object != "wizard" {
+		t.Fatalf("expected one Started event on the CR, got %+v", ok)
 	}
 }
 

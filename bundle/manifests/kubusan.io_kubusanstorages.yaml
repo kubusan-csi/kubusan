@@ -319,10 +319,14 @@ spec:
                 description: "Conditions\nCovered: every reporting node sees every\
                   \ declared device (and\n  the message names the nodes that do\
                   \ not, when it is False).\nConfigured: the volume group exists\
-                  \ and its PV set matches\n  spec.devices exactly.\nAbnormal:\
-                  \ something needs an administrator: a device with\n  detected\
-                  \ content awaiting allowExistingContent, a refused or\n  failed\
-                  \ mutation, a stale probe."
+                  \ and its PV set matches\n  spec.devices exactly.\nSetup: the\
+                  \ authorized onboarding actions (pvcreate/vgcreate/\n  vgextend)\
+                  \ - Running while they are due, BlockedCoverage or\n  BlockedContent\
+                  \ while a gate refuses them (named),\n  NotAuthorized while\
+                  \ enableSetup is false, Completed when\n  Configured holds.\n\
+                  Abnormal: something needs an administrator: a device with\n\
+                  \  detected content awaiting allowExistingContent, a refused\
+                  \ or\n  failed mutation, a stale probe."
                 items:
                   description: Condition contains details for one aspect of the
                     current state of this API Resource.
@@ -418,6 +422,26 @@ spec:
                       maxItems: 4096
                       type: array
                       x-kubernetes-list-type: set
+                    devicesWithContent:
+                      description: 'Storage device ids (the spec.devices.wwid
+                        domain) that carry
+
+                        detectable content on this node: a filesystem, a partition
+
+                        table, or an LVM PV label.  Setup refuses such a device
+                        unless
+
+                        its spec entry sets allowExistingContent (issue #131 design
+
+                        point 4); devices that are already PVs of the managed
+                        VG are
+
+                        content-free in this sense.'
+                      items:
+                        type: string
+                      maxItems: 4096
+                      type: array
+                      x-kubernetes-list-type: set
                     error:
                       description: 'Last probe failure (empty means the probe
                         succeeded).  A node
@@ -450,6 +474,18 @@ spec:
                       maxItems: 32
                       type: array
                       x-kubernetes-list-type: set
+                    setupError:
+                      description: 'Last setup/grow action failure this node executed
+                        as the wizard
+
+                        executor (empty when no attempt failed or none was made).  The
+
+                        Setup condition quotes it; the next successful attempt
+                        or pass
+
+                        without a failure clears it.'
+                      maxLength: 1024
+                      type: string
                     vgFreeBytes:
                       format: int64
                       type: integer
