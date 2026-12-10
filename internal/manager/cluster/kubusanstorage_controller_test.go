@@ -82,6 +82,43 @@ func TestStatusFullyCoveredAndConfigured(t *testing.T) {
 	}
 }
 
+// Issue #273: derived usage for printer columns and the console.
+func TestStatusVGUsedPercent(t *testing.T) {
+	now := time.Now()
+
+	// nodeEntry reports size 1 GiB with 512 MiB free -> 50 %.
+	cr := testCR([]string{"ww-a"},
+		nodeEntry("n1", 0, []string{"ww-a"}, true, []string{"ww-a"}))
+	status := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+	if status.Vg == nil || status.Vg.UsedPercent == nil {
+		t.Fatalf("visible VG must carry usedPercent, got %+v", status.Vg)
+	}
+	if *status.Vg.UsedPercent != 50 {
+		t.Errorf("UsedPercent = %d, want 50", *status.Vg.UsedPercent)
+	}
+
+	// A completely free group must serialize 0, not drop the field
+	// (pointer + omitempty): "0%" is the honest answer a printer
+	// column must show, not <none>.
+	free := nodeEntry("n1", 0, []string{"ww-a"}, true, []string{"ww-a"})
+	free.VgFreeBytes = free.VgSizeBytes
+	crFree := testCR([]string{"ww-a"}, free)
+	status = computeKubuSanStorageStatus(crFree, []string{"n1"}, now)
+	if status.Vg.UsedPercent == nil {
+		t.Fatal("fully free VG must report 0, not omit the field")
+	}
+	if *status.Vg.UsedPercent != 0 {
+		t.Errorf("UsedPercent = %d, want 0", *status.Vg.UsedPercent)
+	}
+
+	// No node has seen the VG: no aggregate at all, hence no percent.
+	hidden := nodeEntry("n1", 0, []string{"ww-a"}, false, nil)
+	status = computeKubuSanStorageStatus(testCR([]string{"ww-a"}, hidden), []string{"n1"}, now)
+	if status.Vg != nil {
+		t.Errorf("absent VG must aggregate to nil, got %+v", status.Vg)
+	}
+}
+
 func TestStatusSilentNode(t *testing.T) {
 	now := time.Now()
 	cr := testCR([]string{"ww-a"},

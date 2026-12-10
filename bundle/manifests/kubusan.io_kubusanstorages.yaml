@@ -37,6 +37,18 @@ spec:
       jsonPath: .status.conditions[?(@.type=="Covered")].status
       name: Covered
       type: string
+    - description: '''Volume group size in bytes (issue #273)'''
+      jsonPath: .status.vg.sizeBytes
+      name: SIZE
+      type: integer
+    - description: '''Free extents in bytes'''
+      jsonPath: .status.vg.freeBytes
+      name: FREE
+      type: integer
+    - description: '''Percent of extents in use'''
+      jsonPath: .status.vg.usedPercent
+      name: USED%
+      type: integer
     - description: '''Time since resource was created'''
       jsonPath: .metadata.creationTimestamp
       name: Age
@@ -586,6 +598,28 @@ spec:
                     description: Total size of the volume group in bytes, 0 while
                       absent.
                     format: int64
+                    type: integer
+                  usedPercent:
+                    description: 'Percent of the volume group''s extents in use,
+                      derived from
+
+                      sizeBytes-freeBytes (rounded down, clamped to 0..100; free
+                      and
+
+                      size are both maxed over reporting nodes, so a briefly
+
+                      disagreeing fleet could otherwise compute a negative or
+
+                      over-hundred value).  A pointer so a completely FREE group
+
+                      serializes 0 - value+omitempty would drop the zero and the
+
+                      printer column would read <none> exactly where "0%" is the
+
+                      answer.  Absent while the VG is.'
+                    format: int64
+                    maximum: 100
+                    minimum: 0
                     type: integer
                 required:
                 - exists
