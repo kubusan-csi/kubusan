@@ -36,11 +36,12 @@ import (
 // pvcreate (the status is at most one probe interval old; this is
 // the authoritative look).
 
-// setupCoveredStaleness additionally bounds how old the Covered=True
-// condition may be when it authorizes an action: the cluster
-// controller requeues every storageReconcileRequeue (60s), so a
-// covered verdict older than 2*60s+30s means the cluster side stopped
-// watching and the verdict can no longer be trusted.
+// setupCoveredStaleness bounds how old the node reports behind the
+// Covered=True verdict may be while they authorize an action (the
+// verdict itself is recomputed from fresh reports on every probe
+// wave; see planGate): the cluster controller requeues every
+// storageReconcileRequeue (60s), so reports older than 2*60s+30s mean
+// the watching stopped and the verdict can no longer be trusted.
 const setupCoveredStaleness = 150 * time.Second
 
 // resolveDevicePath finds the /dev/disk/by-id symlink for a canonical
@@ -216,12 +217,33 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 // Covered=True verdict must be fresh (it is the quorum decision,
 // issue #131 design point 3 - without it setup is refused with the
 // named reason the condition already carries).
+//
+// Freshness is measured on the REPORTS behind the verdict, not on the
+// condition's LastTransitionTime: that timestamp only moves when the
+// status FLIPS, so gating on it wedged setup ~150 s after the last
+// flip even while coverage was steadily True - the opt-in flow
+// (declare devices, review, enableSetup minutes later) is exactly the
+// normal human flow, and the executor silently refused to act while
+// the cluster reported Setup=Running (issue #263, wedged live on
+// ocp4bm). The cluster recomputes Covered from fresh node reports on
+// every probe wave, so the verdict is exactly as fresh as the
+// reports: require every reporting node's observedAt to be within
+// setupCoveredStaleness. If the cluster side ever stopped watching,
+// the reports age out and the gate closes as intended.
 func planGate(cr *v1alpha1.KubuSanStorage, now time.Time) bool {
 	c := metaFind(cr.Status.Conditions, v1alpha1.StorageConditionCovered)
 	if c == nil || c.Status != metav1.ConditionTrue {
 		return false
 	}
-	return now.Sub(c.LastTransitionTime.Time) <= setupCoveredStaleness
+	if len(cr.Status.Nodes) == 0 {
+		return false
+	}
+	for _, n := range cr.Status.Nodes {
+		if now.Sub(n.ObservedAt.Time) > setupCoveredStaleness {
+			return false
+		}
+	}
+	return true
 }
 
 // actionsForMe is the node-side entry point: plan under the gate.
