@@ -331,6 +331,19 @@ type VolumeGroupState struct {
 	// Free (allocatable) space in the volume group in bytes.
 	// +optional
 	FreeBytes int64 `json:"freeBytes,omitempty"`
+
+	// Percent of the volume group's extents in use, derived from
+	// sizeBytes-freeBytes (rounded down, clamped to 0..100; free and
+	// size are both maxed over reporting nodes, so a briefly
+	// disagreeing fleet could otherwise compute a negative or
+	// over-hundred value).  A pointer so a completely FREE group
+	// serializes 0 - value+omitempty would drop the zero and the
+	// printer column would read <none> exactly where "0%" is the
+	// answer.  Absent while the VG is.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	UsedPercent *int64 `json:"usedPercent,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -339,6 +352,9 @@ type VolumeGroupState struct {
 // +kubebuilder:printcolumn:name="VG",type=string,JSONPath=`.spec.vgName`,description='Shared volume group name'
 // +kubebuilder:printcolumn:name="Configured",type=date,JSONPath=`.status.conditions[?(@.type=="Configured")].lastTransitionTime`,description='Time since the volume group last matched the spec'
 // +kubebuilder:printcolumn:name="Covered",type=string,JSONPath=`.status.conditions[?(@.type=="Covered")].status`,description='Whether every node sees every declared device'
+// +kubebuilder:printcolumn:name="SIZE",type=integer,JSONPath=`.status.vg.sizeBytes`,description='Volume group size in bytes (issue #273)'
+// +kubebuilder:printcolumn:name="FREE",type=integer,JSONPath=`.status.vg.freeBytes`,description='Free extents in bytes'
+// +kubebuilder:printcolumn:name="USED%",type=integer,JSONPath=`.status.vg.usedPercent`,description='Percent of extents in use'
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,description='Time since resource was created'
 // +kubebuilder:selectablefield:JSONPath=`.spec.vgName`
 

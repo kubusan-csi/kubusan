@@ -497,6 +497,20 @@ func aggregateVg(fresh map[string]v1alpha1.NodeStorageState) *v1alpha1.VolumeGro
 		return nil
 	}
 	sort.Strings(vg.PvWWIDs)
+	if vg.SizeBytes > 0 {
+		// Derived usage for printers and the console (issue #273):
+		// size and free are maxed over nodes independently, so a
+		// fleet mid-rescan can disagree; clamp before dividing.
+		used := vg.SizeBytes - vg.FreeBytes
+		if used < 0 {
+			used = 0
+		}
+		if used > vg.SizeBytes {
+			used = vg.SizeBytes
+		}
+		percent := used * 100 / vg.SizeBytes
+		vg.UsedPercent = &percent
+	}
 	return vg
 }
 
