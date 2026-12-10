@@ -130,7 +130,16 @@ spec:
 
                   group stay inside the cost budget while far exceeding realistic
 
-                  SAN setups.'
+                  SAN setups.
+
+
+                  An EMPTY list is deliberately allowed (docs/1 step 1 of the
+
+                  wizard: apply the CR first and read status.candidateWWIDs to
+
+                  learn what to declare).  MinItems=1 rejected exactly that
+
+                  documented entry point - found in the live E2E on ocp4bm.'
                 items:
                   description: 'StorageDevice is one shared block device declared
                     as part of the
@@ -172,7 +181,6 @@ spec:
                   - wwid
                   type: object
                 maxItems: 32
-                minItems: 1
                 type: array
                 x-kubernetes-list-map-keys:
                 - wwid
@@ -323,10 +331,11 @@ spec:
                   \ authorized onboarding actions (pvcreate/vgcreate/\n  vgextend)\
                   \ - Running while they are due, BlockedCoverage or\n  BlockedContent\
                   \ while a gate refuses them (named),\n  NotAuthorized while\
-                  \ enableSetup is false, Completed when\n  Configured holds.\n\
-                  Abnormal: something needs an administrator: a device with\n\
-                  \  detected content awaiting allowExistingContent, a refused\
-                  \ or\n  failed mutation, a stale probe."
+                  \ enableSetup is false, NoDevicesDeclared\n  while spec.devices\
+                  \ is empty, Completed when Configured holds.\nAbnormal: something\
+                  \ needs an administrator: a device with\n  detected content\
+                  \ awaiting allowExistingContent, a refused or\n  failed mutation,\
+                  \ a stale probe."
                 items:
                   description: Condition contains details for one aspect of the
                     current state of this API Resource.
@@ -520,7 +529,30 @@ spec:
                 description: 'The generation of the spec used to produce this
                   status.  Useful
 
-                  as a witness when waiting for status to change.'
+                  as a witness when waiting for status to change.
+
+
+                  omitempty is load-bearing: the per-node probe server-side-applies
+
+                  its status.nodes entry through this struct, and without it the
+
+                  zero value would serialize into the apply configuration - the
+
+                  node manager would claim (and zero) a field owned by the cluster
+
+                  manager, and the monotonicity rule below rejected every such
+
+                  apply once the cluster manager had written a real generation
+
+                  (found in the live E2E on ocp4bm: status.nodes stayed empty
+
+                  forever).  The field must also NOT be schema-required: the
+
+                  per-node apply is a partial object and the API server enforces
+
+                  required fields of it too (envtest caught that) - optional in
+
+                  the schema, de-facto always set by the cluster manager.'
                 format: int64
                 type: integer
                 x-kubernetes-validations:
@@ -559,8 +591,6 @@ spec:
                 - exists
                 - sizeBytes
                 type: object
-            required:
-            - observedGeneration
             type: object
         type: object
     selectableFields:

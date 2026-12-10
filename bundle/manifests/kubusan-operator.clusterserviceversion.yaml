@@ -896,7 +896,11 @@ spec:
           an entry would silently stop watching a PV that still holds data. MaxItems
           is deliberately modest: the grow-only CEL is O(n²) in the API server''s
           rule-cost model, and 32 shared LUNs per volume group stay inside the
-          cost budget while far exceeding realistic SAN setups.'
+          cost budget while far exceeding realistic SAN setups. An EMPTY list
+          is deliberately allowed (docs/1 step 1 of the wizard: apply the CR first
+          and read status.candidateWWIDs to learn what to declare). MinItems=1
+          rejected exactly that documented entry point - found in the live E2E
+          on ocp4bm.'
       - path: enableSetup
         displayName: Enable Setup
         description: 'Authorizes the destructive onboarding actions this CR describes:

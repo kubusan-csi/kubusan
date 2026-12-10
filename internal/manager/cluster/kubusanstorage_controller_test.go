@@ -143,6 +143,34 @@ func TestStatusDeviceNotVisibleNamentlich(t *testing.T) {
 	}
 }
 
+// The documented look-first CR (docs/1 step 1: devices empty) must
+// report that NOTHING is pending - even with enableSetup true and no
+// VG in sight there is nothing to create before devices are declared
+// (the live E2E originally showed NotAuthorized/"actions pending"
+// here, and the executor would have had nothing to run anyway).
+func TestStatusEmptyDevicesLookFirst(t *testing.T) {
+	now := time.Now()
+	cr := testCR(nil,
+		nodeEntry("n1", 0, []string{"ww-a"}, false, nil),
+	)
+	cr.Spec.EnableSetup = true
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+
+	if c := cond(t, status, StorageConditionSetup); c.Status != metav1.ConditionTrue ||
+		c.Reason != "NoDevicesDeclared" {
+		t.Errorf("Setup = %+v, want True/NoDevicesDeclared", c)
+	}
+	// Candidates still flow: that is the whole point of step 1.
+	if strings.Join(status.CandidateWWIDs, ",") != "ww-a" {
+		t.Errorf("CandidateWWIDs = %v, want ww-a", status.CandidateWWIDs)
+	}
+	// Coverage over zero declared devices is vacuously true.
+	if c := cond(t, status, StorageConditionCovered); c.Status != metav1.ConditionTrue {
+		t.Errorf("Covered = %+v, want True", c)
+	}
+}
+
 func TestStatusVGNotFoundAwaitingSetup(t *testing.T) {
 	now := time.Now()
 	cr := testCR([]string{"ww-a"},

@@ -511,24 +511,27 @@ func lockDaemonPID() string {
 
 // lockProbe builds the lvmlockctl --info argv for the current node.
 //
-// The subtlety, measured in lab3: lvmlockctl --info delivers its answer
-// over an ABSTRACT unix socket ("lvmlockd-dump.sock", see lvm2's
-// do_dump/setup_dump_socket — sun_path[0] == 0), and abstract sockets
-// are network-namespace-scoped.  Run from another netns the plain
-// filesystem connect would succeed, but the dump bind fails
-// ("socket error -98") or the answer never arrives (30 s timeout kill).
-// The lock daemon of a driver-managed node runs inside the node
-// DaemonSet's lvmlockd sidecar, whose pod netns is not ours: with
-// hostPID we can read its pid from /proc and join only its netns
-// (nsenter --net, image-provided binary) while still answering through
-// the mounted host /run/lvm/lvmlockd.socket.  A native daemon (pre-#138
-// hosts, or running kubusan preflight-storage directly on a host) is
-// found the same way and its netns is the host's anyway; with no
-// daemon at all the plain lvmlockctl run fails with "Cannot connect to
-// lvmlockd." which lockSpace names as the operational cause.
+// Two namespaces are load-bearing, both measured on ocp4bm (live
+// wizard E2E): liblvmlockd CONNECTS over the filesystem socket
+// /run/lvm/lvmlockd.socket - which the operator container does not
+// mount (its own LVM commands run on the host via nsenter) - and
+// lvmlockctl --info delivers the ANSWER over an ABSTRACT unix socket
+// ("lvmlockd-dump.sock", see lvm2's do_dump/setup_dump_socket —
+// sun_path[0] == 0), and abstract sockets are network-namespace-
+// scoped.  Joining only the netns (as this probe originally did)
+// fails with "Cannot connect to lvmlockd." because the file socket is
+// invisible; joining only the mount ns hangs, because the daemon
+// cannot reach the client's dump socket in the foreign netns.  With
+// hostPID we read the daemon's pid from /proc and join BOTH of its
+// namespaces; the lvmlockctl binary then resolves inside that mount
+// ns - the lockd sidecar ships the same driver image, and a
+// host-native daemon (pre-#138 hosts) implies lvm2-lockd on the host.
+// With no daemon at all the plain lvmlockctl run fails fast with
+// "Cannot connect to lvmlockd." which lockSpace names as the
+// operational cause.
 func lockProbe() []string {
 	if pid := lockDaemonPID(); pid != "" {
-		return []string{"nsenter", "--target", pid, "--net",
+		return []string{"nsenter", "--target", pid, "--mount", "--net",
 			"lvmlockctl", "--info"}
 	}
 	return []string{"lvmlockctl", "--info"}
@@ -545,10 +548,10 @@ func lockProbe() []string {
 // (issue #138), a host without any LVM lock tooling is the documented
 // default, and a host-side binary lookup failed the preflight on the
 // zero-handwork path with "No such file or directory".  The image
-// ships lvm2-lockd (Containerfile), and the DaemonSet mounts the
-// host's /run, so lvmlockctl here talks to the sidecar's published
-// /run/lvm/lvmlockd.socket, joined into the daemon's netns for the
-// abstract dump socket (see lockProbe).  --info is a pure daemon
+// ships lvm2-lockd (Containerfile), and lockProbe joins the daemon's
+// mount AND net namespace to reach its published
+// /run/lvm/lvmlockd.socket plus the abstract dump socket (see
+// lockProbe).  --info is a pure daemon
 // query: no --config (commands.WithLvmConfig leaves its argv
 // untouched), no host_id.
 //

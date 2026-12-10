@@ -314,6 +314,19 @@ func updateSetup(status *v1alpha1.KubuSanStorageStatus, cr *v1alpha1.KubuSanStor
 		return
 	}
 
+	if len(cr.Spec.Devices) == 0 {
+		// The wizard's documented look-first state (docs/1 step 1):
+		// nothing is declared, so NOTHING is pending - regardless of
+		// whether the VG already exists.  Without this branch a not
+		// yet existing VG would report NotAuthorized ("actions
+		// pending") or even Running while the executor provably
+		// plans zero actions (storageplan.Plan refuses empty specs).
+		setCond(status, StorageConditionSetup, metav1.ConditionTrue,
+			"NoDevicesDeclared",
+			"spec.devices is empty; status.candidateWWIDs lists what every node can see")
+		return
+	}
+
 	pvUnion := storageplan.PVUnion(fresh)
 	missing := storageplan.Missing(cr, pvUnion)
 	vgNeeded := !storageplan.VGExists(fresh)

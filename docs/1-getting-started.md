@@ -934,7 +934,9 @@ suggests what one optimistic node saw alone). `status.nodes[]` is the
 per-node view: device ids, whether the VG is visible, content found on
 disks, probe errors. `status.conditions` tell the coverage story with
 names: a `Covered=False` message lists exactly which node is silent or
-blind for which device.
+blind for which device. While `spec.devices` is empty, `Setup`
+reports `NoDevicesDeclared` — nothing can be created or extended
+until step 2 declares devices.
 
 **2. Declare the devices** you want in the group (copy them from
 `candidateWWIDs` — the ids are the cross-node join key, so what one
