@@ -989,7 +989,8 @@ in the condition until the situation demonstrably improved.
 `vgextend` — with `enableSetup` already true, no further step. Once
 the group exists, `kubectl -n kubusan-system get kubusanstorage`
 shows its `SIZE`, `FREE` and `USED%` columns, so the result is one
-line, not a yaml dive. The
+line, not a yaml dive (the same flow in the OpenShift web console is
+in docs/5, "Working from the web console"). The
 device list is grow-only and entries are immutable: removing an entry
 never shrinks the VG, and a declared-then-forgotten PV would
 misreport the group forever (the API schema keeps the list
