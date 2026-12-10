@@ -50,8 +50,10 @@ outer:
 }
 
 // assertLvmCallsInjectConfig checks the --config-injection guarantee: every
-// recorded lvm call carries the injected pair directly after the verb
-// and never a second --config (LVM global switches are last-wins).
+// recorded lvm call carries an injected pair directly after the verb
+// (the scoped driver settings, or the devices-file-blind variant the
+// host-wide PV scan uses, issue #270) and never a second --config
+// (LVM global switches are last-wins).
 func assertLvmCallsInjectConfig(t *testing.T, fake *fakeexec.Fake) {
 	t.Helper()
 	calls := fake.Calls("lvm")
@@ -59,7 +61,9 @@ func assertLvmCallsInjectConfig(t *testing.T, fake *fakeexec.Fake) {
 		t.Fatal("the preflight ran no lvm command")
 	}
 	for i, call := range calls {
-		if len(call) < 3 || call[1] != configFlag || call[2] != config.LvmLockdConfig {
+		if len(call) < 3 || call[1] != configFlag ||
+			(call[2] != config.LvmLockdConfig &&
+				call[2] != config.LvmLockdConfigUnscoped) {
 			t.Fatalf("lvm call %d must carry the injected --config pair "+
 				"directly after the verb, got %v", i, call)
 		}
@@ -215,4 +219,48 @@ func TestNewEnvPlainVGPathUnchanged(t *testing.T) {
 	}
 	assertLvmCallsInjectConfig(t, fake)
 	assertNoConfig(t, fake, "lsblk")
+}
+
+func TestNewEnvHostPVsScanIsUnscoped(t *testing.T) {
+	// Issue #270: the host-wide PV scan must run devices-file-blind
+	// (#265: a scoped scan answers "device is not in devices file"
+	// for exactly the foreign devices the inventory is about) and
+	// must land in Report.HostPVs with the cross-node join key.
+	withProcRoot(t, emptyProc(t))
+	fake := fakeexec.New(t)
+	fake.Add("lsblk", 0, "sda disk 21474836480 0x6001405f30000001 KUBUSAN-LAB3\n")
+	fake.Add("lvm", 0, "/dev/sdb|other-vg|sys_wwid|naa.6001405f30000002|1073741824|536870912\n")
+
+	env := NewEnv()
+	env.FileExists = func(string) (bool, error) { return true, nil }
+
+	report := env.Check([]string{"kubusan"})
+
+	var scan []string
+	for _, call := range fake.Calls("lvm") {
+		if len(call) > 2 && call[0] == "pvs" && call[2] == config.LvmLockdConfigUnscoped {
+			scan = call
+		}
+	}
+	if scan == nil {
+		for _, call := range fake.Calls("lvm") {
+			if len(call) > 0 && call[0] == "pvs" {
+				t.Fatalf("host PV scan is not unscoped: %v", call)
+			}
+		}
+		t.Fatalf("no host-wide pvs scan ran: %v", fake.Calls("lvm"))
+	}
+	for _, arg := range scan {
+		if arg == "--devicesfile" {
+			t.Fatalf("unscoped scan must not pass --devicesfile: %v", scan)
+		}
+	}
+	if len(report.HostPVs) != 1 {
+		t.Fatalf("HostPVs = %+v, want one entry", report.HostPVs)
+	}
+	pv := report.HostPVs[0]
+	if pv.Device != "/dev/sdb" || pv.VG != "other-vg" ||
+		pv.Canonical != "6001405f30000002" {
+		t.Errorf("HostPVs[0] = %+v", pv)
+	}
 }

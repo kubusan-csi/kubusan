@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/preflight"
 )
 
@@ -56,6 +57,37 @@ func TestNodeStateFromReport(t *testing.T) {
 	}
 	if state.Error != "" {
 		t.Errorf("Error = %q, want empty", state.Error)
+	}
+}
+
+// Issue #270: the host-wide scan lands in DeviceVGs - deduped,
+// sorted, orphan "[unknown]" normalized to empty, id-less PVs out.
+func TestNodeStateFromReportDeviceVGs(t *testing.T) {
+	report := preflight.Report{
+		Node: "node-c",
+		HostPVs: []preflight.PV{
+			{Canonical: "6001405bbbb", VG: "other-vg"},
+			{Canonical: "6001405aaaa", VG: "kubusan-vg"},
+			{Canonical: "6001405cccc", VG: "[unknown]"},
+			{Canonical: "6001405bbbb", VG: "other-vg"}, // duplicate device
+			{Canonical: "", VG: "idless-vg"},           // not matchable
+			{Canonical: "6001405dddd"},                 // PV, VG unresolved
+		},
+	}
+	state := nodeStateFromReport(report, "kubusan-vg")
+	want := []v1alpha1.DeviceVG{
+		{WWID: "6001405aaaa", VgName: "kubusan-vg"},
+		{WWID: "6001405bbbb", VgName: "other-vg"},
+		{WWID: "6001405cccc"},
+		{WWID: "6001405dddd"},
+	}
+	if len(state.DeviceVGs) != len(want) {
+		t.Fatalf("DeviceVGs = %+v, want %+v", state.DeviceVGs, want)
+	}
+	for i := range want {
+		if state.DeviceVGs[i] != want[i] {
+			t.Errorf("DeviceVGs[%d] = %+v, want %+v", i, state.DeviceVGs[i], want[i])
+		}
 	}
 }
 

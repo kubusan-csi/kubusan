@@ -175,7 +175,8 @@ func storageStatusChanged(current, candidate v1alpha1.KubuSanStorageStatus) bool
 	return current.ObservedGeneration != candidate.ObservedGeneration ||
 		!equality.Semantic.DeepEqual(current.Conditions, candidate.Conditions) ||
 		!equality.Semantic.DeepEqual(current.Vg, candidate.Vg) ||
-		!equality.Semantic.DeepEqual(current.CandidateWWIDs, candidate.CandidateWWIDs)
+		!equality.Semantic.DeepEqual(current.CandidateWWIDs, candidate.CandidateWWIDs) ||
+		!equality.Semantic.DeepEqual(current.Devices, candidate.Devices)
 }
 
 // Condition types owned by this controller (documented on the type);
@@ -279,6 +280,13 @@ func computeKubuSanStorageStatus(cr *v1alpha1.KubuSanStorage, expected []string,
 	if len(missingReports) == 0 {
 		status.CandidateWWIDs = intersectDevices(expected, fresh)
 	}
+
+	// Device pool inventory (issue #270): union over fresh reports,
+	// one entry per device id, naming the owning VG and the nodes
+	// that see a PV on it.  Unlike candidates this is a *fact list*,
+	// not a safety verdict, so silent nodes shrink it (their pairs
+	// simply do not contribute) instead of invalidating it.
+	status.Devices = aggregateDevices(fresh)
 
 	switch {
 	case len(errored) > 0:
@@ -497,8 +505,7 @@ func aggregateVg(fresh map[string]v1alpha1.NodeStorageState) *v1alpha1.VolumeGro
 		return nil
 	}
 	sort.Strings(vg.PvWWIDs)
-	if vg.SizeBytes > 0 {
-		// Derived usage for printers and the console (issue #273):
+	if vg.SizeBytes > 0 { // Derived usage for printers and the console (issue #273):
 		// size and free are maxed over nodes independently, so a
 		// fleet mid-rescan can disagree; clamp before dividing.
 		used := vg.SizeBytes - vg.FreeBytes
@@ -512,6 +519,45 @@ func aggregateVg(fresh map[string]v1alpha1.NodeStorageState) *v1alpha1.VolumeGro
 		vg.UsedPercent = &percent
 	}
 	return vg
+}
+
+// aggregateDevices distills the fleet-wide device->VG inventory
+// (issue #270) from the fresh reports' per-node deviceVGs pairs:
+// the union, one entry per device id, owning VG from the first
+// non-empty report (nodes visited in name order so the choice is
+// deterministic across passes) and the node names that see a PV on
+// it.  Raw device visibility stays candidateWWIDs' story; an entry
+// here always means "at least one fresh node sees a PV on it".
+func aggregateDevices(fresh map[string]v1alpha1.NodeStorageState) []v1alpha1.DevicePoolEntry {
+	byWWID := map[string]*v1alpha1.DevicePoolEntry{}
+	names := make([]string, 0, len(fresh))
+	for name := range fresh {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, pair := range fresh[name].DeviceVGs {
+			entry := byWWID[pair.WWID]
+			if entry == nil {
+				entry = &v1alpha1.DevicePoolEntry{WWID: pair.WWID}
+				byWWID[pair.WWID] = entry
+			}
+			if entry.VgName == "" && pair.VgName != "" {
+				entry.VgName = pair.VgName
+			}
+			entry.PvOnNodes = append(entry.PvOnNodes, name)
+		}
+	}
+	if len(byWWID) == 0 {
+		return nil
+	}
+	out := make([]v1alpha1.DevicePoolEntry, 0, len(byWWID))
+	for _, entry := range byWWID {
+		sort.Strings(entry.PvOnNodes)
+		out = append(out, *entry)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].WWID < out[j].WWID })
+	return out
 }
 
 func intersectDevices(expected []string, fresh map[string]v1alpha1.NodeStorageState) []string {

@@ -932,7 +932,11 @@ kubectl -n kubusan-system get kubusanstorage kubusan-vg -o yaml
 see (empty while any node has not reported yet — the wizard never
 suggests what one optimistic node saw alone). `status.nodes[]` is the
 per-node view: device ids, whether the VG is visible, content found on
-disks, probe errors. `status.conditions` tell the coverage story with
+disks, probe errors. `status.devices` is the device-pool view: one
+entry per device id, naming the volume group its PV belongs to and the
+nodes that see that PV — check here that a LUN you plan to add is not
+already a PV of another group (a foreign PV is refused by name at
+step 3). `status.conditions` tell the coverage story with
 names: a `Covered=False` message lists exactly which node is silent or
 blind for which device. While `spec.devices` is empty, `Setup`
 reports `NoDevicesDeclared` — nothing can be created or extended
@@ -975,7 +979,10 @@ in the condition until the situation demonstrably improved.
 
 **Growing the group later** is step 2 again: add another entry to
 `spec.devices`, wait for `Covered=True`, and the elected node runs
-`vgextend` — with `enableSetup` already true, no further step. The
+`vgextend` — with `enableSetup` already true, no further step. Once
+the group exists, `kubectl -n kubusan-system get kubusanstorage`
+shows its `SIZE`, `FREE` and `USED%` columns, so the result is one
+line, not a yaml dive. The
 device list is grow-only and entries are immutable: removing an entry
 never shrinks the VG, and a declared-then-forgotten PV would
 misreport the group forever (the API schema keeps the list
