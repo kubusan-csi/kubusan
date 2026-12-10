@@ -226,32 +226,43 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 	}
 
 	for _, vg := range vgs {
-		// Every --devicesfile command is a hard error while the file is
-		// missing ("Devices file not found", verified on lvm 2.03.38),
-		// and an externally created VG - the documented shared-VG
-		// workflow - arrives without one.  vgimportdevices creates it
-		// and registers the VG's devices; cheap and idempotent, so it
-		// runs before anything else that touches the VG on this node.
-		// (The lockd pod's lease keeper reads exactly these files to
-		// discover the VGs of this node - keep creating them.)
+		// vgimportdevices (re)creates the per-VG devices file from the
+		// devices the VG ACTUALLY uses; cheap and idempotent, so it
+		// runs before anything else that touches the VG on this node -
+		// EVERY pass, not just the first.  An externally created VG -
+		// the documented shared-VG workflow - arrives without a file,
+		// and a grow (pvcreate/vgextend, wizard-run or out-of-band)
+		// changes the VG's device set while the file already exists:
+		// refreshing only on absence left every non-executor node at
+		// probe error vg-missing-pvs forever after the first live grow
+		// (issue #267).  (The lockd pod's lease keeper reads exactly
+		// these files to discover the VGs of this node.)
 		present, err := devicesFilePresent(vg)
 		if err != nil {
 			logger.Error(err, "could not check the per-VG devices file; will retry", "vg", vg)
 			continue
 		}
-		if !present {
-			output, err := importDevices(vg)
-			if err != nil {
-				combined := truncateOneLine(string(output.Combined))
-				logger.Error(err, "could not create the per-VG devices file; will retry",
-					"vg", vg, "output", combined)
+		importOut, importErr := importDevices(vg)
+		if importErr != nil {
+			combined := truncateOneLine(string(importOut.Combined))
+			logger.Error(importErr, "could not refresh the per-VG devices file; will retry",
+				"vg", vg, "output", combined)
+			if !present {
+				// No file at all: every --devicesfile command is a hard
+				// error ("Devices file not found", verified on lvm
+				// 2.03.38), so this pass must not touch the VG further -
+				// and the admin must hear about it.
 				s.eventf(targets[vg], corev1.EventTypeWarning, EventReasonLockspaceStartFailed,
 					"could not create /etc/lvm/devices/%s on node %s (vgimportdevices failed): %s",
 					vg, config.LocalNodeName, combined)
 				continue
 			}
+			// A failed REFRESH (the VG is momentarily invisible - a LUN
+			// flap) must not skip the lock-start re-verification below;
+			// the next pass retries.
+		} else if !present {
 			logger.Info("created the per-VG devices file",
-				"vg", vg, "output", truncateOneLine(string(output.Combined)))
+				"vg", vg, "output", truncateOneLine(string(importOut.Combined)))
 		}
 
 		if s.started[vg] {

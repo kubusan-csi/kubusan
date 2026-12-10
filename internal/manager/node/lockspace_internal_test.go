@@ -87,7 +87,10 @@ func newTestLockspaceStarter(t *testing.T, rec record.EventRecorder, objects ...
 	// these tests default to "everything is a shared VG" and assert the
 	// plain-VG skip separately.  devicesFilePresent defaults to "file is
 	// there" (the operator-created VGs of the other scenarios always
-	// have it); the import-on-missing path is asserted on its own.
+	// have it).  importDevices defaults to a SILENT SUCCESS - every
+	// pass refreshes the file now (issue #267), but only the import's
+	// own tests observe it; the other scenarios keep counting exactly
+	// the commands they are about.
 	return &LockspaceStarter{
 		Client:      c,
 		Recorder:    rec,
@@ -96,6 +99,9 @@ func newTestLockspaceStarter(t *testing.T, rec record.EventRecorder, objects ...
 		sharedCheck: func(string) (bool, error) { return true, nil },
 		devicesFilePresent: func(string) (bool, error) {
 			return true, nil
+		},
+		importDevices: func(string) (commands.Output, error) {
+			return commands.Output{}, nil
 		},
 	}
 }
@@ -424,8 +430,10 @@ func TestLockspaceRegressionIsDetectedAndRecovered(t *testing.T) {
 // has no /etc/lvm/devices/<vg> when this node first sees it - and every
 // --devicesfile command, down to the shared check, is a hard error
 // without it.  The pass must create the file with vgimportdevices
-// before touching the VG, lock-start in the same pass, and never import
-// again while the file stands.
+// before touching the VG and lock-start in the same pass - and keep
+// importing on every later pass: the file must mirror the VG's CURRENT
+// device set, not its shape at first sight (issue #267: a grow left
+// every non-executor node at vg-missing-pvs forever).
 func TestLockspaceCreatesMissingDevicesFile(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("lvm", 0, "  Added 1 devices to devices file.")
@@ -461,8 +469,64 @@ func TestLockspaceCreatesMissingDevicesFile(t *testing.T) {
 	}
 
 	runLockspacePass(t, s)
-	if len(imported) != 1 {
-		t.Fatalf("no re-import while the file stands, got %v", imported)
+	if len(imported) != 2 {
+		t.Fatalf("every pass must refresh the devices file so a grow becomes visible, got %v", imported)
+	}
+}
+
+// The refresh half of #267: while the file stands, each pass re-runs
+// vgimportdevices so a PV added to the VG after the file was written
+// (wizard grow or out-of-band vgextend) lands in the file and stops
+// the probe's vg-missing-pvs verdict.
+func TestLockspaceRefreshesDevicesFileEveryPass(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "  Added 1 devices to devices file.")
+
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "vg-grown"))
+
+	var imported int
+	s.importDevices = func(vg string) (commands.Output, error) {
+		imported++
+		return commands.LvmImportDevices(vg)
+	}
+
+	runLockspacePass(t, s)
+	runLockspacePass(t, s)
+	if imported != 2 {
+		t.Fatalf("file present from the start must still import once per pass, got %d", imported)
+	}
+	if !s.started["vg-grown"] {
+		t.Fatal("refresh must not disturb the lockspace start")
+	}
+}
+
+// A failed REFRESH (VG momentarily invisible - LUN flap) is transient:
+// log and let the pass continue to the lock-start re-verification;
+// only a failed CREATION (no file at all) is loud and blocking.
+func TestLockspaceRefreshFailureStaysQuietAndProceeds(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "")
+
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "vg-flap"))
+
+	s.importDevices = func(string) (commands.Output, error) {
+		return commands.Output{Combined: []byte("  Can't find volume group \"vg-flap\"")},
+			errors.New("exit code 5")
+	}
+
+	runLockspacePass(t, s)
+
+	if !s.started["vg-flap"] {
+		t.Fatal("a failed refresh must not skip the lock-start of the VG")
+	}
+	if n := len(rec.find(EventReasonLockspaceStartFailed)); n != 0 {
+		t.Fatalf("a failed refresh of an EXISTING file must not raise the create-warning, got %d", n)
+	}
+	calls := fake.Calls("lvm")
+	if len(calls) == 0 || lvmVerb(calls[len(calls)-1]) != "vgchange" {
+		t.Fatalf("lock-start must have run after the failed refresh, got %v", calls)
 	}
 }
 
