@@ -18,7 +18,7 @@ import (
 const (
 	// + Don't forget to update deploy/kubernetes/kustomization.yaml
 	// + when bumping this version string for a release.
-	Version         = "v0.17.4"
+	Version         = "v0.18.0"
 	AppNameLabel    = "app.kubernetes.io/name"
 	AppVersionLabel = "app.kubernetes.io/version"
 
