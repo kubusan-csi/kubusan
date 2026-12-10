@@ -141,6 +141,14 @@ const (
 	// its own entry.
 	HostIDConfigMapName = "kubusan-host-ids"
 
+	// DeviceInventoryCRName is the well-known name of the single
+	// KubuSanDeviceInventory instance the operator maintains in its
+	// own namespace (issue #272): the cluster controller ensures the
+	// object exists, every node writes only its own status.nodes
+	// entry, and no user action is required for the picture to be
+	// there before any KubuSanStorage CR is ever created.
+	DeviceInventoryCRName = "device-inventory"
+
 	// Sanlock's own limit (docs/1, lvmlocal.conf section): host_id is an
 	// integer in 1..2000.
 	MinHostID = 1

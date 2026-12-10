@@ -58,18 +58,28 @@ rules:
 - apiGroups:
   - kubusan.io
   resources:
-  - kubusanstorages
+  - kubusandeviceinventories
   verbs:
+  - create
   - get
   - list
   - watch
 - apiGroups:
   - kubusan.io
   resources:
+  - kubusandeviceinventories/status
   - kubusanstorages/status
   verbs:
   - get
   - patch
+- apiGroups:
+  - kubusan.io
+  resources:
+  - kubusanstorages
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups:
   - kubusan.io
   resources:

@@ -111,6 +111,16 @@ CRD_DESCRIPTIONS = {
         "timeout) that the operator injects into the node workloads. "
         "Creating the CR alone changes nothing on any host."
     ),
+    "kubusandeviceinventories.kubusan.io": (
+        "The operator's self-maintained picture of the block devices "
+        "on its nodes: one well-known instance, filled before any "
+        "KubuSanStorage exists, listing per node the whole disks "
+        "(with their cross-node device ids and owning volume groups) "
+        "and fleet-wide the union with seen-on/PV-on node sets - the "
+        "answer to 'what storage is this cluster sitting on, and "
+        "which LUNs are already in which pool'. Read-only, created "
+        "by the operator itself."
+    ),
 }
 
 CRD_DISPLAY_NAMES = {
@@ -119,6 +129,7 @@ CRD_DISPLAY_NAMES = {
     "thinpoollvs.kubusan.io": "Thin Pool LV",
     "nbdexports.kubusan.io": "NBD Export",
     "kubusanstorages.kubusan.io": "Storage Setup",
+    "kubusandeviceinventories.kubusan.io": "Device Inventory",
 }
 
 # The workloads that reconcile the owned CRs, listed in every CRD's

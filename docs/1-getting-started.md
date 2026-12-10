@@ -909,7 +909,14 @@ opt-in — create and grow the volume group. The full field reference
 lives in docs/5 ("The KubuSanStorage resource"); this is the
 procedure.
 
-**1. Look first (nothing mutates).** Start with an empty device list
+**1. Look first (nothing mutates).** The operator already looks
+before you create anything: it self-maintains a
+`KubuSanDeviceInventory` instance — `kubectl -n kubusan-system get
+kdevinv -o yaml` lists every whole disk per node (canonical device
+id, size, owning volume group) and fleet-wide which nodes see each
+disk and which see its PV; partially zoned LUNs reveal themselves in
+the node counts. Nothing to create, nothing to grant, read-only.
+Then start with an empty device list
 and let discovery report what the cluster sees:
 
 ```console
