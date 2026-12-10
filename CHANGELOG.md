@@ -3,6 +3,49 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.18.1 — 2026-12-10
+
+### Fixed
+
+- **Setup no longer wedges on a steadily-covered cluster (issue #263,
+  PR #264).**  The executor's gate measured the freshness of the
+  `Covered` verdict by the condition's `LastTransitionTime` - which
+  only moves when the status FLIPS.  A cluster whose coverage had been
+  steadily `True` for more than 150 s therefore failed the gate
+  forever: the opt-in flow the wizard is designed for (declare
+  devices, review, enable `enableSetup` minutes later) hung with
+  `Setup=True/Running` naming an executor that never acted, without a
+  single error anywhere.  The gate now measures what the verdict is
+  actually built from - `Covered=True` plus every node's report
+  (`observedAt`) fresh - so a covered cluster stays actionable while a
+  cluster that stopped being watched still refuses to mutate.
+- **The pre-pvcreate check sees raw LUNs again (issue #265,
+  PR #266).**  On hosts where the LVM devices file is active (the
+  lvm2 2.03 default; KubuSAN maintains per-VG files itself), the
+  executor's authoritative `lvm pvs` look before `pvcreate` consulted
+  the host's devices file - and the one device this check exists for,
+  the device in no devices file yet, was answered with
+  `Cannot use ...: device is not in devices file` instead of the
+  clean no-label verdict, aborting every real grow.  The scan now
+  runs with `devices/use_devicesfile = 0`; create verbs keep their
+  `--devicesfile` scoping (they take command-line devices past the
+  filter themselves).
+- **Per-VG devices files track every grow (issue #267, PR #268).**
+  `vgimportdevices` ran only while a node's devices file was MISSING,
+  so after a grow every node that did not execute it kept scanning
+  the old device set - permanently `vg-missing-pvs` probe errors
+  (`Abnormal=True`) on a perfectly healthy VG.  The lockspace
+  starter now refreshes the file on every pass (idempotent); a failed
+  refresh (e.g. a momentary LUN flap) logs quietly and keeps the
+  lockspace re-verification running, while a failed first creation
+  still surfaces as a Warning event.
+
+All three were found during - and the fix chain verified by - the
+first end-to-end grow of a real volume group through the wizard:
+`pvcreate` + `vgextend` on a second shared LUN, converging to
+`Configured=True` with both devices and every node healthy
+afterwards, with no manual intervention.
+
 ## v0.18.0 — 2026-12-10
 
 ### Added
