@@ -220,6 +220,19 @@ spec:
               KubuSanStorageStatus reports what the controllers observed; it is
               written by the system, never by users.
             properties:
+              candidateWWIDs:
+                description: |-
+                  Storage device ids (the spec.devices.wwid domain) that EVERY
+                  expected node currently reports visible - the safe candidates
+                  for adding to spec.devices.  Computed by the
+                  cluster-controller-manager; a device absent from this list is
+                  not visible on at least one node (or a node has not reported
+                  recently, see the Covered condition).
+                items:
+                  type: string
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: set
               conditions:
                 description: |-
                   Conditions
@@ -324,6 +337,26 @@ spec:
                         node indicates a failing probe (Abnormal names it).
                       format: date-time
                       type: string
+                    pvWWIDs:
+                      description: |-
+                        Storage device ids of the devices whose PVs make up the volume
+                        group, as this node sees it (empty while VgVisible is false).
+                      items:
+                        type: string
+                      maxItems: 32
+                      type: array
+                      x-kubernetes-list-type: set
+                    vgFreeBytes:
+                      format: int64
+                      type: integer
+                    vgSizeBytes:
+                      description: |-
+                        Total/free size of the volume group in bytes as this node sees
+                        it, 0 while VgVisible is false.  The VG lives on the shared
+                        disks, so reporting nodes agree; each node reports its own
+                        view.
+                      format: int64
+                      type: integer
                     vgVisible:
                       description: |-
                         Whether this node can see and activate the volume group named

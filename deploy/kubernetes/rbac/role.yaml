@@ -58,6 +58,21 @@ rules:
 - apiGroups:
   - kubusan.io
   resources:
+  - kubusanstorages
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - kubusan.io
+  resources:
+  - kubusanstorages/status
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - kubusan.io
+  resources:
   - nbdexports
   - snapshots
   - thinpoollvs

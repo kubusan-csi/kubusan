@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"k8s.io/apimachinery/pkg/api/errors"
+
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/preflight"
+)
+
+// The storage-discovery probe (issue #131): one read-only pass per
+// KubuSanStorage CR answering "which shared block devices does THIS
+// node see, and does it see the volume group?".  The result goes into
+// the CR's status.nodes entry for this node - each node writes only
+// its own entry (server-side apply with a per-node-differentiated
+// sub-key is unnecessary because status.nodes is listType=map keyed
+// on name: applying one entry merges and leaves every other node's
+// entry to its own owner).  This is the wizard's discovery step; the
+// cluster-controller-manager aggregates the entries into the Covered
+// condition and the candidate list.
+//
+// Everything host-facing is reused from internal/preflight (the
+// v0.17.x preflight precursor): the same lsblk/LVM lens, the same
+// --devicesfile visibility semantics the driver's own commands use,
+// and the same cross-node join key (canonical WWID/serial).  The
+// probe creates and changes nothing.
+
+const (
+	// storageProbeInterval is how often each node refreshes its own
+	// status entry.  Discovery drives an admin-facing decision (which
+	// LUNs to declare), not a hot path; 60s bounds the staleness the
+	// cluster controller tolerates (storageReportStaleness) at a cost
+	// of a handful of read-only LVM commands per minute and node.
+	storageProbeInterval = 60 * time.Second
+
+	// storageProbeFieldOwner is the server-side-apply field-manager
+	// prefix for the per-node entry.  It must be per-NODE: one shared
+	// manager owns the whole status.nodes field and would replace the
+	// collection on every apply (measured against a real API server,
+	// see TestKubuSanStorageStatusSSAConcurrentNodes); with a manager
+	// per node each entry lives under its own owner and refreshes
+	// cannot evict anyone else's.  "/" is inside the fieldManager
+	// character set, node names are DNS-subdomains.
+	storageProbeFieldOwnerPrefix = "kubusan-storage-probe/"
+)
+
+type KubuSanStorageNodeReconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+
+	// nodeName is this node's Kubernetes node name (NODE_NAME, set
+	// exactly like for the other node workloads).
+	nodeName string
+
+	// probe runs one read-only host probe for the given VG name and
+	// returns this node's report entry (Name and ObservedAt filled).
+	// Production is hostProbe (preflight through nsenter); unit tests
+	// inject canned facts.
+	probe func(vgName string) (v1alpha1.NodeStorageState, error)
+}
+
+func SetUpKubuSanStorageNodeReconciler(mgr ctrl.Manager) error {
+	r := &KubuSanStorageNodeReconciler{
+		Client:   client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
+		Scheme:   mgr.GetScheme(),
+		nodeName: config.LocalNodeName,
+	}
+	r.probe = r.hostProbe
+
+	return ctrl.NewControllerManagedBy(mgr).
+		WithOptions(controller.Options{MaxConcurrentReconciles: config.MaxConcurrentReconciles}).
+		For(&v1alpha1.KubuSanStorage{}).
+		Complete(r)
+}
+
+// +kubebuilder:rbac:groups=kubusan.io,resources=kubusanstorages,verbs=get;list;watch,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=kubusanstorages/status,verbs=get;patch,namespace=kubusan-system
+
+func (r *KubuSanStorageNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+
+	var cr v1alpha1.KubuSanStorage
+	if err := r.Get(ctx, req.NamespacedName, &cr); err != nil {
+		if errors.IsNotFound(err) {
+			// Deleted CR: our status entry goes with it; nothing to
+			// clean up.  Requeue at the slow pace so a same-named
+			// re-creation is picked up even without events.
+			return ctrl.Result{RequeueAfter: storageProbeInterval}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	state, err := r.probe(cr.Spec.VgName)
+	if err != nil {
+		// A probe failure is itself a result worth reporting: keep
+		// the entry fresh and put the failure in Error, so the
+		// cluster controller (and the admin) see THIS node named in
+		// the Abnormal condition instead of just a stale timestamp.
+		logger.Error(err, "storage probe failed", "vg", cr.Spec.VgName)
+		state = v1alpha1.NodeStorageState{
+			Name:       r.nodeName,
+			ObservedAt: metav1.Now(),
+			Error:      truncate1024(err.Error()),
+		}
+	}
+	state.Name = r.nodeName
+	if state.ObservedAt.IsZero() {
+		state.ObservedAt = metav1.Now()
+	}
+
+	// Server-side apply of only our own entry: the CRD declares
+	// status.nodes listType=map keyed on name, so SSA merges entries
+	// per key and the other nodes' entries stay under their own
+	// owners.  (ObservedGeneration and the conditions belong to the
+	// cluster controller and are deliberately not touched here.)
+	apply := &v1alpha1.KubuSanStorage{}
+	apply.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("KubuSanStorage"))
+	apply.Name = cr.Name
+	apply.Namespace = cr.Namespace
+	apply.Status.Nodes = []v1alpha1.NodeStorageState{state}
+	if err := r.Status().Patch(ctx, apply, client.Apply,
+		client.FieldOwner(storageProbeFieldOwnerPrefix+r.nodeName), client.ForceOwnership); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return ctrl.Result{RequeueAfter: storageProbeInterval}, nil
+}
+
+// hostProbe runs the production probe: preflight.Check over the CR's
+// VG, translated into this node's status entry.  preflight.Check is
+// exactly the read-only lens the standalone storage-preflight
+// DaemonSet publishes (v0.17.x precursor of this wizard), which keeps
+// the two views of a node consistent by construction.
+func (r *KubuSanStorageNodeReconciler) hostProbe(vgName string) (v1alpha1.NodeStorageState, error) {
+	env := preflight.NewEnv()
+	report := env.Check([]string{vgName})
+	return nodeStateFromReport(report, vgName)
+}
+
+// nodeStateFromReport translates one preflight report into the
+// CR-shaped entry.  Pure function: canned reports make it unit
+// testable without a host or an API server.
+func nodeStateFromReport(report preflight.Report, vgName string) (v1alpha1.NodeStorageState, error) {
+	state := v1alpha1.NodeStorageState{
+		Name:        report.Node,
+		ObservedAt:  metav1.Now(),
+		DeviceWWIDs: []string{},
+	}
+	seen := map[string]bool{}
+	for _, dev := range report.Devices {
+		if dev.Canonical == "" || seen[dev.Canonical] {
+			continue
+		}
+		seen[dev.Canonical] = true
+		state.DeviceWWIDs = append(state.DeviceWWIDs, dev.Canonical)
+	}
+
+	var problems []string
+	problems = append(problems, report.Problems...)
+	for _, vg := range report.VolumeGroups {
+		if vg.Name != vgName {
+			continue
+		}
+		state.VgVisible = vg.Visible
+		state.VgSizeBytes = vg.SizeBytes
+		state.VgFreeBytes = vg.FreeBytes
+		pvSeen := map[string]bool{}
+		for _, pv := range vg.PVs {
+			if pv.Canonical == "" || pvSeen[pv.Canonical] {
+				continue
+			}
+			pvSeen[pv.Canonical] = true
+			state.PVWWIDs = append(state.PVWWIDs, pv.Canonical)
+		}
+		problems = append(problems, vg.Problems...)
+	}
+	if len(problems) > 0 {
+		state.Error = truncate1024(strings.Join(problems, "; "))
+	}
+	return state, nil
+}
+
+// truncate1024 clips to the status field's MaxLength (1024, counted in
+// runes as the API server counts it) so a verbose multi-problem
+// report can never make the CR invalid.
+func truncate1024(s string) string {
+	const maxLen = 1024
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen-1]) + "…"
+}

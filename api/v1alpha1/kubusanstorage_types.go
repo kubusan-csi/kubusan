@@ -187,6 +187,17 @@ type KubuSanStorageStatus struct {
 	// absent until some node reports seeing it.
 	// +optional
 	Vg *VolumeGroupState `json:"vg,omitempty"`
+
+	// Storage device ids (the spec.devices.wwid domain) that EVERY
+	// expected node currently reports visible - the safe candidates
+	// for adding to spec.devices.  Computed by the
+	// cluster-controller-manager; a device absent from this list is
+	// not visible on at least one node (or a node has not reported
+	// recently, see the Covered condition).
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	CandidateWWIDs []string `json:"candidateWWIDs,omitempty"`
 }
 
 // NodeStorageState is one node's read-only view of the storage the CR
@@ -212,6 +223,23 @@ type NodeStorageState struct {
 	// in the spec.
 	// +required
 	VgVisible bool `json:"vgVisible"`
+
+	// Storage device ids of the devices whose PVs make up the volume
+	// group, as this node sees it (empty while VgVisible is false).
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	PVWWIDs []string `json:"pvWWIDs,omitempty"`
+
+	// Total/free size of the volume group in bytes as this node sees
+	// it, 0 while VgVisible is false.  The VG lives on the shared
+	// disks, so reporting nodes agree; each node reports its own
+	// view.
+	// +optional
+	VgSizeBytes int64 `json:"vgSizeBytes,omitempty"`
+
+	// +optional
+	VgFreeBytes int64 `json:"vgFreeBytes,omitempty"`
 
 	// Last probe failure (empty means the probe succeeded).  A node
 	// that cannot report at all never appears in status.nodes - the

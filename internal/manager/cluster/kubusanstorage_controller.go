@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cluster
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+)
+
+// The KubuSanStorage cluster-side reconciler (issue #131): it turns
+// the per-node discovery entries (written by each node's
+// KubuSanStorageNodeReconciler) into the aggregated view an
+// administrator acts on - the Covered condition (which nodes see
+// which declared LUN, by name), the candidate list (LUNs every node
+// sees), the volume-group aggregate, and the Configured verdict.
+// This controller never touches a host; the mutations it informs
+// (pvcreate/vgcreate/vgextend) are executed on the nodes once
+// spec.enableSetup is true (follow-up to this discovery slice).
+
+const (
+	// storageProbeFieldOwner mirrors the node-side owner; the two
+	// writers partition status through server-side apply and may
+	// never collide.
+	storageReconcilerFieldOwner = "kubusan-storage-controller"
+
+	// storageProbeInterval / storageReportStaleness: a node's entry
+	// is fresh while its probe is at most this many intervals behind.
+	// Three intervals tolerate one dropped or slow probe without
+	// flapping the Covered condition.
+	storageReconcileRequeue = 60 * time.Second
+	storageReportStaleness  = 3 * 60 * time.Second
+
+	// nodeComponentLabel selects the driver's node workload pods;
+	// their union (over pending+running pods) is the expected-node
+	// set the coverage is judged over.
+	nodeComponentLabel = "app.kubernetes.io/component"
+	nodeComponentValue = "node-controller-manager"
+)
+
+type KubuSanStorageReconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+
+	// APIReader reads pods straight from the API server: the
+	// driver's RBAC grants pods get/list but not watch, so the pod
+	// view must not go through the informer cache (same pattern as
+	// VolumeReconciler.APIReader).
+	APIReader client.Reader
+
+	// expectedNodes lists the nodes the driver's node workload runs
+	// (or is scheduled) on.  Production is scheduledNodes; unit
+	// tests inject the matrix directly.
+	expectedNodes func(ctx context.Context) ([]string, error)
+}
+
+func SetUpKubuSanStorageReconciler(mgr ctrl.Manager) error {
+	r := &KubuSanStorageReconciler{
+		Client:    client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+	}
+	r.expectedNodes = r.scheduledNodes
+
+	return ctrl.NewControllerManagedBy(mgr).
+		WithOptions(controller.Options{MaxConcurrentReconciles: config.MaxConcurrentReconciles}).
+		For(&v1alpha1.KubuSanStorage{}).
+		Complete(r)
+}
+
+// +kubebuilder:rbac:groups=kubusan.io,resources=kubusanstorages,verbs=get;list;watch,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=kubusanstorages/status,verbs=get;patch,namespace=kubusan-system
+
+// scheduledNodes derives the expected-node set from the driver's own
+// node pods: every node with a pending-or-running node-controller-
+// manager pod is a node that must see the declared LUNs.  Reading
+// pods (get/list, ClusterRole) needs no watch, so this goes through
+// the APIReader.
+func (r *KubuSanStorageReconciler) scheduledNodes(ctx context.Context) ([]string, error) {
+	var pods corev1.PodList
+	if err := r.APIReader.List(ctx, &pods, client.InNamespace(config.Namespace),
+		client.MatchingLabelsSelector{
+			Selector: labels.SelectorFromSet(labels.Set{nodeComponentLabel: nodeComponentValue}),
+		}); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	nodes := []string{}
+	for _, pod := range pods.Items {
+		if pod.Spec.NodeName == "" {
+			continue
+		}
+		if pod.Status.Phase != corev1.PodPending && pod.Status.Phase != corev1.PodRunning {
+			continue
+		}
+		if !seen[pod.Spec.NodeName] {
+			seen[pod.Spec.NodeName] = true
+			nodes = append(nodes, pod.Spec.NodeName)
+		}
+	}
+	sort.Strings(nodes)
+	return nodes, nil
+}
+
+func (r *KubuSanStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+
+	var cr v1alpha1.KubuSanStorage
+	if err := r.Get(ctx, req.NamespacedName, &cr); err != nil {
+		if errors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	expected, err := r.expectedNodes(ctx)
+	if err != nil {
+		// Without the pod view the coverage question cannot be
+		// answered honestly; retry rather than claim anything.
+		return ctrl.Result{}, err
+	}
+
+	newStatus := computeKubuSanStorageStatus(&cr, expected, time.Now())
+
+	if !storageStatusChanged(cr.Status, newStatus) {
+		return ctrl.Result{RequeueAfter: storageReconcileRequeue}, nil
+	}
+
+	// Server-side apply of the aggregate fields only (conditions,
+	// observedGeneration, vg, candidates); status.nodes belongs to the
+	// node-side field owner and is deliberately absent here, so
+	// neither writer can clobber the other's fields.
+	apply := &v1alpha1.KubuSanStorage{}
+	apply.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("KubuSanStorage"))
+	apply.Name = cr.Name
+	apply.Namespace = cr.Namespace
+	apply.Status = newStatus
+	if err := r.Status().Patch(ctx, apply, client.Apply,
+		client.FieldOwner(storageReconcilerFieldOwner), client.ForceOwnership); err != nil {
+		return ctrl.Result{}, err
+	}
+	logger.V(1).Info("storage status updated", "nodes", len(newStatus.Nodes))
+
+	// The staleness of entries is time-based, not event-based: keep
+	// re-arming so a node falling silent flips Covered within the
+	// staleness window without waiting for anyone else to write.
+	return ctrl.Result{RequeueAfter: storageReconcileRequeue}, nil
+}
+
+// storageStatusChanged reports whether the aggregate fields need a
+// write.  status.nodes is excluded by ownership, not by value: the
+// cluster controller never writes it.
+func storageStatusChanged(current, candidate v1alpha1.KubuSanStorageStatus) bool {
+	return current.ObservedGeneration != candidate.ObservedGeneration ||
+		!equality.Semantic.DeepEqual(current.Conditions, candidate.Conditions) ||
+		!equality.Semantic.DeepEqual(current.Vg, candidate.Vg) ||
+		!equality.Semantic.DeepEqual(current.CandidateWWIDs, candidate.CandidateWWIDs)
+}
+
+// Condition types owned by this controller (documented on the type).
+const (
+	StorageConditionCovered    = "Covered"
+	StorageConditionConfigured = "Configured"
+	StorageConditionAbnormal   = "Abnormal"
+)
+
+// computeKubuSanStorageStatus derives the aggregate status from the
+// CR spec and the per-node entries.  Pure function (time injected):
+// the whole coverage/quorum matrix is unit-testable without hosts or
+// an API server.  Nodes outside the fresh window are "silent": they
+// are counted against coverage but contribute no device facts, so a
+// half-dead cluster can never masquerade as covered.
+func computeKubuSanStorageStatus(cr *v1alpha1.KubuSanStorage, expected []string, now time.Time) v1alpha1.KubuSanStorageStatus {
+	status := v1alpha1.KubuSanStorageStatus{
+		ObservedGeneration: cr.Generation,
+		Conditions:         append([]metav1.Condition{}, cr.Status.Conditions...),
+	}
+
+	fresh := map[string]v1alpha1.NodeStorageState{}
+	var silent, errored []string
+	for _, node := range cr.Status.Nodes {
+		if now.Sub(node.ObservedAt.Time) > storageReportStaleness {
+			silent = append(silent, node.Name)
+			continue
+		}
+		fresh[node.Name] = node
+		if node.Error != "" {
+			errored = append(errored, node.Name)
+		}
+	}
+	sort.Strings(silent)
+	sort.Strings(errored)
+
+	// Every expected node must have a fresh entry.
+	var missingReports []string
+	for _, name := range expected {
+		if _, ok := fresh[name]; !ok {
+			missingReports = append(missingReports, name)
+		}
+	}
+	// Every fresh node must see every declared device.  The message
+	// keeps the namentliche-Meldung design point (#131): it says
+	// which LUN is missing WHERE.
+	var notVisible []string
+	for _, dev := range cr.Spec.Devices {
+		for _, name := range expected {
+			node, ok := fresh[name]
+			if !ok {
+				continue // counted in missingReports already
+			}
+			if !containsWWID(node.DeviceWWIDs, dev.WWID) {
+				notVisible = append(notVisible, fmt.Sprintf("%s:%s", dev.WWID, name))
+			}
+		}
+	}
+
+	switch {
+	case len(missingReports) > 0:
+		setCond(&status, StorageConditionCovered, metav1.ConditionFalse,
+			"MissingNodeReports",
+			"no fresh storage report from: "+strings.Join(missingReports, ", "))
+	case len(notVisible) > 0:
+		setCond(&status, StorageConditionCovered, metav1.ConditionFalse,
+			"DevicesNotVisible",
+			"device:node pairs where the device is not visible: "+strings.Join(notVisible, ", "))
+	default:
+		setCond(&status, StorageConditionCovered, metav1.ConditionTrue,
+			"AllNodesCovered",
+			fmt.Sprintf("all %d expected nodes see all %d declared devices",
+				len(expected), len(cr.Spec.Devices)))
+	}
+
+	// Configured: the VG exists, is visible everywhere, and its PV
+	// set matches the declared device set exactly.
+	updateConfigured(&status, cr, fresh)
+
+	// The volume-group aggregate from the fresh VG-visible reports:
+	// the VG lives on the shared disks, so reporting nodes agree;
+	// union/max just rides out a node that is mid-scan.
+	status.Vg = aggregateVg(fresh)
+
+	// Candidates: devices every expected node sees.  Not every node
+	// reporting fresh means the answer is unknowable, and an honest
+	// empty list beats an optimistic one (Covered names the silent
+	// nodes meanwhile).
+	if len(missingReports) == 0 {
+		status.CandidateWWIDs = intersectDevices(expected, fresh)
+	}
+
+	switch {
+	case len(errored) > 0:
+		setCond(&status, StorageConditionAbnormal, metav1.ConditionTrue,
+			"ProbeErrors",
+			"storage probe reported problems on: "+strings.Join(errored, ", "))
+	default:
+		setCond(&status, StorageConditionAbnormal, metav1.ConditionFalse,
+			"AsExpected", "no storage probe reports problems")
+	}
+
+	return status
+}
+
+func updateConfigured(status *v1alpha1.KubuSanStorageStatus, cr *v1alpha1.KubuSanStorage,
+	fresh map[string]v1alpha1.NodeStorageState) {
+	var hidden, pvUnion []string
+	anyVisible := false
+	perNodePVs := map[string][]string{}
+	for name, node := range fresh {
+		if !node.VgVisible {
+			hidden = append(hidden, name)
+			continue
+		}
+		anyVisible = true
+		perNodePVs[name] = node.PVWWIDs
+		pvUnion = append(pvUnion, node.PVWWIDs...)
+	}
+	sort.Strings(hidden)
+
+	declared := make([]string, 0, len(cr.Spec.Devices))
+	for _, dev := range cr.Spec.Devices {
+		declared = append(declared, dev.WWID)
+	}
+
+	switch {
+	case !anyVisible:
+		reason := "VGNotFound"
+		msg := fmt.Sprintf("volume group %q is not visible on any reporting node", cr.Spec.VgName)
+		if !cr.Spec.EnableSetup {
+			msg += " and spec.enableSetup is false (nothing will be created)"
+		}
+		setCond(status, StorageConditionConfigured, metav1.ConditionFalse, reason, msg)
+	case len(hidden) > 0:
+		setCond(status, StorageConditionConfigured, metav1.ConditionFalse,
+			"VGNotVisibleEverywhere",
+			fmt.Sprintf("volume group %q not visible on: %s (typically a missing devices file or lockspace, docs/1)",
+				cr.Spec.VgName, strings.Join(hidden, ", ")))
+	default:
+		missing, extra := setDiff(declared, pvUnion)
+		if len(missing) > 0 || len(extra) > 0 {
+			msg := fmt.Sprintf("volume group %q PV set differs from spec", cr.Spec.VgName)
+			if len(missing) > 0 {
+				msg += "; declared but not a PV: " + strings.Join(missing, ", ")
+			}
+			if len(extra) > 0 {
+				msg += "; PV but not declared: " + strings.Join(extra, ", ")
+			}
+			setCond(status, StorageConditionConfigured, metav1.ConditionFalse, "PVSetMismatch", msg)
+		} else {
+			setCond(status, StorageConditionConfigured, metav1.ConditionTrue,
+				"VGMatchesSpec",
+				fmt.Sprintf("volume group %q exists on every node and spans exactly the declared devices",
+					cr.Spec.VgName))
+		}
+	}
+}
+
+func aggregateVg(fresh map[string]v1alpha1.NodeStorageState) *v1alpha1.VolumeGroupState {
+	vg := &v1alpha1.VolumeGroupState{}
+	pvSeen := map[string]bool{}
+	for _, node := range fresh {
+		if !node.VgVisible {
+			continue
+		}
+		vg.Exists = true
+		if node.VgSizeBytes > vg.SizeBytes {
+			vg.SizeBytes = node.VgSizeBytes
+		}
+		if node.VgFreeBytes > vg.FreeBytes {
+			vg.FreeBytes = node.VgFreeBytes
+		}
+		for _, id := range node.PVWWIDs {
+			if !pvSeen[id] {
+				pvSeen[id] = true
+				vg.PvWWIDs = append(vg.PvWWIDs, id)
+			}
+		}
+	}
+	if !vg.Exists {
+		// Absent beats an empty-but-present aggregate: nil means
+		// "no node has seen it", which is what the docs promise.
+		return nil
+	}
+	sort.Strings(vg.PvWWIDs)
+	return vg
+}
+
+func intersectDevices(expected []string, fresh map[string]v1alpha1.NodeStorageState) []string {
+	var out []string
+	for i, name := range expected {
+		node := fresh[name]
+		if i == 0 {
+			out = append(out, node.DeviceWWIDs...)
+			continue
+		}
+		next := out[:0]
+		for _, id := range out {
+			if containsWWID(node.DeviceWWIDs, id) {
+				next = append(next, id)
+			}
+		}
+		out = next
+	}
+	sort.Strings(out)
+	return out
+}
+
+func containsWWID(ids []string, id string) bool {
+	for _, s := range ids {
+		if s == id {
+			return true
+		}
+	}
+	return false
+}
+
+// setDiff returns the elements of want that are absent from have and
+// vice versa, both sorted and de-duplicated.
+func setDiff(want, have []string) (missing, extra []string) {
+	haveSet := map[string]bool{}
+	wantSet := map[string]bool{}
+	for _, s := range have {
+		haveSet[s] = true
+	}
+	for _, s := range want {
+		wantSet[s] = true
+		if !haveSet[s] && !missingHas(missing, s) {
+			missing = append(missing, s)
+		}
+	}
+	for _, s := range have {
+		if !wantSet[s] && !missingHas(extra, s) {
+			extra = append(extra, s)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(extra)
+	return missing, extra
+}
+
+func missingHas(list []string, s string) bool {
+	for _, e := range list {
+		if e == s {
+			return true
+		}
+	}
+	return false
+}
+
+func setCond(status *v1alpha1.KubuSanStorageStatus, condType string,
+	state metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type:    condType,
+		Status:  state,
+		Reason:  reason,
+		Message: message,
+	})
+}
