@@ -85,6 +85,7 @@ func RunClusterControllers() error {
 		clustercontrollers.SetUpSnapshotReconciler,
 		clustercontrollers.SetUpVolumeReconciler,
 		clustercontrollers.SetUpKubuSanStorageReconciler,
+		clustercontrollers.SetUpDeviceInventoryReconciler,
 	})
 }
 
@@ -126,6 +127,7 @@ func RunNodeControllers() error {
 		nodecontrollers.SetUpThinPoolLvNodeReconciler,
 		nodecontrollers.SetUpVolumeNodeReconciler,
 		nodecontrollers.SetUpKubuSanStorageNodeReconciler,
+		nodecontrollers.SetUpDeviceInventoryRunner,
 	})
 }
 
