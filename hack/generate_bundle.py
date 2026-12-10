@@ -147,20 +147,23 @@ def humanize(key):
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key[0].upper() + key[1:])
 
 
-def spec_descriptors(crd):
-    """One CSV specDescriptor per top-level `spec` field of the CRD schema.
+def _top_level_descriptors(crd, section):
+    """One CSV descriptor per top-level field of the given CRD schema
+    section ("spec" or "status").
 
     Scorecard's olm-spec-descriptors test requires a descriptor for every
     field present in the alm-examples CRs; deriving the full set from the
     schema is stricter but regeneration-safe - new API fields are covered
     automatically, and descriptions come from the CRD schema itself.
+    Status descriptors ride the same rule (olm-status-descriptors): the
+    console renders them as the resource's status summary.
     """
     version = next(v for v in crd["spec"]["versions"] if v.get("storage"))
     properties = (
         version.get("schema", {})
         .get("openAPIV3Schema", {})
         .get("properties", {})
-        .get("spec", {})
+        .get(section, {})
         .get("properties", {})
         or {}
     )
@@ -180,6 +183,14 @@ def spec_descriptors(crd):
             "description": description,
         })
     return descriptors
+
+
+def spec_descriptors(crd):
+    return _top_level_descriptors(crd, "spec")
+
+
+def status_descriptors(crd):
+    return _top_level_descriptors(crd, "status")
 
 ONE_LINE_DESCRIPTION = (
     "KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed "
@@ -261,6 +272,24 @@ ALM_EXAMPLES = [
             "host": "node1",
             "sizeBytes": 1073741824,
         },
+    },
+    {
+        # The storage wizard's look-first shape (docs/1 step 2
+        # alternative): declaring no devices mutates nothing and lets
+        # discovery fill status.candidateWWIDs first.
+        "apiVersion": "kubusan.io/v1alpha1",
+        "kind": "KubuSanStorage",
+        "metadata": {"name": "kubusan-vg"},
+        "spec": {"vgName": "kubusan-vg", "devices": []},
+    },
+    {
+        # The operator maintains this instance itself (issue #272);
+        # the example exists so the console's CR forms and Scorecard's
+        # resources check cover it.  Read-only by design.
+        "apiVersion": "kubusan.io/v1alpha1",
+        "kind": "KubuSanDeviceInventory",
+        "metadata": {"name": "device-inventory"},
+        "spec": {},
     },
 ]
 
@@ -412,6 +441,7 @@ def build_csv(args, split, permissions, cluster_permissions):
             "displayName": CRD_DISPLAY_NAMES.get(name, crd["spec"]["names"]["kind"]),
             "description": CRD_DESCRIPTIONS.get(name, ""),
             "specDescriptors": spec_descriptors(crd),
+            "statusDescriptors": status_descriptors(crd),
             "resources": list(CRD_RESOURCES),
         })
 

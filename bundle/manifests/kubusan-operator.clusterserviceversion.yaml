@@ -17,7 +17,11 @@ metadata:
       "kubusan.io/v1alpha1", "kind": "ThinPoolLv", "metadata": {"name": "example-pool"},
       "spec": {"vgName": "kubusan", "sizeBytes": 10737418240}}, {"apiVersion":
       "kubusan.io/v1alpha1", "kind": "NBDExport", "metadata": {"name": "example-export"},
-      "spec": {"export": "example-volume", "host": "node1", "sizeBytes": 1073741824}}]'
+      "spec": {"export": "example-volume", "host": "node1", "sizeBytes": 1073741824}},
+      {"apiVersion": "kubusan.io/v1alpha1", "kind": "KubuSanStorage", "metadata":
+      {"name": "kubusan-vg"}, "spec": {"vgName": "kubusan-vg", "devices": []}},
+      {"apiVersion": "kubusan.io/v1alpha1", "kind": "KubuSanDeviceInventory",
+      "metadata": {"name": "device-inventory"}, "spec": {}}]'
     capabilities: Basic Install
     categories: Storage
     certified: 'false'
@@ -903,6 +907,20 @@ spec:
           (existing entries go stale and stay, they are not deleted). The operator
           creates and keeps the instance itself; a human pausing it is a support
           lever, nothing else.
+      statusDescriptors:
+      - path: devices
+        displayName: Devices
+        description: 'The fleet-wide union over the fresh node entries: one entry
+          per device id, with its owning volume group (empty while no fresh report
+          sees a PV on it) and which fresh nodes see the device at all versus
+          see its PV. The seenOnNodes count is how sharing shows up here: a LUN
+          zoned to every node lists every node, a partially zoned one reveals
+          exactly that. Computed by the cluster-controller-manager; a fact list,
+          so silent nodes shrink it rather than invalidate it.'
+      - path: nodes
+        displayName: Nodes
+        description: Per-node scans, one entry per node that runs the operator's
+          node workload. Each node-controller-manager writes only its own entry.
       resources:
       - &id015
         name: cluster-controller-manager
@@ -968,6 +986,59 @@ spec:
           beyond its fixed 64-byte field, and with sanlock the name is shortened
           again to SANLK_NAME_LEN (48 bytes) with silent truncation rather than
           an error (docs/1 Step 2).'
+      statusDescriptors:
+      - path: candidateWWIDs
+        displayName: Candidate WWIDs
+        description: Storage device ids (the spec.devices.wwid domain) that EVERY
+          expected node currently reports visible - the safe candidates for adding
+          to spec.devices. Computed by the cluster-controller-manager; a device
+          absent from this list is not visible on at least one node (or a node
+          has not reported recently, see the Covered condition).
+      - path: conditions
+        displayName: Conditions
+        description: 'Conditions Covered: every reporting node sees every declared
+          device (and the message names the nodes that do not, when it is False).
+          Configured: the volume group exists and its PV set matches spec.devices
+          exactly. Setup: the authorized onboarding actions (pvcreate/vgcreate/
+          vgextend) - Running while they are due, BlockedCoverage or BlockedContent
+          while a gate refuses them (named), NotAuthorized while enableSetup is
+          false, NoDevicesDeclared while spec.devices is empty, Completed when
+          Configured holds. Abnormal: something needs an administrator: a device
+          with detected content awaiting allowExistingContent, a refused or failed
+          mutation, a stale probe.'
+      - path: devices
+        displayName: Devices
+        description: 'Fleet-wide device inventory: one entry per storage device
+          id that any fresh node report knows about, naming the volume group its
+          PV belongs to (empty while no reporting node sees a PV on it) and which
+          nodes see it as a PV (issue #270 - "which LUN is already in which pool,
+          also before spec.devices declares it"). Computed by the cluster-controller-manager
+          as the union over fresh reports; like candidateWWIDs it only reflects
+          nodes that reported recently. Bounded well below the per-node raw-id
+          lists because one entry covers the whole fleet, not one node''s view.'
+      - path: nodes
+        displayName: Nodes
+        description: Per-node discovery reports, one entry per node that runs
+          the operator's node workload. Each node-controller-manager writes only
+          its own entry.
+      - path: observedGeneration
+        displayName: Observed Generation
+        description: 'The generation of the spec used to produce this status.
+          Useful as a witness when waiting for status to change. omitempty is
+          load-bearing: the per-node probe server-side-applies its status.nodes
+          entry through this struct, and without it the zero value would serialize
+          into the apply configuration - the node manager would claim (and zero)
+          a field owned by the cluster manager, and the monotonicity rule below
+          rejected every such apply once the cluster manager had written a real
+          generation (found in the live E2E on ocp4bm: status.nodes stayed empty
+          forever). The field must also NOT be schema-required: the per-node apply
+          is a partial object and the API server enforces required fields of it
+          too (envtest caught that) - optional in the schema, de-facto always
+          set by the cluster manager.'
+      - path: vg
+        displayName: Vg
+        description: Last observed facts about the managed volume group itself;
+          absent until some node reports seeing it.
       resources:
       - *id015
       - *id016
@@ -996,6 +1067,18 @@ spec:
       - path: sizeBytes
         displayName: Size Bytes
         description: The size of the export. Write-once at creation.
+      statusDescriptors:
+      - path: conditions
+        displayName: Conditions
+        description: 'Conditions Available: The export is currently accessible'
+      - path: observedGeneration
+        displayName: Observed Generation
+        description: The generation of the spec used to produce this status. Useful
+          as a witness when waiting for status to change.
+      - path: uri
+        displayName: Uri
+        description: NBD URI for connecting to the NBD export, using IP address.
+          write-once when Conditions["Available"] is first set
       resources:
       - *id015
       - *id016
@@ -1046,6 +1129,17 @@ spec:
       - path: vgName
         displayName: Vg Name
         description: Should be set from creation and never updated.
+      statusDescriptors:
+      - path: conditions
+        displayName: Conditions
+        description: 'Conditions Available: The snapshot can be sourced by volumes.'
+      - path: observedGeneration
+        displayName: Observed Generation
+        description: The generation of the spec used to produce this status. Useful
+          as a witness when waiting for status to change.
+      - path: sizeBytes
+        displayName: Size Bytes
+        description: The size of the snapshot, immutable once set.
       resources:
       - *id015
       - *id016
@@ -1069,6 +1163,23 @@ spec:
       - path: vgName
         displayName: Vg Name
         description: Should be set from creation and never updated.
+      statusDescriptors:
+      - path: activeOnNode
+        displayName: Active On Node
+        description: The name of the node where the LVM thin pool LV is active,
+          along with any active LVM thin LVs; or "".
+      - path: conditions
+        displayName: Conditions
+        description: 'Conditions Available: The LVM volume has been created Active:
+          The last time Status.ActiveOnNode changed'
+      - path: observedGeneration
+        displayName: Observed Generation
+        description: The generation of the spec used to produce this status. Useful
+          as a witness when waiting for status to change.
+      - path: thinLvs
+        displayName: Thin Lvs
+        description: The status of each LVM thin LV that currently exists in the
+          LVM thin pool LV.
       resources:
       - *id015
       - *id016
@@ -1109,6 +1220,41 @@ spec:
       - path: wipePolicy
         displayName: Wipe Policy
         description: Should be set from creation and never updated.
+      statusDescriptors:
+      - path: attachedToNodes
+        displayName: Attached To Nodes
+        description: Reflects the nodes to which the volume is attached.
+      - path: conditions
+        displayName: Conditions
+        description: 'Conditions LvCreated: An empty LVM Logical Volume has been
+          created but may still require population from a data source DataSourceCompleted:
+          Data has been populated from the data source Available: The LVM volume
+          has been created DataSourceCompleted: Any data source has been copied
+          into the LVM, so that it is now ready to be attached to nodes Abnormal:
+          Indicates the health of a volume'
+      - path: freeze
+        displayName: Freeze
+        description: 'Freeze is a bounded file system quiesce request issued by
+          a snapshot create with the kubusan.io/quiesce parameter (issue #97).
+          The cluster SnapshotReconciler installs and clears it; the node agent
+          reconcilers of the listed nodes stamp their confirmations. Every listed
+          node MUST have thawed its mount by Deadline no matter what happens to
+          the controller, so a crash anywhere can never leave the file system
+          frozen beyond that deadline.'
+      - path: nbdExport
+        displayName: Nbd Export
+        description: The name of any NBDExport serving this volume.
+      - path: observedGeneration
+        displayName: Observed Generation
+        description: The generation of the spec used to produce this status. Useful
+          as a witness when waiting for status to change.
+      - path: path
+        displayName: Path
+        description: The path at which the volume is available on nodes to which
+          it is attached.
+      - path: sizeBytes
+        displayName: Size Bytes
+        description: Reflects the current size of the volume.
       resources:
       - *id015
       - *id016

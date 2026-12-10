@@ -343,6 +343,37 @@ with a namespaced `get/list/watch` grant on `kubusanstorages`
 (`operand_daemonsets.yaml`) — the operand pass itself never writes
 them.
 
+### Working from the web console
+
+The console renders what the CRs carry: the Storage Setup list shows
+the `SIZE` / `FREE` / `USED%` columns, and the Device Inventory
+instance (`kdevinv`) answers "which LUN is already a PV of which
+volume group" fleet-wide, before anything is declared. One honest
+limitation shapes the workflow: a form field cannot offer a dropdown
+built from the object's *own status* — the device list you edit is
+typed before `status.candidateWWIDs` exists. So the console story is
+deliberately two steps, look first, then edit:
+
+1. **Look.** On the Storage Setup instance's *Details* tab the
+   Conditions block tells the Covered/Configured/Setup story; the
+   candidates and the device pool are one click away in the *YAML*
+   tab (`status.candidateWWIDs`, `status.devices`) or one line in
+   the terminal:
+   `oc -n kubusan-system get kubusanstorage <name> -o jsonpath='{.status.candidateWWIDs}'`.
+   Per-device ownership across the fleet — including foreign pools —
+   is the Device Inventory's `status.devices` (`seenOnNodes` vs
+   `pvOnNodes` shows partially zoned LUNs).
+2. **Edit.** *YAML* (or *Forms view* → `spec.devices`) — append the
+   chosen id, save, and watch the same page: `Covered` must go True,
+   then `Setup` runs `vgextend` (with `enableSetup` already true).
+   Capacity feedback needs no yaml dive: the list's `USED%` column
+   updates within the probe's 60 s cadence.
+
+Everything the console can do, `oc` can too; nothing in the wizard
+requires the console and nothing in it bypasses the gates — the
+`Covered` quorum and the `enableSetup` opt-in guard mutations no
+matter which client submitted them.
+
 ## Install from a subscription
 
 The complete operator install — serving the package yourself while the
