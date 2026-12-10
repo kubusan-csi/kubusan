@@ -3,6 +3,45 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.18.0 — 2026-12-10
+
+### Added
+
+- **Storage onboarding wizard (issue #131, PRs #254/#255/#256/#257).**
+  A new `KubuSanStorage` CR (one per volume group) replaces the
+  per-node manual runbook of docs/1 Step 2: the node-controller-manager
+  probes every node read-only (device ids, VG visibility, content on
+  raw devices) and the cluster manager aggregates the story into
+  `Covered`/`Configured`/`Setup`/`Abnormal` conditions and
+  `status.candidateWWIDs` - devices every expected node sees, so the
+  administrator declares exactly what can work cluster-wide.
+  `enableSetup: true` is the single opt-in authorizing the three
+  onboarding commands (`pvcreate`, `vgcreate --shared --metadatasize`,
+  `vgextend`), executed by a deterministically elected node under a
+  fresh coverage verdict, idempotent, with a per-device
+  `allowExistingContent` release value and an authoritative live check
+  before every mutation; foreign PVs are refused by name. Growing a VG
+  later is adding a device entry - the same pipeline `vgextend`s it
+  (the list is grow-only by CEL). `spec.tuning` moves the autoextend
+  knobs from DaemonSet ENV surgery into the CR; the operand reconciler
+  injects the effective values as `KUBUSAN_*` ENV onto the sole
+  consumer and re-converges on every pass (docs/1 "Step 2 alternative",
+  docs/5 "The KubuSanStorage resource").
+
+### Fixed
+
+- **Wizard live-E2E hardening (issues #258/#260, PRs #259/#261).**
+  The end-to-end run on a real cluster surfaced four defects, all
+  fixed: the CRD rejected the documented look-first apply with an
+  empty `spec.devices`; `status.observedGeneration` lacked `omitempty`
+  and deadlocked every per-node status apply against its own
+  monotonicity rule; the lockspace probe joined only the lvmlockd net
+  namespace and reported every healthy node blind (it now joins the
+  daemon's mount AND net namespace); and a not-yet-existing target VG
+  - the wizard's own starting state - was echoed as `ProbeErrors` on
+  every node instead of staying the quiet `Configured=False/VGNotFound`
+  story.
+
 ## v0.17.4 — 2026-12-09
 
 ### Added
