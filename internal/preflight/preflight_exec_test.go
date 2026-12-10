@@ -280,10 +280,10 @@ func TestNewEnvHostPVsForeignPVJoinKey(t *testing.T) {
 		// the whole-disk scan (blockDevices)
 		fakeexec.Result{Stdout: "sda disk 21474836480 0x6001405f30000001 KUBUSAN-LAB3"},
 		// fallback lookup for the foreign whole-disk PV: no WWN, serial only
-		fakeexec.Result{Stdout: "sdf|disk|||SER-FOREIGN-1"},
+		fakeexec.Result{Stdout: `NAME="sdf" TYPE="disk" PKNAME="" WWN="" SERIAL="SER-FOREIGN-1"`},
 		// fallback lookup for the partition PV: joins via parent sdg
-		fakeexec.Result{Stdout: "sdg1|part|sdg||"},
-		fakeexec.Result{Stdout: "sdg|disk||0x6000c29fabcdef01|"},
+		fakeexec.Result{Stdout: `NAME="sdg1" TYPE="part" PKNAME="sdg" WWN="" SERIAL=""`},
+		fakeexec.Result{Stdout: `NAME="sdg" TYPE="disk" PKNAME="" WWN="0x6000c29fabcdef01" SERIAL=""`},
 	)
 
 	env := NewEnv()
