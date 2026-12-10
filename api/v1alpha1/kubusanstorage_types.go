@@ -59,9 +59,14 @@ type KubuSanStorageSpec struct {
 	// entry can never be removed - shrinking a shared VG is out of
 	// scope (issue #131) and removing an entry would silently stop
 	// watching a PV that still holds data.
+	//
+	// MaxItems is deliberately modest: the grow-only CEL is O(n²) in
+	// the API server's rule-cost model, and 32 shared LUNs per volume
+	// group stay inside the cost budget while far exceeding realistic
+	// SAN setups.
 	// +kubebuilder:validation:XValidation:rule="oldSelf.all(e, self.exists(d, d.wwid == e.wwid))"
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=32
 	// +listType=map
 	// +listMapKey=wwid
 	// +required
@@ -96,7 +101,7 @@ type StorageDevice struct {
 	// controllers only consider a device provisionable when the same
 	// id is visible on every node that must see it.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern="^[0-9A-Za-z][0-9A-Za-z._:-]*$"
 	// +required
 	WWID string `json:"wwid"`
@@ -133,13 +138,13 @@ type StorageTuning struct {
 	// surface; the KUBUSAN_AUTOEXTEND_THRESHOLD fallback accepts
 	// fractions.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="self == null || (self >= 1 && self <= 100)"
+	// +kubebuilder:validation:XValidation:rule="self >= 1 && self <= 100"
 	AutoextendThreshold *int32 `json:"autoextendThreshold,omitempty"`
 
 	// By how much (percentage of the pool's current virtual size)
 	// autoextend grows the pool (KUBUSAN_AUTOEXTEND_PERCENT, e.g. 20).
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="self == null || (self >= 1 && self <= 100)"
+	// +kubebuilder:validation:XValidation:rule="self >= 1 && self <= 100"
 	AutoextendPercent *int32 `json:"autoextendPercent,omitempty"`
 
 	// Upper bound for one host command execution

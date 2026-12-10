@@ -868,7 +868,10 @@ spec:
           The list is grow-only: entries may be added (the VG then grows via vgextend
           once setup is enabled and coverage agrees), but an entry can never be
           removed - shrinking a shared VG is out of scope (issue #131) and removing
-          an entry would silently stop watching a PV that still holds data.'
+          an entry would silently stop watching a PV that still holds data. MaxItems
+          is deliberately modest: the grow-only CEL is O(n²) in the API server''s
+          rule-cost model, and 32 shared LUNs per volume group stay inside the
+          cost budget while far exceeding realistic SAN setups.'
       - path: enableSetup
         displayName: Enable Setup
         description: 'Authorizes the destructive onboarding actions this CR describes:

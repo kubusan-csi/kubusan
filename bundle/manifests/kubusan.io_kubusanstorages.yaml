@@ -120,7 +120,17 @@ spec:
 
                   scope (issue #131) and removing an entry would silently stop
 
-                  watching a PV that still holds data.'
+                  watching a PV that still holds data.
+
+
+                  MaxItems is deliberately modest: the grow-only CEL is O(n²)
+                  in
+
+                  the API server''s rule-cost model, and 32 shared LUNs per volume
+
+                  group stay inside the cost budget while far exceeding realistic
+
+                  SAN setups.'
                 items:
                   description: 'StorageDevice is one shared block device declared
                     as part of the
@@ -154,14 +164,14 @@ spec:
                         the same
 
                         id is visible on every node that must see it.'
-                      maxLength: 256
+                      maxLength: 128
                       minLength: 1
                       pattern: ^[0-9A-Za-z][0-9A-Za-z._:-]*$
                       type: string
                   required:
                   - wwid
                   type: object
-                maxItems: 1024
+                maxItems: 32
                 minItems: 1
                 type: array
                 x-kubernetes-list-map-keys:
@@ -232,7 +242,7 @@ spec:
                     format: int32
                     type: integer
                     x-kubernetes-validations:
-                    - rule: self == null || (self >= 1 && self <= 100)
+                    - rule: self >= 1 && self <= 100
                   autoextendThreshold:
                     description: 'Pool usage percentage at which autoextend fires
 
@@ -245,7 +255,7 @@ spec:
                     format: int32
                     type: integer
                     x-kubernetes-validations:
-                    - rule: self == null || (self >= 1 && self <= 100)
+                    - rule: self >= 1 && self <= 100
                   hostCmdTimeout:
                     description: 'Upper bound for one host command execution
 
