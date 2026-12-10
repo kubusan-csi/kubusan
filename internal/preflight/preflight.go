@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -402,34 +403,39 @@ func (e Env) listHostPVs(report *Report) []PV {
 // canonicalForPath resolves the cross-node join key of the disk behind
 // a PV path from its WWN or serial - the same normalization
 // blockDevices applies to the disk list.  One lsblk per path; a PV on
-// a partition joins through its parent disk (PKNAME).  Empty on any
-// failure: the row stays un-joinable inventory, never an error (the
-// host-PV scan is supplementary).
+// a partition joins through its parent disk (PKNAME).  Key/value
+// output (-P): the block scan's plain table cannot answer for
+// arbitrary paths with empty columns, and util-linux < 2.38 has no
+// --separator.  Empty on any failure: the row stays un-joinable
+// inventory, never an error (the host-PV scan is supplementary).
 func (e Env) canonicalForPath(path string) string {
-	out, err := e.Run("lsblk", "-n", "--separator", "|",
+	out, err := e.Run("lsblk", "-n", "-P",
 		"-o", "NAME,TYPE,PKNAME,WWN,SERIAL", path)
 	if err != nil {
 		return ""
 	}
 	for _, line := range strings.Split(string(out.Stdout), "\n") {
-		fields := trimmedFields(line)
-		if len(fields) < 5 || fields[0] == "" {
-			continue
+		fields := map[string]string{}
+		for _, m := range lsblkPairRE.FindAllStringSubmatch(line, -1) {
+			fields[m[1]] = m[2]
 		}
-		switch fields[1] {
+		switch fields["TYPE"] {
 		case "disk":
-			if canon := canonicalID(fields[3]); canon != "" {
+			if canon := canonicalID(fields["WWN"]); canon != "" {
 				return canon
 			}
-			return canonicalID(fields[4])
+			return canonicalID(fields["SERIAL"])
 		case "part":
-			if fields[2] != "" && fields[2] != "-" {
-				return e.canonicalForPath("/dev/" + fields[2])
+			if parent := fields["PKNAME"]; parent != "" {
+				return e.canonicalForPath("/dev/" + parent)
 			}
 		}
 	}
 	return ""
 }
+
+// lsblkPairRE matches one KEY="value" pair of lsblk's -P output.
+var lsblkPairRE = regexp.MustCompile(`([A-Z_]+)="([^"]*)"`)
 
 // checkVG builds the node-local finding for one requested VG.  The
 // authoritative visibility check uses --devicesfile, exactly the lens
