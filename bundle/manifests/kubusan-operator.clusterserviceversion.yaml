@@ -445,6 +445,23 @@ spec:
           apiGroups:
           - kubusan.io
           resources:
+          - kubusanstorages
+          verbs:
+          - get
+          - list
+          - watch
+        - &id007
+          apiGroups:
+          - kubusan.io
+          resources:
+          - kubusanstorages/status
+          verbs:
+          - get
+          - patch
+        - &id008
+          apiGroups:
+          - kubusan.io
+          resources:
           - nbdexports
           - snapshots
           - thinpoollvs
@@ -457,7 +474,7 @@ spec:
           - patch
           - update
           - watch
-        - &id007
+        - &id009
           apiGroups:
           - kubusan.io
           resources:
@@ -466,7 +483,7 @@ spec:
           - volumes/finalizers
           verbs:
           - update
-        - &id008
+        - &id010
           apiGroups:
           - kubusan.io
           resources:
@@ -528,17 +545,19 @@ spec:
         - *id006
         - *id007
         - *id008
+        - *id009
+        - *id010
       clusterPermissions:
       - serviceAccountName: cluster-controller-manager
         rules:
-        - &id009
+        - &id011
           apiGroups:
           - ''
           resources:
           - nodes
           verbs:
           - get
-        - &id010
+        - &id012
           apiGroups:
           - ''
           resources:
@@ -548,7 +567,7 @@ spec:
           verbs:
           - get
           - list
-        - &id011
+        - &id013
           apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -830,7 +849,7 @@ spec:
           - patch
       - serviceAccountName: csi-node-plugin
         rules:
-        - &id012
+        - &id014
           apiGroups:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
@@ -842,10 +861,10 @@ spec:
           - use
       - serviceAccountName: node-controller-manager
         rules:
-        - *id009
-        - *id010
         - *id011
         - *id012
+        - *id013
+        - *id014
   customresourcedefinitions:
     owned:
     - name: kubusanstorages.kubusan.io
@@ -901,11 +920,11 @@ spec:
           again to SANLK_NAME_LEN (48 bytes) with silent truncation rather than
           an error (docs/1 Step 2).'
       resources:
-      - &id013
+      - &id015
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id014
+      - &id016
         name: node-controller-manager
         version: v1
         kind: DaemonSet
@@ -935,8 +954,8 @@ spec:
         displayName: Size Bytes
         description: The size of the export. Write-once at creation.
       resources:
-      - *id013
-      - *id014
+      - *id015
+      - *id016
     - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
@@ -985,8 +1004,8 @@ spec:
         displayName: Vg Name
         description: Should be set from creation and never updated.
       resources:
-      - *id013
-      - *id014
+      - *id015
+      - *id016
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -1008,8 +1027,8 @@ spec:
         displayName: Vg Name
         description: Should be set from creation and never updated.
       resources:
-      - *id013
-      - *id014
+      - *id015
+      - *id016
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -1048,8 +1067,8 @@ spec:
         displayName: Wipe Policy
         description: Should be set from creation and never updated.
       resources:
-      - *id013
-      - *id014
+      - *id015
+      - *id016
     required: []
   apiservicedefinitions:
     owned: []

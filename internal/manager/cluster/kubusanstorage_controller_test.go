@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cluster
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"kubusan.io/kubusan/api/v1alpha1"
+)
+
+// testCR builds a KubuSanStorage with declared devices and per-node
+// entries.
+func testCR(devices []string, nodes ...v1alpha1.NodeStorageState) *v1alpha1.KubuSanStorage {
+	cr := &v1alpha1.KubuSanStorage{}
+	cr.Name = "wizard"
+	cr.Namespace = "kubusan-system"
+	cr.Generation = 3
+	cr.Spec.VgName = "kubusan-vg"
+	for _, d := range devices {
+		cr.Spec.Devices = append(cr.Spec.Devices, v1alpha1.StorageDevice{WWID: d})
+	}
+	cr.Status.Nodes = nodes
+	return cr
+}
+
+// nodeEntry builds a report as old as age.
+func nodeEntry(name string, age time.Duration, ids []string, vgVisible bool, pvs []string) v1alpha1.NodeStorageState {
+	return v1alpha1.NodeStorageState{
+		Name:        name,
+		ObservedAt:  metav1.NewTime(time.Now().Add(-age)),
+		DeviceWWIDs: ids,
+		VgVisible:   vgVisible,
+		PVWWIDs:     pvs,
+		VgSizeBytes: 1 << 30,
+		VgFreeBytes: 512 << 20,
+	}
+}
+
+func cond(t *testing.T, status v1alpha1.KubuSanStorageStatus, condType string) metav1.Condition {
+	t.Helper()
+	c := meta.FindStatusCondition(status.Conditions, condType)
+	if c == nil {
+		t.Fatalf("condition %s missing in %+v", condType, status.Conditions)
+	}
+	return *c
+}
+
+func TestStatusFullyCoveredAndConfigured(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a", "ww-b"},
+		nodeEntry("n1", 0, []string{"ww-a", "ww-b"}, true, []string{"ww-a", "ww-b"}),
+		nodeEntry("n2", 10*time.Second, []string{"ww-b", "ww-a"}, true, []string{"ww-b", "ww-a"}),
+	)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1", "n2"}, now)
+
+	if status.ObservedGeneration != 3 {
+		t.Errorf("ObservedGeneration = %d, want 3", status.ObservedGeneration)
+	}
+	if c := cond(t, status, StorageConditionCovered); c.Status != metav1.ConditionTrue || c.Reason != "AllNodesCovered" {
+		t.Errorf("Covered = %+v", c)
+	}
+	if c := cond(t, status, StorageConditionConfigured); c.Status != metav1.ConditionTrue || c.Reason != "VGMatchesSpec" {
+		t.Errorf("Configured = %+v", c)
+	}
+	if c := cond(t, status, StorageConditionAbnormal); c.Status != metav1.ConditionFalse {
+		t.Errorf("Abnormal = %+v", c)
+	}
+	if status.Vg == nil || !status.Vg.Exists || status.Vg.SizeBytes != 1<<30 {
+		t.Errorf("Vg = %+v", status.Vg)
+	}
+	if strings.Join(status.Vg.PvWWIDs, ",") != "ww-a,ww-b" {
+		t.Errorf("Vg.PvWWIDs = %v", status.Vg.PvWWIDs)
+	}
+	if strings.Join(status.CandidateWWIDs, ",") != "ww-a,ww-b" {
+		t.Errorf("CandidateWWIDs = %v", status.CandidateWWIDs)
+	}
+}
+
+func TestStatusSilentNode(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a"},
+		nodeEntry("n1", 0, []string{"ww-a"}, true, []string{"ww-a"}),
+		nodeEntry("n2", storageReportStaleness+time.Minute, []string{"ww-a"}, true, []string{"ww-a"}),
+	)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1", "n2"}, now)
+
+	c := cond(t, status, StorageConditionCovered)
+	if c.Status != metav1.ConditionFalse || c.Reason != "MissingNodeReports" {
+		t.Errorf("Covered = %+v", c)
+	}
+	if !strings.Contains(c.Message, "n2") {
+		t.Errorf("Covered message must name the silent node: %q", c.Message)
+	}
+	// An incomplete cluster yields no candidate optimism.
+	if len(status.CandidateWWIDs) != 0 {
+		t.Errorf("CandidateWWIDs = %v, want empty", status.CandidateWWIDs)
+	}
+}
+
+func TestStatusNodeNeverReported(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a"},
+		nodeEntry("n1", 0, []string{"ww-a"}, true, nil),
+	)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1", "n3"}, now)
+
+	c := cond(t, status, StorageConditionCovered)
+	if c.Status != metav1.ConditionFalse || c.Reason != "MissingNodeReports" || !strings.Contains(c.Message, "n3") {
+		t.Errorf("Covered = %+v", c)
+	}
+}
+
+func TestStatusDeviceNotVisibleNamentlich(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a", "ww-b"},
+		nodeEntry("n1", 0, []string{"ww-a", "ww-b"}, true, nil),
+		nodeEntry("n2", 0, []string{"ww-a"}, true, nil), // blind for ww-b
+	)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1", "n2"}, now)
+
+	c := cond(t, status, StorageConditionCovered)
+	if c.Status != metav1.ConditionFalse || c.Reason != "DevicesNotVisible" {
+		t.Errorf("Covered = %+v", c)
+	}
+	if !strings.Contains(c.Message, "ww-b:n2") {
+		t.Errorf("message must name device AND node: %q", c.Message)
+	}
+	if strings.Contains(c.Message, "ww-a") {
+		t.Errorf("visible device must not appear: %q", c.Message)
+	}
+	// Candidates drop the device not every node sees.
+	if strings.Join(status.CandidateWWIDs, ",") != "ww-a" {
+		t.Errorf("CandidateWWIDs = %v, want [ww-a]", status.CandidateWWIDs)
+	}
+}
+
+func TestStatusVGNotFoundAwaitingSetup(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a"},
+		nodeEntry("n1", 0, []string{"ww-a"}, false, nil),
+	)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+
+	c := cond(t, status, StorageConditionConfigured)
+	if c.Status != metav1.ConditionFalse || c.Reason != "VGNotFound" {
+		t.Errorf("Configured = %+v", c)
+	}
+	if !strings.Contains(c.Message, "enableSetup") {
+		t.Errorf("message must explain the opt-in: %q", c.Message)
+	}
+	if status.Vg != nil {
+		t.Errorf("Vg = %+v, want nil while absent", status.Vg)
+	}
+	// Coverage is about devices, not the VG: still True here.
+	if c := cond(t, status, StorageConditionCovered); c.Status != metav1.ConditionTrue {
+		t.Errorf("Covered = %+v, want True (device is visible)", c)
+	}
+}
+
+func TestStatusVGHiddenOnOneNode(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a"},
+		nodeEntry("n1", 0, []string{"ww-a"}, true, []string{"ww-a"}),
+		nodeEntry("n2", 0, []string{"ww-a"}, false, nil), // devices file missing
+	)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1", "n2"}, now)
+
+	c := cond(t, status, StorageConditionConfigured)
+	if c.Status != metav1.ConditionFalse || c.Reason != "VGNotVisibleEverywhere" {
+		t.Errorf("Configured = %+v", c)
+	}
+	if !strings.Contains(c.Message, "n2") {
+		t.Errorf("message must name the node: %q", c.Message)
+	}
+}
+
+func TestStatusPVSetMismatch(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a", "ww-b"},
+		// vg spans ww-a plus a foreign PV; the declared ww-b is not in
+		nodeEntry("n1", 0, []string{"ww-a", "ww-b"}, true, []string{"ww-a", "ww-x"}),
+	)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+
+	c := cond(t, status, StorageConditionConfigured)
+	if c.Status != metav1.ConditionFalse || c.Reason != "PVSetMismatch" {
+		t.Errorf("Configured = %+v", c)
+	}
+	if !strings.Contains(c.Message, "ww-b") || !strings.Contains(c.Message, "ww-x") {
+		t.Errorf("message must name missing and extra PVs: %q", c.Message)
+	}
+}
+
+func TestStatusProbeErrorsAbnormal(t *testing.T) {
+	now := time.Now()
+	entry := nodeEntry("n1", 0, []string{"ww-a"}, true, nil)
+	entry.Error = "lsblk-failed: boom"
+	cr := testCR([]string{"ww-a"}, entry)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+
+	c := cond(t, status, StorageConditionAbnormal)
+	if c.Status != metav1.ConditionTrue || c.Reason != "ProbeErrors" || !strings.Contains(c.Message, "n1") {
+		t.Errorf("Abnormal = %+v", c)
+	}
+}
+
+func TestStatusNoFlappingOnRerun(t *testing.T) {
+	// Re-running the computation over its own result must not
+	// restate conditions (LastTransitionTime stability through
+	// meta.SetStatusCondition).
+	now := time.Now()
+	cr := testCR([]string{"ww-a"},
+		nodeEntry("n1", 0, []string{"ww-a"}, true, []string{"ww-a"}),
+	)
+
+	first := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+	// compute() owns only the aggregate fields (conditions, vg,
+	// candidates, observedGeneration); status.nodes stays on the node
+	// side - mirror just the aggregates back, exactly as the SSA
+	// write does.
+	cr.Status.ObservedGeneration = first.ObservedGeneration
+	cr.Status.Conditions = first.Conditions
+	cr.Status.Vg = first.Vg
+	cr.Status.CandidateWWIDs = first.CandidateWWIDs
+	second := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+
+	if storageStatusChanged(first, second) {
+		t.Errorf("status must be stable across reruns:\nfirst: %+v\nsecond: %+v", first, second)
+	}
+	for _, c := range second.Conditions {
+		old := meta.FindStatusCondition(first.Conditions, c.Type)
+		if old == nil || !c.LastTransitionTime.Equal(&old.LastTransitionTime) {
+			t.Errorf("condition %s transition time changed on rerun", c.Type)
+		}
+	}
+}
+
+func TestStatusNoExpectedNodes(t *testing.T) {
+	// Degenerate but reachable: DS pods not up yet. Everything is
+	// vacuously covered; nothing claims a VG.
+	now := time.Now()
+	cr := testCR([]string{"ww-a"})
+
+	status := computeKubuSanStorageStatus(cr, nil, now)
+
+	if c := cond(t, status, StorageConditionCovered); c.Status != metav1.ConditionTrue {
+		t.Errorf("Covered = %+v, want vacuously true", c)
+	}
+	if c := cond(t, status, StorageConditionConfigured); c.Status != metav1.ConditionFalse || c.Reason != "VGNotFound" {
+		t.Errorf("Configured = %+v", c)
+	}
+}
