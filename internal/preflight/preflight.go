@@ -381,10 +381,20 @@ func (e Env) listHostPVs(report *Report) []PV {
 			FreeBytes: free,
 		})
 	}
-	// A PV no devices file ever registered - precisely the foreign PV
-	// this scan exists for (issue #279) - reports an empty
-	// pv_device_id and so carries no join key.  Resolve those rows from
-	// the block device itself; managed PVs keep the zero-call path.
+	// A PV that reports no pv_device_id carries no join key: the
+	// foreign PV this scan exists for (issue #279), but also a MANAGED
+	// PV whose devices-file entry lost its PVID binding (live on
+	// ocp4bm after vgimportdevices rewrote the file behind
+	// vgreduce --removemissing).  Resolve those rows from the block
+	// device itself; correctly stamped PVs keep the zero-call path.
+	e.resolveMissingPVCanonicals(pvs)
+	return pvs
+}
+
+// resolveMissingPVCanonicals fills in the join key of every row whose
+// pv_device_id was empty, by the disk behind its path (bounded: one
+// lsblk per distinct path, cached within the call).
+func (e Env) resolveMissingPVCanonicals(pvs []PV) {
 	resolved := map[string]string{}
 	for i := range pvs {
 		if pvs[i].Canonical != "" || pvs[i].Device == "" {
@@ -397,7 +407,6 @@ func (e Env) listHostPVs(report *Report) []PV {
 		}
 		pvs[i].Canonical = canon
 	}
-	return pvs
 }
 
 // canonicalForPath resolves the cross-node join key of the disk behind
@@ -562,6 +571,11 @@ func (e Env) listPVs(name string, vg *VGCheck) []PV {
 			FreeBytes: free,
 		})
 	}
+	// Managed PV rows can lose the pv_device_id binding when the
+	// devices file is rewritten (issue #279, live on ocp4bm): without
+	// this, status.vg.pvWWIDs empties and the setup plan re-plans
+	// vgcreate/vgextend for PVs that are already in the VG.
+	e.resolveMissingPVCanonicals(pvs)
 	if len(pvs) == 0 {
 		vg.Warnings = append(vg.Warnings,
 			"vg-without-pvs:"+name+" reports no physical volumes")

@@ -3,9 +3,11 @@
 package preflight
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
+	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
@@ -307,4 +309,40 @@ func TestNewEnvHostPVsForeignPVJoinKey(t *testing.T) {
 		t.Errorf("lsblk calls = %d, want 4: %v", len(calls), calls)
 	}
 	assertNoConfig(t, fake, "lsblk")
+}
+
+func TestListPVsResolvesUnboundDeviceIDs(t *testing.T) {
+	// Issue #279 (second live face): a MANAGED PV whose devices-file
+	// entry lost its PVID binding reports no pv_device_id; the scoped
+	// VG scan must still deliver the join key, or status.vg.pvWWIDs
+	// empties and the setup plan re-plans vgextend for PVs already in
+	// the VG ("already in volume group" executor storm, ocp4bm).
+	lookups := 0
+	e := Env{Run: func(command ...string) (commands.Output, error) {
+		switch command[0] {
+		case "lvm":
+			return commands.Output{Stdout: []byte(
+				"/dev/sdb|kubusan|-|-|1073741824|536870912\n")}, nil
+		case "lsblk":
+			lookups++
+			return commands.Output{Stdout: []byte(
+				`NAME="sdb" TYPE="disk" PKNAME="" WWN="0x6001405f300000aa" SERIAL=""` + "\n")}, nil
+		}
+		return commands.Output{}, fmt.Errorf("unexpected command %v", command)
+	}}
+
+	vg := &VGCheck{Name: "kubusan"}
+	pvs := e.listPVs("kubusan", vg)
+	if len(pvs) != 1 {
+		t.Fatalf("listPVs = %+v, want one entry", pvs)
+	}
+	if pvs[0].Canonical != "6001405f300000aa" {
+		t.Errorf("Canonical = %q, want join key from the block device", pvs[0].Canonical)
+	}
+	if lookups != 1 {
+		t.Errorf("lsblk lookups = %d, want exactly 1", lookups)
+	}
+	if len(vg.Problems) != 0 {
+		t.Errorf("problems = %v, want none", vg.Problems)
+	}
 }
