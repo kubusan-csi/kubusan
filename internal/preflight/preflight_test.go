@@ -321,12 +321,15 @@ func TestCheckSharedVGLockSpace(t *testing.T) {
 		}
 	})
 
-	// The dump of lvmlockctl --info travels over an ABSTRACT unix
-	// socket (netns-scoped), so with a lock daemon visible in our
-	// (host) PID namespace the probe must join that daemon's netns.
-	t.Run("probe joins the lock daemon's netns", func(t *testing.T) {
+	// The connect of lvmlockctl --info uses the FILE socket
+	// /run/lvm/lvmlockd.socket and its dump travels over an ABSTRACT
+	// unix socket (netns-scoped), so with a lock daemon visible in
+	// our (host) PID namespace the probe must join that daemon's
+	// MOUNT and NET namespace (ocp4bm live-E2E: --net alone cannot
+	// connect, --mount alone never gets the answer).
+	t.Run("probe joins the lock daemon's namespaces", func(t *testing.T) {
 		withProcRoot(t, procFixtureWithLockd(t, "4321"))
-		probe := "nsenter --target 4321 --net lvmlockctl --info"
+		probe := "nsenter --target 4321 --mount --net lvmlockctl --info"
 		host.outputs[probe] = okOut(lockInfoStarted)
 		report := host.env().Check([]string{"my-vg"})
 		if !report.OK {

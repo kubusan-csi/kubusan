@@ -84,3 +84,97 @@ func TestKubuSanStorageStatusSSAConcurrentNodes(t *testing.T) {
 		t.Errorf("node-b entry was touched: %+v", byName["node-b"])
 	}
 }
+
+// The second half of the two-writer contract: the cluster manager
+// owns status.observedGeneration and the per-node probe must never
+// touch it.  Without `omitempty` on the field the node's apply
+// configuration marshalled the zero value, the node manager claimed
+// the field, and the CRD's monotonicity rule (self>=oldSelf)
+// rejected EVERY node apply once the cluster manager had written a
+// real generation - status.nodes stayed empty forever (found in the
+// live E2E on ocp4bm; the per-node tests alone could never see this,
+// it needs exactly this interleaving against a real API server).
+func TestKubuSanStorageStatusObservedGenerationSurvivesNodeApply(t *testing.T) {
+	ctx := context.Background()
+	cr := &v1alpha1.KubuSanStorage{}
+	cr.Name = "ssa-obsgen"
+	cr.Namespace = config.Namespace
+	cr.Spec.VgName = "kubusan-vg"
+	cr.Spec.Devices = []v1alpha1.StorageDevice{{WWID: "ww-a"}}
+	if err := apiClient.Create(ctx, cr); err != nil {
+		t.Fatalf("create CR: %v", err)
+	}
+	t.Cleanup(func() { _ = apiClient.Delete(ctx, cr) })
+
+	// The cluster manager's aggregation pass writes the generation.
+	clusterPatch := &v1alpha1.KubuSanStorage{}
+	clusterPatch.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("KubuSanStorage"))
+	clusterPatch.Name = cr.Name
+	clusterPatch.Namespace = cr.Namespace
+	clusterPatch.Status.ObservedGeneration = cr.Generation
+	if err := apiClient.Status().Patch(ctx, clusterPatch, client.Apply,
+		client.FieldOwner("kubusan-cluster-controller"), client.ForceOwnership); err != nil {
+		t.Fatalf("cluster status apply: %v", err)
+	}
+
+	// The node probe's apply must not mention observedGeneration -
+	// and must neither be rejected nor change it.
+	nodePatch := &v1alpha1.KubuSanStorage{}
+	nodePatch.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("KubuSanStorage"))
+	nodePatch.Name = cr.Name
+	nodePatch.Namespace = cr.Namespace
+	nodePatch.Status.Nodes = []v1alpha1.NodeStorageState{{
+		Name:        "node-a",
+		ObservedAt:  metav1.Now(),
+		DeviceWWIDs: []string{"ww-a"},
+	}}
+	if err := apiClient.Status().Patch(ctx, nodePatch, client.Apply,
+		client.FieldOwner("kubusan-storage-probe/node-a"), client.ForceOwnership); err != nil {
+		t.Fatalf("node apply after the cluster wrote a generation: %v", err)
+	}
+
+	var got v1alpha1.KubuSanStorage
+	if err := apiClient.Get(ctx, client.ObjectKeyFromObject(cr), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.ObservedGeneration != cr.Generation {
+		t.Errorf("node apply changed observedGeneration: got %d, want %d",
+			got.Status.ObservedGeneration, cr.Generation)
+	}
+	if len(got.Status.Nodes) != 1 {
+		t.Errorf("node report missing: %+v", got.Status.Nodes)
+	}
+}
+
+// An empty device list is the wizard's documented entry point
+// (docs/1 step 1: apply the CR, read status.candidateWWIDs, then
+// declare).  MinItems=1 rejected exactly that apply in the live
+// E2E; the grow-only CEL must keep working around it.
+func TestKubuSanStorageEmptyDevicesAccepted(t *testing.T) {
+	ctx := context.Background()
+	cr := &v1alpha1.KubuSanStorage{}
+	cr.Name = "ssa-empty-devices"
+	cr.Namespace = config.Namespace
+	cr.Spec.VgName = "kubusan-vg"
+	cr.Spec.Devices = []v1alpha1.StorageDevice{}
+	if err := apiClient.Create(ctx, cr); err != nil {
+		t.Fatalf("empty devices must be accepted (docs/1 step 1): %v", err)
+	}
+	t.Cleanup(func() { _ = apiClient.Delete(ctx, cr) })
+
+	// Declaring the first device works like growing from one to two.
+	cr.Spec.Devices = append(cr.Spec.Devices, v1alpha1.StorageDevice{WWID: "ww-a"})
+	if err := apiClient.Update(ctx, cr); err != nil {
+		t.Fatalf("declaring the first device: %v", err)
+	}
+
+	// And the list stays grow-only: emptying it again is rejected.
+	var got v1alpha1.KubuSanStorage
+	if err := apiClient.Get(ctx, client.ObjectKeyFromObject(cr), &got); err != nil {
+		t.Fatal(err)
+	}
+	got.Spec.Devices = nil
+	if err := apiClient.Update(ctx, &got); err == nil {
+		t.Fatal("devices is grow-only; removing the declared device must be rejected")
+	}
+}

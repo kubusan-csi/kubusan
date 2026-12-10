@@ -66,9 +66,10 @@ exit "$code"
 
 	// Fake nsenter: records the invocation (so tests can prove a command
 	// did or did not travel through the host-namespace wrapper), strips
-	// the flags that commands.RunOnHost*/nbdClient pass ("--target 1",
-	// "--all", "--net") and execs the wrapped command, so the inner fake
-	// receives the interesting arguments.
+	// the flags that commands.RunOnHost*/nbdClient and the lock probe
+	// pass ("--target 1", "--all", "--net", "--mount") and execs the
+	// wrapped command, so the inner fake receives the interesting
+	// arguments.
 	nsenterTemplate = `#!/bin/bash
 {
     printf 'CALL'
@@ -82,7 +83,7 @@ for a in "$@"; do
     if [ "$skip" = 1 ]; then skip=0; continue; fi
     case "$a" in
         --target) skip=1 ;;
-        --all|--net) ;;
+        --all|--net|--mount) ;;
         *) args+=("$a") ;;
     esac
 done

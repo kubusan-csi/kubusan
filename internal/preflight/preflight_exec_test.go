@@ -136,18 +136,21 @@ func TestNewEnvInjectsLvmConfigSharedVG(t *testing.T) {
 
 	// Non-lvm HOST commands stay untouched, and the lock-daemon probe
 	// never runs on the host: it runs in this pod (the image ships
-	// lvmlockctl), using nsenter to join only the daemon's NETns (the
-	// dump is an abstract socket) while answering through the mounted
-	// /run.  The recording fake nsenter separates the two kinds: host
-	// commands carry "--all" (and never lvmlockctl), the probe joins
-	// the fixture pid with --net.
+	// lvmlockctl), using nsenter to join the daemon's MOUNT and NET
+	// namespace - the file socket /run/lvm/lvmlockd.socket lives in
+	// the mount ns (ours does not have it), the abstract dump socket
+	// in the net ns (ocp4bm live-E2E measurement: --net alone fails
+	// "Cannot connect", --mount alone hangs).  The recording fake
+	// nsenter separates the two kinds: host commands carry "--all"
+	// (and never lvmlockctl), the probe joins the fixture pid with
+	// --mount --net.
 	assertNoConfig(t, fake, "lsblk")
 	nsenter := fake.Calls("nsenter")
 	hostCalls, joinCalls := 0, 0
 	for _, call := range nsenter {
 		if strings.Contains(strings.Join(call, " "), "lvmlockctl") {
 			joinCalls++
-			want := []string{"--target", "4321", "--net",
+			want := []string{"--target", "4321", "--mount", "--net",
 				"lvmlockctl", "--info"}
 			if strings.Join(call, " ") != strings.Join(want, " ") {
 				t.Fatalf("probe nsenter argv = %v, want %v",
@@ -162,7 +165,7 @@ func TestNewEnvInjectsLvmConfigSharedVG(t *testing.T) {
 			nsenter)
 	}
 	if joinCalls != 1 {
-		t.Fatalf("exactly one netns join for the lock probe: %v",
+		t.Fatalf("exactly one daemon namespace join for the lock probe: %v",
 			nsenter)
 	}
 	lockCalls := fake.Calls("lvmlockctl")

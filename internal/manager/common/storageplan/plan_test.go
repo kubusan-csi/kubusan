@@ -40,6 +40,22 @@ func TestPlanNotAuthorized(t *testing.T) {
 	}
 }
 
+// The look-first CR (docs/1 step 1) declares no devices; even with
+// the opt-in this must plan NOTHING - vgcreate needs at least one
+// device, SeesAll elects every node vacuously for an empty set, and
+// the vgcreate action would index Declared()[0] on an empty list
+// (found in the live ocp4bm E2E the moment empty lists were allowed).
+func TestPlanEmptyDevices(t *testing.T) {
+	cr := crFor()
+	cr.Spec.EnableSetup = true
+	cr.Status.Nodes = []v1alpha1.NodeStorageState{
+		entry("n1", []string{"ww-a"}, nil, false),
+	}
+	if got := Plan(cr, "n1", time.Now()); got != nil {
+		t.Errorf("empty spec.devices must plan nothing, got %+v", got)
+	}
+}
+
 func TestPlanVGCreateElection(t *testing.T) {
 	cr := crFor(dev("ww-a", false), dev("ww-b", false))
 	cr.Spec.EnableSetup = true

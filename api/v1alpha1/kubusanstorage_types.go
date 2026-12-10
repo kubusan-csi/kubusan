@@ -86,8 +86,12 @@ type KubuSanStorageSpec struct {
 	// the API server's rule-cost model, and 32 shared LUNs per volume
 	// group stay inside the cost budget while far exceeding realistic
 	// SAN setups.
+	//
+	// An EMPTY list is deliberately allowed (docs/1 step 1 of the
+	// wizard: apply the CR first and read status.candidateWWIDs to
+	// learn what to declare).  MinItems=1 rejected exactly that
+	// documented entry point - found in the live E2E on ocp4bm.
 	// +kubebuilder:validation:XValidation:rule="oldSelf.all(e, self.exists(d, d.wwid == e.wwid))"
-	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	// +listType=map
 	// +listMapKey=wwid
@@ -180,9 +184,20 @@ type StorageTuning struct {
 type KubuSanStorageStatus struct {
 	// The generation of the spec used to produce this status.  Useful
 	// as a witness when waiting for status to change.
+	//
+	// omitempty is load-bearing: the per-node probe server-side-applies
+	// its status.nodes entry through this struct, and without it the
+	// zero value would serialize into the apply configuration - the
+	// node manager would claim (and zero) a field owned by the cluster
+	// manager, and the monotonicity rule below rejected every such
+	// apply once the cluster manager had written a real generation
+	// (found in the live E2E on ocp4bm: status.nodes stayed empty
+	// forever).  The field must also NOT be schema-required: the
+	// per-node apply is a partial object and the API server enforces
+	// required fields of it too (envtest caught that) - optional in
+	// the schema, de-facto always set by the cluster manager.
 	// +kubebuilder:validation:XValidation:rule=self>=oldSelf
-	// +required
-	ObservedGeneration int64 `json:"observedGeneration"`
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// Conditions
 	// Covered: every reporting node sees every declared device (and
@@ -192,8 +207,8 @@ type KubuSanStorageStatus struct {
 	// Setup: the authorized onboarding actions (pvcreate/vgcreate/
 	//   vgextend) - Running while they are due, BlockedCoverage or
 	//   BlockedContent while a gate refuses them (named),
-	//   NotAuthorized while enableSetup is false, Completed when
-	//   Configured holds.
+	//   NotAuthorized while enableSetup is false, NoDevicesDeclared
+	//   while spec.devices is empty, Completed when Configured holds.
 	// Abnormal: something needs an administrator: a device with
 	//   detected content awaiting allowExistingContent, a refused or
 	//   failed mutation, a stale probe.

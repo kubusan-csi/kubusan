@@ -321,13 +321,14 @@ per-device `allowExistingContent` release value when the probe found
 content, and the executor's live check of the device right before
 `pvcreate` (a PV of a foreign VG is refused by name even if the
 status looked clean). The `Setup` condition always states where things
-stand and why: `Completed`, `NoActionsPending`, `BlockedCoverage`,
-`BlockedContent` (devices named), `NotAuthorized`, `Failed` (executor
-and error quoted), `Running` (executor named). Growing an existing
-VG is just adding an entry to `spec.devices` — the same pipeline
-`vgextend`s it; removing an entry never shrinks anything (the CEL
-schema keeps the list grow-only, and entries immutable — a removed
-device that is still a PV would misreport the VG forever).
+stand and why: `Completed`, `NoActionsPending`, `NoDevicesDeclared`
+(empty `spec.devices` — the documented look-first state),
+`BlockedCoverage`, `BlockedContent` (devices named), `NotAuthorized`,
+`Failed` (executor and error quoted), `Running` (executor named).
+Growing an existing VG is just adding an entry to `spec.devices` — the
+same pipeline `vgextend`s it; removing an entry never shrinks anything
+(the CEL schema keeps the list grow-only, and entries immutable — a
+removed device that is still a PV would misreport the VG forever).
 
 **Tuning → ENV**: `spec.tuning` is the primary configuration path for
 the runtime knobs; the operand reconciler injects the effective values

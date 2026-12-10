@@ -174,6 +174,13 @@ func Plan(cr *v1alpha1.KubuSanStorage, me string, now time.Time) []Action {
 	if !cr.Spec.EnableSetup {
 		return nil
 	}
+	if len(cr.Spec.Devices) == 0 {
+		// The documented look-first state (docs/1 step 1): nothing is
+		// declared, so nothing may be planned - SeesAll would elect an
+		// executor vacuously and the vgcreate action needs at least
+		// one declared device.
+		return nil
+	}
 	fresh := Fresh(cr.Status.Nodes, now)
 	pvUnion := PVUnion(fresh)
 	missing := Missing(cr, pvUnion)
