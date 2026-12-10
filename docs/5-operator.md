@@ -21,7 +21,7 @@ history.
 
 | Path | What |
 |---|---|
-| `bundle/manifests/` | Generated CSV `kubusan-operator.v0.17.4` + the 4 owned CRDs. Never hand-edit. |
+| `bundle/manifests/` | Generated CSV `kubusan-operator.v0.17.4` + the 5 owned CRDs. Never hand-edit. |
 | `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubusan-csi`, channel `stable`). |
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
 | `config/operator/kustomization.yaml` | Rendering input: renders the `deploy/kubernetes` base unchanged; the image pin lives in the base and the bundle's operand ref comes via `--image`/`BUNDLE_IMAGE` (see Image references). |
@@ -258,6 +258,89 @@ manage classes by hand keep the old contract. The reconciler only
 stale declaration cannot be exploited to write anything else. The RBAC
 flows through both install paths identically (kustomize applies the
 roles; on the OLM path the CSV carries the grants).
+
+## The KubuSanStorage resource (storage onboarding wizard)
+
+`kubusanstorages.kubusan.io` (one CR per shared volume group, in the
+driver namespace) is the onboarding surface for the storage itself —
+the automation of what docs/1 Step 2 documents as a runbook: which
+LUNs the cluster should see, whether the volume group exists on them,
+and (once authorized) creating and growing it. It is also where the
+runtime tuning knobs live. Discovery runs even without the CRD being
+used by anything else: every node reports, the cluster side aggregates.
+
+```yaml
+apiVersion: kubusan.io/v1alpha1
+kind: KubuSanStorage
+metadata:
+  name: kubusan-vg          # convention: name = vgName
+  namespace: kubusan-system
+spec:
+  vgName: kubusan-vg        # immutable; keep well under 40 bytes
+  enableSetup: false        # the single mutation opt-in
+  devices:                  # grow-only list; entries immutable
+    - wwid: "36001405f2a..."    # the id discovery reports (cross-node join key)
+      allowExistingContent: false
+  tuning:                   # optional; every field maps to one ENV
+    autoextendDisabled: false    # KUBUSAN_AUTOEXTEND_DISABLED
+    autoextendInterval: 60s      # KUBUSAN_AUTOEXTEND_INTERVAL
+    autoextendThreshold: 95      # KUBUSAN_AUTOEXTEND_THRESHOLD (1..100)
+    autoextendPercent: 20        # KUBUSAN_AUTOEXTEND_PERCENT (1..100)
+    hostCmdTimeout: 90s          # KUBUSAN_HOST_CMD_TIMEOUT
+status:                     # system-written, never edited
+  # nodes[]: one entry per node (each node writes only its own, via
+  # server-side apply): deviceWWIDs, devicesWithContent, vgVisible,
+  # pvWWIDs, vgSizeBytes/vgFreeBytes, error, setupError, observedAt
+  # vg: the size/free/PV aggregate across fresh reports
+  # candidateWWIDs: LUNs EVERY expected node sees (the wizard's
+  #   "safe to declare" list; empty while any node is silent)
+  # conditions: Covered / Configured / Setup / Abnormal
+```
+
+**Discovery** (always on): each node's controller probes its own view
+of the world every 60 s — storage devices by canonical WWID, whether
+`spec.vgName` is visible through the driver's devices file, which PVs
+make it up, and which whole disks carry detectable content. The
+cluster controller aggregates: `Covered` is True only when every
+expected node (one with a pending/running node pod) reported within
+three intervals AND sees every declared device — failures name the
+nodes and the `device:node` pairs. `candidateWWIDs` lists what every
+node sees, so declaring a device the wizard suggested can never be
+based on one node's optimistic view.
+
+**Setup** (`enableSetup: true`): the elected executor per device (the
+lexicographically-first fresh node that sees it; `vgcreate` needs a
+node seeing all of them) runs `pvcreate` / `vgcreate --shared
+--metadatasize <spec.metadataSize>` / `vgextend` on its own node —
+the exact command shape of docs/1 Step 2, through the driver's own
+LVM wrapper (devices file scope, lvmlockd config). Nothing mutates
+without ALL of: the opt-in, a fresh `Covered=True` (the quorum gate —
+setup on a cluster where a node cannot see the LUN would create
+exactly the half-onboarded state this exists to prevent), the
+per-device `allowExistingContent` release value when the probe found
+content, and the executor's live check of the device right before
+`pvcreate` (a PV of a foreign VG is refused by name even if the
+status looked clean). The `Setup` condition always states where things
+stand and why: `Completed`, `NoActionsPending`, `BlockedCoverage`,
+`BlockedContent` (devices named), `NotAuthorized`, `Failed` (executor
+and error quoted), `Running` (executor named). Growing an existing
+VG is just adding an entry to `spec.devices` — the same pipeline
+`vgextend`s it; removing an entry never shrinks anything (the CEL
+schema keeps the list grow-only, and entries immutable — a removed
+device that is still a PV would misreport the VG forever).
+
+**Tuning → ENV**: `spec.tuning` is the primary configuration path for
+the runtime knobs; the operand reconciler injects the effective values
+as the KUBUSAN_* environment variables onto the node workload (the
+only consumer), re-converging on every operand pass — removing a field
+removes the variable and the workload returns to its built-in default
+on the next pod start. Directly-set variables keep working as the
+fallback for fields the CR does not set. Where several CRs set the
+same knob, the oldest CR (creation timestamp, ties by name) wins and
+the conflict is logged with both names. The operator reads the CRs
+with a namespaced `get/list/watch` grant on `kubusanstorages`
+(`operand_daemonsets.yaml`) — the operand pass itself never writes
+them.
 
 ## Install from a subscription
 

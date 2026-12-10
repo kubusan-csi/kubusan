@@ -230,7 +230,18 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		return fmt.Errorf("granting the %q SCC: %w", privilegedSCC, err)
 	}
 
-	for _, desired := range r.desired() {
+	// CR-declared runtime tuning (#131) rides on this pass: the
+	// KubuSanStorage spec.tuning fields become KUBUSAN_* environment
+	// variables on the node workload (and vanish with the fields).
+	// A failure to read the CRs must never block operand
+	// convergence - the untuned pass proceeds and the next pass
+	// retries.
+	objs, tuningErr := r.applyStorageTuning(ctx, r.desired())
+	if tuningErr != nil {
+		errs = append(errs, fmt.Errorf("reading storage tuning: %w", tuningErr))
+	}
+
+	for _, desired := range objs {
 		kind := desired.GetKind()
 		if kind == volumeSnapshotClassKind {
 			present, err := resourcePresent(r.APIPresence, snapshotGroupVersion, snapshotClassResource)

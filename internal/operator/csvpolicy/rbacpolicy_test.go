@@ -181,6 +181,13 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 			APIGroups: []string{""}, Resources: []string{"configmaps"},
 			Verbs: []string{"get"},
 		},
+		// Read-only access to the storage wizard CRs for
+		// the spec.tuning -> ENV injection (tuning.go,
+		// issue #131); the operand pass never writes them.
+		{
+			APIGroups: []string{"kubusan.io"}, Resources: []string{"kubusanstorages"},
+			Verbs: []string{"get", "list", "watch"},
+		},
 	}
 	if !reflect.DeepEqual(role.Rules, want) {
 		t.Errorf("unexpected rules: %+v", role.Rules)
