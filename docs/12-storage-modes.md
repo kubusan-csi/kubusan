@@ -142,6 +142,15 @@ Cons:
 
 ## Linear — pros and cons
 
+> **Provisioning currently unavailable.**  Creating NEW Linear volumes
+> is disabled (issue [#304](https://github.com/kubusan-csi/kubusan/issues/304)):
+> the Linear LV lifecycle still executes LVM commands inside the
+> cluster controller, which ships without host access, so provisioning
+> could never complete.  `CreateVolume` now fails fast with
+> `FailedPrecondition` naming the issue instead of hanging.  Linear
+> volumes that already exist keep working (attach, expand, snapshot
+> rules, delete); use `mode: Thin` for new storage.
+
 Pros:
 
 - hard capacity guarantee: what the PVC asks for is reserved from the

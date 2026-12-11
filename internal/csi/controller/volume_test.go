@@ -111,6 +111,9 @@ func TestCreateVolumeValidation(t *testing.T) {
 		{"invalid mode", func(r *csi.CreateVolumeRequest) {
 			r.Parameters["mode"] = "Striped"
 		}, codes.InvalidArgument},
+		{"linear provisioning gated (issue #304)", func(r *csi.CreateVolumeRequest) {
+			r.Parameters["mode"] = "Linear"
+		}, codes.FailedPrecondition},
 		{"invalid wipe policy", func(r *csi.CreateVolumeRequest) {
 			r.Parameters["wipePolicy"] = "None"
 		}, codes.InvalidArgument},
