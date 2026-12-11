@@ -60,14 +60,14 @@ var blockIOMetrics = []struct{ name, help string }{
 	{"reads_completed_total", "Completed reads from the device (cumulative /proc/diskstats counter)."},
 	{"reads_merged_total", "Read requests merged while queued (cumulative)."},
 	{"read_bytes_total", "Bytes read from the device (cumulative; sectors x 512)."},
-	{"read_seconds_total", "Milliseconds spent reading, accumulated (cumulative)."},
+	{"read_seconds_total", "Seconds spent reading, accumulated (cumulative; seconds, per Prometheus' base time unit)."},
 	{"writes_completed_total", "Completed writes to the device (cumulative)."},
 	{"writes_merged_total", "Write requests merged while queued (cumulative)."},
 	{"written_bytes_total", "Bytes written to the device (cumulative; sectors x 512)."},
-	{"write_seconds_total", "Milliseconds spent writing, accumulated (cumulative)."},
+	{"write_seconds_total", "Seconds spent writing, accumulated (cumulative)."},
 	{"io_in_progress", "I/Os currently in progress (instantaneous)."},
-	{"io_seconds_total", "Milliseconds the device had I/O in flight (cumulative; the %util numerator)."},
-	{"io_weighted_seconds_total", "Weighted milliseconds of in-flight I/O (cumulative; the queue-depth numerator)."},
+	{"io_seconds_total", "Seconds the device had I/O in flight (cumulative; the %util numerator)."},
+	{"io_weighted_seconds_total", "Weighted seconds of in-flight I/O (cumulative; the queue-depth numerator)."},
 }
 
 // diskstatsRow is one parsed line of /proc/diskstats.
@@ -176,18 +176,27 @@ func (c *BlockIOCollector) Collect(ch chan<- prometheus.Metric) {
 		counter := func(name string, value uint64) {
 			ch <- prometheus.MustNewConstMetric(c.descs[name], prometheus.CounterValue, float64(value), labels...)
 		}
+		// Time counters export SECONDS (Prometheus' base time unit):
+		// diskstats reports these four fields in milliseconds, and the
+		// recording rules derive await (1000*seconds/ops -> ms) and
+		// %util (100*seconds/second) on that basis.  Exporting the raw
+		// milliseconds under the *_seconds_total name inflated %util
+		// 1000x (a ~6% LUN read back as ~6000%).
+		counterSec := func(name string, ms uint64) {
+			ch <- prometheus.MustNewConstMetric(c.descs[name], prometheus.CounterValue, float64(ms)/1000.0, labels...)
+		}
 		counter("reads_completed_total", row.readsCompleted)
 		counter("reads_merged_total", row.readsMerged)
 		counter("read_bytes_total", row.sectorsRead*blockIOSectorBytes)
-		counter("read_seconds_total", row.msReading)
+		counterSec("read_seconds_total", row.msReading)
 		counter("writes_completed_total", row.writesCompleted)
 		counter("writes_merged_total", row.writesMerged)
 		counter("written_bytes_total", row.sectorsWritten*blockIOSectorBytes)
-		counter("write_seconds_total", row.msWriting)
+		counterSec("write_seconds_total", row.msWriting)
 		ch <- prometheus.MustNewConstMetric(c.descs["io_in_progress"], prometheus.GaugeValue,
 			float64(row.ioInProgress), labels...)
-		counter("io_seconds_total", row.msDoingIO)
-		counter("io_weighted_seconds_total", row.weightedMsIO)
+		counterSec("io_seconds_total", row.msDoingIO)
+		counterSec("io_weighted_seconds_total", row.weightedMsIO)
 	}
 }
 
