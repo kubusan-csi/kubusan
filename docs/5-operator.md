@@ -459,12 +459,14 @@ controller (the fleet view already distilled onto the CRs):
 overlay adds the cluster Service + a `kubusan-cluster` ServiceMonitor
 (the `kubusan-metrics-scrape` Role already covers the namespace).
 A device table joining load and inventory, straight from the metrics
-browser:
+browser — the `* 0 + 1` turns the inventory side into a label-only
+attach (a bare `> 0` would return the size value itself and multiply
+`%util` by bytes):
 
 ```promql
 kubusan:disk_percent_busy
   * on (wwid) group_left (vg)
-kubusan_inventory_device_size_bytes > 0
+(kubusan_inventory_device_size_bytes * 0 + 1)
 ```
 
 **Console dashboard.** `deploy/kubernetes/metrics/dashboard.yaml` ships

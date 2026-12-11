@@ -125,6 +125,17 @@ NAME="sda" WWN="" SERIAL="bootdisk"
 	if got := devices["sdd|ser1"]["kubusan_disk_io_in_progress"]; got != 1 {
 		t.Errorf("io_in_progress = %v, want 1", got)
 	}
+	// Time counters export SECONDS (the field is ms in /proc/diskstats;
+	// the recording rules multiply back).  sdd row: msReading=3,
+	// msDoingIO=7 -> 0.003s / 0.007s.  Pinning this is the regression
+	// guard for the field bug where raw ms under *_seconds_total made
+	// %util read back 1000x.
+	if got := devices["sdd|ser1"]["kubusan_disk_read_seconds_total"]; got != 0.003 {
+		t.Errorf("read_seconds_total = %v, want 0.003 (ms field / 1000)", got)
+	}
+	if got := devices["sdd|ser1"]["kubusan_disk_io_seconds_total"]; got != 0.007 {
+		t.Errorf("io_seconds_total = %v, want 0.007 (ms field / 1000)", got)
+	}
 }
 
 // A node whose lsblk is broken still reports counters - just
