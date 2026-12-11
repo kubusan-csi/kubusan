@@ -58,28 +58,33 @@ data:
       "rows": [
         {
           "title": "Capacity",
-          "height": "100px",
+          "height": "120px",
           "collapse": false,
           "showTitle": true,
           "panels": [
             {
               "id": 1,
               "type": "grafana-piechart-panel",
-              "title": "Volume group capacity (GiB)",
-              "span": 9,
+              "title": "Volume group capacity",
+              "span": 6,
               "targets": [
-                { "expr": "label_replace(sum(kubusan_storage_vg_size_bytes) / 1024^3, \"capacity\", \"all\", \"\", \"\") or label_replace(sum(kubusan_storage_vg_free_bytes) / 1024^3, \"capacity\", \"free\", \"\", \"\") or label_replace((sum(kubusan_storage_vg_size_bytes) - sum(kubusan_storage_vg_free_bytes)) / 1024^3, \"capacity\", \"used\", \"\", \"\")", "format": "time_series", "instant": true, "refId": "A" }
+                { "expr": "label_replace(round(sum(kubusan_storage_vg_size_bytes) / 1024^3), \"capacity\", \"all GiB\", \"\", \"\") or label_replace(round((sum(kubusan_storage_vg_size_bytes) - sum(kubusan_storage_vg_free_bytes)) / 1024^3), \"capacity\", \"used GiB\", \"\", \"\")", "format": "time_series", "instant": true, "refId": "A" }
               ]
             },
             {
               "id": 3,
-              "type": "singlestat",
+              "type": "table",
               "title": "Shared LUNs (seen by >1 node)",
-              "format": "short",
-              "valueName": "current",
-              "span": 3,
+              "span": 6,
+              "styles": [
+                { "pattern": "vg", "type": "string", "alias": "Volume group" },
+                { "pattern": "wwid", "type": "string", "alias": "LUN (canonical id)" },
+                { "pattern": "Value #B", "type": "number", "unit": "short", "decimals": 0, "alias": "Nodes" },
+                { "pattern": "Value #A", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Size" }
+              ],
               "targets": [
-                { "expr": "count(kubusan_inventory_device_seen_on_nodes > 1)", "format": "time_series", "instant": true, "refId": "A" }
+                { "expr": "max by (vg, wwid) (kubusan_inventory_device_size_bytes and on (wwid) (kubusan_inventory_device_seen_on_nodes > 1))", "format": "time_series", "instant": true, "refId": "A" },
+                { "expr": "max by (vg, wwid) (kubusan_inventory_device_seen_on_nodes > 1)", "format": "time_series", "instant": true, "refId": "B" }
               ]
             }
           ]
