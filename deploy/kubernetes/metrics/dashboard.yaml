@@ -33,7 +33,9 @@
 # column via styles (bytes, percentunit, decimals), which is how the
 # capacity box shows "66 GiB" AND "16%" side by side.  The Per-LUN
 # graphs join the inventory gauges so only KubuSAN-managed LUNs
-# appear - not every block device the nodes happen to have.
+# appear - not every block device the nodes happen to have.  The
+# stacked capacity band draws its series in `targets` order (first
+# target at the bottom), hence used before free there.
 #
 # Apply once per cluster (NOT part of the kustomization, and the
 # operand reconciler deliberately does not write to
@@ -115,8 +117,8 @@ data:
               "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
               "tooltip": { "shared": true, "sort": 0, "value_type": "individual" },
               "targets": [
-                { "expr": "sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "free", "refId": "A" },
-                { "expr": "1 - sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "used", "refId": "B" }
+                { "expr": "1 - sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "used", "refId": "A" },
+                { "expr": "sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "free", "refId": "B" }
               ]
             }
           ]
