@@ -444,8 +444,11 @@ the image-based index of Step 1A is the preferred path on OpenShift.
   [docs/2](2-architecture.md#distributed-locking): no pod restarts on
   its own, and the operand reconciler drives the planned rollout). In
   practice that means: the reconciler deletes one old-template pod per
-  pass (60 s apart, paused while more than one lock pod is
-  unavailable), so an image bump converges the whole fleet without
+  pass (60 s apart, paused only while more than one replacement of the
+  CURRENT template is unavailable - old-template pods that are wedged,
+  e.g. on an unpullable image, are down either way and deleting them
+  IS the recovery, so they never hold the walk (issue #278)), so an
+  image bump converges the whole fleet without
   operator action — one node's lock stack down at a time. A kustomize
   install has no reconciler doing this: after `kubectl apply -k`,
   delete the lock pods yourself, **one at a time**, waiting for each
