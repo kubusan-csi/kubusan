@@ -160,7 +160,7 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	} else {
 		// The create path: only here must the live source exist, be
 		// ready, and match the destination.
-		volumeContents, cErr := s.getVolumeContents(ctx, req, lvmVolumeGroup, limit, volumeType)
+		volumeContents, cErr := s.getVolumeContents(ctx, req, lvmVolumeGroup, capacity, volumeType)
 		if cErr != nil {
 			return nil, cErr
 		}
@@ -329,12 +329,12 @@ func requestedVolumeContents(req *csi.CreateVolumeRequest) (*v1alpha1.VolumeCont
 }
 
 // Determine what to populate the volume with, and ensure that any source
-// exists in vgName, is not larger than any non-zero limit, and that the
-// source contents (raw block or a particular file system) match the
-// volume mode being created.  Only for the create path: a retry whose
-// target already exists resolves against the recorded spec instead, so
-// deleting the source cannot wedge it (issue #311).
-func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.CreateVolumeRequest, vgName string, limit int64, volumeType *v1alpha1.VolumeType) (*v1alpha1.VolumeContents, error) {
+// exists in vgName, fits within the destination capacity derived from the
+// request, and that the source contents (raw block or a particular file
+// system) match the volume mode being created.  Only for the create path:
+// a retry whose target already exists resolves against the recorded spec
+// instead, so deleting the source cannot wedge it (issue #311).
+func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.CreateVolumeRequest, vgName string, capacity int64, volumeType *v1alpha1.VolumeType) (*v1alpha1.VolumeContents, error) {
 	volumeContents := &v1alpha1.VolumeContents{}
 
 	if req.VolumeContentSource == nil {
@@ -382,8 +382,14 @@ func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.Creat
 		case !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionAvailable):
 			return nil, status.Error(codes.NotFound, "source volume is not ready yet")
 
-		case limit > 0 && volume.Status.SizeBytes > limit:
-			return nil, status.Errorf(codes.OutOfRange, "destination capacity is insufficient to accommodate source size %d", volume.Status.SizeBytes)
+		case volume.Status.SizeBytes > capacity:
+			// The clone copies the whole source logical volume, so a
+			// destination smaller than the source can never hold its
+			// contents: the node-side copy would fail and re-queue the
+			// volume forever (issue #312).  validateCapacity guarantees
+			// capacity <= limit, so this one check also covers a
+			// limit_bytes below the source size.
+			return nil, status.Errorf(codes.OutOfRange, "requested destination capacity %d is smaller than the source volume size %d", capacity, volume.Status.SizeBytes)
 		}
 		volumeContents.ContentsType = v1alpha1.VolumeContentsTypeCloneVolume
 		volumeContents.CloneVolume = &v1alpha1.VolumeContentsCloneVolume{
@@ -425,8 +431,11 @@ func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.Creat
 		case !meta.IsStatusConditionTrue(snapshot.Status.Conditions, v1alpha1.SnapshotConditionAvailable):
 			return nil, status.Error(codes.NotFound, "source snapshot is not ready yet")
 
-		case limit > 0 && snapshot.Status.SizeBytes > limit:
-			return nil, status.Errorf(codes.OutOfRange, "destination capacity is insufficient to accommodate source size %d", snapshot.Status.SizeBytes)
+		case snapshot.Status.SizeBytes > capacity:
+			// The restore copies the whole captured source volume, so a
+			// destination smaller than the snapshot size is doomed for
+			// the same reason as an under-sized clone (issue #312).
+			return nil, status.Errorf(codes.OutOfRange, "requested destination capacity %d is smaller than the source snapshot size %d", capacity, snapshot.Status.SizeBytes)
 		}
 		volumeContents.ContentsType = v1alpha1.VolumeContentsTypeCloneSnapshot
 		volumeContents.CloneSnapshot = &v1alpha1.VolumeContentsCloneSnapshot{
@@ -592,6 +601,18 @@ func validateCapacity(capacityRange *csi.CapacityRange, extentSize int64) (capac
 	maxCapacity = maxCapacity / extentSize * extentSize
 
 	if minCapacity == 0 {
+		// A limit-only request: the CSI spec lets the plugin choose any
+		// capacity up to limit_bytes, so we pick the largest extent
+		// multiple that fits.  The smallest volume this backend can
+		// build is one extent, so a limit that rounds below that cannot
+		// be satisfied; the CSI spec requires OutOfRange for capacity
+		// ranges the plugin cannot fulfil, while inventing a minimum
+		// above the caller's explicit limit would violate that limit.
+		// Returning zero here - the old behaviour - handed out a
+		// zero-size volume that wedges every later step (issue #312).
+		if maxCapacity == 0 {
+			return -1, -1, status.Errorf(codes.OutOfRange, "capacity limit is smaller than one extent (%d bytes), the minimum volume size", extentSize)
+		}
 		return maxCapacity, limit, nil
 	} else if maxCapacity < minCapacity {
 		return -1, -1, status.Errorf(codes.OutOfRange, "capacity must allow for a multiple of the extent size %d", extentSize)
