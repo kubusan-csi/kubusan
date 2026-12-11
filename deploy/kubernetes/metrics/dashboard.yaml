@@ -20,6 +20,11 @@
 # finding on OCP 4.22: the page rendered blank), units via yaxes[].
 # format / singlestat `format`, layout via `span` out of 12.  `tags`
 # surface as the coloured origin badge in the dashboard dropdown.
+# Note: `grafana-piechart-panel` is drawn by the console as a value
+# bar chart (its renderer has no true pie); the capacity panel uses
+# it for exactly that labelled-numbers look, and the Per-LUN graphs
+# join the inventory gauges so only KubuSAN-managed LUNs appear -
+# not every block device the nodes happen to have.
 #
 # Apply once per cluster (NOT part of the kustomization, and the
 # operand reconciler deliberately does not write to
@@ -54,6 +59,15 @@ data:
           "panels": [
             {
               "id": 1,
+              "type": "grafana-piechart-panel",
+              "title": "Volume group capacity (GiB)",
+              "span": 6,
+              "targets": [
+                { "expr": "label_replace(sum(kubusan_storage_vg_free_bytes) / 1024^3, \"capacity\", \"free\", \"\", \"\") or label_replace((sum(kubusan_storage_vg_size_bytes) - sum(kubusan_storage_vg_free_bytes)) / 1024^3, \"capacity\", \"used\", \"\", \"\")", "format": "time_series", "instant": true, "refId": "A" }
+              ]
+            },
+            {
+              "id": 2,
               "type": "singlestat",
               "title": "Volume group used",
               "format": "percent",
@@ -66,29 +80,7 @@ data:
               ]
             },
             {
-              "id": 2,
-              "type": "singlestat",
-              "title": "Volume group free",
-              "format": "bytes",
-              "valueName": "current",
-              "span": 3,
-              "targets": [
-                { "expr": "kubusan_storage_vg_free_bytes", "format": "time_series", "instant": true, "refId": "A" }
-              ]
-            },
-            {
               "id": 3,
-              "type": "singlestat",
-              "title": "Volume group size",
-              "format": "bytes",
-              "valueName": "current",
-              "span": 3,
-              "targets": [
-                { "expr": "kubusan_storage_vg_size_bytes", "format": "time_series", "instant": true, "refId": "A" }
-              ]
-            },
-            {
-              "id": 4,
               "type": "singlestat",
               "title": "Shared LUNs (seen by >1 node)",
               "format": "short",
@@ -225,7 +217,7 @@ data:
               "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
               "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
               "targets": [
-                { "expr": "kubusan:disk_percent_busy", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
+                { "expr": "kubusan:disk_percent_busy{wwid!=\"\"} and on (wwid) (kubusan_inventory_device_size_bytes > 0)", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
               ]
             },
             {
@@ -244,7 +236,7 @@ data:
               "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
               "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
               "targets": [
-                { "expr": "kubusan:disk_await_milliseconds", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
+                { "expr": "kubusan:disk_await_milliseconds{wwid!=\"\"} and on (wwid) (kubusan_inventory_device_size_bytes > 0)", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
               ]
             },
             {
@@ -263,7 +255,7 @@ data:
               "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
               "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
               "targets": [
-                { "expr": "kubusan:disk_megabytes_per_second", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
+                { "expr": "kubusan:disk_megabytes_per_second{wwid!=\"\"} and on (wwid) (kubusan_inventory_device_size_bytes > 0)", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
               ]
             }
           ]
