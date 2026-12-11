@@ -62,7 +62,7 @@ data:
       "rows": [
         {
           "title": "Capacity",
-          "height": "120px",
+          "height": "300px",
           "collapse": false,
           "showTitle": true,
           "panels": [
@@ -96,6 +96,27 @@ data:
               "targets": [
                 { "expr": "max by (vg, wwid) (kubusan_inventory_device_size_bytes and on (wwid) (kubusan_inventory_device_seen_on_nodes > 1))", "format": "time_series", "instant": true, "refId": "A" },
                 { "expr": "max by (vg, wwid) (kubusan_inventory_device_seen_on_nodes > 1)", "format": "time_series", "instant": true, "refId": "B" }
+              ]
+            },
+            {
+              "id": 13,
+              "type": "graph",
+              "title": "Volume group fill (free vs used, over time)",
+              "span": 12,
+              "stack": true,
+              "nullPointMode": "null as zero",
+              "lines": false,
+              "fill": 100,
+              "linewidth": 0,
+              "yaxes": [
+                { "format": "percentunit", "label": null, "logBase": 1, "max": 1, "min": 0, "show": false },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 0, "value_type": "individual" },
+              "targets": [
+                { "expr": "sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "free", "refId": "A" },
+                { "expr": "1 - sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "used", "refId": "B" }
               ]
             }
           ]
