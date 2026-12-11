@@ -27,6 +27,14 @@ import (
 // same degradation rule as the block-I/O collector.
 type InventoryMetrics struct {
 	Client client.Client
+	// Leader reports whether this process holds (or held, until the
+	// manager shuts down on loss) leadership.  The two cluster-
+	// controller-manager replicas scrape as two targets; registering
+	// the gauges everywhere duplicates every series (live OCP 4.22:
+	// `count(gauge)=6` for 3 devices) and breaks `group_left` joins
+	// with duplicate-series errors.  nil means "always export"
+	// (fixtures).
+	Leader func() bool
 }
 
 var _ prometheus.Collector = &InventoryMetrics{}
@@ -35,7 +43,18 @@ var _ prometheus.Collector = &InventoryMetrics{}
 // registry (docs/5 "Metrics").  Only the cluster controllers own the
 // fleet-wide distillation, so only they serve these.
 func SetUpInventoryMetrics(mgr ctrl.Manager) error {
-	metrics.Registry.MustRegister(&InventoryMetrics{Client: mgr.GetClient()})
+	elected := mgr.Elected()
+	metrics.Registry.MustRegister(&InventoryMetrics{
+		Client: mgr.GetClient(),
+		Leader: func() bool {
+			select {
+			case <-elected:
+				return true
+			default:
+				return false
+			}
+		},
+	})
 	return nil
 }
 
@@ -87,6 +106,12 @@ func (m *InventoryMetrics) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (m *InventoryMetrics) Collect(ch chan<- prometheus.Metric) {
+	// Leader-only export (see the Leader field): the standby
+	// replica's scrape yields a valid-but-empty result, so the
+	// series exist exactly once across the two targets.
+	if m.Leader != nil && !m.Leader() {
+		return
+	}
 	// Rebuild the descs per Collect: cheap, and keeps Describe and
 	// Collect consistent without shared mutable state.
 	desc := func(name string) *prometheus.Desc {
