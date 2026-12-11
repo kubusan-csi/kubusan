@@ -16,16 +16,37 @@ gRPC* layer (which knows neither LVM nor NBD).  The split now lives in:
 
 | Path | Contents |
 |---|---|
-| `cmd/main.go` | one binary for everything; the first argument selects the mode (`csi-controller-plugin`, `csi-node-plugin`, `cluster-controller-manager`, `node-controller-manager`) |
-| `api/v1alpha1` | CRD types: `Volume`, `Snapshot`, `ThinPoolLv`, `NBDExport` |
+| `api/` | one API group (`kubusan.io/v1alpha1`): CRD Go types — `Volume`, `Snapshot`, `ThinPoolLv`, `NBDExport`, `KubuSanStorage`, `KubuSanDeviceInventory` |
+| `cmd/` | one binary (`main.go`) for everything; the first argument selects the mode (`csi-controller-plugin`, `csi-node-plugin`, `cluster-controller-manager`, `node-controller-manager`, `preflight-storage`) |
 | `internal/csi` | CSI identity/controller/node gRPC services |
 | `internal/manager/cluster` | cluster-scoped reconcilers (Volume/Snapshot intent, operand bootstrap); no host access |
 | `internal/manager/node` | node-scoped reconcilers (the actual LVM/NBD work, QMP `NbdExport` serving) |
 | `internal/manager/common/blobs` | `BlobManager` interface plus the thin- and linear-mode implementations |
-| `internal/common` | shared helpers: `dm`, `nbd`, `commands`, `config`, ... |
-| `config/` | kubebuilder sources (CRDs, RBAC, operator) consumed by `make generate`/`make bundle` |
-| `deploy/kubernetes/` | plain-kustomize install manifests and examples |
-| `tests/` | e2e harness and test canon (see below) |
+| `internal/common` | shared helpers: `commands`, `config`, `dm`, `nbd`, `quiesce`, `slices`, `takeover` |
+| `internal/lockd` | lock-stack supervision, including telling foreign `lvmlockd`/`sanlock` daemons apart from ours |
+| `internal/operator` | OLM operator: `operands` (reconciler plus the embedded manifests `make` generates into it) and `csvpolicy` |
+| `internal/preflight` | the read-only host/storage probe behind `kubusan preflight-storage`, the wizard and the device inventory |
+| `internal/testutil` | test fixtures: `crds` (envtest assets), `fakeexec` (scripted host commands) |
+| `vendor/` | vendored Go dependencies (`go mod vendor`); after touching `go.mod`/`go.sum`, re-run `go mod vendor` and commit the result — CI builds against the tree |
+| `bundle/` + `bundle.Dockerfile` | OLM bundle (CSV, CRDs, metadata, scorecard tests) — generated, never hand-edited: `make bundle` regenerates, CI diffs it (drift = red) |
+| `config/` | `operator/` holds the CSV source (kustomize) consumed by `make bundle`; `make generate` writes generated CRD/RBAC YAML into `deploy/kubernetes/{crd,rbac}` |
+| `deploy/` | install overlays: `kubernetes/` (plain-kustomize: `crd`, `rbac`, `manager`, `csi`, `preflight`, `examples`, priority class), `openshift/`, `devel/` (dev overlays), `namespace/`, `operator/extras/` (generated) |
+| `tests/` | e2e canon (see "Running e2e tests" below): `run.sh`, `t/` (the suite tests), `t-data/`, `lib/`, `deployers/`, `kubevirt/` (VM harness), `preflight/`, `lab/` and `lab3/` (mini-labs) |
+| `docs/` | the numbered documentation canon (this page is [docs/3](3-development.md); architecture truth lives in [docs/2](2-architecture.md)) |
+| `.github/` | CI and release workflows (`workflows/ci.yml`, `workflows/release.yml`) |
+| `hack/` | generators only: `generate_bundle.py`/`.sh`, `generate_operands.py`/`.sh` (what `make bundle` invokes) |
+| `img/` | artwork, single source `kubu.svg` — every image is rendered from it (never hand-made, never image-generated) |
+| `deps/` | `Containerfile` packaging pre-built dependency layers (published under `quay.io/kubusan-csi/`, consumed by the driver's `Containerfile`; never run standalone) |
+
+Everything else at the top level is build output or local work, not
+tracked: `bin/` (downloaded tools — `setup-envtest`, `golangci-lint`,
+envtest assets under `bin/k8s/`, build products), `artifacts/` (test
+output), and a developer-local `ai-workspace/` journal plus an optional
+local `lab/` scratch directory (git-ignored, nothing the project needs
+to build).  Root files worth knowing: `Makefile` (every pinned tool
+version), `Containerfile` (the driver image), `release.sh` (the
+release flow, dry-run in CI), `CHANGELOG.md`, `PROJECT`
+(kubebuilder's scaffold metadata).
 
 Cloning notes: in the default *thin* mode clones and restores are
 native LVM thin snapshots — no data copy; where bytes do need to be
