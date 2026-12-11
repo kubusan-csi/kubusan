@@ -14,3 +14,8 @@ kind: Kustomization
 
 resources:
   - ../../deploy/kubernetes
+  # Metrics surface (issue #285): not in the plain base (the
+  # monitoring.coreos.com API is optional there) but part of the
+  # embedded operand set, where the reconciler gates the monitoring
+  # kinds on API presence.
+  - ../../deploy/kubernetes/metrics

@@ -43,9 +43,18 @@ func podListGVK() schema.GroupVersionKind {
 }
 
 // isNamespacedKind decides which embedded operands land in the driver
-// namespace.  The generated set holds exactly one namespaced kind (the
-// node DaemonSets); cluster-scoped kinds (CSIDriver, ClusterRole,
-// VolumeSnapshotClass) must keep an empty namespace.
+// namespace.  The node DaemonSets and the metrics trio (Service plus
+// its ServiceMonitor and the recording-rule PrometheusRule) are the
+// namespaced members - the monitoring objects belong next to the
+// Service they select; cluster-scoped kinds (CSIDriver, ClusterRole,
+// ClusterRoleBinding, VolumeSnapshotClass, PriorityClass) must keep an
+// empty namespace.
 func isNamespacedKind(kind string) bool {
-	return kind == daemonSetKind
+	return kind == daemonSetKind || kind == serviceKind ||
+		kind == serviceMonitorKind || kind == prometheusRuleKind ||
+		// The metrics scrape Role/RoleBinding ride the extras
+		// (foreign-subject bindings are not CSV-expressible;
+		// hack/generate_bundle.py sa_bindings) and land in the driver
+		// namespace like every other namespaced operand.
+		kind == roleKind || kind == roleBindingKind
 }

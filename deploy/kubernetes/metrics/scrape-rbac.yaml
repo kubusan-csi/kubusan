@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Scrape RBAC (issue #285, the OpenShift convention documented in
+# "Configuring built-in monitoring with Prometheus" for operator
+# authors): the user-workload monitoring service account needs
+# endpoints/services/pods read access to discover and scrape this
+# namespace's metrics endpoints.  The namespace itself opts in via the
+# openshift.io/cluster-monitoring label, which the operand reconciler
+# patches alongside the privileged PSA labels.
+#
+# The subject names openshift-monitoring/prometheus-k8s - a foreign
+# namespace by definition, so this binding cannot be expressed in the
+# CSV and ships as an operand instead (hack/generate_bundle.py
+# sa_bindings).  On clusters without OpenShift monitoring the objects
+# are inert (RBAC tolerates absent subjects); plain-Kubernetes
+# Prometheus installs bind their own service account to the same
+# Role, e.g.
+#
+#     kubectl create rolebinding ... --role=kubusan-metrics-scrape \
+#         --serviceaccount=myns:prometheus-operator
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubusan-metrics-scrape
+  namespace: kubusan-system
+  labels:
+    app.kubernetes.io/name: kubusan
+rules:
+  - apiGroups: [""]
+    resources: [endpoints, services, pods]
+    verbs: [get, list, watch]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kubusan-metrics-scrape
+  namespace: kubusan-system
+  labels:
+    app.kubernetes.io/name: kubusan
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kubusan-metrics-scrape
+subjects:
+  - kind: ServiceAccount
+    name: prometheus-k8s
+    namespace: openshift-monitoring

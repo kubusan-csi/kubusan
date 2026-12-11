@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Metrics surface for KubuSAN (issue #285): Service + ServiceMonitor +
+# recording rules for the per-device block I/O counters the node
+# manager exposes, plus the RBAC OpenShift's monitoring needs to
+# scrape this namespace.
+#
+# Deliberately NOT part of ../kustomization.yaml: the ServiceMonitor
+# and PrometheusRule require the monitoring.coreos.com API (the
+# Prometheus Operator, present via OpenShift's user-workload
+# monitoring), and a plain cluster must stay able to apply the base.
+# Install with:
+#
+#     kubectl apply -k deploy/kubernetes/metrics
+#
+# On the OLM path these same objects ride the embedded operand set
+# (hack/generate_operands.py): the operator creates them, deferring
+# the two monitoring kinds until the API exists.  See docs/5-operator.md
+# ("Metrics").
+
+resources:
+  - node-metrics.yaml
+  - recording-rules.yaml
+  - scrape-rbac.yaml

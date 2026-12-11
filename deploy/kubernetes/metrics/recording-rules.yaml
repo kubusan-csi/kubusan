@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Recording rules turning the raw kubusan_disk_* counters (issue
+# #285) into the iostat-shaped columns dashboards want, per device and
+# rolled up per node: read/write kB/s, total MB/s, await (average I/O
+# completion time, ms) and %util ("busy").  Differencing over 5m
+# matches iostat's averaging semantics; await guards the no-traffic
+# case with clamp_min so idle devices report 0 instead of NaN/Inf.
+#
+# Multipath discipline lives in the collector (internal/manager/node/
+# blockio.go): what arrives here is already one row per LUN.
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kubusan-disk
+  namespace: kubusan-system
+  labels:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/component: node-controller-manager
+spec:
+  groups:
+    - name: kubusan.disk
+      rules:
+        - record: kubusan:disk_read_kbytes_per_second
+          expr: sum by (node, device, wwid) (rate(kubusan_disk_read_bytes_total[5m])) / 1024
+        - record: kubusan:disk_write_kbytes_per_second
+          expr: sum by (node, device, wwid) (rate(kubusan_disk_written_bytes_total[5m])) / 1024
+        - record: kubusan:disk_megabytes_per_second
+          expr: (sum by (node, device, wwid) (rate(kubusan_disk_read_bytes_total[5m])) + sum by (node, device, wwid) (rate(kubusan_disk_written_bytes_total[5m]))) / 1000000
+        - record: kubusan:disk_await_milliseconds
+          expr: 1000 * (sum by (node, device, wwid) (rate(kubusan_disk_read_seconds_total[5m])) + sum by (node, device, wwid) (rate(kubusan_disk_write_seconds_total[5m]))) / clamp_min(sum by (node, device, wwid) (rate(kubusan_disk_reads_completed_total[5m])) + sum by (node, device, wwid) (rate(kubusan_disk_writes_completed_total[5m])), 1e-9)
+        - record: kubusan:disk_percent_busy
+          expr: 100 * sum by (node, device, wwid) (rate(kubusan_disk_io_seconds_total[5m]))
+    - name: kubusan.disk.node
+      rules:
+        - record: kubusan:node_disk_read_kbytes_per_second
+          expr: sum by (node) (rate(kubusan_disk_read_bytes_total[5m])) / 1024
+        - record: kubusan:node_disk_write_kbytes_per_second
+          expr: sum by (node) (rate(kubusan_disk_written_bytes_total[5m])) / 1024
+        - record: kubusan:node_disk_megabytes_per_second
+          expr: (sum by (node) (rate(kubusan_disk_read_bytes_total[5m])) + sum by (node) (rate(kubusan_disk_written_bytes_total[5m]))) / 1000000
+        - record: kubusan:node_disk_await_milliseconds
+          expr: 1000 * (sum by (node) (rate(kubusan_disk_read_seconds_total[5m])) + sum by (node) (rate(kubusan_disk_write_seconds_total[5m]))) / clamp_min(sum by (node) (rate(kubusan_disk_reads_completed_total[5m])) + sum by (node) (rate(kubusan_disk_writes_completed_total[5m])), 1e-9)
+        - record: kubusan:node_disk_max_percent_busy
+          expr: max by (node) (100 * rate(kubusan_disk_io_seconds_total[5m]))

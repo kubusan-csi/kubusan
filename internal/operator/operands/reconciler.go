@@ -59,7 +59,20 @@ const (
 	snapshotGroupVersion    = "snapshot.storage.k8s.io/v1"
 	snapshotClassResource   = "volumesnapshotclasses"
 	volumeSnapshotClassKind = "VolumeSnapshotClass"
+	// monitoringGroupVersion gates the Prometheus-Operator kinds the
+	// metrics overlay ships (issue #285): a cluster without the
+	// monitoring.coreos.com API simply never gets them, same pattern
+	// as the snapshot class above.
+	monitoringGroupVersion  = "monitoring.coreos.com/v1"
+	serviceMonitorKind      = "ServiceMonitor"
+	serviceMonitorResource  = "servicemonitors"
+	prometheusRuleKind      = "PrometheusRule"
+	prometheusRuleResource  = "prometheusrules"
+	serviceKind             = "Service"
+	roleKind                = "Role"
+	roleBindingKind         = "RoleBinding"
 	clusterRoleKind         = "ClusterRole"
+	clusterRoleBindingKind  = "ClusterRoleBinding"
 	priorityClassKind       = "PriorityClass"
 	daemonSetKind           = "DaemonSet"
 	csiDriverKind           = "CSIDriver"
@@ -109,10 +122,23 @@ var DriverServiceAccounts = []string{
 // first because the DaemonSet pod templates reference it and pod
 // creation fails while it is missing; the view role and the CSIDriver
 // are cheap prerequisites; the DaemonSets must only come after the SCC
-// grants (enforced in Reconcile before this loop); the snapshot class
-// last because it depends on externally installed CRDs.
-var applyOrder = []string{priorityClassKind, clusterRoleKind, csiDriverKind,
-	daemonSetKind, volumeSnapshotClassKind}
+// grants (enforced in Reconcile before this loop); the API-gated
+// kinds (snapshot class, ServiceMonitor/PrometheusRule) last because
+// they depend on externally installed CRDs.
+var applyOrder = []string{priorityClassKind, clusterRoleKind, clusterRoleBindingKind,
+	csiDriverKind, daemonSetKind, serviceKind,
+	volumeSnapshotClassKind, serviceMonitorKind, prometheusRuleKind}
+
+// gatedResources are the operand kinds that only exist where an
+// external API does: applying them blindly would fail every pass on a
+// cluster without that API.  The reconciler checks presence and
+// defers (retried next pass) instead; the generator keeps the same
+// list (hack/generate_operands.py GATED_KINDS).
+var gatedResources = map[string]struct{ groupVersion, resource string }{
+	volumeSnapshotClassKind: {snapshotGroupVersion, snapshotClassResource},
+	serviceMonitorKind:      {monitoringGroupVersion, serviceMonitorResource},
+	prometheusRuleKind:      {monitoringGroupVersion, prometheusRuleResource},
+}
 
 // APIPresence answers which resources a (group, version) serves.  The
 // production implementation is discovery.NewForConfig; tests inject stubs.
@@ -243,16 +269,16 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 
 	for _, desired := range objs {
 		kind := desired.GetKind()
-		if kind == volumeSnapshotClassKind {
-			present, err := resourcePresent(r.APIPresence, snapshotGroupVersion, snapshotClassResource)
+		if gate, gated := gatedResources[kind]; gated {
+			present, err := resourcePresent(r.APIPresence, gate.groupVersion, gate.resource)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("checking %s availability: %w", snapshotGroupVersion, err))
+				errs = append(errs, fmt.Errorf("checking %s availability: %w", gate.groupVersion, err))
 				continue
 			}
 			if !present {
-				logger.Info("external-snapshotter CRDs are not installed yet; "+
-					"deferring the VolumeSnapshotClass (retried next pass)",
-					"groupVersion", snapshotGroupVersion)
+				logger.Info("the API backing this operand is not installed yet; "+
+					"deferring it (retried next pass)",
+					"kind", kind, "groupVersion", gate.groupVersion)
 				continue
 			}
 		}
@@ -663,6 +689,18 @@ func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 	labels := ns.GetLabels()
 	patch := client.MergeFrom(ns.DeepCopy())
 	changed := false
+	// openshift.io/cluster-monitoring opts the namespace into
+	// OpenShift's user-workload monitoring: without it the user-workload
+	// Prometheus never scrapes here (issue #285; the scrape RBAC ships
+	// with the metrics operands).  On plain Kubernetes the label is
+	// inert.
+	if labels["openshift.io/cluster-monitoring"] != "true" {
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels["openshift.io/cluster-monitoring"] = "true"
+		changed = true
+	}
 	for _, mode := range []string{"enforce", "audit", "warn"} {
 		key := "pod-security.kubernetes.io/" + mode
 		if labels[key] != privilegedPSALabelValue {
