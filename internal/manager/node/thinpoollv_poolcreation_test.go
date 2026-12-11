@@ -83,7 +83,11 @@ func TestPoolNodeReconcilerCreatesPool(t *testing.T) {
 func TestPoolNodeReconcilerCreateLosesRace(t *testing.T) {
 	pinLocalNode(t)
 	fake := fakeexec.New(t)
-	fake.Add("lvm", 5, `  Logical volume "poolrace" already exists in volume group "vg0"\n`)
+	// losing lvcreate (exit 5 "already exists") is followed by the ownership
+	// tag query (issue #307): the pre-existing pool must carry the managed tag
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 5, Stdout: `  Logical volume "poolrace" already exists in volume group "vg0"`},
+		fakeexec.Result{ExitCode: 0, Stdout: `kubusan.io/managed`})
 	fake.Add("dmsetup", 0, "")
 
 	c := handoffClient(barePool("poolrace"))

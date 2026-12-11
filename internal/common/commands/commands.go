@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1310,31 +1311,161 @@ func LvmDevicesFiles() ([]string, error) {
 	return names, nil
 }
 
+// bindingTag is the per-binding ownership tag LvmLvCreateIdempotent
+// stamps next to ManagedTag.  Volumes created before ManagedTag existed
+// carry only this tag (see ManagedTag's comment), so it counts as second
+// proof of KubuSAN ownership - but only when it names THIS very binding;
+// another binding's tag proves the opposite.
+func bindingTag(binding string) string {
+	return config.Domain + "/binding=" + munge(binding)
+}
+
+// lvTargetFromArgs extracts the volume group and logical volume a
+// lvcreate/lvremove argument list operates on, for the ownership
+// verification of issue #307 (KSA-30).
+//
+// The LV name comes from --name/-n when present (for lvcreate --snapshot
+// the trailing vg/lv is the SOURCE, never the new LV); otherwise from a
+// positional "vg/lv" path.  The volume group comes from --devicesfile,
+// which every LVM command of the driver carries, or from the path's
+// prefix as fallback.  ok is false when either half cannot be read: the
+// callers must then refuse to guess instead of trusting the name.
+func lvTargetFromArgs(args []string) (vgName string, lvName string, ok bool) {
+	var pathVg, pathLv string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--devicesfile":
+			if i+1 < len(args) {
+				vgName = args[i+1]
+				i++
+			}
+			continue
+		case strings.HasPrefix(arg, "--devicesfile="):
+			vgName = strings.TrimPrefix(arg, "--devicesfile=")
+			continue
+		case arg == "--name", arg == "-n":
+			if i+1 < len(args) {
+				lvName = args[i+1]
+				i++
+			}
+			continue
+		case strings.HasPrefix(arg, "--name="):
+			lvName = strings.TrimPrefix(arg, "--name=")
+			continue
+		}
+		// Positional "vg/lv" path; an LV name never contains a slash.
+		if !strings.HasPrefix(arg, "-") && strings.Contains(arg, "/") {
+			pathVg, pathLv, _ = strings.Cut(arg, "/")
+		}
+	}
+	if vgName == "" {
+		vgName = pathVg
+	}
+	if lvName == "" {
+		lvName = pathLv
+	}
+	if vgName == "" || lvName == "" {
+		return "", "", false
+	}
+	return vgName, lvName, true
+}
+
 // Call lvcreate, and filter out errors if device already exists.
+//
+// The suppression is gated on an ownership check (issue #307, KSA-30):
+// an "already exists" LV is only ours to adopt when its tags prove it.
+// Without the check, a third-party LV with a colliding name in a shared
+// VG was silently adopted (and on the pool path stamped Available).
 func LvmLvCreateIdempotent(binding string, args ...string) (Output, error) {
 	prefixArgs := []string{"lvcreate", "--addtag", ManagedTag}
 	if binding != "" {
-		prefixArgs = append(prefixArgs, "--addtag", config.Domain+"/binding="+munge(binding))
+		prefixArgs = append(prefixArgs, "--addtag", bindingTag(binding))
 	}
 	output, err := Lvm(append(prefixArgs, args...)...)
 
 	if err != nil && strings.Contains(string(output.Combined), "already exists") {
-		err = nil // suppress error for idempotency
+		if verifyErr := verifyExistingLvOwned(binding, args); verifyErr != nil {
+			return output, errors.Join(err, verifyErr)
+		}
+		err = nil // our own LV from an earlier attempt: idempotent success
 	}
 
 	return output, err
 }
 
+// verifyExistingLvOwned proves that the LV an lvcreate lost to
+// "already exists" carries KubuSAN's ownership tags: the managed tag, or
+// - for volumes predating it - the binding tag of this very binding.
+// Anything else (foreign LV, unreadable tags, unrecognisable target) is
+// a hard error: idempotency may only ever absorb our own retries.
+func verifyExistingLvOwned(binding string, args []string) error {
+	vgName, lvName, ok := lvTargetFromArgs(args)
+	if !ok {
+		return fmt.Errorf(
+			"cannot verify ownership of the LV that lvcreate found existing: target not recognised in arguments %q",
+			args)
+	}
+	tags, err := LvmLvGetTags(vgName, lvName)
+	if err != nil {
+		return fmt.Errorf(
+			"cannot verify ownership of pre-existing volume %s/%s: %w",
+			vgName, lvName, err)
+	}
+	if slices.Contains(tags, ManagedTag) {
+		return nil
+	}
+	if binding != "" && slices.Contains(tags, bindingTag(binding)) {
+		return nil
+	}
+	return fmt.Errorf(
+		"refusing to adopt pre-existing volume %s/%s: it does not carry the %q ownership tag (tags: %s)",
+		vgName, lvName, ManagedTag, strings.Join(tags, " "))
+}
+
 // Call lvcreate, and filter out errors if device is already removed.
+//
+// The suppression is gated on a fresh authoritative query (issue #307,
+// KSA-30): the lvremove error text alone once reported removal success
+// for names we never owned and masked transient failures.
 func LvmLvRemoveIdempotent(args ...string) (Output, error) {
 	output, err := Lvm(append([]string{"lvremove"}, args...)...)
 
 	// ignore both "failed to find" and "Failed to find"
 	if err != nil && strings.Contains(string(output.Combined), "ailed to find") {
-		err = nil // suppress error for idempotency
+		if confirmErr := confirmLvRemoved(args); confirmErr != nil {
+			return output, errors.Join(err, confirmErr)
+		}
+		err = nil // a fresh query confirms the LV is gone: idempotent success
 	}
 
 	return output, err
+}
+
+// confirmLvRemoved asks the storage a second time - through an lvs tag
+// read - whether the LV an lvremove reported as not-found is really
+// absent.  "Not found" from the fresh query (both LVM spellings, VG
+// gone counts too: the LV cannot outlive its VG) confirms removal; the
+// LV still being present, or a query that cannot answer (lockd or
+// metadata trouble), is a hard error - we must not guess.
+func confirmLvRemoved(args []string) error {
+	vgName, lvName, ok := lvTargetFromArgs(args)
+	if !ok {
+		return fmt.Errorf(
+			"cannot confirm removal: target not recognised in lvremove arguments %q",
+			args)
+	}
+	_, err := LvmLvGetTags(vgName, lvName)
+	if err == nil {
+		return fmt.Errorf(
+			"volume %s/%s is still present although lvremove reported it missing",
+			vgName, lvName)
+	}
+	if !strings.Contains(err.Error(), "ailed to find") {
+		return fmt.Errorf(
+			"cannot confirm removal of %s/%s: %w", vgName, lvName, err)
+	}
+	return nil
 }
 
 // Call lvextend, and filter out errors if device is already sized large enough.
