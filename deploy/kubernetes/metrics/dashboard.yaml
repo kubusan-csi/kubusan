@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# KubuSAN console dashboard (issue #286's presentation half).
+#
+# Mechanism: the stock OpenShift console aggregates ConfigMaps labelled
+# console.openshift.io/dashboard=true from openshift-config-managed
+# into Observe -> Dashboards - no operator, plugin or extra install
+# needed beyond the console every cluster has.  Our metrics land on the
+# PLATFORM Prometheus (the driver namespace carries
+# openshift.io/cluster-monitoring=true, the standard operator
+# partition), which is exactly the default "prometheus" datasource the
+# console queries here.
+#
+# Apply once per cluster as part of the metrics overlay:
+#     kubectl apply -k deploy/kubernetes/metrics
+# (the OLM path ships this file under deploy/operator/extras/ for the
+# same one-time apply - the operand reconciler deliberately does NOT
+# write to openshift-config-managed: RBAC cannot scope a ConfigMap
+# create to one namespace, and the driver stays least-privileged.)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubusan-dashboards
+  namespace: openshift-config-managed
+  labels:
+    console.openshift.io/dashboard: "true"
+data:
+  kubusan.json: |
+    {
+      "annotations": { "list": [] },
+      "editable": true,
+      "refresh": "30s",
+      "time": { "from": "now-1h", "to": "now" },
+      "templating": { "list": [] },
+      "title": "KubuSAN Storage",
+      "panels": [
+        {
+          "type": "stat",
+          "title": "Volume group used",
+          "datasource": "prometheus",
+          "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+          "targets": [ { "expr": "kubusan_storage_vg_used_percent", "legendFormat": "{{storage}}" } ],
+          "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100,
+            "thresholds": { "mode": "absolute", "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 75 },
+              { "color": "red", "value": 90 } ] } } }
+        },
+        {
+          "type": "stat",
+          "title": "Volume group free",
+          "datasource": "prometheus",
+          "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+          "targets": [ { "expr": "kubusan_storage_vg_free_bytes", "legendFormat": "{{storage}}" } ],
+          "fieldConfig": { "defaults": { "unit": "bytes" } }
+        },
+        {
+          "type": "stat",
+          "title": "Volume group size",
+          "datasource": "prometheus",
+          "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+          "targets": [ { "expr": "kubusan_storage_vg_size_bytes", "legendFormat": "{{storage}}" } ],
+          "fieldConfig": { "defaults": { "unit": "bytes" } }
+        },
+        {
+          "type": "stat",
+          "title": "Shared LUNs (seen by >1 node)",
+          "datasource": "prometheus",
+          "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+          "targets": [ { "expr": "count(kubusan_inventory_device_seen_on_nodes > 1)" } ],
+          "fieldConfig": { "defaults": { "unit": "short" } }
+        },
+        {
+          "type": "timeseries",
+          "title": "Node read throughput",
+          "datasource": "prometheus",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+          "targets": [ { "expr": "kubusan:node_disk_read_kbytes_per_second", "legendFormat": "{{node}}" } ],
+          "fieldConfig": { "defaults": { "unit": "KBs" } }
+        },
+        {
+          "type": "timeseries",
+          "title": "Node write throughput",
+          "datasource": "prometheus",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+          "targets": [ { "expr": "kubusan:node_disk_write_kbytes_per_second", "legendFormat": "{{node}}" } ],
+          "fieldConfig": { "defaults": { "unit": "KBs" } }
+        },
+        {
+          "type": "timeseries",
+          "title": "Node total throughput",
+          "datasource": "prometheus",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+          "targets": [ { "expr": "kubusan:node_disk_megabytes_per_second", "legendFormat": "{{node}}" } ],
+          "fieldConfig": { "defaults": { "unit": "MBs" } }
+        },
+        {
+          "type": "timeseries",
+          "title": "Node busiest device (utilization)",
+          "datasource": "prometheus",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+          "targets": [ { "expr": "kubusan:node_disk_max_percent_busy", "legendFormat": "{{node}}" } ],
+          "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 } }
+        },
+        {
+          "type": "timeseries",
+          "title": "Node await",
+          "datasource": "prometheus",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+          "targets": [ { "expr": "kubusan:node_disk_await_milliseconds", "legendFormat": "{{node}}" } ],
+          "fieldConfig": { "defaults": { "unit": "ms" } }
+        },
+        {
+          "type": "timeseries",
+          "title": "LUN utilization",
+          "datasource": "prometheus",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+          "targets": [ { "expr": "kubusan:disk_percent_busy", "legendFormat": "{{node}}/{{device}}" } ],
+          "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 } }
+        },
+        {
+          "type": "timeseries",
+          "title": "LUN await",
+          "datasource": "prometheus",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 28 },
+          "targets": [ { "expr": "kubusan:disk_await_milliseconds", "legendFormat": "{{node}}/{{device}}" } ],
+          "fieldConfig": { "defaults": { "unit": "ms" } }
+        },
+        {
+          "type": "timeseries",
+          "title": "LUN throughput",
+          "datasource": "prometheus",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 28 },
+          "targets": [ { "expr": "kubusan:disk_megabytes_per_second", "legendFormat": "{{node}}/{{device}}" } ],
+          "fieldConfig": { "defaults": { "unit": "MBs" } }
+        }
+      ]
+    }

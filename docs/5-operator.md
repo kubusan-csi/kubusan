@@ -405,9 +405,13 @@ and the recording-rule PrometheusRule as operands — the two
 `monitoring.coreos.com` kinds deferring until the API exists — plus
 the `kubusan-metrics-scrape` Role/RoleBinding for
 `openshift-monitoring/prometheus-k8s`, and labels the driver namespace
-`openshift.io/cluster-monitoring=true`. Requires user-workload
-monitoring to be enabled (cluster-monitoring-config
-`enableUserWorkload: true`).
+`openshift.io/cluster-monitoring=true`.  That label is the partition
+switch of the stock monitoring stack: namespaces marked this way are
+scraped by the **platform Prometheus** (`openshift-monitoring/
+prometheus-k8s`, present on every cluster) and deliberately *not* by
+the user-workload one — user-workload monitoring is not a
+prerequisite, and the console's default `prometheus` data source
+(thanos-querier) finds the series with no extra configuration.
 
 **Plain Kubernetes.** Apply the overlay once (it is deliberately not
 in the base kustomization, since the monitoring API is optional):
@@ -462,6 +466,19 @@ kubusan:disk_percent_busy
   * on (wwid) group_left (vg)
 kubusan_inventory_device_size_bytes > 0
 ```
+
+**Console dashboard.** `deploy/kubernetes/metrics/dashboard.yaml` ships
+a stock OpenShift console dashboard (VG capacity, per-node iostat
+columns, per-LUN utilization/await/throughput) as a ConfigMap labelled
+`console.openshift.io/dashboard=true` in `openshift-config-managed` —
+the mechanism the built-in console aggregates into **Observe →
+Dashboards** on every cluster, no plugin or extra operator involved.
+Apply it once per cluster (`kubectl apply -f` from this repo, or
+`kubectl apply -f https://raw.githubusercontent.com/kubusan-csi/kubusan/main/deploy/kubernetes/metrics/dashboard.yaml`).
+The operand reconciler deliberately does NOT apply it: RBAC cannot
+scope a ConfigMap create to one namespace, and the driver stays
+least-privileged.  Its panels query the default `prometheus` data
+source, which is the platform Prometheus holding these series.
 
 ## Install from a subscription
 
