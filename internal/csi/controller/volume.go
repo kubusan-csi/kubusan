@@ -57,6 +57,20 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, err
 	}
 
+	// Linear provisioning is gated off (issue #304): the Linear LV
+	// lifecycle still runs LVM commands inside the cluster
+	// controller, which is deployed without host access in both
+	// shipped installs - every attempt would hang until the
+	// provisioner's timeout instead of provisioning anything.  Fail
+	// fast with the honest reason until the lifecycle runs where the
+	// LVM commands work.  Already-provisioned Linear volumes are
+	// unaffected (only this create path is gated; validation and the
+	// rest of the lifecycle keep accepting mode=Linear).
+	if volumeMode == v1alpha1.VolumeModeLinear {
+		return nil, status.Error(codes.FailedPrecondition,
+			"provisioning with mode \"Linear\" is currently unavailable: its lifecycle cannot run in the cluster controller (see kubusan-csi/kubusan#304); use mode \"Thin\"")
+	}
+
 	wipePolicy, err := getWipePolicy(req.Parameters)
 	if err != nil {
 		return nil, err
