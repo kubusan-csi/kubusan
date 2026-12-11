@@ -26,10 +26,14 @@
 # expects a 0..1 fraction - hence the *1024 / *1000000 / *0.01
 # adjustments on the recording-rule values below.  Note: `grafana-
 # piechart-panel` is drawn by the console as a value-bar list (no true
-# pie, no stacking); the capacity panel gives every series' GiB number
-# at its bar end with bar lengths proportional to the group size.
-# The Per-LUN graphs join the inventory gauges so only KubuSAN-managed
-# LUNs appear - not every block device the nodes happen to have.
+# pie, no stacking; exactly one number per bar and only static label
+# text), so the capacity and shared-LUN boxes are single-row/multi-
+# row `table` panels instead - the table merges instant queries into
+# one row per identical label set and formats each `Value #<refId>`
+# column via styles (bytes, percentunit, decimals), which is how the
+# capacity box shows "66 GiB" AND "16%" side by side.  The Per-LUN
+# graphs join the inventory gauges so only KubuSAN-managed LUNs
+# appear - not every block device the nodes happen to have.
 #
 # Apply once per cluster (NOT part of the kustomization, and the
 # operand reconciler deliberately does not write to
@@ -64,11 +68,18 @@ data:
           "panels": [
             {
               "id": 1,
-              "type": "grafana-piechart-panel",
+              "type": "table",
               "title": "Volume group capacity",
               "span": 6,
+              "styles": [
+                { "pattern": "Value #A", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Total" },
+                { "pattern": "Value #B", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Used" },
+                { "pattern": "Value #C", "type": "number", "unit": "percentunit", "decimals": 0, "alias": "Used %" }
+              ],
               "targets": [
-                { "expr": "label_replace(round(sum(kubusan_storage_vg_size_bytes) / 1024^3), \"capacity\", \"all GiB\", \"\", \"\") or label_replace(round((sum(kubusan_storage_vg_size_bytes) - sum(kubusan_storage_vg_free_bytes)) / 1024^3), \"capacity\", \"used GiB\", \"\", \"\")", "format": "time_series", "instant": true, "refId": "A" }
+                { "expr": "sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "instant": true, "refId": "A" },
+                { "expr": "sum(kubusan_storage_vg_size_bytes) - sum(kubusan_storage_vg_free_bytes)", "format": "time_series", "instant": true, "refId": "B" },
+                { "expr": "1 - sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "instant": true, "refId": "C" }
               ]
             },
             {
