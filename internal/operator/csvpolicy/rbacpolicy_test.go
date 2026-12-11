@@ -201,27 +201,41 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 			Resources: []string{"servicemonitors", "prometheusrules"},
 			Verbs:     []string{"get", "list", "watch", "create", "update", "patch"},
 		},
-		// The scrape Role/RoleBinding pair: resourceName-pinned to
-		// the ONE kubusan-metrics-scrape pair.  bind/escalate are the
-		// API server's grant-check verbs - the referenced Role holds
-		// endpoints read rules the operator itself does not carry, and
-		// pinning the names is what makes that ladder safe (the
-		// escalate-free rule above guards the CLUSTER roles; this one
-		// is namespaced and cannot grant beyond this namespace's
-		// endpoints read).
+		// The scrape Role/RoleBinding pair (issue #285).  NOT
+		// resourceName-pinned - live proof on OCP 4.22: the RBAC
+		// authorizer evaluates `create` (and server-side applies that
+		// create) without the object name, so a name-pinned rule
+		// never matches and reconciliation starves.  Least privilege
+		// takes the escalate-free route instead: the operator holds
+		// exactly the rules the scrape Role will grant (endpoints
+		// read below; services and pods read it already carries), so
+		// the API server's escalation and bind checks pass against
+		// the operator's own permission set.  The blast radius of
+		// roles-create is bounded by that same mechanism: a created
+		// Role can never outgrant the operator itself, and this Role
+		// is namespaced.
 		{
-			APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"roles"},
-			ResourceNames: []string{"kubusan-metrics-scrape"},
-			Verbs:         []string{"get", "list", "watch", "create", "update", "patch", "bind", "escalate"},
+			APIGroups: []string{""}, Resources: []string{"endpoints"},
+			Verbs: []string{"get", "list", "watch"},
 		},
 		{
-			APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"rolebindings"},
-			ResourceNames: []string{"kubusan-metrics-scrape"},
-			Verbs:         []string{"get", "list", "watch", "create", "update", "patch"},
+			APIGroups: []string{"rbac.authorization.k8s.io"},
+			Resources: []string{"roles", "rolebindings"},
+			Verbs:     []string{"get", "list", "watch", "create", "update", "patch"},
 		},
 	}
 	if !reflect.DeepEqual(role.Rules, want) {
 		t.Errorf("unexpected rules: %+v", role.Rules)
+	}
+	// Class guard (OCP 4.22 field finding): `create` and
+	// resourceNames together is a rule that can never match - it
+	// silently starves reconciliation.  No shipped rule may combine
+	// them; name-pinning belongs on get/update/delete/escalate/bind.
+	for i, rule := range role.Rules {
+		if slices.Contains(rule.Verbs, "create") && len(rule.ResourceNames) > 0 {
+			t.Errorf("rule %d combines create with resourceNames %v, which the "+
+				"authorizer can never match: %v", i, rule.ResourceNames, rule)
+		}
 	}
 	if binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
 		t.Errorf("binding references %s/%s, want Role/%s",

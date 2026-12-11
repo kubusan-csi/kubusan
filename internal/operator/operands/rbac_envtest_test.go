@@ -140,6 +140,35 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 		t.Errorf("DaemonSet after the restricted pass: %v", err)
 	}
 
+	// The metrics scrape pair (#285) rode the very same restricted
+	// create.  Regression pin for the OCP 4.22 field finding: the old
+	// resourceName-pinned grant never matched the create (the
+	// authorizer has no object name on a collection request), so the
+	// pass starved on a real cluster while can-i - which evaluates a
+	// name-bearing SAR - said yes.
+	scrapeRole := &rbacv1.Role{}
+	if err := apiClient.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "kubusan-metrics-scrape"}, scrapeRole); err != nil {
+		t.Errorf("scrape Role after the restricted pass: %v", err)
+	}
+	scrapeBinding := &rbacv1.RoleBinding{}
+	if err := apiClient.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "kubusan-metrics-scrape"}, scrapeBinding); err != nil {
+		t.Errorf("scrape RoleBinding after the restricted pass: %v", err)
+	}
+
+	// The unrestricted roles-create stays escalation-capped: a Role
+	// granting secrets - which the operator itself does not hold - is
+	// refused even though the create verb matches.
+	if err := restricted.Create(ctx, &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "overgrant"},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"},
+		}},
+	}); !apierrors.IsForbidden(err) {
+		t.Errorf("creating a Role granting secrets (beyond the operator's own set): got %v, want Forbidden", err)
+	}
+
 	// --- what the SAME identity must NOT be able to do ---------------
 
 	// 1. Create an aggregated wildcard ClusterRole.  RBAC cannot name-
