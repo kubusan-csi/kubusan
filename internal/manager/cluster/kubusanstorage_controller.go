@@ -622,12 +622,23 @@ func missingHas(list []string, s string) bool {
 	return false
 }
 
+// setCond records a condition owned by this controller, stamped with
+// the spec generation the verdict describes (issue #309, KSA-06):
+// the node-side setup gate must be able to tell a Covered=True about
+// the CURRENT spec from one left over from an older generation, so
+// every condition this controller computes carries the generation its
+// inputs were read at.  The stamp rides the status's own
+// ObservedGeneration, which computeKubuSanStorageStatus fills from
+// cr.Generation before the first setCond call; a spec bump therefore
+// changes every condition (observedGeneration only, LastTransitionTime
+// stays) and storageStatusChanged forces the re-stamped write.
 func setCond(status *v1alpha1.KubuSanStorageStatus, condType string,
 	state metav1.ConditionStatus, reason, message string) {
 	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-		Type:    condType,
-		Status:  state,
-		Reason:  reason,
-		Message: message,
+		Type:               condType,
+		Status:             state,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: status.ObservedGeneration,
 	})
 }
