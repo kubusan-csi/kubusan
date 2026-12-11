@@ -8,8 +8,8 @@ catalog (see "Install from a subscription" below). The remaining
 OperatorHub-PR tasks are listed at the bottom for maintainers.
 
 Component versions: bundle package `kubusan-csi`,
-channel `stable`, CSV `kubusan-operator.v0.19.0`; operand image
-`ghcr.io/kubusan-csi/kubusan:v0.19.0`; CSV `minKubeVersion` 1.31.
+channel `stable`, CSV `kubusan-operator.v0.21.0`; operand image
+`ghcr.io/kubusan-csi/kubusan:v0.21.0`; CSV `minKubeVersion` 1.31.
 The operand automation described here (the operand reconciler) landed
 with PRs #140/#141.  Releases are fixed-version: every release
 publishes its own bundle image tag
@@ -21,7 +21,7 @@ history.
 
 | Path | What |
 |---|---|
-| `bundle/manifests/` | Generated CSV `kubusan-operator.v0.19.0` + the 5 owned CRDs. Never hand-edit. |
+| `bundle/manifests/` | Generated CSV `kubusan-operator.v0.21.0` + the 5 owned CRDs. Never hand-edit. |
 | `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubusan-csi`, channel `stable`). |
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
 | `config/operator/kustomization.yaml` | Rendering input: renders the `deploy/kubernetes` base unchanged; the image pin lives in the base and the bundle's operand ref comes via `--image`/`BUNDLE_IMAGE` (see Image references). |
@@ -34,7 +34,7 @@ Regenerate after any change to `deploy/kubernetes/**`, and commit the
 result:
 
 ```console
-make bundle             # or: hack/generate-bundle.sh --version X.Y.Z --image ghcr.io/kubusan-csi/kubusan:v0.19.0
+make bundle             # or: hack/generate-bundle.sh --version X.Y.Z --image ghcr.io/kubusan-csi/kubusan:v0.21.0
 make bundle-validate    # downloads operator-sdk to bin/, runs the OperatorHub validator
 make bundle-build       # podman build -t localhost/kubusan-bundle:vX.Y.Z -f bundle.Dockerfile .
 ```
@@ -912,7 +912,7 @@ The bundle's operand reference is a mandatory generator input:
 Makefile's `BUNDLE_IMAGE` default, the operand repo at tag
 `v$(BUNDLE_VERSION)`. The
 generated CSV therefore shows on the pinned operand tag (currently
-`ghcr.io/kubusan-csi/kubusan:v0.19.0`), never on `:latest`.
+`ghcr.io/kubusan-csi/kubusan:v0.21.0`), never on `:latest`.
 
 To cut a release: bump the version string in
 `internal/common/config/config.go`, copy it to `newTag` in
