@@ -362,6 +362,20 @@ func (r *Reconciler) lockdCoversNodes(ctx context.Context) (bool, error) {
 	}
 	ready, _, _ := unstructured.NestedInt64(lockd.Object, "status", "numberReady")
 	unavailable, _, _ := unstructured.NestedInt64(lockd.Object, "status", "numberUnavailable")
+	// Same budget rule as the rollout walk (issue #278): wedged
+	// old-template pods are down regardless and must not hold the node
+	// DaemonSet hostage.  Only measurable while the operator stamps the
+	// lockd template; a kustomize-managed lockd keeps the raw verdict.
+	if wanted, found, err := unstructured.NestedString(lockd.Object,
+		"spec", "template", "metadata", "annotations", lockdTemplateHashAnnotation); err != nil {
+		return false, err
+	} else if found && wanted != "" {
+		budget, err := r.currentTemplateUnavailable(ctx, lockd, wanted)
+		if err != nil {
+			return false, err
+		}
+		unavailable = int64(budget)
+	}
 	return ready >= 1 && unavailable <= 1, nil
 }
 
@@ -372,7 +386,11 @@ func (r *Reconciler) lockdCoversNodes(ctx context.Context) (bool, error) {
 // sees its readiness reflected in status and advances again - so an
 // image bump rolls node by node, never taking more than one node's
 // lock stack down at a time, and a stuck node halts the walk with at
-// most one uncovered node instead of cascading.
+// most one uncovered node instead of cascading.  The budget counts
+// only CURRENT-template pods that are not ready (issue #278):
+// old-template pods are down whether or not the walk proceeds, and
+// deleting them is the recovery - counting them wedged the rollout
+// permanently after a bundle shipped an unpullable operand image.
 func (r *Reconciler) rolloutLockdPods(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
 
@@ -396,12 +414,29 @@ func (r *Reconciler) rolloutLockdPods(ctx context.Context) error {
 		// DaemonSet): the rollout is the administrator's, as documented.
 		return nil
 	}
+	// Issue #278: the DaemonSet status counts EVERY unready pod,
+	// including old-template pods that are wedged (e.g. on a bad
+	// image) - the very pods this rollout deletes to heal.  They
+	// are down with or without the rollout; counting them against
+	// the budget wedged the walk forever on ocp4bm.  Only pods of
+	// the CURRENT template - the replacements the rollout itself
+	// may be waiting on - consume the budget.
 	unavailable, _, _ := unstructured.NestedInt64(lockd.Object, "status", "numberUnavailable")
+	budget, err := r.currentTemplateUnavailable(ctx, lockd, wanted)
+	if err != nil {
+		return err
+	}
+	if unavailable > int64(budget) {
+		logger.V(1).Info("lockd pods unavailable outside the rollout budget are ignored for the walk",
+			"statusNumberUnavailable", unavailable, "currentTemplateUnavailable", budget)
+	}
+	unavailable = int64(budget)
 	if unavailable > 1 {
-		// More than the budget is already down; wait for it to recover
-		// before deleting another pod (the retry interval revisits).
-		logger.Info("lockd rollout paused: too many pods unavailable",
-			"numberUnavailable", unavailable)
+		// More than the budget is already down in replacements of the
+		// current template; wait for one to recover before deleting
+		// another pod (the retry interval revisits).
+		logger.Info("lockd rollout paused: too many current-template pods unavailable",
+			"currentTemplateUnavailable", unavailable)
 		return nil
 	}
 
@@ -443,6 +478,56 @@ func (r *Reconciler) rolloutLockdPods(ctx context.Context) error {
 		"(one per pass; the replacement rejoins and its lease keeper re-takes this node's leases)",
 		"pod", oldest, "templateHash", wanted)
 	return nil
+}
+
+// currentTemplateUnavailable counts the lockd pods that are NOT ready
+// yet built from the current stamped template - the budget the
+// rollout spends (issue #278: old-template pods that are wedged must
+// not hold it).  Requires the wanted stamp to exist; callers guard
+// that.
+func (r *Reconciler) currentTemplateUnavailable(ctx context.Context, lockd *unstructured.Unstructured, wanted string) (int, error) {
+	selector, err := metav1.LabelSelectorAsSelector(
+		&metav1.LabelSelector{MatchLabels: selectorMatchLabels(lockd)})
+	if err != nil {
+		return 0, fmt.Errorf("could not read the %s selector: %w", lockdDaemonSetName, err)
+	}
+	pods := &unstructured.UnstructuredList{}
+	pods.SetGroupVersionKind(podListGVK())
+	if err := r.Client.List(ctx, pods,
+		client.InNamespace(r.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return 0, err
+	}
+	count := 0
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.GetDeletionTimestamp() != nil {
+			continue // already on its way out in either direction
+		}
+		if pod.GetAnnotations()[lockdTemplateHashAnnotation] == wanted && !podIsReady(pod) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// podIsReady reads the kubelet's authoritative verdict: the Ready
+// condition true.  A pod without conditions (not scheduled yet) is not
+// ready.
+func podIsReady(pod *unstructured.Unstructured) bool {
+	conds, found, err := unstructured.NestedSlice(pod.Object, "status", "conditions")
+	if err != nil || !found {
+		return false
+	}
+	for _, c := range conds {
+		m, ok := c.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if m["type"] == "Ready" && m["status"] == "True" {
+			return true
+		}
+	}
+	return false
 }
 
 // stampLockdTemplateHash writes lockdTemplateHashAnnotation onto the
