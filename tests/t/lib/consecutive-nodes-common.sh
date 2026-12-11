@@ -16,14 +16,19 @@
 # attach bookkeeping) after some node is done makes the NEXT node's pod
 # fail or hang.
 ksan-consecutive-access() {
-    local mode=$1
+    # Name this local "access", not "mode": ksan-create-volume synthesises
+    # its StorageClass as kubusan-$mode (the suite's volume mode, exported
+    # by tests/run.sh) and bash scoping is dynamic -- a local "mode" here
+    # would shadow it and yield the non-existent kubusan-rwo/kubusan-rwx
+    # (issue #348: both tests failed on every fresh install).
+    local access=$1
 
     ksan-stage 'Creating volume...'
-    case "${mode}" in
+    case "${access}" in
     rwo) ksan-create-rwo-volume test-pvc 64Mi ;;
     rwx) ksan-create-rwx-volume test-pvc 64Mi ;;
     *)
-        echo "ksan-consecutive-access: unknown access mode '${mode}'" >&2
+        echo "ksan-consecutive-access: unknown access mode '${access}'" >&2
         return 2
         ;;
     esac

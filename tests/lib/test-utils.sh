@@ -83,6 +83,10 @@ ksan-stage() {
 }
 
 # Usage: ksan-create-volume <name> <size> <access>
+# The StorageClass is kubusan-$mode where $mode is the suite's volume
+# mode exported by tests/run.sh (thin) -- NOT the <access> argument; a
+# test-local "mode" would shadow it through bash's dynamic scoping
+# (issue #348).
 ksan-create-volume() {
     [[ $# == 3 ]] || { echo "usage: $FUNCNAME name size access"; return 1; }
 
