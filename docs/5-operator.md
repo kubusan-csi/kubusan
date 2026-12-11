@@ -382,6 +382,13 @@ one row per LUN-level device, labelled `node`, `device` and `wwid` —
 and the `wwid` is the same canonical id `kdevinv` uses, so load joins
 onto the inventory without translation.
 
+If you apply the optional NBD containment policy
+(`deploy/kubernetes/csi/nbd-restrict.yaml`): it selects the whole
+node-manager pod, so it must also admit the scrape on `:8080` — the
+template carries a `namespaceSelector` rule for
+`openshift-monitoring`; adjust it to your own Prometheus namespace,
+otherwise applying it silently empties these metrics (issue #320).
+
 | Metric (per `node`,`device`,`wwid`) | Meaning |
 |---|---|
 | `kubusan_disk_reads_completed_total`, `..._writes_completed_total` | completed I/Os (cumulative) |

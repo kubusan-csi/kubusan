@@ -90,10 +90,24 @@ spec:
         - protocol: TCP
           port: 10809
     # Manager health/readiness endpoints (kubelet probes from every
-    # node).  Nothing else in these pods serves inbound traffic.
+    # node).
     - from:
         - ipBlock:
             cidr: 198.51.100.0/24 # REPLACE with the same node subnet(s)
       ports:
         - protocol: TCP
           port: 8081
+    # Prometheus metrics endpoint (:8080, both controller pods).  On
+    # OpenShift the PLATFORM Prometheus scrapes from
+    # openshift-monitoring (the driver namespace carries
+    # openshift.io/cluster-monitoring=true); for a community monitoring
+    # stack replace the namespace label with yours.  Without this rule
+    # applying the policy silently drops every scrape - the dashboards
+    # go empty without any error (issue #320).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-monitoring
+      ports:
+        - protocol: TCP
+          port: 8080
