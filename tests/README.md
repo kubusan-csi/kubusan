@@ -17,15 +17,19 @@ $ tests/run.sh --use external --kubeconfig <path> --vg <vg> --image <ref> \
 $ tests/run.sh --use external --kubeconfig <path> --vg <vg> \
       --test-image <ref> --vm-image <containerdisk> suite
 $ KUBUSAN_FSTYPE=xfs tests/run.sh … suite tests/t/fs-resize-rwo.sh tests/t/snapshot-fs.sh
-$ tests/run.sh --mode Linear --use external --kubeconfig <path> --vg <vg> all
+$ tests/run.sh --mode Thin --use external --kubeconfig <path> --vg <vg> all
 $ python3 -m unittest discover -s tests/kubevirt   # offline UT of the console harness
 ```
 
 ## How a test declares what it needs
 
-* **Modes.** `run.sh --mode Thin|Linear` (default `Thin`) picks the LV
-  type through the `mode` parameter of the StorageClasses
-  `kubusan-thin` / `kubusan-linear`. Each test declares support with a
+* **Modes.** `run.sh --mode Thin` (default `Thin`) picks the LV type
+  through the `mode` parameter of the StorageClasses `kubusan-thin` /
+  `kubusan-linear`. **Linear runs are gated off pending issue
+  [#304](https://github.com/kubusan-csi/kubusan/issues/304):** since
+  PR #337 provisioning `mode=Linear` fails fast with
+  `FailedPrecondition`, so `run.sh --mode Linear` exits up front with
+  that reason instead of running. Each test declares support with a
   `ksan-supported-modes <modes...>` line (`Any` = mode-independent);
   an imperatively set value (`mode=thin ksan-create-…`) creates a
   volume deviating from the suite mode. Unsupported ⇒ exit code
@@ -76,12 +80,15 @@ A documented StorageClass example for xfs lives in
 
 ## Reading the catalog
 
-* *Modes* lists the `ksan-supported-modes` declaration. A few tests
-  (`snapshot`, `clone`, `vm-failure-controller`,
-  `vm-snapshot-restore-block`) declare `Linear Thin` but create their
-  snapshot/clone **source** on `kubusan-thin` imperatively (Linear
-  answers `CreateSnapshot` with Unimplemented, docs/12): a Linear suite
-  run exercises their target/restore side.
+* *Modes* lists the `ksan-supported-modes` declaration — what a test
+  can run against, not current availability: while issue #304 gates
+  Linear provisioning, only Thin runs execute the catalog (`run.sh
+  --mode Linear` is refused up front). A few tests (`snapshot`,
+  `clone`, `vm-failure-controller`, `vm-snapshot-restore-block`)
+  declare `Linear Thin` but create their snapshot/clone **source** on
+  `kubusan-thin` imperatively (Linear answers `CreateSnapshot` with
+  Unimplemented, docs/12): once Linear runs are re-enabled, these
+  exercise their target/restore side there too.
 * *StorageClass(es)* names the class(es) a test actually uses;
   “xfs: yes” marks tests whose FS PVCs go through `ksan-fs-sc` and
   therefore honour `KUBUSAN_FSTYPE=xfs`.
