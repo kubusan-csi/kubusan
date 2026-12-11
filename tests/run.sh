@@ -57,7 +57,7 @@ Options:
    --fail-fast             Cancel remaining tests after a test fails.
    --image <ref>           Image reference to deploy (default: ghcr.io/kubusan-csi/kubusan:latest) (only supported for external).
    --kubeconfig <path>     Kubeconfig of the existing cluster to use (required for external).
-   --mode Thin|Linear      Select LVM LV type via StorageClass \"mode\" parameter (default: Thin).
+   --mode Thin             Select LVM LV type via StorageClass \"mode\" parameter (default: Thin; Linear is gated off pending issue #304).
    --nodes <n>             Number of nodes in the cluster (default: 2).
    --repeat <n>            Run each test n times (default: 1).
    --pause-on-failure      Launch an interactive shell after a test fails.
@@ -185,8 +185,15 @@ done
 
 case $mode in
     [tT]hin) export mode=thin ;;
-    [lL]inear) export mode=linear ;;
-    *) echo "Invalid mode \"$mode\", must be \"Thin\" or \"Linear\""
+    [lL]inear)
+        # Provisioning of new Linear volumes is gated off in the driver
+        # (kubusan-csi/kubusan#304, PR #337): CreateVolume answers
+        # mode=Linear with FailedPrecondition, so a Linear run would
+        # only watch every PVC fail to bind.  Refuse the option up
+        # front until the real fix (node-side Linear lifecycle) lands.
+        >&2 echo "Linear provisioning is gated off pending issue #304 (kubusan-csi/kubusan); use --mode Thin"
+        exit 1;;
+    *) >&2 echo "Invalid mode \"$mode\", must be \"Thin\" (Linear is gated off pending issue #304)"
        exit 1;;
 esac
 

@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
+# Gated off pending issue #304 (kubusan-csi/kubusan, PR #337):
+# CreateVolume now rejects mode=Linear with FailedPrecondition, so this
+# class provisions nothing until the issue is fixed (tests/run.sh
+# refuses --mode Linear for the same reason).  Keep it defined -- the
+# lifecycle of existing Linear volumes still accepts mode=Linear; new
+# storage goes to kubusan-thin.
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
