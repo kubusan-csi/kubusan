@@ -480,7 +480,10 @@ Apply it once per cluster (`kubectl apply -f` from this repo, or
 The operand reconciler deliberately does NOT apply it: RBAC cannot
 scope a ConfigMap create to one namespace, and the driver stays
 least-privileged.  Its panels query the default `prometheus` data
-source, which is the platform Prometheus holding these series.
+source, which is the platform Prometheus holding these series.  The
+JSON must stay in the console's legacy dashboard schema (rows; panel
+types `graph`/`singlestat`/`table` only — Grafana 8+ types such as
+`timeseries` render as nothing, silently).
 
 ## Install from a subscription
 
