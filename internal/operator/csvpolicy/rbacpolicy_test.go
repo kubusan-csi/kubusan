@@ -188,6 +188,37 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 			APIGroups: []string{"kubusan.io"}, Resources: []string{"kubusanstorages"},
 			Verbs: []string{"get", "list", "watch"},
 		},
+		// Metrics surface (issue #285): the scrape Service and the
+		// monitoring.coreos.com pair, gated on API presence in the
+		// reconciler.  Namespaced scope bounds them to the install
+		// namespace by construction.
+		{
+			APIGroups: []string{""}, Resources: []string{"services"},
+			Verbs: []string{"get", "list", "watch", "create", "update", "patch"},
+		},
+		{
+			APIGroups: []string{"monitoring.coreos.com"},
+			Resources: []string{"servicemonitors", "prometheusrules"},
+			Verbs:     []string{"get", "list", "watch", "create", "update", "patch"},
+		},
+		// The scrape Role/RoleBinding pair: resourceName-pinned to
+		// the ONE kubusan-metrics-scrape pair.  bind/escalate are the
+		// API server's grant-check verbs - the referenced Role holds
+		// endpoints read rules the operator itself does not carry, and
+		// pinning the names is what makes that ladder safe (the
+		// escalate-free rule above guards the CLUSTER roles; this one
+		// is namespaced and cannot grant beyond this namespace's
+		// endpoints read).
+		{
+			APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"roles"},
+			ResourceNames: []string{"kubusan-metrics-scrape"},
+			Verbs:         []string{"get", "list", "watch", "create", "update", "patch", "bind", "escalate"},
+		},
+		{
+			APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"rolebindings"},
+			ResourceNames: []string{"kubusan-metrics-scrape"},
+			Verbs:         []string{"get", "list", "watch", "create", "update", "patch"},
+		},
 	}
 	if !reflect.DeepEqual(role.Rules, want) {
 		t.Errorf("unexpected rules: %+v", role.Rules)

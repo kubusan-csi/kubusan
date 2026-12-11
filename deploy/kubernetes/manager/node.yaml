@@ -49,6 +49,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+              # Prometheus endpoint of the node manager (issue #285):
+              # per-device block I/O counters; scraped via
+              # deploy/kubernetes/metrics (docs/5 "Metrics").
           livenessProbe:
             httpGet:
               path: /healthz

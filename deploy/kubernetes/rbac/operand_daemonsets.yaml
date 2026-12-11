@@ -54,6 +54,30 @@ rules:
   - apiGroups: [kubusan.io]
     resources: [kubusanstorages]
     verbs: [get, list, watch]
+  # metrics surface (issue #285): the scrape Service plus the two
+  # monitoring.coreos.com kinds, created like every other operand
+  # (the monitoring pair gated on API presence in the reconciler).
+  # Namespaced by this Role's own scope - the operator never sees
+  # monitoring APIs of other namespaces.
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [monitoring.coreos.com]
+    resources: [servicemonitors, prometheusrules]
+    verbs: [get, list, watch, create, update, patch]
+  # the scrape Role/RoleBinding (kubusan-metrics-scrape, granting the
+  # monitoring service account endpoints read access): resourceNames
+  # pins both to that one pair, and `bind` is what lets this
+  # reconciler reference a Role holding rules it does not itself carry
+  # (API-server escalation protection) - bounded to the same name.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles]
+    resourceNames: [kubusan-metrics-scrape]
+    verbs: [get, list, watch, create, update, patch, bind, escalate]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    resourceNames: [kubusan-metrics-scrape]
+    verbs: [get, list, watch, create, update, patch]
 
 ---
 kind: RoleBinding

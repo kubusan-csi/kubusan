@@ -47,7 +47,7 @@ HEADER = (
 # Objects the reconciler cannot blindly create on every cluster; the
 # reconciler gates them on API availability.  Listed here to keep the
 # generator honest if the set grows.
-GATED_KINDS = {"VolumeSnapshotClass"}
+GATED_KINDS = {"VolumeSnapshotClass", "ServiceMonitor", "PrometheusRule"}
 
 
 def operand_objects(docs):

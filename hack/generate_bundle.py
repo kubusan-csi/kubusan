@@ -362,7 +362,14 @@ def split_objects(docs):
         elif kind == "ServiceAccount":
             out["serviceaccounts"].append(name)
         elif kind in ("Namespace", "CSIDriver", "VolumeSnapshotClass",
-                      "PriorityClass"):
+                      "PriorityClass",
+                      # Metrics surface (issue #285): a Service and the
+                      # two monitoring.coreos.com kinds have no CSV
+                      # representation; the operand reconciler creates
+                      # them (the monitoring pair gated on API
+                      # presence), the extras directory carries them
+                      # for kustomize users and uninstall.
+                      "Service", "ServiceMonitor", "PrometheusRule"):
             # PriorityClass: cluster-scoped, not on the bundle
             # allow-list, and no CSV mechanism can express it — the
             # operand reconciler creates it (before the DaemonSets,
@@ -376,6 +383,20 @@ def split_objects(docs):
     return out
 
 
+def _external_subjects(binding):
+    """True when a binding's subjects name a foreign namespace.
+
+    A CSV permission entry binds the named ServiceAccount of the
+    INSTALL namespace; the metrics scrape binding names
+    openshift-monitoring/prometheus-k8s, which no CSV mechanism can
+    express ("kubusan-system" is the literal the config/operator
+    render uses for the install namespace; OLM re-homes those).  Such
+    bindings ship verbatim as operands/extras instead.
+    """
+    return any(subject.get("namespace") not in (None, "", "kubusan-system")
+               for subject in binding.get("subjects", []))
+
+
 def sa_bindings(split):
     """Per-ServiceAccount rule sets, preserving render order."""
     permissions = {}      # namespaced, from Roles
@@ -384,6 +405,9 @@ def sa_bindings(split):
     for binding in split["rolebindings"]:
         assert binding["roleRef"]["kind"] == "Role", \
             f"RoleBinding {binding['metadata']['name']} must reference a Role"
+        if _external_subjects(binding):
+            split["extras"].append(binding)
+            continue
         role = split["roles"][binding["roleRef"]["name"]]
         for subject in binding.get("subjects", []):
             assert subject["kind"] == "ServiceAccount", \
@@ -391,9 +415,20 @@ def sa_bindings(split):
             permissions.setdefault(subject["name"], [])
             merge_rules(permissions[subject["name"]], role["rules"])
 
+    # Roles no CSV-expressible binding references (foreign-namespace
+    # scrape grants) ride along as namespaced extras.
+    bound_roles = {b["roleRef"]["name"] for b in split["rolebindings"]
+                   if b not in split["extras"]}
+    for name, role in split["roles"].items():
+        if name not in bound_roles:
+            split["extras"].append(role)
+
     for binding in split["clusterrolebindings"]:
         assert binding["roleRef"]["kind"] == "ClusterRole", \
             f"ClusterRoleBinding {binding['metadata']['name']} must reference a ClusterRole"
+        if _external_subjects(binding):
+            split["extras"].append(binding)
+            continue
         role = split["clusterroles"][binding["roleRef"]["name"]]
         for subject in binding.get("subjects", []):
             assert subject["kind"] == "ServiceAccount", \
@@ -401,10 +436,12 @@ def sa_bindings(split):
             cluster_permissions.setdefault(subject["name"], [])
             merge_rules(cluster_permissions[subject["name"]], role["rules"])
 
-    # ClusterRoles with no subject cannot be expressed as a CSV
-    # clusterPermissions entry (they are aggregation-only, like
-    # aggregate-kubusan-view) -> ship as cluster-scoped extra.
-    bound = {b["roleRef"]["name"] for b in split["clusterrolebindings"]}
+    # ClusterRoles with no (CSV-expressible) subject cannot be
+    # expressed as a CSV clusterPermissions entry (aggregation-only,
+    # like aggregate-kubusan-view, or foreign-namespace bindings) ->
+    # ship as cluster-scoped extra.
+    bound = {b["roleRef"]["name"] for b in split["clusterrolebindings"]
+             if b not in split["extras"]}
     for name, role in split["clusterroles"].items():
         if name not in bound:
             split["extras"].append(role)
@@ -660,6 +697,13 @@ def main():
         "VolumeSnapshotClass": lambda o: "volume-snapshot-class.yaml",
         "PriorityClass": lambda o: f"{o['metadata']['name']}.priorityclass.yaml",
         "ClusterRole": lambda o: f"{o['metadata']['name']}.clusterrole.yaml",
+        # Metrics surface (issue #285) and the foreign-subject scrape
+        # RBAC that no CSV entry can express.
+        "Service": lambda o: f"{o['metadata']['name']}.service.yaml",
+        "ServiceMonitor": lambda o: f"{o['metadata']['name']}.servicemonitor.yaml",
+        "PrometheusRule": lambda o: f"{o['metadata']['name']}.prometheusrule.yaml",
+        "Role": lambda o: f"{o['metadata']['name']}.role.yaml",
+        "RoleBinding": lambda o: f"{o['metadata']['name']}.rolebinding.yaml",
     }
     others = [o for o in extras if o["kind"] != "DaemonSet"]
     for obj in others:

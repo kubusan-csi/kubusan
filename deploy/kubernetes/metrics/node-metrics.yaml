@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Headless Service over the node-controller-manager DaemonSet pods:
+# one endpoint per node, each serving the manager's Prometheus
+# metrics (:8080/metrics, -metrics-bind-address).  The ServiceMonitor
+# turns those endpoints into scrape targets.  Issue #285; semantics
+# and the metric list are documented in docs/5-operator.md ("Metrics").
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-controller-manager-metrics
+  namespace: kubusan-system
+  labels:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/component: node-controller-manager
+  annotations:
+    description: Per-node block I/O counters (kubusan_disk_*) for the KubuSAN storage nodes.
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/component: node-controller-manager
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: kubusan-node
+  namespace: kubusan-system
+  labels:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/component: node-controller-manager
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubusan
+      app.kubernetes.io/component: node-controller-manager
+  endpoints:
+    - port: metrics
+      path: /metrics
+      scheme: http

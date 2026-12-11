@@ -9,6 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
@@ -35,7 +36,10 @@ func newZapOptions() zap.Options {
 func RunClusterControllers() error {
 	var enableLeaderElection bool
 	var probeAddr string
+	var metricsAddr string
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080",
+		"The address the Prometheus metrics endpoint binds to (0 disables it).")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -54,6 +58,7 @@ func RunClusterControllers() error {
 			},
 		},
 		HealthProbeBindAddress:  probeAddr,
+		Metrics:                 metricsserver.Options{BindAddress: metricsAddr},
 		LeaderElection:          enableLeaderElection,
 		LeaderElectionID:        "dbe08e41." + config.Domain,
 		LeaderElectionNamespace: config.Namespace,
@@ -91,7 +96,10 @@ func RunClusterControllers() error {
 
 func RunNodeControllers() error {
 	var probeAddr string
+	var metricsAddr string
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080",
+		"The address the Prometheus metrics endpoint binds to (0 disables it).")
 	flag.IntVar(&config.MaxConcurrentReconciles, "max-concurrent-reconciles", 10, "The number of objects that a given controller can reconcile at once.")
 	opts := newZapOptions()
 	opts.BindFlags(flag.CommandLine)
@@ -118,6 +126,7 @@ func RunNodeControllers() error {
 			},
 		},
 		HealthProbeBindAddress: probeAddr,
+		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 	}
 
 	return runManager(ctrlOpts, []func(ctrl.Manager) error{
@@ -128,6 +137,9 @@ func RunNodeControllers() error {
 		nodecontrollers.SetUpVolumeNodeReconciler,
 		nodecontrollers.SetUpKubuSanStorageNodeReconciler,
 		nodecontrollers.SetUpDeviceInventoryRunner,
+		// Block I/O counters on the manager's metrics endpoint
+		// (issue #285; -metrics-bind-address, docs/5 "Metrics").
+		nodecontrollers.SetUpBlockIOMetrics,
 	})
 }
 

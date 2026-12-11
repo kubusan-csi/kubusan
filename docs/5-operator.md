@@ -374,6 +374,71 @@ requires the console and nothing in it bypasses the gates — the
 `Covered` quorum and the `enableSetup` opt-in guard mutations no
 matter which client submitted them.
 
+## Metrics
+
+The node manager exposes **per-device block I/O counters** on its
+Prometheus endpoint (issue #285): cumulative `/proc/diskstats` values,
+one row per LUN-level device, labelled `node`, `device` and `wwid` —
+and the `wwid` is the same canonical id `kdevinv` uses, so load joins
+onto the inventory without translation.
+
+| Metric (per `node`,`device`,`wwid`) | Meaning |
+|---|---|
+| `kubusan_disk_reads_completed_total`, `..._writes_completed_total` | completed I/Os (cumulative) |
+| `kubusan_disk_read_bytes_total`, `..._written_bytes_total` | bytes (cumulative) |
+| `kubusan_disk_reads_merged_total`, `..._writes_merged_total` | merged requests (cumulative) |
+| `kubusan_disk_read_seconds_total`, `..._write_seconds_total` | accumulated time in read/write (the `await` numerator) |
+| `kubusan_disk_io_seconds_total` | time the device had I/O in flight (the `%util` numerator) |
+| `kubusan_disk_io_weighted_seconds_total` | weighted in-flight time (queue depth) |
+| `kubusan_disk_io_in_progress` | instantaneous queue depth |
+
+**Multipath discipline:** a LUN behind multipath appears in
+`/proc/diskstats` as the dm parent *and* once per path disk. The
+exporter counts the parent only (its canonical id equals the
+inventory's); path disks, LVM's own dm devices, partitions and
+loop/ram are never emitted, so summing the fleet's numbers is honest.
+
+**Scraping (OpenShift).** The endpoint (`:8080/metrics`,
+`-metrics-bind-address 0` disables) is wired out of the box: the
+operand reconciler creates the headless Service, the ServiceMonitor
+and the recording-rule PrometheusRule as operands — the two
+`monitoring.coreos.com` kinds deferring until the API exists — plus
+the `kubusan-metrics-scrape` Role/RoleBinding for
+`openshift-monitoring/prometheus-k8s`, and labels the driver namespace
+`openshift.io/cluster-monitoring=true`. Requires user-workload
+monitoring to be enabled (cluster-monitoring-config
+`enableUserWorkload: true`).
+
+**Plain Kubernetes.** Apply the overlay once (it is deliberately not
+in the base kustomization, since the monitoring API is optional):
+`kubectl apply -k deploy/kubernetes/metrics`, then bind *your*
+Prometheus service account to the `kubusan-metrics-scrape` Role in
+the driver namespace.
+
+**The iostat columns** are precomputed recording rules (5 m windows),
+per device and rolled up per node:
+
+| Recording rule | iostat equivalent |
+|---|---|
+| `kubusan:disk_read_kbytes_per_second` / `..._write_kbytes_per_second` | `kB_read/s`, `kB_wrtn/s` |
+| `kubusan:disk_megabytes_per_second` | read+write throughput |
+| `kubusan:disk_await_milliseconds` | `await` (avg I/O completion time) |
+| `kubusan:disk_percent_busy` | `%util` |
+| `kubusan:node_disk_*` (same suffixes, plus `node_disk_max_percent_busy`) | one row per node |
+
+Example — the per-node table (a PromQL-metrics browser query or a
+Grafana table):
+
+```promql
+sum by (node) (kubusan:node_disk_read_kbytes_per_second)
+sum by (node) (kubusan:node_disk_write_kbytes_per_second)
+max by (node) (kubusan:node_disk_max_percent_busy)
+```
+
+and per LUN, annotated with what the inventory says about the device:
+`kubusan:disk_percent_busy * on (wwid) group_left(...) ` joined with
+the inventory gauges (issue #286 builds that second half).
+
 ## Install from a subscription
 
 The complete operator install — serving the package yourself while the

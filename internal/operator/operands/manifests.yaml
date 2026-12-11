@@ -267,6 +267,10 @@ spec:
           initialDelaySeconds: 15
           periodSeconds: 20
         name: manager
+        ports:
+        - containerPort: 8080
+          name: metrics
+          protocol: TCP
         readinessProbe:
           httpGet:
             path: /readyz
@@ -345,6 +349,123 @@ metadata:
   name: kubusan-node-critical
 preemptionPolicy: PreemptLowerPriority
 value: 900000000
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  labels:
+    app.kubernetes.io/component: node-controller-manager
+    app.kubernetes.io/name: kubusan
+  name: kubusan-disk
+spec:
+  groups:
+  - name: kubusan.disk
+    rules:
+    - expr: sum by (node, device, wwid) (rate(kubusan_disk_read_bytes_total[5m]))
+        / 1024
+      record: kubusan:disk_read_kbytes_per_second
+    - expr: sum by (node, device, wwid) (rate(kubusan_disk_written_bytes_total[5m]))
+        / 1024
+      record: kubusan:disk_write_kbytes_per_second
+    - expr: (sum by (node, device, wwid) (rate(kubusan_disk_read_bytes_total[5m]))
+        + sum by (node, device, wwid) (rate(kubusan_disk_written_bytes_total[5m])))
+        / 1000000
+      record: kubusan:disk_megabytes_per_second
+    - expr: 1000 * (sum by (node, device, wwid) (rate(kubusan_disk_read_seconds_total[5m]))
+        + sum by (node, device, wwid) (rate(kubusan_disk_write_seconds_total[5m])))
+        / clamp_min(sum by (node, device, wwid) (rate(kubusan_disk_reads_completed_total[5m]))
+        + sum by (node, device, wwid) (rate(kubusan_disk_writes_completed_total[5m])),
+        1e-9)
+      record: kubusan:disk_await_milliseconds
+    - expr: 100 * sum by (node, device, wwid) (rate(kubusan_disk_io_seconds_total[5m]))
+      record: kubusan:disk_percent_busy
+  - name: kubusan.disk.node
+    rules:
+    - expr: sum by (node) (rate(kubusan_disk_read_bytes_total[5m])) / 1024
+      record: kubusan:node_disk_read_kbytes_per_second
+    - expr: sum by (node) (rate(kubusan_disk_written_bytes_total[5m])) / 1024
+      record: kubusan:node_disk_write_kbytes_per_second
+    - expr: (sum by (node) (rate(kubusan_disk_read_bytes_total[5m])) + sum by
+        (node) (rate(kubusan_disk_written_bytes_total[5m]))) / 1000000
+      record: kubusan:node_disk_megabytes_per_second
+    - expr: 1000 * (sum by (node) (rate(kubusan_disk_read_seconds_total[5m]))
+        + sum by (node) (rate(kubusan_disk_write_seconds_total[5m]))) / clamp_min(sum
+        by (node) (rate(kubusan_disk_reads_completed_total[5m])) + sum by (node)
+        (rate(kubusan_disk_writes_completed_total[5m])), 1e-9)
+      record: kubusan:node_disk_await_milliseconds
+    - expr: max by (node) (100 * rate(kubusan_disk_io_seconds_total[5m]))
+      record: kubusan:node_disk_max_percent_busy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: kubusan
+  name: kubusan-metrics-scrape
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - endpoints
+  - services
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: kubusan
+  name: kubusan-metrics-scrape
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kubusan-metrics-scrape
+subjects:
+- kind: ServiceAccount
+  name: prometheus-k8s
+  namespace: openshift-monitoring
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    description: Per-node block I/O counters (kubusan_disk_*) for the KubuSAN
+      storage nodes.
+  labels:
+    app.kubernetes.io/component: node-controller-manager
+    app.kubernetes.io/name: kubusan
+  name: node-controller-manager-metrics
+spec:
+  clusterIP: None
+  ports:
+  - name: metrics
+    port: 8080
+    protocol: TCP
+    targetPort: metrics
+  selector:
+    app.kubernetes.io/component: node-controller-manager
+    app.kubernetes.io/name: kubusan
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    app.kubernetes.io/component: node-controller-manager
+    app.kubernetes.io/name: kubusan
+  name: kubusan-node
+spec:
+  endpoints:
+  - path: /metrics
+    port: metrics
+    scheme: http
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: node-controller-manager
+      app.kubernetes.io/name: kubusan
 ---
 apiVersion: snapshot.storage.k8s.io/v1
 deletionPolicy: Delete
