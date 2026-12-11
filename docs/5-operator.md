@@ -437,7 +437,31 @@ max by (node) (kubusan:node_disk_max_percent_busy)
 
 and per LUN, annotated with what the inventory says about the device:
 `kubusan:disk_percent_busy * on (wwid) group_left(...) ` joined with
-the inventory gauges (issue #286 builds that second half).
+the inventory gauges.
+
+**Inventory and capacity gauges** (issue #286) come from the cluster
+controller (the fleet view already distilled onto the CRs):
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `kubusan_inventory_device_size_bytes` | `wwid,vg` | fleet view: freshest reported size |
+| `kubusan_inventory_device_seen_on_nodes` | `wwid,vg` | fresh nodes seeing the disk (>1 = shared) |
+| `kubusan_inventory_device_pv_on_nodes` | `wwid,vg` | fresh nodes seeing a PV on it |
+| `kubusan_inventory_node_device_size_bytes` | `node,wwid,vg` | the node's own scan |
+| `kubusan_storage_vg_exists` | `storage,vg` | managed VG seen on ≥1 node |
+| `kubusan_storage_vg_size_bytes` / `..._free_bytes` / `..._used_percent` | `storage,vg` | capacity trio from `status.vg` |
+
+`storage` names the KubuSanStorage resource. Scrape wiring: the same
+overlay adds the cluster Service + a `kubusan-cluster` ServiceMonitor
+(the `kubusan-metrics-scrape` Role already covers the namespace).
+A device table joining load and inventory, straight from the metrics
+browser:
+
+```promql
+kubusan:disk_percent_busy
+  * on (wwid) group_left (vg)
+kubusan_inventory_device_size_bytes > 0
+```
 
 ## Install from a subscription
 

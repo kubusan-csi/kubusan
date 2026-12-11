@@ -55,6 +55,12 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+              # Inventory/capacity gauges (issue #286); scraped via
+              # deploy/kubernetes/metrics (docs/5 "Metrics").
           livenessProbe:
             httpGet:
               path: /healthz
