@@ -221,9 +221,22 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 }
 
 // planGate decides whether this node may act at all: the cluster's
-// Covered=True verdict must be fresh (it is the quorum decision,
-// issue #131 design point 3 - without it setup is refused with the
-// named reason the condition already carries).
+// Covered=True verdict must describe the CR's CURRENT spec generation
+// and be fresh (it is the quorum decision, issue #131 design point 3 -
+// without it setup is refused with the named reason the condition
+// already carries).
+//
+// Generation tie (issue #309, KSA-06): a spec bump invalidates every
+// verdict about the older spec.  Without this tie, appending a LUN
+// could let an executor that already probed the new device run
+// pvcreate/vgextend on the spec event while the coverage check for
+// the new generation has never been computed (event-triggered node
+// reconcile vs the cluster's 60 s requeue).  The cluster stamps both
+// status.observedGeneration and each condition's observedGeneration
+// from cr.Generation on every recompute, so requiring equality on
+// both closes the gate from the bump until the fresh verdict lands.
+// A Covered condition carried over from before the stamping upgrade
+// has observedGeneration 0: like any older generation, it is stale.
 //
 // Freshness is measured on the REPORTS behind the verdict, not on the
 // condition's LastTransitionTime: that timestamp only moves when the
@@ -238,8 +251,14 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 // setupCoveredStaleness. If the cluster side ever stopped watching,
 // the reports age out and the gate closes as intended.
 func planGate(cr *v1alpha1.KubuSanStorage, now time.Time) bool {
+	if cr.Status.ObservedGeneration != cr.Generation {
+		return false
+	}
 	c := metaFind(cr.Status.Conditions, v1alpha1.StorageConditionCovered)
 	if c == nil || c.Status != metav1.ConditionTrue {
+		return false
+	}
+	if c.ObservedGeneration != cr.Generation {
 		return false
 	}
 	if len(cr.Status.Nodes) == 0 {

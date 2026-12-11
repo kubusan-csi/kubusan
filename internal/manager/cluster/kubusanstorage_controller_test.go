@@ -82,6 +82,79 @@ func TestStatusFullyCoveredAndConfigured(t *testing.T) {
 	}
 }
 
+// Issue #309 (KSA-06): every verdict this controller derives must say
+// which spec generation it describes, or the node-side setup gate
+// cannot tell a current Covered=True from a leftover one.
+func TestStatusConditionsCarryObservedGeneration(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a"},
+		nodeEntry("n1", 0, []string{"ww-a"}, true, []string{"ww-a"}),
+	)
+
+	status := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+
+	if len(status.Conditions) != 4 {
+		t.Fatalf("conditions = %+v, want Covered/Configured/Setup/Abnormal", status.Conditions)
+	}
+	for _, c := range status.Conditions {
+		if c.ObservedGeneration != cr.Generation {
+			t.Errorf("condition %s ObservedGeneration = %d, want %d",
+				c.Type, c.ObservedGeneration, cr.Generation)
+		}
+	}
+}
+
+// Issue #309 (KSA-06): a spec bump closes the node-side gate until a
+// fresh verdict lands.  Landing means: the recompute stamps every
+// condition at the new generation, and the re-stamp alone counts as a
+// status change so the SSA write actually happens (LastTransitionTime
+// must NOT move - the verdict did not flip).
+func TestStatusGenerationBumpRestampsCovered(t *testing.T) {
+	now := time.Now()
+	cr := testCR([]string{"ww-a"},
+		nodeEntry("n1", 0, []string{"ww-a", "ww-b"}, true, []string{"ww-a"}),
+	)
+	first := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+	cr.Status.ObservedGeneration = first.ObservedGeneration
+	cr.Status.Conditions = first.Conditions
+	oldCovered := cond(t, first, StorageConditionCovered)
+
+	// Append LUN ww-b (generation 3 -> 4); the node already sees it,
+	// so the verdict stays True - but at the new stamp, and that
+	// re-stamp alone must trigger the write which reopens the gate.
+	cr.Generation = 4
+	cr.Spec.Devices = append(cr.Spec.Devices, v1alpha1.StorageDevice{WWID: "ww-b"})
+	second := computeKubuSanStorageStatus(cr, []string{"n1"}, now)
+
+	c := cond(t, second, StorageConditionCovered)
+	if c.Status != metav1.ConditionTrue {
+		t.Errorf("Covered = %+v, want True (device visible)", c)
+	}
+	if c.ObservedGeneration != 4 {
+		t.Errorf("Covered ObservedGeneration = %d, want 4", c.ObservedGeneration)
+	}
+	if !c.LastTransitionTime.Equal(&oldCovered.LastTransitionTime) {
+		t.Error("re-stamp must not fake a transition")
+	}
+	if !storageStatusChanged(cr.Status, second) {
+		t.Error("re-stamped verdict must trigger the status write")
+	}
+
+	// The hazard case: the appended LUN is NOT visible on every
+	// expected node, so the fresh verdict at generation 4 is False -
+	// the gate reads Covered=False and setup stays blocked.
+	cr.Status.ObservedGeneration = second.ObservedGeneration
+	cr.Status.Conditions = second.Conditions
+	third := computeKubuSanStorageStatus(cr, []string{"n1", "n2"}, now)
+	c = cond(t, third, StorageConditionCovered)
+	if c.Status != metav1.ConditionFalse || c.Reason != "MissingNodeReports" {
+		t.Errorf("Covered = %+v, want False/MissingNodeReports for the silent node", c)
+	}
+	if c.ObservedGeneration != 4 {
+		t.Errorf("Covered ObservedGeneration = %d, want 4", c.ObservedGeneration)
+	}
+}
+
 // Issue #273: derived usage for printer columns and the console.
 func TestStatusVGUsedPercent(t *testing.T) {
 	now := time.Now()

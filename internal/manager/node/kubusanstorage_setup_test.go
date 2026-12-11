@@ -247,11 +247,11 @@ func TestPlanGate(t *testing.T) {
 	if actionsForMe(cr, "n1", now) != nil {
 		t.Error("no Covered condition must block actions")
 	}
-	setCondOn(cr, v1alpha1.StorageConditionCovered, metav1.ConditionFalse, "x", "x", now)
+	setCoveredOn(cr, metav1.ConditionFalse, "x", "x", now, 0)
 	if actionsForMe(cr, "n1", now) != nil {
 		t.Error("Covered=False must block actions")
 	}
-	setCondOn(cr, v1alpha1.StorageConditionCovered, metav1.ConditionTrue, "x", "x", now)
+	setCoveredOn(cr, metav1.ConditionTrue, "x", "x", now, 0)
 	cr.Status.Nodes = []v1alpha1.NodeStorageState{{
 		Name: "n1", ObservedAt: metav1.NewTime(now),
 		DeviceWWIDs: []string{"ww-a"},
@@ -263,8 +263,8 @@ func TestPlanGate(t *testing.T) {
 	// only moves on flips, and the opt-in normally comes minutes after
 	// the last one (issue #263 - gating on the flip wedged setup
 	// forever in the live grow E2E).
-	setCondOn(cr, v1alpha1.StorageConditionCovered, metav1.ConditionTrue, "x", "x",
-		now.Add(-setupCoveredStaleness-time.Hour))
+	setCoveredOn(cr, metav1.ConditionTrue, "x", "x",
+		now.Add(-setupCoveredStaleness-time.Hour), 0)
 	if got := actionsForMe(cr, "n1", now); len(got) == 0 {
 		t.Error("steadily-True Covered with fresh reports must act (issue #263)")
 	}
@@ -285,18 +285,78 @@ func TestPlanGate(t *testing.T) {
 	}
 }
 
-func setCondOn(cr *v1alpha1.KubuSanStorage, condType string, status metav1.ConditionStatus,
-	reason, msg string, ts time.Time) {
+// Issue #309 (KSA-06): a Covered=True made about an older spec
+// generation must not authorize destructive setup.  Scenario as it
+// raced live: LUN appended, node informer delivers the spec bump,
+// executor already sees the device - only the generation tie closes
+// the gate until the cluster has recomputed coverage.
+func TestPlanGateGenerationTie(t *testing.T) {
+	now := time.Now()
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "ww-a"}, v1alpha1.StorageDevice{WWID: "ww-b"})
+	cr.Generation = 4
+	cr.Status.ObservedGeneration = 4
+	cr.Status.Nodes = []v1alpha1.NodeStorageState{{
+		Name: "n1", ObservedAt: metav1.NewTime(now),
+		DeviceWWIDs: []string{"ww-a", "ww-b"},
+	}}
+	setCoveredOn(cr, metav1.ConditionTrue,
+		"AllNodesCovered", "all covered", now, 4)
+	if got := actionsForMe(cr, "n1", now); len(got) == 0 {
+		t.Fatal("Covered=True stamped at the current generation must act")
+	}
+
+	// Spec bump (the LUN-C append): the node sees generation 5 while
+	// status and verdict still describe 4 - gate closed.
+	cr.Generation = 5
+	if actionsForMe(cr, "n1", now) != nil {
+		t.Error("bumped generation with a status of an older one must block actions")
+	}
+
+	// Even if the status-level observedGeneration were current, a
+	// Covered condition stamped at an older generation describes an
+	// older coverage decision and must not act.
+	cr.Status.ObservedGeneration = 5
+	setCoveredOn(cr, metav1.ConditionTrue,
+		"AllNodesCovered", "all covered", now, 4)
+	if actionsForMe(cr, "n1", now) != nil {
+		t.Error("Covered stamped at an older generation must block actions")
+	}
+
+	// Upgrade transition: an existing object carries status
+	// observedGeneration but conditions without any stamp (0); zero is
+	// never the current generation, so it reads as stale too.
+	setCoveredOn(cr, metav1.ConditionTrue,
+		"AllNodesCovered", "all covered", now, 0)
+	if actionsForMe(cr, "n1", now) != nil {
+		t.Error("Covered without observedGeneration (pre-upgrade object) must block actions")
+	}
+
+	// Fresh verdict for generation 5 (the cluster's recompute landed,
+	// stamping status and condition together): gate opens.
+	setCoveredOn(cr, metav1.ConditionTrue,
+		"AllNodesCovered", "all covered", now, 5)
+	if got := actionsForMe(cr, "n1", now); len(got) == 0 {
+		t.Error("fresh verdict stamped at the current generation must act")
+	}
+}
+
+// setCoveredOn overwrites (or appends) the Covered condition with the
+// given verdict, transition time and generation stamp - the test-side
+// stand-in for the cluster controller's setCond.
+func setCoveredOn(cr *v1alpha1.KubuSanStorage, status metav1.ConditionStatus,
+	reason, msg string, ts time.Time, observedGen int64) {
+	const condType = v1alpha1.StorageConditionCovered
 	for i := range cr.Status.Conditions {
 		if cr.Status.Conditions[i].Type == condType {
 			cr.Status.Conditions[i].Status = status
 			cr.Status.Conditions[i].LastTransitionTime = metav1.NewTime(ts)
+			cr.Status.Conditions[i].ObservedGeneration = observedGen
 			return
 		}
 	}
 	cr.Status.Conditions = append(cr.Status.Conditions, metav1.Condition{
 		Type: condType, Status: status, Reason: reason, Message: msg,
-		LastTransitionTime: metav1.NewTime(ts),
+		LastTransitionTime: metav1.NewTime(ts), ObservedGeneration: observedGen,
 	})
 }
 
