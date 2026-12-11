@@ -73,6 +73,9 @@ func TestCreateVolumeCapacityEdges(t *testing.T) {
 	}{
 		{"minimum exceeds maximum", &csi.CapacityRange{RequiredBytes: 200 * mib, LimitBytes: 100 * mib}, codes.InvalidArgument},
 		{"limit smaller than one extent", &csi.CapacityRange{RequiredBytes: 1, LimitBytes: 2}, codes.OutOfRange},
+		// Issue #312 (KSA-09): a limit-only request whose limit rounds
+		// below one extent used to silently produce capacity 0.
+		{"limit-only below one extent", &csi.CapacityRange{LimitBytes: 2 * mib}, codes.OutOfRange},
 		{"overflow when rounding", &csi.CapacityRange{RequiredBytes: math.MaxInt64}, codes.OutOfRange},
 	}
 	for _, tc := range tests {
@@ -87,6 +90,8 @@ func TestCreateVolumeCapacityEdges(t *testing.T) {
 
 // A request with only a limit (no required) must validate; creation then
 // waits on a reconciler that never runs in the fake, so it times out.
+// Issue #312 (KSA-09): the recorded size must be the largest extent
+// multiple within the limit, never zero.
 func TestCreateVolumeLimitOnly(t *testing.T) {
 	fakeClient := buildFakeClient(t)
 	s := newControllerServer(fakeClient)
@@ -98,6 +103,17 @@ func TestCreateVolumeLimitOnly(t *testing.T) {
 	req.CapacityRange = &csi.CapacityRange{LimitBytes: 64 * mib}
 	if _, err := s.CreateVolume(ctx, req); err == nil {
 		t.Fatal("expected watch timeout, got success")
+	}
+
+	list := &v1alpha1.VolumeList{}
+	if err := fakeClient.List(context.Background(), list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("volumes = %d, want 1", len(list.Items))
+	}
+	if list.Items[0].Spec.SizeBytes != 64*mib {
+		t.Errorf("SizeBytes = %d, want 64 MiB within the limit, not 0", list.Items[0].Spec.SizeBytes)
 	}
 }
 
@@ -465,6 +481,136 @@ func TestCreateVolumeIdempotentAfterSourceDeleted(t *testing.T) {
 			_, err := s.CreateVolume(ctx, req)
 			requireCode(t, err, codes.AlreadyExists)
 		})
+	})
+}
+
+// Issue #312 (KSA-09): a clone destination must be at least as large as
+// the source logical volume - the node copies the source in full, so an
+// under-sized clone fails the copy and re-queues forever.  Checking only
+// against limit_bytes was not enough: without a limit - or with a limit
+// far above the source - an under-sized destination sailed through and
+// the doomed volume was created.
+func TestCreateVolumeCloneDestinationSmallerThanSource(t *testing.T) {
+	tests := []struct {
+		name string
+		rng  *csi.CapacityRange
+	}{
+		{"required below source, no limit", &csi.CapacityRange{RequiredBytes: 50 * mib}},
+		{"required below source, limit far above it", &csi.CapacityRange{RequiredBytes: 50 * mib, LimitBytes: 500 * mib}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := makeVolume("pvc-src", 100*mib, nil)
+			fakeClient := buildFakeClient(t, src)
+			s := newControllerServer(fakeClient)
+			ctx := context.Background()
+
+			req := createReq("pvc-clone", 0)
+			req.CapacityRange = tc.rng
+			req.VolumeContentSource = volumeSource(src.Name)
+			_, err := s.CreateVolume(ctx, req)
+			requireCode(t, err, codes.OutOfRange)
+
+			// The rejection must land before any storage is created.
+			list := &v1alpha1.VolumeList{}
+			if err := fakeClient.List(ctx, list); err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Items) != 1 || list.Items[0].Name != src.Name {
+				t.Errorf("rejected clone left %d volumes behind, want only the source", len(list.Items))
+			}
+		})
+	}
+
+	t.Run("destination equal to source is accepted", func(t *testing.T) {
+		src := makeVolume("pvc-src", 100*mib, nil)
+		fakeClient := buildFakeClient(t, src)
+		s := newControllerServer(fakeClient)
+
+		// Nobody reconciles the fake cluster, so the call times out on
+		// the availability watch after recording the clone.
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+
+		req := createReq("pvc-clone", 100*mib)
+		req.VolumeContentSource = volumeSource(src.Name)
+		if _, err := s.CreateVolume(ctx, req); err == nil {
+			t.Fatal("expected watch timeout, got success")
+		}
+
+		list := &v1alpha1.VolumeList{}
+		if err := fakeClient.List(ctx, list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Items) != 2 {
+			t.Fatalf("volumes = %d, want the source plus the accepted clone", len(list.Items))
+		}
+		var clone *v1alpha1.Volume
+		for i := range list.Items {
+			if list.Items[i].Name != src.Name {
+				clone = &list.Items[i]
+			}
+		}
+		if clone == nil || clone.Spec.SizeBytes != 100*mib {
+			t.Errorf("clone = %+v, want 100 MiB recorded", clone)
+		}
+	})
+}
+
+// Issue #312 (KSA-09), snapshot analogue: a restore destination smaller
+// than the captured snapshot size fails the node-side copy for good, so
+// it must be refused with OutOfRange before any storage exists.
+func TestCreateVolumeRestoreDestinationSmallerThanSnapshot(t *testing.T) {
+	// makeSnapshot captures 50 MiB.
+	const snapName = "snapshot-a0000000-1111-2222-3333-444444444444"
+
+	t.Run("below snapshot size rejected before create", func(t *testing.T) {
+		snap := makeSnapshot(snapName, "pvc-src", nil)
+		fakeClient := buildFakeClient(t, snap)
+		s := newControllerServer(fakeClient)
+		ctx := context.Background()
+
+		req := createReq("pvc-restore", 20*mib)
+		req.CapacityRange.LimitBytes = 500 * mib
+		req.VolumeContentSource = snapshotSource(snapName)
+		_, err := s.CreateVolume(ctx, req)
+		requireCode(t, err, codes.OutOfRange)
+
+		list := &v1alpha1.VolumeList{}
+		if err := fakeClient.List(ctx, list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Items) != 0 {
+			t.Errorf("rejected restore created %d volumes, want none", len(list.Items))
+		}
+	})
+
+	t.Run("request equal to snapshot size accepted", func(t *testing.T) {
+		snap := makeSnapshot(snapName, "pvc-src", nil)
+		fakeClient := buildFakeClient(t, snap)
+		s := newControllerServer(fakeClient)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+
+		req := createReq("pvc-restore", 50*mib)
+		req.VolumeContentSource = snapshotSource(snapName)
+		if _, err := s.CreateVolume(ctx, req); err == nil {
+			t.Fatal("expected watch timeout, got success")
+		}
+
+		list := &v1alpha1.VolumeList{}
+		if err := fakeClient.List(ctx, list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Items) != 1 {
+			t.Fatalf("volumes = %d, want the accepted restore", len(list.Items))
+		}
+		// The 50 MiB request is rounded up to the next 4 MiB extent
+		// boundary (52 MiB), which still meets the snapshot minimum.
+		if list.Items[0].Spec.SizeBytes != 52*mib {
+			t.Errorf("restore size = %d, want 52 MiB (50 MiB rounded up to the extent size)", list.Items[0].Spec.SizeBytes)
+		}
 	})
 }
 
