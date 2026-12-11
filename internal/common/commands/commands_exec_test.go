@@ -172,11 +172,15 @@ func TestLvmLvUpdateCounterIfLower(t *testing.T) {
 }
 
 func TestLvmLvCreateIdempotent(t *testing.T) {
-	fake := fakeexec.New(t)
+	// One fake per subtest: the "already exists" cases script sequenced
+	// responses (lvcreate loss, then the lvs tag verification), and a
+	// queued fake would shadow any later fixed-response Add on the same
+	// fake instance.
 
 	t.Run("success with binding tag", func(t *testing.T) {
+		fake := fakeexec.New(t)
 		fake.Add("lvm", 0, "")
-		if _, err := commands.LvmLvCreateIdempotent("ns/pvc-1", "-n", "lv1", "vg0"); err != nil {
+		if _, err := commands.LvmLvCreateIdempotent("ns/pvc-1", "--devicesfile", "vg0", "-n", "lv1", "vg0"); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		calls := fake.Calls("lvm")
@@ -184,36 +188,219 @@ func TestLvmLvCreateIdempotent(t *testing.T) {
 			t.Fatalf("recorded %d calls, want 1", len(calls))
 		}
 		wantTag := config.Domain + "/binding=ns/pvc-1"
-		if !containsSeq(calls[0], "lvcreate", "--addtag", commands.ManagedTag, "--addtag", wantTag, "-n", "lv1") {
+		if !containsSeq(calls[0], "lvcreate", "--addtag", commands.ManagedTag, "--addtag", wantTag) {
 			t.Errorf("call = %v, want lvcreate with managed tag %q and binding tag %q", calls[0], commands.ManagedTag, wantTag)
+		}
+		if !containsSeq(calls[0], "--devicesfile", "vg0", "-n", "lv1") {
+			t.Errorf("call = %v, want the vg scoping followed by the LV name", calls[0])
 		}
 	})
 
 	t.Run("managed tag is stamped even without a binding", func(t *testing.T) {
+		fake := fakeexec.New(t)
 		fake.Add("lvm", 0, "")
-		if _, err := commands.LvmLvCreateIdempotent("", "-n", "lv1", "vg0"); err != nil {
+		if _, err := commands.LvmLvCreateIdempotent("", "--devicesfile", "vg0", "-n", "lv1", "vg0"); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		calls := fake.Calls("lvm")
-		if len(calls) != 2 {
-			t.Fatalf("recorded %d calls, want 2", len(calls))
+		if len(calls) != 1 {
+			t.Fatalf("recorded %d calls, want 1", len(calls))
 		}
-		if !containsSeq(calls[1], "lvcreate", "--addtag", commands.ManagedTag, "-n", "lv1") {
-			t.Errorf("call = %v, want lvcreate stamped with %q", calls[1], commands.ManagedTag)
+		if !containsSeq(calls[0], "lvcreate", "--addtag", commands.ManagedTag, "--devicesfile", "vg0", "-n", "lv1") {
+			t.Errorf("call = %v, want lvcreate stamped with %q", calls[0], commands.ManagedTag)
 		}
 	})
 
-	t.Run("already exists is suppressed", func(t *testing.T) {
-		fake.Add("lvm", 1, "  Can't create logical volume lv1 in volume group vg0: Volume already exists.\n")
-		if _, err := commands.LvmLvCreateIdempotent("", "-n", "lv1", "vg0"); err != nil {
-			t.Errorf("expected \"already exists\" error to be suppressed, got %v", err)
+	// The KSA-30 sentinels (issue #307): "already exists" is idempotent
+	// success only for LVs whose tags prove KubuSAN ownership.
+
+	t.Run("already exists with managed tag is suppressed", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 1, Stdout: "  Can't create logical volume lv1 in volume group vg0: Volume already exists."},
+			fakeexec.Result{ExitCode: 0, Stdout: commands.ManagedTag + ",kubusan.io/binding=ns/pvc-1"},
+		)
+		if _, err := commands.LvmLvCreateIdempotent("ns/pvc-1", "--devicesfile", "vg0", "--name", "lv1", "vg0"); err != nil {
+			t.Fatalf("our own pre-existing LV must stay idempotent success, got %v", err)
+		}
+		calls := fake.Calls("lvm")
+		if len(calls) != 2 {
+			t.Fatalf("recorded %d calls, want lvcreate followed by the lvs tag check", len(calls))
+		}
+		if !containsSeq(calls[1], "lvs", "--devicesfile", "vg0") || !containsSeq(calls[1], "--options", "lv_tags") || !containsSeq(calls[1], "vg0/lv1") {
+			t.Errorf("verification call = %v, want lvs --options lv_tags of vg0/lv1", calls[1])
+		}
+	})
+
+	t.Run("already exists with only the matching binding tag is suppressed", func(t *testing.T) {
+		// Volumes predating ManagedTag are recognised by the binding tag
+		// of this very binding (see the ManagedTag comment).
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 1, Stdout: "  Can't create logical volume lv1 in volume group vg0: Volume already exists."},
+			fakeexec.Result{ExitCode: 0, Stdout: config.Domain + "/binding=ns/pvc-1"},
+		)
+		if _, err := commands.LvmLvCreateIdempotent("ns/pvc-1", "--devicesfile", "vg0", "--name", "lv1", "vg0"); err != nil {
+			t.Fatalf("legacy volume with our binding tag must stay idempotent success, got %v", err)
+		}
+	})
+
+	t.Run("already exists foreign LV without tags is a hard error", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 1, Stdout: "  Can't create logical volume lv1 in volume group vg0: Volume already exists."},
+			fakeexec.Result{ExitCode: 0, Stdout: "-"},
+		)
+		_, err := commands.LvmLvCreateIdempotent("ns/pvc-1", "--devicesfile", "vg0", "--name", "lv1", "vg0")
+		if err == nil {
+			t.Fatal("a same-name foreign LV must not be adopted")
+		}
+		if !strings.Contains(err.Error(), "refusing to adopt") {
+			t.Errorf("error %q does not name the refusal", err)
+		}
+		// The original lvcreate failure must stay readable.
+		if !strings.Contains(err.Error(), "already exists") {
+			t.Errorf("error %q lost the original lvcreate failure", err)
+		}
+	})
+
+	t.Run("already exists LV with a different binding is a hard error", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 1, Stdout: "  Can't create logical volume lv1 in volume group vg0: Volume already exists."},
+			fakeexec.Result{ExitCode: 0, Stdout: config.Domain + "/binding=ns/pvc-2"},
+		)
+		if _, err := commands.LvmLvCreateIdempotent("ns/pvc-1", "--devicesfile", "vg0", "--name", "lv1", "vg0"); err == nil {
+			t.Fatal("an LV bound to a different binding must not be adopted")
+		}
+	})
+
+	t.Run("already exists with unreadable tags is a hard error", func(t *testing.T) {
+		// Transient verification failures must not silently adopt either:
+		// we must not guess about ownership.
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 1, Stdout: "  Can't create logical volume lv1 in volume group vg0: Volume already exists."},
+			fakeexec.Result{ExitCode: 5, Stdout: "  Cluster manager is not available"},
+		)
+		_, err := commands.LvmLvCreateIdempotent("ns/pvc-1", "--devicesfile", "vg0", "--name", "lv1", "vg0")
+		if err == nil {
+			t.Fatal("expected verification failure to be propagated")
+		}
+		if !strings.Contains(err.Error(), "cannot verify ownership") {
+			t.Errorf("error %q does not name the verification failure", err)
+		}
+	})
+
+	t.Run("already exists without a recognisable target is a hard error", func(t *testing.T) {
+		// No --devicesfile and no vg/lv path: the existing LV cannot be
+		// located for verification, so nothing may be suppressed.
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 1, "  Can't create logical volume lv1 in volume group vg0: Volume already exists.")
+		if _, err := commands.LvmLvCreateIdempotent("", "--type", "thin", "vg0"); err == nil {
+			t.Fatal("expected an unverifiable target to keep the error")
+		}
+		if calls := fake.Calls("lvm"); len(calls) != 1 {
+			t.Errorf("recorded %d calls, want 1 (no verification query without a target)", len(calls))
 		}
 	})
 
 	t.Run("other errors are preserved", func(t *testing.T) {
-		fake.Add("lvm", 5, "  Insufficient free space\n")
-		if _, err := commands.LvmLvCreateIdempotent("", "-n", "lv1", "vg0"); err == nil {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 5, "  Insufficient free space")
+		if _, err := commands.LvmLvCreateIdempotent("", "--devicesfile", "vg0", "--name", "lv1", "vg0"); err == nil {
 			t.Error("expected error to be propagated")
+		}
+		if calls := fake.Calls("lvm"); len(calls) != 1 {
+			t.Errorf("recorded %d calls, want 1 (no tag check for non-collisions)", len(calls))
+		}
+	})
+}
+
+func TestLvmLvRemoveIdempotent(t *testing.T) {
+	// KSA-30 (issue #307): a "not found" lvremove is only idempotent
+	// success once a fresh authoritative query confirms the LV is gone.
+
+	t.Run("genuinely missing LV is suppressed after fresh query", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 5, Stdout: "  Failed to find logical volume \"vg0/lv1\""},
+			fakeexec.Result{ExitCode: 5, Stdout: "  Failed to find logical volume \"vg0/lv1\""},
+		)
+		if _, err := commands.LvmLvRemoveIdempotent("--devicesfile", "vg0", "vg0/lv1"); err != nil {
+			t.Fatalf("removal of a genuinely missing LV must be idempotent success, got %v", err)
+		}
+		calls := fake.Calls("lvm")
+		if len(calls) != 2 {
+			t.Fatalf("recorded %d calls, want lvremove followed by the fresh lvs query", len(calls))
+		}
+		if !containsSeq(calls[1], "lvs", "--devicesfile", "vg0") || !containsSeq(calls[1], "vg0/lv1") {
+			t.Errorf("confirmation call = %v, want lvs of vg0/lv1", calls[1])
+		}
+	})
+
+	t.Run("gone volume group confirms absence", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 5, Stdout: "  Failed to find volume group \"vg0\""},
+			fakeexec.Result{ExitCode: 5, Stdout: "  Failed to find volume group \"vg0\""},
+		)
+		if _, err := commands.LvmLvRemoveIdempotent("--devicesfile", "vg0", "vg0/lv1"); err != nil {
+			t.Fatalf("a volume whose VG is gone is gone too, got %v", err)
+		}
+	})
+
+	t.Run("LV still present after a not-found error is a hard error", func(t *testing.T) {
+		// The stale-name trust hole: lvremove claims "not found" while a
+		// same-name LV answers the fresh query.
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 5, Stdout: "  Failed to find logical volume \"vg0/lv1\""},
+			fakeexec.Result{ExitCode: 0, Stdout: commands.ManagedTag},
+		)
+		_, err := commands.LvmLvRemoveIdempotent("--devicesfile", "vg0", "vg0/lv1")
+		if err == nil {
+			t.Fatal("a present LV must not be reported as removed")
+		}
+		if !strings.Contains(err.Error(), "still present") {
+			t.Errorf("error %q does not name the contradiction", err)
+		}
+	})
+
+	t.Run("transient confirmation failure is a hard error", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.AddSequence("lvm",
+			fakeexec.Result{ExitCode: 5, Stdout: "  Failed to find logical volume \"vg0/lv1\""},
+			fakeexec.Result{ExitCode: 5, Stdout: "  Cluster manager is not available"},
+		)
+		_, err := commands.LvmLvRemoveIdempotent("--devicesfile", "vg0", "vg0/lv1")
+		if err == nil {
+			t.Fatal("expected the unanswerable query to keep the error")
+		}
+		if !strings.Contains(err.Error(), "cannot confirm removal") {
+			t.Errorf("error %q does not name the confirmation failure", err)
+		}
+	})
+
+	t.Run("other errors are preserved without a confirmation query", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 5, "  Logical volume vg0/lv1 is active.  Use lvchange to deactivate it first.")
+		if _, err := commands.LvmLvRemoveIdempotent("--devicesfile", "vg0", "vg0/lv1"); err == nil {
+			t.Error("expected error to be propagated")
+		}
+		if calls := fake.Calls("lvm"); len(calls) != 1 {
+			t.Errorf("recorded %d calls, want 1 (no confirmation for non-absence errors)", len(calls))
+		}
+	})
+
+	t.Run("successful removal passes through", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "")
+		if _, err := commands.LvmLvRemoveIdempotent("--devicesfile", "vg0", "vg0/lv1"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if calls := fake.Calls("lvm"); len(calls) != 1 {
+			t.Errorf("recorded %d calls, want 1", len(calls))
 		}
 	})
 }

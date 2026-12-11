@@ -93,6 +93,97 @@ func TestMungeRoundTripsPVCUIDNames(t *testing.T) {
 	}
 }
 
+func TestLvTargetFromArgs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		args []string
+		vg   string
+		lv   string
+		ok   bool
+	}{
+		{
+			name: "lvcreate with devicesfile and long name flag",
+			args: []string{"--devicesfile", "vg0", "--type", "linear", "--name", "lv1", "--size", "1024b", "vg0"},
+			vg:   "vg0",
+			lv:   "lv1",
+			ok:   true,
+		},
+		{
+			name: "short name flag",
+			args: []string{"--devicesfile", "vg0", "-n", "lv1", "vg0"},
+			vg:   "vg0",
+			lv:   "lv1",
+			ok:   true,
+		},
+		{
+			name: "equals forms",
+			args: []string{"--devicesfile=vg0", "--name=lv1"},
+			vg:   "vg0",
+			lv:   "lv1",
+			ok:   true,
+		},
+		{
+			// lvcreate --snapshot vg/src creates --name new: ownership
+			// must be verified on the NEW LV, never on the source.
+			name: "snapshot keeps the new LV not the source path",
+			args: []string{"--devicesfile", "vg0", "--name", "new", "--snapshot", "--permission", "r", "vg0/src"},
+			vg:   "vg0",
+			lv:   "new",
+			ok:   true,
+		},
+		{
+			name: "lvremove path without a name flag",
+			args: []string{"--devicesfile", "vg0", "vg0/lv1"},
+			vg:   "vg0",
+			lv:   "lv1",
+			ok:   true,
+		},
+		{
+			name: "devicesfile falls back to the path prefix",
+			args: []string{"vg0/lv1"},
+			vg:   "vg0",
+			lv:   "lv1",
+			ok:   true,
+		},
+		{
+			name: "thin flag values are not the target",
+			args: []string{"--devicesfile", "vg0", "--type", "thin", "--name", "lv1", "--thinpool", "pool0", "vg0"},
+			vg:   "vg0",
+			lv:   "lv1",
+			ok:   true,
+		},
+		{
+			name: "bare vg has no LV half",
+			args: []string{"--devicesfile", "vg0", "vg0"},
+		},
+		{
+			name: "name without vg is not enough",
+			args: []string{"--name", "lv1"},
+		},
+		{
+			name: "nothing recognisable",
+			args: []string{"--type", "thin", "--thinpool", "pool0", "vg0"},
+		},
+		{
+			name: "trailing dangling flag",
+			args: []string{"--devicesfile"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			vg, lv, ok := lvTargetFromArgs(tc.args)
+			if ok != tc.ok || vg != tc.vg || lv != tc.lv {
+				t.Errorf("lvTargetFromArgs(%q) = %q, %q, %v; want %q, %q, %v",
+					tc.args, vg, lv, ok, tc.vg, tc.lv, tc.ok)
+			}
+		})
+	}
+}
+
 func TestApplyHostTimeout(t *testing.T) {
 	t.Parallel()
 
