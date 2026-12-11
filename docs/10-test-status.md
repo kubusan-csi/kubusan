@@ -147,6 +147,29 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.21.0 (PENDING)
+
+**Status: PENDING.** Placeholder opened under the KSA-22 release gate
+(issue #324): `release.sh` now refuses to cut a release unless this
+file records a full-suite acceptance for the exact cut image (or an
+acceptance run dated on/after the previous release's cut commit).
+The acceptance round only has to fill the fields below and drop the
+`PENDING` marker from the heading — until then the gate skips this
+block.
+
+* Suite scope: full canon on the ocp4bm trio — `tests/run.sh ... suite`
+  (pod suite + all `tests/t/vm-*.sh`, incl.
+  `vm-migration-trio-integrity` and `vm-migration-zero-eio`; needs CNV
+  and ≥ 3 nodes; `KUBUSAN_FEATURE_FS_SNAPSHOTS=1` for the FS snapshot
+  rows)
+* Date: (open — YYYY-MM-DD, the gate compares it to the predecessor's
+  release commit)
+* Image tag: (fill in as `image vX.Y.Z` — the gate matches this token
+  against the cut version)
+* Run log: (path in the maintainer test records)
+* JUnit reports: (path in the maintainer test records)
+* Result: (n/n PASS + per-test verdict table)
+
 ## Latest full acceptance — all 12 VM tests on the ocp4bm trio (2026-12-05/06, image v0.17.0-rc1)
 
 Three-node OpenShift 4.22 (CNV on the masters), shared-LUN VG, the

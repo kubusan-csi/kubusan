@@ -36,6 +36,15 @@
 # the first finding.  The CI "release.sh dry-run" job uses it as a
 # guard; nothing it does pushes, tags or touches a registry.
 #
+# Acceptance gate (KSA-22, issue #324): the regular cut refuses to
+# proceed unless docs/10-test-status.md records a full-suite lab
+# acceptance for exactly the cut image (or an acceptance run dated
+# on/after the previous release's commit) - see acceptance_gate().
+# --acceptance-override approves an exception with a loud warning;
+# --dry-run evaluates the gate and reports its verdict, but never
+# fails on it (the CI dry guard runs for versions whose acceptance
+# round necessarily lies in the future).
+#
 # Version references the script bumps: the image pins in
 # deploy/kubernetes and deploy/kubernetes/preflight, the Makefile's
 # BUNDLE_VERSION, the install URLs and the current-version prose in
@@ -62,16 +71,18 @@ RESET='\033[0m'
 
 DRY_RUN=0
 REPLACES=0
+ACCEPTANCE_OVERRIDE=0
 while test $# -gt 0; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
         --replaces) REPLACES=1; shift ;;
+        --acceptance-override) ACCEPTANCE_OVERRIDE=1; shift ;;
         *) break ;;
     esac
 done
 
 if test $# != 2; then
-    echo "Usage: $0 [--dry-run] [--replaces] VERS PREV_VERS" >&2
+    echo "Usage: $0 [--dry-run] [--replaces] [--acceptance-override] VERS PREV_VERS" >&2
     exit 1
 fi
 VERSION=$1
@@ -125,6 +136,95 @@ require_current() {
     fi
 }
 
+# acceptance_gate implements the KSA-22 release gate (issue #324): a
+# release must be backed by lab acceptance evidence, not just the
+# green unit/envtest CI.  docs/10-test-status.md is the acceptance
+# record: each full-suite run appends a "Latest full acceptance"
+# section whose heading names the run date(s) and the tested image,
+# e.g. "## Latest full acceptance — ... (2026-12-05/06, image
+# v0.17.0-rc1)".  The gate PASSES when any such entry either
+#   a) names exactly the image being cut ("image ${VERSION}"), or
+#   b) carries an ISO date >= the date of the last "release:
+#      ${PREV_VERSION}" commit — a run that fresh provably covers
+#      every commit the predecessor release already shipped.
+# Headings marked PENDING are planned rounds (docs/10 keeps one open
+# per upcoming release), not evidence, and are skipped.  For ranges
+# like "2026-12-05/06" the last full ISO date counts (here: 12-05,
+# the conservative end).
+#
+# Failure policy:
+#   regular cut  — no passing entry fails the release, listing the
+#     inspected entries.  --acceptance-override downgrades that to a
+#     loud WARNING for explicitly approved exceptions (the release PR
+#     carries the approval); it is never a silent pass.
+#   --dry-run    — the check runs and always prints its verdict, but
+#     a miss warns instead of failing: the CI "release.sh dry-run"
+#     job exercises this script for versions whose acceptance round
+#     necessarily lies in the future, so a hard failure there would
+#     make the guard useless.  The warning is the heads-up that the
+#     real cut needs evidence or --acceptance-override.
+acceptance_gate() {
+    local doc=docs/10-test-status.md
+    local prev_cut line img date entries='' why detail
+
+    if ! test -f "$doc"; then
+        why="${doc} not found — it is the gate's input."
+    else
+        # Baseline for rule b: the predecessor's release commit (this
+        # script writes exactly "release: vX.Y.Z").  Not in history →
+        # rule b cannot pass; rule a still can.
+        prev_cut=$(git log --grep="^release: ${PREV_VERSION}\$" \
+            --date=short --format=%cd -1 || true)
+        while IFS= read -r line; do
+            case $line in
+                *PENDING*) continue ;;
+            esac
+            entries+="    ${line#'## '}"$'\n'
+            img=$(printf '%s\n' "$line" \
+                | grep -oP '(?<=image )v[0-9][0-9A-Za-z.+-]*' | head -1 || true)
+            date=$(printf '%s\n' "$line" \
+                | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | tail -1 || true)
+            if test "$img" = "$VERSION"; then
+                printf '%b\n' "${GREEN}Acceptance gate: ${doc} records a full acceptance for image ${img}, exactly this release.${RESET}"
+                return 0
+            fi
+            # ISO dates compare chronologically as strings.
+            if test -n "$date" && test -n "$prev_cut" \
+                    && [[ ! $date < $prev_cut ]]; then
+                printf '%b\n' "${GREEN}Acceptance gate: ${doc} records an acceptance run of ${date}, on or after the ${PREV_VERSION} release commit (${prev_cut}).${RESET}"
+                return 0
+            fi
+        done < <(grep -E '^## .*Latest full acceptance' "$doc" || true)
+        why="no passing \"Latest full acceptance\" evidence for ${VERSION} in ${doc}."
+    fi
+
+    detail="acceptance gate (KSA-22, issue #324): ${why}
+  The gate wants either
+    - a non-PENDING 'Latest full acceptance' entry naming 'image ${VERSION}', or
+    - such an entry dated on/after the ${PREV_VERSION} release commit"
+    detail+=" (${prev_cut:-that release commit is not in this history}).
+"
+    if test -n "$entries"; then
+        detail+="  Entries inspected, none passing:
+${entries}"
+    elif test -f "$doc"; then
+        detail+='  No non-PENDING "Latest full acceptance" entry found.
+'
+    fi
+    detail+='Record the acceptance in docs/10-test-status.md, or cut with
+--acceptance-override for an explicitly approved exception.'
+
+    if test "$ACCEPTANCE_OVERRIDE" = 1; then
+        printf '%b\n' "${YELLOW}WARNING — acceptance override granted (KSA-22):${RESET}
+${detail}"
+    elif test "$DRY_RUN" = 1; then
+        printf '%b\n' "${YELLOW}dry run: the acceptance gate would block this cut:${RESET}
+${detail}"
+    else
+        fail "$detail"
+    fi
+}
+
 # Both modes require a pristine tree: every edit is verified after the
 # fact, the release commit must carry exactly the release edits, and
 # --dry-run's cleanup must be able to tell generator output from
@@ -133,6 +233,11 @@ if ! git diff --quiet || ! git diff --cached --quiet \
         || test -n "$(git ls-files --others --exclude-standard)"; then
     fail "worktree is not clean (modified or untracked files); commit or stash first"
 fi
+
+# The acceptance gate reads the committed tree; run it before any
+# release edit (and before the dry-run trap is armed) so a blocked
+# cut leaves the worktree untouched.
+acceptance_gate
 
 if test "$DRY_RUN" = 1; then
     # Leave nothing behind on any exit path, including the require
