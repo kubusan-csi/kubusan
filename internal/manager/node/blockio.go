@@ -16,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/preflight"
 )
@@ -113,7 +114,19 @@ var _ prometheus.Collector = &BlockIOCollector{}
 // metrics registry, served on -metrics-bind-address.  Every node
 // registers for its own host; the node label keeps the fleet apart.
 func SetUpBlockIOMetrics(mgr ctrl.Manager) error {
-	metrics.Registry.MustRegister(&BlockIOCollector{NodeName: config.LocalNodeName})
+	metrics.Registry.MustRegister(&BlockIOCollector{
+		NodeName: config.LocalNodeName,
+		// The canonical-id query runs ON THE HOST: the operator
+		// container carries no util-linux, so a local lsblk degrades
+		// every scrape to unlabelled rows (field finding on beta.1).
+		// Same host-execution pattern as every LVM/preflight query
+		// (hostPID + nsenter); a wedged host lookup still degrades to
+		// unlabelled counters, never to a failing scrape.
+		Run: func(ctx context.Context, name string, args ...string) (string, error) {
+			out, err := commands.RunOnHostContext(ctx, append([]string{name}, args...)...)
+			return string(out.Stdout), err
+		},
+	})
 	return nil
 }
 
