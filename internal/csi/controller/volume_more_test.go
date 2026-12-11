@@ -600,3 +600,12 @@ func TestValidateVolumeCapabilities(t *testing.T) {
 		})
 	}
 }
+
+// Issue #313 (KSA-10): a continuation token outliving the whole
+// collection must be rejected as Aborted - it used to reach a
+// negative-capacity make() and panic the controller pod.
+func TestListVolumesEmptyCollectionStaleToken(t *testing.T) {
+	s := newServer(t)
+	_, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{StartingToken: "5"})
+	requireCode(t, err, codes.Aborted)
+}

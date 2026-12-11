@@ -509,3 +509,11 @@ func TestCreateSnapshotQuiesceParameter(t *testing.T) {
 		}
 	})
 }
+
+// Issue #313 (KSA-10): stale token against an emptied snapshot
+// collection: Aborted, not the negative-capacity make() panic.
+func TestListSnapshotsEmptyCollectionStaleToken(t *testing.T) {
+	s := newServer(t)
+	_, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{StartingToken: "5"})
+	requireCode(t, err, codes.Aborted)
+}

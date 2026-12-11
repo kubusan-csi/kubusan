@@ -218,7 +218,10 @@ func (s *ControllerServer) ListSnapshots(ctx context.Context, req *csi.ListSnaps
 	startingToken, err := strconv.Atoi(req.StartingToken)
 	if (err != nil || startingToken < 0) && req.StartingToken != "" {
 		return nil, status.Error(codes.Aborted, "StartingToken does not match a token returned by an earlier call")
-	} else if startingToken >= len(snapshotList.Items) && len(snapshotList.Items) != 0 {
+	} else if startingToken > 0 && startingToken >= len(snapshotList.Items) {
+		// also when the collection emptied since the token was issued:
+		// without this, the make() below gets a negative capacity and
+		// panics the controller (issue #313)
 		return nil, status.Error(codes.Aborted, "No snapshot at StartingToken")
 	}
 
