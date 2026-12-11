@@ -388,6 +388,86 @@ func TestCreateVolumeCloneFilesystemRecordsContent(t *testing.T) {
 	}
 }
 
+// Issue #311 (KSA-08): an idempotent CreateVolume retry must resolve the
+// already-created target from its recorded spec, because the source of a
+// completed clone or restore may be deleted by the time the provisioner
+// retries.  The observed status size is reported, not the request.
+func TestCreateVolumeIdempotentAfterSourceDeleted(t *testing.T) {
+	const srcSnapshot = "snapshot-a0000000-1111-2222-3333-444444444444"
+
+	clone := makeVolume(safeName, 200*mib, func(v *v1alpha1.Volume) {
+		v.Spec.Contents = v1alpha1.VolumeContents{
+			ContentsType: v1alpha1.VolumeContentsTypeCloneVolume,
+			CloneVolume:  &v1alpha1.VolumeContentsCloneVolume{SourceVolume: "pvc-src"},
+		}
+	})
+	restore := makeVolume(safeName, 200*mib, func(v *v1alpha1.Volume) {
+		v.Spec.Contents = v1alpha1.VolumeContents{
+			ContentsType:  v1alpha1.VolumeContentsTypeCloneSnapshot,
+			CloneSnapshot: &v1alpha1.VolumeContentsCloneSnapshot{SourceSnapshot: srcSnapshot},
+		}
+	})
+
+	t.Run("clone retry with deleted source volume", func(t *testing.T) {
+		s := newServer(t, clone) // "pvc-src" deliberately absent
+
+		req := createReq(safeName, 200*mib)
+		req.VolumeContentSource = volumeSource("pvc-src")
+		resp, err := s.CreateVolume(context.Background(), req)
+		if err != nil {
+			t.Fatalf("clone retry with deleted source failed: %v", err)
+		}
+		if resp.Volume.VolumeId != safeName {
+			t.Errorf("VolumeId = %q, want %q", resp.Volume.VolumeId, safeName)
+		}
+		if resp.Volume.CapacityBytes != 200*mib {
+			t.Errorf("CapacityBytes = %d, want the observed 200 MiB", resp.Volume.CapacityBytes)
+		}
+	})
+
+	t.Run("restore retry with deleted snapshot and smaller request", func(t *testing.T) {
+		// Also a smaller compatible retry: the response must carry the
+		// observed 200 MiB, not the requested 100 MiB.
+		s := newServer(t, restore) // the snapshot deliberately absent
+
+		req := createReq(safeName, 100*mib)
+		req.VolumeContentSource = snapshotSource(srcSnapshot)
+		resp, err := s.CreateVolume(context.Background(), req)
+		if err != nil {
+			t.Fatalf("restore retry with deleted source failed: %v", err)
+		}
+		if resp.Volume.CapacityBytes != 200*mib {
+			t.Errorf("CapacityBytes = %d, want the observed 200 MiB", resp.Volume.CapacityBytes)
+		}
+	})
+
+	t.Run("incompatible reuse is still rejected", func(t *testing.T) {
+		ctx := context.Background()
+
+		t.Run("different clone source", func(t *testing.T) {
+			s := newServer(t, clone)
+			req := createReq(safeName, 200*mib)
+			req.VolumeContentSource = volumeSource("pvc-other")
+			_, err := s.CreateVolume(ctx, req)
+			requireCode(t, err, codes.AlreadyExists)
+		})
+
+		t.Run("source-less request for a cloned volume", func(t *testing.T) {
+			s := newServer(t, clone)
+			_, err := s.CreateVolume(ctx, createReq(safeName, 200*mib))
+			requireCode(t, err, codes.AlreadyExists)
+		})
+
+		t.Run("request larger than existing volume", func(t *testing.T) {
+			s := newServer(t, restore)
+			req := createReq(safeName, 300*mib)
+			req.VolumeContentSource = snapshotSource(srcSnapshot)
+			_, err := s.CreateVolume(ctx, req)
+			requireCode(t, err, codes.AlreadyExists)
+		})
+	})
+}
+
 func TestListVolumes(t *testing.T) {
 	good := makeVolume("pvc-good", 100*mib, nil)
 	abnormal := makeVolume("pvc-bad", 100*mib, func(v *v1alpha1.Volume) {

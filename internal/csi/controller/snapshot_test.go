@@ -167,6 +167,48 @@ func TestCreateSnapshotConflict(t *testing.T) {
 	})
 }
 
+// Issue #311 (KSA-08): a retry of an Available snapshot resolves against
+// the snapshot's own recorded fields, so a source volume deleted after
+// the successful snapshot can no longer wedge the provisioner.
+func TestCreateSnapshotIdempotentAfterSourceDeleted(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deleted source volume", func(t *testing.T) {
+		existing := makeSnapshot(snapName, "pvc-src", nil)
+		s := newServer(t, existing) // "pvc-src" deliberately absent
+
+		resp, err := s.CreateSnapshot(ctx, createSnapReq(snapName, "pvc-src"))
+		if err != nil {
+			t.Fatalf("idempotent re-create with deleted source failed: %v", err)
+		}
+		if resp.Snapshot.SnapshotId != snapName {
+			t.Errorf("SnapshotId = %q, want %q", resp.Snapshot.SnapshotId, snapName)
+		}
+		if resp.Snapshot.SourceVolumeId != "pvc-src" {
+			t.Errorf("SourceVolumeId = %q, want pvc-src", resp.Snapshot.SourceVolumeId)
+		}
+		if !resp.Snapshot.ReadyToUse || resp.Snapshot.SizeBytes != 50*mib {
+			t.Errorf("unexpected snapshot in response: %+v", resp.Snapshot)
+		}
+	})
+
+	t.Run("different source still rejected", func(t *testing.T) {
+		existing := makeSnapshot(snapName, "pvc-src", nil)
+		s := newServer(t, existing) // neither source volume exists
+
+		_, err := s.CreateSnapshot(ctx, createSnapReq(snapName, "pvc-other"))
+		requireCode(t, err, codes.AlreadyExists)
+	})
+
+	t.Run("quiesce mismatch still rejected", func(t *testing.T) {
+		quiet := makeSnapshot(snapName, "pvc-src", func(s *v1alpha1.Snapshot) { s.Spec.Quiesce = true })
+		s := newServer(t, quiet) // source volume deliberately absent
+
+		_, err := s.CreateSnapshot(ctx, createSnapReq(snapName, "pvc-src"))
+		requireCode(t, err, codes.AlreadyExists)
+	})
+}
+
 // A brand-new snapshot is created with the right spec; nobody reconciles
 // the fake cluster, so the wait for Available surfaces as a context error.
 func TestCreateSnapshotNewWritesSpec(t *testing.T) {

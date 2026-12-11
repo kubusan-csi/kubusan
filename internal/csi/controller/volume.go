@@ -98,11 +98,6 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return nil, err
 	}
 
-	volumeContents, err := s.getVolumeContents(ctx, req, lvmVolumeGroup, limit, volumeType)
-	if err != nil {
-		return nil, err
-	}
-
 	// We don't advertise MODIFY_VOLUME, so mutable parameters are unexpected.
 	if len(req.MutableParameters) > 0 {
 		return nil, status.Error(codes.InvalidArgument, "no mutable parameters supported")
@@ -143,38 +138,67 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		}
 	}
 
-	volume := &v1alpha1.Volume{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        name,
-			Namespace:   config.Namespace,
-			Labels:      config.CommonLabels,
-			Annotations: annotations,
-		},
-		Spec: v1alpha1.VolumeSpec{
-			VgName:      lvmVolumeGroup,
-			Binding:     binding,
-			Mode:        volumeMode,
-			WipePolicy:  wipePolicy,
-			Type:        *volumeType,
-			Contents:    *volumeContents,
-			AccessModes: accessModes,
-			SizeBytes:   capacity,
-		},
-	}
-	controllerutil.AddFinalizer(volume, config.Finalizer)
-
-	err = s.client.Create(ctx, volume)
-	if errors.IsAlreadyExists(err) {
-		// Check that the new request is idempotent to the existing volume
-		err = s.client.Get(ctx, types.NamespacedName{Name: name, Namespace: config.Namespace}, volume)
-		if err == nil {
-			if msg := validateVolume(volume, capacity, limit, volumeContents, req.VolumeCapabilities, req.Parameters); msg != "" {
-				err = status.Error(codes.AlreadyExists, msg)
-			}
-		}
-	}
+	// Resolve an already-existing target *before* inspecting the source:
+	// the source of a completed clone or restore may well be deleted by
+	// the time the provisioner's retry lands, and that retry must still
+	// be able to confirm the volume it has already created (issue #311).
+	// What this call asks the volume to contain follows from the request
+	// alone; the recorded spec settles compatibility.
+	requestedContents, err := requestedVolumeContents(req)
 	if err != nil {
 		return nil, err
+	}
+
+	volume := &v1alpha1.Volume{}
+	err = s.client.Get(ctx, types.NamespacedName{Name: name, Namespace: config.Namespace}, volume)
+	if err == nil {
+		if msg := validateVolume(volume, capacity, limit, requestedContents, req.VolumeCapabilities, req.Parameters); msg != "" {
+			return nil, status.Error(codes.AlreadyExists, msg)
+		}
+	} else if !errors.IsNotFound(err) {
+		return nil, err
+	} else {
+		// The create path: only here must the live source exist, be
+		// ready, and match the destination.
+		volumeContents, cErr := s.getVolumeContents(ctx, req, lvmVolumeGroup, limit, volumeType)
+		if cErr != nil {
+			return nil, cErr
+		}
+
+		volume = &v1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        name,
+				Namespace:   config.Namespace,
+				Labels:      config.CommonLabels,
+				Annotations: annotations,
+			},
+			Spec: v1alpha1.VolumeSpec{
+				VgName:      lvmVolumeGroup,
+				Binding:     binding,
+				Mode:        volumeMode,
+				WipePolicy:  wipePolicy,
+				Type:        *volumeType,
+				Contents:    *volumeContents,
+				AccessModes: accessModes,
+				SizeBytes:   capacity,
+			},
+		}
+		controllerutil.AddFinalizer(volume, config.Finalizer)
+
+		err = s.client.Create(ctx, volume)
+		if errors.IsAlreadyExists(err) {
+			// Lost the race against a concurrent request: re-resolve
+			// the target and confirm it, exactly as above.
+			volume = &v1alpha1.Volume{}
+			if getErr := s.client.Get(ctx, types.NamespacedName{Name: name, Namespace: config.Namespace}, volume); getErr != nil {
+				return nil, getErr
+			}
+			if msg := validateVolume(volume, capacity, limit, requestedContents, req.VolumeCapabilities, req.Parameters); msg != "" {
+				return nil, status.Error(codes.AlreadyExists, msg)
+			}
+		} else if err != nil {
+			return nil, err
+		}
 	}
 
 	err = s.client.WatchVolumeUntil(ctx, volume, func() bool {
@@ -186,7 +210,10 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 
 	resp := &csi.CreateVolumeResponse{
 		Volume: &csi.Volume{
-			CapacityBytes: capacity,
+			// Report the observed size, never the rounded request: a
+			// retry with a smaller compatible request must not
+			// understate an existing, larger volume (issue #311).
+			CapacityBytes: volume.Status.SizeBytes,
 			VolumeId:      name,
 			ContentSource: req.VolumeContentSource,
 		},
@@ -260,10 +287,53 @@ func getVolumeType(capabilities []*csi.VolumeCapability) (*v1alpha1.VolumeType, 
 	return volumeType, nil
 }
 
+// requestedVolumeContents derives the contents a CreateVolume request
+// asks for from the request alone, without inspecting the source object.
+// Confirming an already-existing target must not depend on the source
+// still existing: after a successful clone or restore the source may be
+// deleted, and then only the recorded spec can settle whether a retry is
+// idempotent (issue #311). The create path verifies the live source
+// through getVolumeContents.
+func requestedVolumeContents(req *csi.CreateVolumeRequest) (*v1alpha1.VolumeContents, error) {
+	volumeContents := &v1alpha1.VolumeContents{}
+
+	if req.VolumeContentSource == nil {
+		// Empty source
+		volumeContents.ContentsType = v1alpha1.VolumeContentsTypeEmpty
+
+	} else if source := req.VolumeContentSource.GetVolume(); source != nil {
+		// Volume source; the live checks run on the create path.
+		if _, err := validate.ValidateVolumeID(source.VolumeId); err != nil {
+			return nil, err
+		}
+		volumeContents.ContentsType = v1alpha1.VolumeContentsTypeCloneVolume
+		volumeContents.CloneVolume = &v1alpha1.VolumeContentsCloneVolume{
+			SourceVolume: source.VolumeId,
+		}
+
+	} else if source := req.VolumeContentSource.GetSnapshot(); source != nil {
+		// Snapshot source; the live checks run on the create path.
+		if _, err := validate.ValidateSnapshotID(source.SnapshotId); err != nil {
+			return nil, err
+		}
+		volumeContents.ContentsType = v1alpha1.VolumeContentsTypeCloneSnapshot
+		volumeContents.CloneSnapshot = &v1alpha1.VolumeContentsCloneSnapshot{
+			SourceSnapshot: source.SnapshotId,
+		}
+
+	} else {
+		return nil, status.Error(codes.InvalidArgument, "unsupported volume content source")
+	}
+
+	return volumeContents, nil
+}
+
 // Determine what to populate the volume with, and ensure that any source
 // exists in vgName, is not larger than any non-zero limit, and that the
 // source contents (raw block or a particular file system) match the
-// volume mode being created.
+// volume mode being created.  Only for the create path: a retry whose
+// target already exists resolves against the recorded spec instead, so
+// deleting the source cannot wedge it (issue #311).
 func (s *ControllerServer) getVolumeContents(ctx context.Context, req *csi.CreateVolumeRequest, vgName string, limit int64, volumeType *v1alpha1.VolumeType) (*v1alpha1.VolumeContents, error) {
 	volumeContents := &v1alpha1.VolumeContents{}
 
