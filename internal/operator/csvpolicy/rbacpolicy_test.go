@@ -199,7 +199,7 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 		{
 			APIGroups: []string{"monitoring.coreos.com"},
 			Resources: []string{"servicemonitors", "prometheusrules"},
-			Verbs: []string{"get", "list", "watch", "create", "update", "patch"},
+			Verbs:     []string{"get", "list", "watch", "create", "update", "patch"},
 		},
 		// The scrape Role/RoleBinding pair: resourceName-pinned to
 		// the ONE kubusan-metrics-scrape pair.  bind/escalate are the

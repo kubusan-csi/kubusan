@@ -183,6 +183,9 @@ func (c *BlockIOCollector) Collect(ch chan<- prometheus.Metric) {
 // not use).  Partitions need no name-shape guessing: classify drops
 // every name sysfs does not list at the top level.
 func parseDiskstats(path string) ([]diskstatsRow, error) {
+	// #nosec G304 -- path is always ProcRoot + "diskstats" (procfs,
+	// fixed name); ProcRoot/SysRoot are compile-time defaults or test
+	// fixtures, never request data.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -277,6 +280,8 @@ func dmUUID(blockDir, name string) string {
 }
 
 func readSysfs(path string) string {
+	// #nosec G304 -- sysfs paths assembled from the fixed name set of
+	// the /sys/block scan; see parseDiskstats for the same reasoning.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
@@ -305,6 +310,9 @@ func (c *BlockIOCollector) canonicalIDs() map[string]string {
 		run = func(ctx context.Context, name string, args ...string) (string, error) {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
+			// #nosec G204 -- the only call site passes the constant
+			// "lsblk" with a constant flag list; Run is injectable for
+			// tests, not for callers.
 			out, err := exec.CommandContext(ctx, name, args...).Output()
 			return string(out), err
 		}
