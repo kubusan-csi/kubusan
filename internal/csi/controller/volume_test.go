@@ -280,9 +280,11 @@ func TestCreateVolumeConflictingReuse(t *testing.T) {
 	requireCode(t, err, codes.AlreadyExists)
 }
 
-func TestCreateVolumeSmallerReuseIsIdempotentSuccess(t *testing.T) {
-	// Current behavior: a smaller request for an existing (bigger) volume
-	// is considered idempotent and succeeds.
+func TestCreateVolumeSmallerReuseReportsObservedSize(t *testing.T) {
+	// Issue #311 (KSA-08): a smaller request for an existing (bigger)
+	// volume is idempotent and succeeds, but the response must carry the
+	// observed Status.SizeBytes, never the rounded request - the
+	// provisioner must not be told the volume is smaller than it is.
 	existing := makeVolume(safeName, 200*mib, nil)
 	s := newServer(t, existing)
 
@@ -290,8 +292,8 @@ func TestCreateVolumeSmallerReuseIsIdempotentSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resp.Volume.CapacityBytes != 100*mib {
-		t.Errorf("CapacityBytes = %d, want the requested 100 MiB", resp.Volume.CapacityBytes)
+	if resp.Volume.CapacityBytes != 200*mib {
+		t.Errorf("CapacityBytes = %d, want the observed 200 MiB", resp.Volume.CapacityBytes)
 	}
 }
 

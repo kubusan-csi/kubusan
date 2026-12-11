@@ -30,25 +30,8 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 	if err != nil {
 		return nil, err
 	}
-	volume := &v1alpha1.Volume{}
-	err = s.client.Get(ctx, namespacedName, volume)
-	if errors.IsNotFound(err) {
-		return nil, status.Error(codes.NotFound, "volume not found")
-	}
-	if err != nil {
-		return nil, err
-	}
 
 	switch {
-	case volume.DeletionTimestamp != nil:
-		return nil, status.Error(codes.NotFound, "volume is marked for deletion")
-
-	case volume.Spec.Mode != v1alpha1.VolumeModeThin:
-		return nil, status.Error(codes.Unimplemented, "snapshots are only supported on thin volumes")
-
-	case !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionAvailable):
-		return nil, status.Error(codes.NotFound, "source volume is not ready yet")
-
 	case req.Name == "":
 		return nil, status.Error(codes.InvalidArgument, "must specify snapshot name")
 
@@ -77,13 +60,6 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 	if err != nil {
 		return nil, err
 	}
-	if quiesce && volume.Spec.Type.Filesystem == nil {
-		// A Block-mode volume has no mounted file system here to
-		// freeze; refusing beats silently returning the
-		// crash-consistent snapshot the user did not ask for.
-		return nil, status.Error(codes.InvalidArgument,
-			"kubusan.io/quiesce requires a Filesystem-mode source volume (a Block volume has no file system to freeze)")
-	}
 
 	name := validate.SafeName(req.Name, "snapshot")
 	binding := req.Name
@@ -93,61 +69,100 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 		binding = vsNamespace + "/" + vsName
 	}
 
-	// create snapshot
-	//
-	// Filesystem-mode volumes are snapshotted exactly like block-mode
-	// ones: an LVM thin snapshot of the whole logical volume.  The
-	// snapshot therefore captures the raw bytes of the volume,
-	// including whatever file system the consumer had created on it.
-	// Without the quiesce parameter that capture is crash-consistent -
-	// equivalent to pulling the plug and copying the device afterwards
-	// (issue #85; see docs/2-architecture.md "Snapshots and restores").
-	// With kubusan.io/quiesce the driver freezes the file system on
-	// every mounting node around the capture; that orchestration runs
-	// in the cluster SnapshotReconciler off the Snapshot.spec.quiesce
-	// flag recorded below (issue #97).  Recording the source volume's
-	// file system type lets restores reject obviously mismatched
-	// requests even after the source volume itself is gone.
-
-	snapshot := &v1alpha1.Snapshot{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: config.Namespace,
-			Labels:    config.CommonLabels,
-		},
-		Spec: v1alpha1.SnapshotSpec{
-			VgName:       volume.Spec.VgName,
-			Binding:      binding,
-			SourceVolume: req.SourceVolumeId,
-			Quiesce:      quiesce,
-		},
-	}
-	if volume.Spec.Type.Filesystem != nil {
-		// MountOptions are deliberately not copied: they belong to the
-		// source's provisioning request, not to the captured contents.
-		snapshot.Spec.Filesystem = &v1alpha1.VolumeTypeFilesystem{
-			FsType: volume.Spec.Type.Filesystem.FsType,
+	// Resolve an already-existing snapshot *before* inspecting the
+	// source volume: the source may have been deleted after the snapshot
+	// was created, and the snapshot's own recorded fields suffice to
+	// confirm an idempotent retry (issue #311).
+	snapshot := &v1alpha1.Snapshot{}
+	err = s.client.Get(ctx, types.NamespacedName{Name: name, Namespace: config.Namespace}, snapshot)
+	if err == nil {
+		if msg := validateSnapshot(snapshot, req.SourceVolumeId, quiesce); msg != "" {
+			return nil, status.Error(codes.AlreadyExists, msg)
 		}
-	}
-	controllerutil.AddFinalizer(snapshot, config.Finalizer)
-
-	err = s.client.Create(ctx, snapshot)
-	if errors.IsAlreadyExists(err) {
-		// Check that the new request is idempotent to the existing snapshot
-		err = s.client.Get(ctx, types.NamespacedName{Name: snapshot.Name, Namespace: config.Namespace}, snapshot)
-		if err == nil {
-			if snapshot.DeletionTimestamp != nil {
-				err = status.Error(codes.AlreadyExists, "snapshot deletion is already in progress")
-			} else if req.SourceVolumeId != snapshot.Spec.SourceVolume {
-				err = status.Error(codes.AlreadyExists, "snapshot already exists with different source")
-			} else if quiesce != snapshot.Spec.Quiesce {
-				err = status.Error(codes.AlreadyExists, "snapshot already exists with a different quiesce setting")
-			}
-
-		}
-	}
-	if err != nil {
+	} else if !errors.IsNotFound(err) {
 		return nil, err
+	} else {
+		// The create path: only here must the live source volume exist
+		// and be snapshot-able.
+		volume := &v1alpha1.Volume{}
+		err = s.client.Get(ctx, namespacedName, volume)
+		if errors.IsNotFound(err) {
+			return nil, status.Error(codes.NotFound, "volume not found")
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		switch {
+		case volume.DeletionTimestamp != nil:
+			return nil, status.Error(codes.NotFound, "volume is marked for deletion")
+
+		case volume.Spec.Mode != v1alpha1.VolumeModeThin:
+			return nil, status.Error(codes.Unimplemented, "snapshots are only supported on thin volumes")
+
+		case !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionAvailable):
+			return nil, status.Error(codes.NotFound, "source volume is not ready yet")
+
+		case quiesce && volume.Spec.Type.Filesystem == nil:
+			// A Block-mode volume has no mounted file system here to
+			// freeze; refusing beats silently returning the
+			// crash-consistent snapshot the user did not ask for.
+			return nil, status.Error(codes.InvalidArgument,
+				"kubusan.io/quiesce requires a Filesystem-mode source volume (a Block volume has no file system to freeze)")
+		}
+
+		// create snapshot
+		//
+		// Filesystem-mode volumes are snapshotted exactly like block-mode
+		// ones: an LVM thin snapshot of the whole logical volume.  The
+		// snapshot therefore captures the raw bytes of the volume,
+		// including whatever file system the consumer had created on it.
+		// Without the quiesce parameter that capture is crash-consistent -
+		// equivalent to pulling the plug and copying the device afterwards
+		// (issue #85; see docs/2-architecture.md "Snapshots and restores").
+		// With kubusan.io/quiesce the driver freezes the file system on
+		// every mounting node around the capture; that orchestration runs
+		// in the cluster SnapshotReconciler off the Snapshot.spec.quiesce
+		// flag recorded below (issue #97).  Recording the source volume's
+		// file system type lets restores reject obviously mismatched
+		// requests even after the source volume itself is gone.
+
+		snapshot = &v1alpha1.Snapshot{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: config.Namespace,
+				Labels:    config.CommonLabels,
+			},
+			Spec: v1alpha1.SnapshotSpec{
+				VgName:       volume.Spec.VgName,
+				Binding:      binding,
+				SourceVolume: req.SourceVolumeId,
+				Quiesce:      quiesce,
+			},
+		}
+		if volume.Spec.Type.Filesystem != nil {
+			// MountOptions are deliberately not copied: they belong to the
+			// source's provisioning request, not to the captured contents.
+			snapshot.Spec.Filesystem = &v1alpha1.VolumeTypeFilesystem{
+				FsType: volume.Spec.Type.Filesystem.FsType,
+			}
+		}
+		controllerutil.AddFinalizer(snapshot, config.Finalizer)
+
+		err = s.client.Create(ctx, snapshot)
+		if errors.IsAlreadyExists(err) {
+			// Lost the race against a concurrent request: re-resolve the
+			// target and confirm it, exactly as above.
+			snapshot = &v1alpha1.Snapshot{}
+			if getErr := s.client.Get(ctx, types.NamespacedName{Name: name, Namespace: config.Namespace}, snapshot); getErr != nil {
+				return nil, getErr
+			}
+			if msg := validateSnapshot(snapshot, req.SourceVolumeId, quiesce); msg != "" {
+				return nil, status.Error(codes.AlreadyExists, msg)
+			}
+		} else if err != nil {
+			return nil, err
+		}
 	}
 
 	err = s.client.WatchSnapshotUntil(ctx, snapshot, func() bool {
@@ -170,6 +185,23 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 	}
 
 	return resp, nil
+}
+
+// validateSnapshot checks an already-existing snapshot against a
+// (re-)create request.  Returns "" if the request is compatible (an
+// idempotent retry), or a string describing the conflict.  The snapshot's
+// recorded fields are authoritative: a retry stays decidable even after
+// the source volume is gone (issue #311).
+func validateSnapshot(snapshot *v1alpha1.Snapshot, sourceVolumeID string, quiesce bool) string {
+	switch {
+	case snapshot.DeletionTimestamp != nil:
+		return "snapshot deletion is already in progress"
+	case sourceVolumeID != snapshot.Spec.SourceVolume:
+		return "snapshot already exists with different source"
+	case quiesce != snapshot.Spec.Quiesce:
+		return "snapshot already exists with a different quiesce setting"
+	}
+	return ""
 }
 
 func (s *ControllerServer) DeleteSnapshot(ctx context.Context, req *csi.DeleteSnapshotRequest) (*csi.DeleteSnapshotResponse, error) {
