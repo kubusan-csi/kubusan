@@ -102,3 +102,35 @@ func TestInventoryGauges(t *testing.T) {
 		t.Errorf("unexpected exposition size %d, want %d: %v", len(got), len(want), got)
 	}
 }
+
+// The standby replica (leader election not yet won) exports nothing:
+// two replicas scrape as two targets, and duplicate rows are what
+// broke the group_left inventory join on the lab cluster.  The
+// collector must degrade to a valid-but-empty scrape, never a
+// half-populated one.
+func TestInventoryGaugesStandbyEmpty(t *testing.T) {
+	inv := &v1alpha1.KubuSanDeviceInventory{}
+	inv.Name = config.DeviceInventoryCRName
+	inv.Namespace = config.Namespace
+	inv.Status.Devices = []v1alpha1.DeviceInventoryEntry{
+		{WWID: "6001405aaa", SizeBytes: 100 << 30, VgName: "kubusan-vg"},
+	}
+	cl := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(inv).Build()
+
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(&cluster.InventoryMetrics{
+		Client: cl,
+		Leader: func() bool { return false },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if len(f.GetMetric()) > 0 {
+			t.Errorf("standby exported %d %s series, want 0", len(f.GetMetric()), f.GetName())
+		}
+	}
+}
