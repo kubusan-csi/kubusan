@@ -91,6 +91,9 @@ func RunClusterControllers() error {
 		clustercontrollers.SetUpVolumeReconciler,
 		clustercontrollers.SetUpKubuSanStorageReconciler,
 		clustercontrollers.SetUpDeviceInventoryReconciler,
+		// Device inventory and VG capacity as Prometheus gauges
+		// (issue #286; docs/5 "Metrics").
+		clustercontrollers.SetUpInventoryMetrics,
 	})
 }
 

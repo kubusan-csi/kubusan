@@ -20,5 +20,6 @@
 
 resources:
   - node-metrics.yaml
+  - cluster-metrics.yaml
   - recording-rules.yaml
   - scrape-rbac.yaml

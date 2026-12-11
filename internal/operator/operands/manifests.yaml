@@ -433,6 +433,27 @@ apiVersion: v1
 kind: Service
 metadata:
   annotations:
+    description: Device inventory and volume-group capacity gauges (kubusan_inventory_*,
+      kubusan_storage_*).
+  labels:
+    app.kubernetes.io/component: cluster-controller-manager
+    app.kubernetes.io/name: kubusan
+  name: cluster-controller-manager-metrics
+spec:
+  clusterIP: None
+  ports:
+  - name: metrics
+    port: 8080
+    protocol: TCP
+    targetPort: metrics
+  selector:
+    app.kubernetes.io/component: cluster-controller-manager
+    app.kubernetes.io/name: kubusan
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
     description: Per-node block I/O counters (kubusan_disk_*) for the KubuSAN
       storage nodes.
   labels:
@@ -449,6 +470,23 @@ spec:
   selector:
     app.kubernetes.io/component: node-controller-manager
     app.kubernetes.io/name: kubusan
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    app.kubernetes.io/component: cluster-controller-manager
+    app.kubernetes.io/name: kubusan
+  name: kubusan-cluster
+spec:
+  endpoints:
+  - path: /metrics
+    port: metrics
+    scheme: http
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: cluster-controller-manager
+      app.kubernetes.io/name: kubusan
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor

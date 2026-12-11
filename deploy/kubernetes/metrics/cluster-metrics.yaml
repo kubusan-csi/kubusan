@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Scrape wiring for the cluster controller's inventory/capacity
+# gauges (issue #286).  Same scrape Role as the node metrics
+# (scrape-rbac.yaml) - it covers this whole namespace.
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cluster-controller-manager-metrics
+  namespace: kubusan-system
+  labels:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/component: cluster-controller-manager
+  annotations:
+    description: Device inventory and volume-group capacity gauges (kubusan_inventory_*, kubusan_storage_*).
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/component: cluster-controller-manager
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: kubusan-cluster
+  namespace: kubusan-system
+  labels:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/component: cluster-controller-manager
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubusan
+      app.kubernetes.io/component: cluster-controller-manager
+  endpoints:
+    - port: metrics
+      path: /metrics
+      scheme: http
