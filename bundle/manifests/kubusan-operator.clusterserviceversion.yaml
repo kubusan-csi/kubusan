@@ -26,7 +26,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.19.0
-    createdAt: '2026-12-11T09:42:24Z'
+    createdAt: '2026-12-11T10:00:00Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -447,25 +447,17 @@ spec:
           - update
           - patch
         - apiGroups:
-          - rbac.authorization.k8s.io
-          resourceNames:
-          - kubusan-metrics-scrape
+          - ''
           resources:
-          - roles
+          - endpoints
           verbs:
           - get
           - list
           - watch
-          - create
-          - update
-          - patch
-          - bind
-          - escalate
         - apiGroups:
           - rbac.authorization.k8s.io
-          resourceNames:
-          - kubusan-metrics-scrape
           resources:
+          - roles
           - rolebindings
           verbs:
           - get

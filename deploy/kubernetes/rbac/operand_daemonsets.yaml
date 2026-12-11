@@ -66,17 +66,22 @@ rules:
     resources: [servicemonitors, prometheusrules]
     verbs: [get, list, watch, create, update, patch]
   # the scrape Role/RoleBinding (kubusan-metrics-scrape, granting the
-  # monitoring service account endpoints read access): resourceNames
-  # pins both to that one pair, and `bind` is what lets this
-  # reconciler reference a Role holding rules it does not itself carry
-  # (API-server escalation protection) - bounded to the same name.
+  # monitoring service account endpoints read access).  NOT
+  # resourceName-pinned, deliberately: the API authorizer evaluates
+  # `create` before the object (and its name) is decoded, so
+  # resourceNames never match a create request and pinning would only
+  # break reconciliation (verified live on OCP 4.22).  Least privilege
+  # is instead achieved the escalate-free way: the operator holds
+  # exactly the rules the scrape Role will grant (endpoints/services/
+  # pods read below - services and pods it already carried), so the
+  # API server's escalation and bind checks pass against the operator's
+  # own permission set, and the blast radius is this namespace's
+  # read-only endpoint discovery.
+  - apiGroups: [""]
+    resources: [endpoints]
+    verbs: [get, list, watch]
   - apiGroups: [rbac.authorization.k8s.io]
-    resources: [roles]
-    resourceNames: [kubusan-metrics-scrape]
-    verbs: [get, list, watch, create, update, patch, bind, escalate]
-  - apiGroups: [rbac.authorization.k8s.io]
-    resources: [rolebindings]
-    resourceNames: [kubusan-metrics-scrape]
+    resources: [roles, rolebindings]
     verbs: [get, list, watch, create, update, patch]
 
 ---
