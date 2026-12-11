@@ -14,6 +14,8 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -37,6 +39,30 @@ func RunNodePlugin() error {
 		csi.RegisterIdentityServer(server, &identity.IdentityServer{})
 		csi.RegisterNodeServer(server, node.NewNodeServer(client))
 	})
+}
+
+// sanitizeForLog strips CSI secret material from a value before it is
+// logged.  The gRPC interceptor logs every request before the handler
+// runs - i.e. before any validation or rejection - and CSI request
+// messages carry Secrets maps (CreateVolume, NodeStage/NodePublish,
+// ControllerPublish/Expand...).  Without this, a secret forwarded by
+// kubelet lands verbatim in every node-plugin log at Info (assessment
+// KSA-12, issue #301).  proto.Clone + reflection covers every message
+// type generically; the handler still receives the untouched original.
+// Anything that is not a protobuf message is returned unchanged.
+func sanitizeForLog(msg interface{}) interface{} {
+	pb, ok := msg.(proto.Message)
+	if !ok {
+		return msg
+	}
+	clone := proto.Clone(pb)
+	clone.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		if fd.Name() == "secrets" {
+			clone.ProtoReflect().Clear(fd)
+		}
+		return true
+	})
+	return clone
 }
 
 func serve(cluster bool, register func(*grpc.Server, *csiclient.CsiK8sClient)) error {
@@ -80,10 +106,10 @@ func serve(cluster bool, register func(*grpc.Server, *csiclient.CsiK8sClient)) e
 		handler grpc.UnaryHandler,
 	) (interface{}, error) {
 		log := log.FromContext(ctx).WithValues("method", info.FullMethod)
-		log.Info("gRPC entry", "request", req)
+		log.Info("gRPC entry", "request", sanitizeForLog(req))
 		resp, err := handler(ctx, req)
 		if err == nil {
-			log.Info("gRPC success", "response", resp)
+			log.Info("gRPC success", "response", sanitizeForLog(resp))
 		} else {
 			log.Error(err, "gRPC failure")
 		}
