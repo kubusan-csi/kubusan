@@ -1430,7 +1430,10 @@ on your cluster to ensure that persistent volume claims do not request
 unreasonably large amounts of storage.
 
 The following matrix documents setups that KubuSAN supports or plans to
-support in a future release:
+support in a future release.  It is the install-guide view of the
+canonical Thin/Linear capability matrix in [docs/12, Mode matrix](12-storage-modes.md#mode-matrix)
+— the matrix the test catalog is written against; when a cell here and
+there disagree, docs/12 wins and this table should be corrected.
 
 | Description         | RWO  | RWX  | ROX     | Online Expand  | Offline Expand | Snapshots/Clonable | Creation by Contents    |
 | :------------------ | :--- | :--- | :------ | :------ | :------ | :--------- | :---------- |
