@@ -453,12 +453,39 @@ func writeManagedFileOnHost(dirName, fileName, contents string) error {
 const lvmBinary = "lvm"
 
 func Lvm(args ...string) (Output, error) {
+	return lvmWithTimeout(0, args...)
+}
+
+// lvmWithTimeout is Lvm() with a per-call host-side bound: timeout > 0
+// overrides the driver-wide default, timeout == 0 uses it (see
+// RunOnHostWithTimeout).  The command-shape injection is exactly Lvm()'s.
+func lvmWithTimeout(timeout time.Duration, args ...string) (Output, error) {
 	log := log.FromContext(context.Background())
 	log.Info("LVM command", "args", args)
 	// Use the host's lvm, with the driver's config injected right after
 	// the verb.
-	return RunOnHost(WithLvmConfig(append([]string{lvmBinary}, args...)...)...)
+	return RunOnHostWithTimeout(timeout, WithLvmConfig(append([]string{lvmBinary}, args...)...)...)
 }
+
+// lockStartWindow is the dedicated host-side window for vgchange
+// --lock-start, in place of the driver-wide default (300 s): a lockspace
+// TAKEOVER - reclaiming the leases a dead node held - legitimately blocks
+// for up to ~3 minutes, as lvm2's own progress message documents
+// ("Starting locking. Waiting for sanlock may take a few seconds to 3
+// min", printed by the lock-start path; verified verbatim in the
+// v0.21.0-rc1 lab node logs).  The default bound proved fatal exactly
+// when it mattered: on the contaminated lab host the kill landed while
+// sanlock was still waiting out the dead owner's leases, and a SIGKILLed
+// vgchange makes sanlock discard that in-progress acquisition - every
+// retry restarted the expiry wait from zero, so no attempt ever completed
+// and the retry loop livelocked for > 30 minutes (issue #350; a manual
+// vgchange with > 90 s of tolerance healed the node immediately).
+// 6 minutes = double the documented takeover maximum, leaving equal
+// headroom for the host-side scan and lockd-queue delays that push the
+// takeover's start late on such a host, while still bounding the call so
+// a genuinely broken host converges to errors and events instead of
+// hanging unbounded.
+const lockStartWindow = 6 * time.Minute
 
 // LvmUnscoped runs an LVM command that must see devices OUTSIDE the
 // host's active devices file - the wizard's pre-pvcreate PV check on a
@@ -549,8 +576,13 @@ var ManagedTag = config.Domain + "/managed"
 // lockd_start_vg, where -EEXIST/-ESTARTING return 1 with only a debug
 // message).  Older lvm2 builds reported "already started" with a
 // non-zero exit code; that shape is suppressed here for idempotency.
+//
+// The call runs with the takeover-sized lockStartWindow instead of the
+// driver-wide default: the wait IS the work when leases must be taken
+// over, and cutting it short re-drops the takeover on the floor
+// (issue #350, see the constant).
 func LvmLockStart(vgName string) (Output, error) {
-	output, err := Lvm(
+	output, err := lvmWithTimeout(lockStartWindow,
 		"vgchange",
 		"--devicesfile", vgName,
 		"--lock-start",
