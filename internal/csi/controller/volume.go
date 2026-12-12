@@ -205,7 +205,10 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		return meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionAvailable)
 	})
 	if err != nil {
-		return nil, err
+		// Issue #316 (KSA-17): a fresh terminal Failed condition
+		// aborts the wait; translate it into FailedPrecondition with
+		// the manager's message instead of dying in a timeout.
+		return nil, terminalFailureStatus(err)
 	}
 
 	resp := &csi.CreateVolumeResponse{
@@ -995,7 +998,9 @@ func (s *ControllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 		return capacity <= volume.Status.SizeBytes
 	})
 	if err != nil {
-		return nil, err
+		// Issue #316 (KSA-17): abort on a fresh terminal Failed
+		// condition with the manager's message, not a timeout.
+		return nil, terminalFailureStatus(err)
 	}
 
 	return &csi.ControllerExpandVolumeResponse{

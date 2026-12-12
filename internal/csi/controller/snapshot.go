@@ -168,7 +168,10 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 		return meta.IsStatusConditionTrue(snapshot.Status.Conditions, v1alpha1.SnapshotConditionAvailable)
 	})
 	if err != nil {
-		return nil, err
+		// Issue #316 (KSA-17): a fresh terminal Failed condition
+		// aborts the wait; translate it into FailedPrecondition with
+		// the manager's message instead of dying in a timeout.
+		return nil, terminalFailureStatus(err)
 	}
 
 	condition := meta.FindStatusCondition(snapshot.Status.Conditions, v1alpha1.SnapshotConditionAvailable)
