@@ -113,6 +113,11 @@ const (
 )
 
 // +kubebuilder:rbac:groups=console.openshift.io,resources=consoleplugins,verbs=create;patch
+// Activation of the plugin edits the CVO-owned cluster Console operator
+// config: read the activation list, append our name (ensureEnabledIn-
+// Console).  Never create: the CR belongs to the CVO and may legitimately
+// be absent off OpenShift.
+// +kubebuilder:rbac:groups=operator.openshift.io,resources=consoles,verbs=get;patch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;create;patch,namespace=kubusan-system
 // +kubebuilder:rbac:groups="",resources=services,verbs=create;patch,namespace=kubusan-system
 // The plugin's own ServiceAccount needs only create;patch (SSA) - the
