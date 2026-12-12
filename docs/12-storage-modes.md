@@ -296,8 +296,13 @@ release commitments:
   [issue #131](https://github.com/kubusan-csi/kubusan/issues/131).
 - **NBD data-path TLS** — tracked in
   [SECURITY.md](../SECURITY.md) / [docs/2](2-architecture.md#nbd-data-path);
-  until it lands, run trusted clusters or restrict port 10809 with the
-  shipped NetworkPolicy template.
+  until it lands. The reachability side is contained by default since
+  issue #317: the `deploy/kubernetes/csi/nbd-restrict.yaml`
+  NetworkPolicy ships in both install paths (default-deny for pods,
+  host-origin traffic allowed; `nbd-allow.yaml` relaxes it) and the
+  listener caps its connection count (`KUBUSAN_NBD_MAX_CONNECTIONS`,
+  default 1024). TLS/authentication is what remains; until it lands,
+  run trusted clusters.
 - **Watchdog/external fencing** — deliberately off today; evaluated
   as future work in [docs/1](1-getting-started.md#what-stays-manual--the-honest-list).
 - Coexisting with **external freeze agents** (backup hooks running

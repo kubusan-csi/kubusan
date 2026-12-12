@@ -61,26 +61,46 @@ integrity exposure, not a privilege escalation: the driver already
 runs privileged on every node, so anyone who can place arbitrary pods
 in the cluster effectively owns its storage either way.
 
-Mitigations today:
+Trust-model boundary as of issue #317 (KSA-02): **containment ships by
+default; pod placement is no longer the whole boundary.**  Both
+install paths ship the NetworkPolicy
+[`deploy/kubernetes/csi/nbd-restrict.yaml`](deploy/kubernetes/csi/nbd-restrict.yaml)
+as part of the base install: ingress to the `node-controller-manager`
+pods is default-deny for the pod source class, with host-originated
+traffic allowed (KubuSAN's own clients run `nbd-client` in the *host*
+network namespace via `nsenter --target 1 --net`, never from pod
+addresses).  The policy works unedited on the CNI families it was
+audited against — OVN-Kubernetes matches node traffic through the
+synthetic host-network namespace selector, while Calico, Cilium and
+kube-router do not police host-origin pod traffic at all; only pods
+are denied.  Administrators whose CNI enforces cross-node host traffic
+without that selector get the additive relaxation companion
+[`deploy/kubernetes/csi/nbd-allow.yaml`](deploy/kubernetes/csi/nbd-allow.yaml)
+(node subnets as ipBlocks), and the operand reconciler maintains the
+policy on operator installs, gated on the networking API's presence.
+The listener additionally bounds its connection count
+(`KUBUSAN_NBD_MAX_CONNECTIONS`, default 1024) so the unauthenticated
+port cannot be trivially exhausted.
 
-- **Trusted clusters are a prerequisite** for KubuSAN (see the posture
-  section above): segment untrusted workloads away from the storage
-  nodes and the `kubusan-system` namespace.
-- **NetworkPolicy**:
-  [`deploy/kubernetes/csi/nbd-restrict.yaml`](deploy/kubernetes/csi/nbd-restrict.yaml)
-  is an opt-in template that restricts ingress to port 10809 (plus
-  the probe port) on `node-controller-manager` pods to node
-  addresses.  KubuSAN's own clients run `nbd-client` in the *host*
-  network namespace (`nsenter --target 1 --net`), so legitimate
-  traffic always comes from node IPs and never from pod IPs — a
-  correctly filled-in policy blocks the pod source class without
-  breaking the data path.  The manifest documents the required
-  edits and the CNI caveats (enforcement depends on your CNI; some
-  CNIs source same-node host traffic from the CNI gateway address).
-- **CNIs without NetworkPolicy enforcement**: filter on the hosts
-  instead — per-node nftables rules dropping TCP 10809 toward the pod
-  network unless the source is a node address, verified against your
-  packet path first.
+What the default does **not** close, honestly:
+
+- **Nothing travels authenticated or encrypted on the wire.**  The
+  policy narrows *who* can connect; it does not verify or protect the
+  bytes.  An authenticated, encrypted transport (with a migration
+  that preserves in-flight I/O) is the planned follow-up work item
+  tracked from this section — until it lands, any allowed source
+  (every node) reads and writes every export.
+- **Traffic that reaches the port with a node source address** —
+  SNATed through a Service, or from a `hostNetwork` pod — is
+  indistinguishable from the data path and stays allowed.
+- **CNIs without NetworkPolicy enforcement** apply nothing; filter on
+  the hosts instead — per-node nftables rules dropping TCP 10809
+  toward the pod network unless the source is a node address,
+  verified against your packet path first.
+- **Trusted clusters remain a prerequisite** for KubuSAN (see the
+  posture section above): segment untrusted workloads away from the
+  storage nodes and the `kubusan-system` namespace regardless of the
+  shipped policy.
 
 [GitHub private vulnerability reporting]: https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing/privately-reporting-a-security-vulnerability
 [releases page]: https://github.com/kubusan-csi/kubusan/releases

@@ -31,6 +31,6 @@ written — kept for their evidence, not as living documentation.
 
 - [README.md](../README.md) — project overview and the pointer into the install guide
 - [SECURITY.md](../SECURITY.md) — reporting a vulnerability, the known
-  NBD exposure and its NetworkPolicy mitigation
+  NBD exposure and the containment default shipped since issue #317
 - [CHANGELOG.md](../CHANGELOG.md) — release notes
 - [tests/README.md](../tests/README.md) — the test catalogue

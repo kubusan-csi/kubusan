@@ -112,6 +112,7 @@ CI `bundle` job fails on drift).
 | DaemonSet `kubusan-lockd` | install namespace | containerized `sanlock` + `lvmlockd`, so nodes need no lock-daemon packages; deliberately `OnDelete` and rolled by the reconciler itself — semantics canonical in [docs/2](2-architecture.md#distributed-locking), rollout mechanics under Upgrading |
 | DaemonSet `csi-node-plugin` | install namespace | CSI node plugin + registrar + liveness probe |
 | `CSIDriver` `kubusan.io` | cluster | |
+| NetworkPolicy `kubusan-nbd-restrict` | install namespace | the NBD containment default (issue #317): default-deny ingress to the node-manager pods for the pod source class, host-origin traffic allowed; ships in the kustomize base too, and gated here on the networking API's presence like the monitoring pair |
 | `VolumeSnapshotClass` `kubusan.io` | cluster | created only while the external-snapshotter CRDs exist; otherwise deferred with a log line and retried — it appears within one pass (≤ 60 s) after the CRDs arrive |
 | ClusterRole `aggregate-kubusan-view` | cluster | aggregated `view`-aggregator storage view role |
 | PriorityClass `kubusan-node-critical` | cluster | the node workloads' pod templates reference it and kubelet/cluster-autoscaler take it seriously: below the 1e9 user ceiling, above every default workload class (system-node-critical is reserved for kube-system, so it cannot be used). Applied **before** the DaemonSets — pods referencing a missing class are rejected |
@@ -128,7 +129,7 @@ The semantics:
 * **Order is deliberate** (acceptance-run lessons from the reference
   OpenShift test cluster): PSA labels → SCC
   grants → PriorityClass → ClusterRole → CSIDriver → **DaemonSets** →
-  VolumeSnapshotClass. SCC admission is checked at pod creation, so a
+  NetworkPolicy → VolumeSnapshotClass. SCC admission is checked at pod creation, so a
   grant racing the DaemonSets from the same pass is too late — pods
   without it sit in `CreateContainerConfigError`/CrashLoop; the same
   reasoning covers the PriorityClass the node pods reference. If the
@@ -467,12 +468,12 @@ one row per LUN-level device, labelled `node`, `device` and `wwid` —
 and the `wwid` is the same canonical id `kdevinv` uses, so load joins
 onto the inventory without translation.
 
-If you apply the optional NBD containment policy
-(`deploy/kubernetes/csi/nbd-restrict.yaml`): it selects the whole
-node-manager pod, so it must also admit the scrape on `:8080` — the
-template carries a `namespaceSelector` rule for
-`openshift-monitoring`; adjust it to your own Prometheus namespace,
-otherwise applying it silently empties these metrics (issue #320).
+The NBD containment policy ships by default (issue #317): it selects
+the whole node-manager pod, so it also gates the scrape on `:8080` —
+the shipped rule admits
+`openshift-monitoring`; adjust it to your own Prometheus namespace
+with the relaxation companion `deploy/kubernetes/csi/nbd-allow.yaml`,
+otherwise the policy silently empties these metrics (issue #320).
 
 | Metric (per `node`,`device`,`wwid`) | Meaning |
 |---|---|
