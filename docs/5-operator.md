@@ -133,7 +133,7 @@ CI `bundle` job fails on drift).
 | ClusterRole `aggregate-kubusan-view` | cluster | aggregated `view`-aggregator storage view role |
 | PriorityClass `kubusan-node-critical` | cluster | the node workloads' pod templates reference it and kubelet/cluster-autoscaler take it seriously: below the 1e9 user ceiling, above every default workload class (system-node-critical is reserved for kube-system, so it cannot be used). Applied **before** the DaemonSets — pods referencing a missing class are rejected |
 | privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive |
-| privileged **SCC grants** (OpenShift only) | cluster | the two **node** service accounts (`node-controller-manager`, `csi-node-plugin`) are added to the `privileged` SCC's users — the same change `oc adm policy add-scc-to-user privileged -z <sa>` makes, so the principals show up where admins expect them. The two CSV service accounts are deliberately *not* granted: their pods are restricted and must be admitted by restricted-v2 |
+| privileged **SCC** `kubusan-node` (OpenShift only) | cluster | KubuSAN's **own** privileged SCC (`deploy/kubernetes/scc/scc.yaml`), created where the `security.openshift.io` API exists and skipped everywhere else; its users list gains the two **node** service accounts (`node-controller-manager`, `csi-node-plugin`) — the same kind of change `oc adm policy add-scc-to-user` makes, so the principals show up where admins expect them. The operator never edits the built-in `privileged` SCC (issue #318): its `escalate` is pinned to `kubusan-node`, and the built-ins stay exactly as the platform shipped them. The two CSV service accounts are deliberately *not* granted: their pods are restricted and must be admitted by restricted-v2 |
 | `StorageClass`es you declare | cluster | only what the optional `kubusan-storageclasses` ConfigMap in the install namespace declares — see [Operator-managed storage classes](#operator-managed-storage-classes) below; absent ConfigMap, the operator creates none |
 
 The semantics:
@@ -143,8 +143,9 @@ The semantics:
   late-installed snapshot CRD, or a manual repair converges without
   restarting anything.
 * **Order is deliberate** (acceptance-run lessons from the reference
-  OpenShift test cluster): PSA labels → SCC
-  grants → PriorityClass → ClusterRole → CSIDriver → **DaemonSets** →
+  OpenShift test cluster): PSA labels → the `kubusan-node` SCC
+  (created if absent, node accounts granted) → PriorityClass →
+  ClusterRole → CSIDriver → **DaemonSets** →
   NetworkPolicy → VolumeSnapshotClass. SCC admission is checked at pod creation, so a
   grant racing the DaemonSets from the same pass is too late — pods
   without it sit in `CreateContainerConfigError`/CrashLoop; the same
@@ -169,8 +170,9 @@ namespace**. That is the precondition of the self-service install: the
 operator starts in a plain namespace, patches its privileged PSA labels
 as the first step of every reconcile pass, and only then creates the
 privileged node workloads (the ordering itself is enforced — see the
-next section). The two node service accounts reach the privileged SCC
-through the RBAC `use` rule (`kubusan-privileged-scc` in
+next section). The two node service accounts reach the node SCC
+(`kubusan-node`, KubuSAN's own — never the built-in `privileged` one,
+issue #318) through the RBAC `use` rule (`kubusan-privileged-scc` in
 `deploy/kubernetes/rbac/operand_bootstrap.yaml`) that flows into the CSV
 clusterPermissions and that OLM binds *before* it creates the
 workloads; the reconciler's explicit SCC-users grant is the belt. The
@@ -178,8 +180,9 @@ operator's own service accounts are deliberately **not** granted `use`:
 SCC admission picks the most privileged SCC a service account can use,
 so even an unused grant would silently re-privilege the operator pod;
 instead the operand-bootstrap rules carry `escalate` for the named
-`privileged` SCC, which is what lets a restricted operator keep
-granting it.
+`kubusan-node` SCC, which is what lets a restricted operator create and
+keep granting its own constraint — while the built-in `privileged` SCC
+stays beyond its reach entirely.
 
 The one limit no operator-side automation can remove: clusters whose
 Pod-security admission enforces baseline/restricted **by default** even
@@ -264,9 +267,15 @@ Semantics — exactly the adoption matrix above, per declared class:
 * **never deleted.** Removing a key (or the ConfigMap) stops future
   reconciliation; it does not delete live classes — deleting classes
   stays explicit administrator work.
-* **bad entries fail loudly**: an entry that is not a `StorageClass`,
-  lacks `metadata.name`, or does not parse makes the pass report the
-  offending key and retry in 10 s, until the ConfigMap is fixed.
+* **bad entries fail loudly**: an entry that is not a canonical
+  `storage.k8s.io/v1` `StorageClass`, lacks `metadata.name`, does not
+  parse, or declares a provisioner other than the driver's own
+  `kubusan.io` makes the pass report the offending key and retry in
+  10 s, until the ConfigMap is fixed.  The provisioner pin (issue #318)
+  is the counterpart of the deliberately name-free `storageclasses`
+  grant: administrators choose class **names** (so names cannot be
+  pinned), and the parser is what keeps the operator from ever writing
+  classes for foreign drivers.
 
 An absent ConfigMap means no behavior change at all: installs that
 manage classes by hand keep the old contract. The reconciler only
@@ -652,6 +661,40 @@ the image-based index of Step 1A is the preferred path on OpenShift.
   manifest set over an older install, remove the unreferenced old
   objects: `kubectl delete clusterrole manager-role clusterrolebinding
   manager-cluster-rolebinding`.
+* **The operator-owned SCC (v0.21.0, issue #318).** Releases through
+  v0.20.x granted the node service accounts membership in the built-in
+  `privileged` SCC and held `escalate` on it. From v0.21.0 the operator
+  instead creates and grants **its own** `kubusan-node` SCC
+  (`deploy/kubernetes/scc/scc.yaml`) — its `escalate`/`update` are
+  pinned to that one name, and the built-in constraints are out of
+  reach. The upgrade converges on its own: the first pass of the new
+  operator creates `kubusan-node` and grants it; node pods are
+  (re-)admitted through it via the `kubusan-privileged-scc` `use` rule.
+  Leftovers from the old scheme stay behind and are **harmless but
+  worth pruning**, because the new RBAC deliberately cannot remove
+  them (that would require the very write on the shared SCC that was
+  taken away):
+
+  * the two node service accounts in the built-in `privileged` SCC's
+    users list — take them out again:
+
+    ```console
+    oc adm policy remove-scc-from-user privileged -z node-controller-manager -n <install-namespace>
+    oc adm policy remove-scc-from-user privileged -z csi-node-plugin -n <install-namespace>
+    ```
+
+  * an old CSV-derived grant surviving OLM's clusterPermission merge,
+    if any — verify the token can no longer reach the built-in:
+
+    ```console
+    kubectl auth can-i escalate securitycontextconstraints/privileged \
+      --as=system:serviceaccount:<install-namespace>:cluster-controller-manager   # must print "no"
+    ```
+
+  * kustomize installs of the OpenShift overlay also had the legacy
+    `kubusan` SCC (its users list covered all four service accounts,
+    the two operator pods included); it is unreferenced from
+    v0.21.0 on: `oc delete scc kubusan`.
 * **Immutable-field drift** (a DaemonSet `.spec.selector` or
   `CSIDriver.spec.attachRequired` changing across releases) cannot be
   updated in place. The reconciler logs `operand drift touches an
@@ -878,9 +921,18 @@ they keep running until an administrator removes them. The order:
    objects — delete its DaemonSets from `deploy/kubernetes` (or the
    `daemonsets.yaml` copy in `deploy/operator/extras/`).
 
-4. **Revoke the privileged SCC grants** (OpenShift). The reconciler
-   added the two node service accounts to the `privileged` SCC's user
-   list; take them out again and verify:
+4. **Delete the KubuSAN SCC** (OpenShift). Since v0.21.0 the operator
+   owns a single constraint — `kubusan-node`, holding the two node
+   service accounts in its users list:
+
+   ```console
+   oc delete scc kubusan-node
+   ```
+
+   Installs upgraded from v0.20.x may additionally still list the two
+   node service accounts in the built-in `privileged` SCC's users (the
+   grant of those releases; the current operator can neither see nor
+   remove it by design):
 
    ```console
    oc adm policy remove-scc-from-user privileged -z node-controller-manager -n kubusan-system
@@ -890,7 +942,9 @@ they keep running until an administrator removes them. The order:
 
    The belt half — the `use` rule on the ClusterRole
    `kubusan-privileged-scc` — left with the CSV in step 2 (kustomize
-   users: it is part of `deploy/kubernetes/rbac/`).
+   users: it is part of `deploy/kubernetes/rbac/`). Legacy kustomize
+   overlay installs may also carry the pre-v0.21 `kubusan` SCC:
+   `oc delete scc kubusan`.
 
 5. **Cluster-scoped operands, then the CRDs — CRDs last.**
 
@@ -999,7 +1053,7 @@ kubectl -n kubusan-system logs deploy/cluster-controller-manager | grep operand-
 | `created operand` | Object was missing and is now operator-owned (`kubusan.io/managed=true`) — normal on fresh installs and after deletions |
 | `operand exists without the kubusan.io/managed marker; leaving it to its installer (kustomize or manual apply) — delete it to have the operator adopt it` | The adoption matrix at work: an object of that name predates the operator (a kustomize install, or someone applied `deploy/operator/extras/` by hand). Nothing is broken — the operator will never touch it. Delete it if you *want* operator ownership (recreated, marked, within one pass) |
 | `external-snapshotter CRDs are not installed yet; deferring the VolumeSnapshotClass (retried next pass)` | Harmless while the cluster has no snapshot CRDs; install them (docs/1) and the class appears within 60 s |
-| `added privileged PSA labels` / `granted the privileged SCC to the driver service accounts` | The namespace/SCC bootstrap ran — expected on fresh clusters; a `granted` line reappearing means something removed the grants |
+| `added privileged PSA labels` / `created the operator-owned node SCC with the driver service accounts granted` / `granted the node SCC to the driver service accounts` | The namespace/SCC bootstrap ran — expected on fresh clusters; a `granted` line reappearing means something removed the grants |
 | `ensuring namespace "…" PSA labels: namespace "…" did not accept label …: a cluster policy must be vetoing Pod security labels` | The label patch succeeded (or was silently stripped) but the labels do not stick — a cluster-policy webhook or default is overriding namespace Pod-security settings. The pass aborts before any privileged operand is created and retries every 10 s; an administrator must allow privileged Pods in this namespace (or exempt the operand pods) per their policy |
 | `operand pass incomplete, retrying early` | One or more steps failed; the wrapped errors name them. The next pass runs after 10 s — fix the cause and everything converges without a restart |
 | `operand drift touches an immutable field; ...` | Manual delete of that operand, see Upgrading |

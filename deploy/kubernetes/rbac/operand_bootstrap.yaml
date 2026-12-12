@@ -6,8 +6,9 @@
 # the namespaced role in operand_daemonsets.yaml), the node
 # PriorityClass, the CSIDriver, the default VolumeSnapshotClass, the
 # aggregated view role, the privileged PSA labels on the driver
-# namespace - and grants the privileged SCC to the driver service
-# accounts on OpenShift.
+# namespace - and, on OpenShift, creates and grants its OWN privileged
+# SCC (kubusan-node) to the driver service accounts instead of editing
+# the built-in privileged one.
 #
 # See docs/5-operator.md ("Operand bootstrap").
 
@@ -138,17 +139,31 @@ rules:
     resources: [serviceaccounts]
     verbs: [get]
   # securitycontextconstraints (OpenShift only; inert elsewhere): the
-  # explicit user-list grant on the privileged SCC, i.e. what
-  # `oc adm policy add-scc-to-user privileged` does.  The grant guard
-  # ("you may only add users to an SCC you can use yourself") used to be
-  # satisfied by the operator's own use of the privileged SCC; since the
-  # self-service install the operator pod is restricted and must NOT be
-  # able to use it (else OLM would admit it under the privileged SCC and
-  # the restricted-boot proof would be hollow), so the guard rides on
-  # `escalate` for this one named SCC instead.
+  # operator's OWN kubusan-node SCC (deploy/kubernetes/scc/scc.yaml),
+  # which the operand reconciler creates and fills instead of editing
+  # the built-in privileged SCC (KSA-14: a stolen operand token must
+  # not be able to add arbitrary subjects to the cluster-wide
+  # privileged constraint — cluster-admin blast radius).
+  #
+  # The grant guard ("you may only add users to an SCC you can use
+  # yourself") is satisfied by `escalate` pinned to this one name: the
+  # operator pod itself stays restricted and must never be able to USE
+  # the SCC (else OLM would admit it privileged and the
+  # restricted-boot proof would be hollow), so `use` is granted only to
+  # the two node service accounts (kubusan-privileged-scc below).
+  #
+  # get/update/patch/escalate are name-pinned; create is the documented
+  # collection exception — RBAC cannot name-restrict create, and an
+  # operator that owns its SCC must be able to create it on a fresh
+  # cluster (the standard OpenShift operator pattern; create alone
+  # binds nobody — membership still rides the name-pinned escalate/
+  # grant guard, and the operand set only ever names kubusan-node).
   - apiGroups: [security.openshift.io]
     resources: [securitycontextconstraints]
-    resourceNames: [privileged]
+    verbs: [create]
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [kubusan-node]
     verbs: [get, update, patch, escalate]
 
 ---
@@ -166,12 +181,14 @@ subjects:
     namespace: kubusan-system
 
 ---
-# The privileged SCC for the two NODE driver service accounts, expressed
-# as an RBAC `use` rule instead of (or in addition to) the SCC's own user
-# list: the DaemonSet pods are privileged and SCC admission happens at
-# pod creation.  This is the primary mechanism on the kustomize-on-OCP
-# path (where the DaemonSets are applied directly, not by the operand
-# reconciler) and the belt-and-braces on the OLM path.
+# The kubusan-node SCC for the two NODE driver service accounts,
+# expressed as an RBAC `use` rule instead of (or in addition to) the
+# SCC's own user list: the DaemonSet pods are privileged and SCC
+# admission happens at pod creation.  This is the primary mechanism on
+# the kustomize-on-OCP path (where the DaemonSets are applied directly,
+# not by the operand reconciler) and the belt-and-braces on the OLM
+# path.  It is pinned to KubuSAN's own SCC, never the built-in
+# privileged one (KSA-14).
 #
 # The two CSV service accounts (cluster-controller-manager,
 # csi-controller-plugin) are deliberately NOT subjects: since the
@@ -191,7 +208,7 @@ metadata:
 rules:
   - apiGroups: [security.openshift.io, securitycontextconstraints.openshift.io]
     resources: [securitycontextconstraints]
-    resourceNames: [privileged]
+    resourceNames: [kubusan-node]
     verbs: [use]
 
 ---

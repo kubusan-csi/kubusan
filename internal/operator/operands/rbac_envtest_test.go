@@ -13,10 +13,12 @@
 // the RBAC authorizer matches the ServiceAccount principal and its
 // groups exactly like a real token would).
 //
-// What envtest cannot cover: the OpenShift SCC API and the CSV form
-// of the same rules (no OLM here).  The SCC grant is already
-// name-scoped; the CSV shape is pinned by the YAML policy test in
-// internal/operator/csvpolicy (rbacpolicy_test.go).
+// What envtest cannot cover: the SCC API itself (no security.openshift.io
+// in the control plane) and the CSV form of the same rules (no OLM here).
+// The SCC name pins are still proven below — a SubjectAccessReview is
+// answered by the real RBAC authorizer from the rules alone, with or
+// without the kind existing; the CSV shape is pinned by the YAML policy
+// test in internal/operator/csvpolicy (rbacpolicy_test.go).
 
 package operands_test
 
@@ -305,7 +307,7 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 	operandGroups := []string{"system:serviceaccounts", "system:serviceaccounts:" + testNamespace}
 	for _, tc := range []struct {
 		what, group, resource, name, namespace, verb string
-		want                                          bool
+		want                                         bool
 	}{
 		{"own CSIDriver readable", "storage.k8s.io", "csidrivers", "kubusan.io", "", "get", true},
 		{"own CSIDriver writable", "storage.k8s.io", "csidrivers", "kubusan.io", "", "update", true},
@@ -322,6 +324,28 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 		{"install namespace patchable", "", "namespaces", "kubusan-system", "", "patch", true},
 		{"overlay namespace patchable", "", "namespaces", "openshift-storage", "", "patch", true},
 		{"unrelated namespace patchable", "", "namespaces", "kube-node-lease", "", "patch", false},
+		// SCC pins (KSA-14): envtest does not serve security.openshift.io,
+		// so real requests cannot reach it — the SubjectAccessReview is
+		// answered by the same RBAC authorizer from the rules alone, which
+		// is exactly what the name pins must prove, for a kind the
+		// control plane does not even have.
+		{"built-in privileged SCC readable", "security.openshift.io", "securitycontextconstraints", "privileged", "", "get", false},
+		{"built-in privileged SCC writable", "security.openshift.io", "securitycontextconstraints", "privileged", "", "update", false},
+		{"built-in privileged SCC patchable", "security.openshift.io", "securitycontextconstraints", "privileged", "", "patch", false},
+		{"built-in privileged SCC escalating", "security.openshift.io", "securitycontextconstraints", "privileged", "", "escalate", false},
+		{"own node SCC readable", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "get", true},
+		{"own node SCC writable", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "update", true},
+		{"own node SCC grantable", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "patch", true},
+		{"own node SCC escalating", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "escalate", true},
+		// Even its OWN SCC the operator token may only escalate grants
+		// into, never USE: SCC admission picks the most privileged SCC a
+		// service account can use, so a `use` grant would re-privilege
+		// the restricted operator pod (the proof pinned in docs/5).
+		{"operator may not use its own SCC", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "use", false},
+		// SCC create is the documented collection exception: it binds
+		// nobody until a principal joins, and every grant path rides the
+		// name-pinned guard above (see the bootstrap yaml + csvpolicy).
+		{"SCC create is name-free by design", "security.openshift.io", "securitycontextconstraints", "whatever", "", "create", true},
 	} {
 		got := accessAllowed(ctx, t, operandSA, operandGroups, tc.group, tc.resource, tc.name, tc.namespace, tc.verb)
 		if got != tc.want {

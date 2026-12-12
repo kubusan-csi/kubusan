@@ -140,9 +140,10 @@ kubectl -n kubusan-system get pods
 The same workloads without OLM — you own and update the objects
 yourself (re-apply the same command on every release). Pick the block
 that matches your platform. On OpenShift this path installs into
-`openshift-storage` and ships its own SCC with the driver grants
-baked in; pre-label the namespace so the privileged DaemonSets do not
-bounce off PSA for a moment:
+`openshift-storage` and ships KubuSAN's own privileged SCC
+(`kubusan-node` — the built-in `privileged` constraint stays
+untouched, issue #318); pre-label the namespace so the privileged
+DaemonSets do not bounce off PSA for a moment:
 
 ```console
 kubectl create namespace openshift-storage   # skip if it already exists

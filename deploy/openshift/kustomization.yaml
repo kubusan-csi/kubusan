@@ -11,7 +11,11 @@ namespace: openshift-storage
 
 resources:
   - ../kubernetes
-  - scc.yaml
+  # KubuSAN's own privileged SCC (issue #318): applied up front so node
+  # pods are admissible from the first second; the operator creates the
+  # same object on the OLM path and grants the node service accounts
+  # membership on every path.
+  - ../kubernetes/scc
 
 patches:
   - target:

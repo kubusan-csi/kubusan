@@ -82,17 +82,37 @@ var escalationResources = map[string]bool{
 	"securitycontextconstraints": true,
 }
 
-// isCreateEscapeHatch recognizes the single documented name-free
-// mutating rule: RBAC cannot restrict create by resourceNames (a
-// create is a collection request whose resource name is unknown at
-// authorization time), and the API server's escalation protection
-// caps what a create may contain at the actor's own permission set —
-// no `escalate` is granted near roles/clusterroles.
-// internal/operator/operands/rbac_envtest_test.go proves both halves
-// against the real authorizer.
+// isCreateEscapeHatch recognizes the documented name-free mutating
+// rules.  RBAC cannot restrict create by resourceNames (a create is a
+// collection request whose resource name is unknown at authorization
+// time), so a pinned rule silently starves fresh installs — the OCP
+// 4.22 field finding.  Two creates qualify, each with its own bound:
+//
+//   - clusterroles create: the API server's escalation protection caps
+//     what a create may contain at the actor's own permission set
+//     (no `escalate` is granted near roles/clusterroles).
+//     internal/operator/operands/rbac_envtest_test.go proves both
+//     halves against the real authorizer.
+//   - securitycontextconstraints create (KSA-14): the operator owns
+//     kubusan-node and must be able to create it on a fresh cluster —
+//     the standard OpenShift operator pattern for self-managed SCCs.
+//     There is no generic subset check to cap an SCC create, so the
+//     bound here is different: an SCC binds no workload until a
+//     principal joins it, and every path that adds principals —
+//     the reconciler's grant, `oc adm policy add-scc-to-user` — rides
+//     the grant guard ("use yourself or escalate"), whose escalate is
+//     pinned to the single name kubusan-node.  The built-in platform
+//     SCCs are therefore untouchable by a stolen operand token; only
+//     the operand set's own SCC can be created or edited.
 func isCreateEscapeHatch(rule rbacv1.PolicyRule) bool {
-	return slices.Equal(rule.APIGroups, []string{rbacv1.GroupName}) &&
+	if slices.Equal(rule.APIGroups, []string{rbacv1.GroupName}) &&
 		slices.Equal(rule.Resources, []string{"clusterroles"}) &&
+		slices.Equal(rule.Verbs, []string{"create"}) &&
+		len(rule.ResourceNames) == 0 {
+		return true
+	}
+	return slices.Equal(rule.APIGroups, []string{"security.openshift.io"}) &&
+		slices.Equal(rule.Resources, []string{"securitycontextconstraints"}) &&
 		slices.Equal(rule.Verbs, []string{"create"}) &&
 		len(rule.ResourceNames) == 0
 }
@@ -116,21 +136,24 @@ func TestOperandBootstrapNoUnscopedEscalation(t *testing.T) {
 				t.Errorf("%s rule %d mutates an escalation-capable resource without "+
 					"resourceNames: %v", cr.Name, i, rule)
 			}
-			// `escalate` may only appear name-pinned on the privileged
-			// SCC (the grant guard documented in the file).  It must NOT
-			// appear on roles/clusterroles: the operand reconciler passes
-			// the escalation check through its own permission set instead
-			// (see the kubusan.io read rule in the same ClusterRole), so
-			// an aggregate-label ladder is structurally impossible.
+			// `escalate` may only appear name-pinned on KubuSAN's own
+			// node SCC (the grant guard documented in the file).  It
+			// must NOT appear on roles/clusterroles: the operand
+			// reconciler passes the escalation check through its own
+			// permission set instead (see the kubusan.io read rule in
+			// the same ClusterRole), so an aggregate-label ladder is
+			// structurally impossible.  And it must NOT reach the
+			// built-in `privileged` SCC — pinning it to kubusan-node
+			// is the whole KSA-14 fix.
 			if slices.Contains(rule.Verbs, "escalate") {
 				if slices.Contains(rule.Resources, "clusterroles") ||
 					slices.Contains(rule.Resources, "roles") {
 					t.Errorf("%s rule %d grants escalate on roles/clusterroles; "+
 						"the escalate-free design must not regress", cr.Name, i)
 				}
-				if !slices.Equal(rule.ResourceNames, []string{"privileged"}) {
+				if !slices.Equal(rule.ResourceNames, []string{"kubusan-node"}) {
 					t.Errorf("%s rule %d: escalate must be pinned to the "+
-						"privileged SCC, got resourceNames %v", cr.Name, i, rule.ResourceNames)
+						"operator-owned kubusan-node SCC, got resourceNames %v", cr.Name, i, rule.ResourceNames)
 				}
 			}
 			// DaemonSets must not appear cluster-wide in this file.
