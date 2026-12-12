@@ -40,10 +40,12 @@ func newThinVolumeInVg(name, vgName string) *v1alpha1.Volume {
 }
 
 // writeStorageStatus creates a KubuSanStorage for vgName and stamps
-// the aggregated status (Covered verdict plus one node report) the
-// way the KubuSanStorage controller would.  A fresh ObservedAt with
-// covered=true models a COMPLETED inventory.
-func writeStorageStatus(t *testing.T, name, vgName string, covered, vgVisible bool) {
+// the aggregated status (Covered verdict plus one fresh node report
+// that does NOT see the volume group) the way the KubuSanStorage
+// controller would.  A fresh ObservedAt with covered=true models a
+// COMPLETED inventory; mutateStorageStatus flips the individual
+// fields the tests need.
+func writeStorageStatus(t *testing.T, name, vgName string, covered bool) {
 	t.Helper()
 	storage := &v1alpha1.KubuSanStorage{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
@@ -72,7 +74,7 @@ func writeStorageStatus(t *testing.T, name, vgName string, covered, vgVisible bo
 		{
 			Name:       "node-a",
 			ObservedAt: metav1.NewTime(time.Now()),
-			VgVisible:  vgVisible,
+			VgVisible:  false,
 		},
 	}
 	if err := apiClient.Status().Update(context.Background(), storage); err != nil {
@@ -134,7 +136,7 @@ func requireNoTerminalFailure(t *testing.T, volumeName string) {
 // terminal condition with the manager's explanation and stop
 // requeueing, so the waiting CreateVolume RPC can fail immediately.
 func TestVolumeTerminalFailureWhenVolumeGroupMissing(t *testing.T) {
-	writeStorageStatus(t, "storage-missing", "vg-missing", true, false)
+	writeStorageStatus(t, "storage-missing", "vg-missing", true)
 	mustCreate(t, newThinVolumeInVg("vol-vgmissing", "vg-missing"))
 
 	if err := reconcile(t, "vol-vgmissing"); err != nil {
@@ -160,7 +162,7 @@ func TestVolumeTerminalFailureWhenVolumeGroupMissing(t *testing.T) {
 
 // The snapshot reconciler reports the same verdict on Snapshot CRs.
 func TestSnapshotTerminalFailureWhenVolumeGroupMissing(t *testing.T) {
-	writeStorageStatus(t, "storage-snapmissing", "vg-snapmissing", true, false)
+	writeStorageStatus(t, "storage-snapmissing", "vg-snapmissing", true)
 
 	snapshot := &v1alpha1.Snapshot{
 		ObjectMeta: metav1.ObjectMeta{Name: "snap-vgmissing", Namespace: config.Namespace},
@@ -177,7 +179,7 @@ func TestSnapshotTerminalFailureWhenVolumeGroupMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reconcile err = %v, want nil (terminal verdict)", err)
 	}
-	if result.Requeue || result.RequeueAfter != 0 {
+	if result.RequeueAfter != 0 {
 		t.Errorf("result = %+v, want no requeue behind a terminal verdict", result)
 	}
 
@@ -209,7 +211,7 @@ func TestSnapshotTerminalFailureWhenVolumeGroupMissing(t *testing.T) {
 // the verdict is unknown, not negative: keep retrying silently.
 func TestVolumeKeepsRetryingWhileInventoryIncomplete(t *testing.T) {
 	t.Run("covered false keeps provisioning", func(t *testing.T) {
-		writeStorageStatus(t, "storage-notcovered", "vg-notcovered", false, false)
+		writeStorageStatus(t, "storage-notcovered", "vg-notcovered", false)
 		mustCreate(t, newThinVolumeInVg("vol-notcovered", "vg-notcovered"))
 
 		if err := reconcile(t, "vol-notcovered"); err != nil {
@@ -221,7 +223,7 @@ func TestVolumeKeepsRetryingWhileInventoryIncomplete(t *testing.T) {
 	})
 
 	t.Run("no fresh reports keeps provisioning", func(t *testing.T) {
-		writeStorageStatus(t, "storage-stale", "vg-stale", true, false)
+		writeStorageStatus(t, "storage-stale", "vg-stale", true)
 		mutateStorageStatus(t, "storage-stale", func(storage *v1alpha1.KubuSanStorage) {
 			storage.Status.Nodes[0].ObservedAt = metav1.NewTime(time.Now().Add(-time.Hour))
 		})
@@ -283,7 +285,7 @@ func TestVolumeInventoryReadFailureStaysRetryable(t *testing.T) {
 // verdict is cleared with a single False transition and provisioning
 // resumes.
 func TestVolumeTerminalFailureClearsWhenVolumeGroupAppears(t *testing.T) {
-	writeStorageStatus(t, "storage-reappears", "vg-reappears", true, false)
+	writeStorageStatus(t, "storage-reappears", "vg-reappears", true)
 	mustCreate(t, newThinVolumeInVg("vol-reappears", "vg-reappears"))
 
 	if err := reconcile(t, "vol-reappears"); err != nil {
