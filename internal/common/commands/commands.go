@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -54,12 +55,53 @@ type Output struct {
 // treating the kill like any other command failure.
 var ErrTimedOut = errors.New("command timed out")
 
+// ErrSuspectedLvmWedge marks the error of an ENDANGERED LVM command
+// (see endangeredLvmArgv) whose host-side timeout had to escalate from
+// SIGTERM to SIGKILL.  This is the exact shape that killed node LVM in
+// the v0.21.0-rc2 acceptance (issue #354): an lvm scan/activation
+// blocked in AIO against the circular migration dm/loop stack, then
+// killed mid-I/O - the dying task never left the kernel (stack
+// exit_aio), so it holds its open fds and the WRITE lock on
+// /run/lock/lvm/P_global forever and every later lvm command on the
+// node hangs in locks_lock_inode_wait.
+//
+// Honesty about what NOBODY can do from here: a D-state task cannot be
+// killed by any signal, from any process, up to and including PID 1 -
+// the kernel requeues the pending death until the blocked I/O
+// completes.  The only levers that ever released such a task in the
+// lab were releasing its carrier: losetup -d of the circular loop plus
+// a dmsetup suspend --noflush / error-table reload of the dm target,
+// after which the task left D immediately (issue #354 dossier).  A
+// SIGKILLed lvm is therefore NOT a dead process to reap but a live
+// hostage of the device stack, and this error is the signal to surface
+// that (node-level event, see internal/manager/node/lvmwedge.go)
+// instead of dying in silence: an admin who can clear the carrier
+// clears the wedge; nobody who can only send signals can.
+//
+// The error always chains through ErrTimedOut as well, so existing
+// timeout branches (the issue #350 takeover handling in the lockspace
+// starter) keep working.
+var ErrSuspectedLvmWedge = errors.New("suspected-P_global: lvm command killed by SIGKILL mid-scan, may be wedged in D holding the global LVM lock")
+
+// LvmWedgeAlert describes one ErrSuspectedLvmWedge event for whoever
+// can surface it (the node controller records a Warning event on a
+// driver object of the affected VG; components without API access get
+// the Error log line from notifyLvmWedge alone).
+type LvmWedgeAlert struct {
+	// Command is the killed lvm invocation, one display line, WITHOUT
+	// the injected --config block (it is constant noise).
+	Command string
+	// Args is the lvm argv (verb + arguments, also without --config);
+	// the --devicesfile value in it identifies the affected VG.
+	Args []string
+}
+
 const (
 	// timeoutCommand is the coreutils timeout binary injected directly in
 	// front of the real command, INSIDE any nsenter invocation.
 	timeoutCommand = "timeout"
 
-	// A host-side `timeout -s KILL` signals bound expiry in one of
+	// A host-side `timeout` signals bound expiry in one of
 	// several shapes, all of which we treat as a timeout:
 	//   - SIGKILL death: modern coreutils `timeout` reflects the kill
 	//     signal onto itself, and nsenter's continue_as_child()
@@ -72,6 +114,30 @@ const (
 	timeoutKillExitCode   = 137
 	timeoutStatusExitCode = 124
 
+	// lvmKillGrace is the second window of the TERM-first wrapper the
+	// driver puts around ENDANGERED lvm commands (see endangeredLvmArgv
+	// and ErrSuspectedLvmWedge): coreutils `timeout -s TERM -k
+	// <lvmKillGrace> <secs>` sends SIGTERM at <secs> and SIGKILL only
+	// if the command is still running <lvmKillGrace> later.
+	//
+	// Why TERM first at all: the issue #354 evidence shows a SIGKILL
+	// landing on an in-flight AIO read is what turns a merely slow lvm
+	// into an unkillable D-state holder of /run/lock/lvm/P_global.
+	// SIGTERM gives the process a user-space chance - lvm between two
+	// I/Os dies cleanly and releases everything; lvm genuinely stuck in
+	// the kernel takes the grace to prove nothing moves.  The
+	// escalation cannot rescue that process either (see
+	// ErrSuspectedLvmWedge: a D-state task is beyond every signal up to
+	// PID 1; the only lever is releasing the carrier device stack from
+	// under it, elsewhere) - what the escalation DOES accomplish is
+	// the exit shape that lets the driver surface the wedge as an event
+	// instead of pretending the kill reclaimed anything.  60 s is a
+	// deliberately generous window on top of a primary bound that is
+	// already orders of magnitude above the healthy worst case; it
+	// delays the failure REPORT of a truly stuck command, never the
+	// recovery, which only the carrier release can bring about.
+	lvmKillGrace = 60 * time.Second
+
 	// waitDelay bounds how long cmd.Wait() blocks on the command's pipes
 	// after the process died (or after the context killed it): a surviving
 	// grandchild inheriting stdout/stderr could otherwise block Wait
@@ -79,39 +145,94 @@ const (
 	waitDelay = 5 * time.Second
 
 	// deadlineMargin is subtracted from a caller context deadline when
-	// sizing the host-side wrapper, so the host-side SIGKILL fires BEFORE
+	// sizing the host-side wrapper, so the host-side kill fires BEFORE
 	// the Go context kill (which can only kill the nsenter wrapper and
-	// would orphan the real process on the host).
+	// would orphan the real process on the host).  With the TERM-first
+	// lvm wrapper (applyHostTimeout) the escalation can still trail the
+	// caller deadline by up to lvmKillGrace: exec.CommandContext kills
+	// the local nsenter then, and the host-side timeout keeps ownership
+	// of the real process until its grace ends.  That ordering is
+	// accepted deliberately - the alternative (context kills the
+	// wrapper early) is what orphaned lvm runs on the host.
 	deadlineMargin = time.Second
 )
 
-// applyHostTimeout puts `timeout -s KILL <secs>` directly in front of
-// command, INSIDE whatever namespace wrapper (nsenter) the caller adds:
-// nsenter forks into the host namespaces, so killing nsenter from the
-// container leaves the real command running there.  timeout
-// runs with the target namespaces already joined and SIGKILLs the real
-// process at the right place.
+// endangeredLvmVerbs are the LVM verbs that ACTIVATE, CREATE, REMOVE or
+// SCAN block devices - the classes observed entering the circular
+// loop/snapshot stack of a migration teardown and being SIGKILLed into
+// D there (issue #354: `lvchange --activate ey` during the handoff,
+// `vgchange --lock-start` on the following retries; the rc1 blocker of
+// the same signature family was `vgimportdevices`).  Read-only reports
+// (lvs/vgs/pvs) and everything else keep the plain SIGKILL bound.
+var endangeredLvmVerbs = []string{
+	"lvchange", "vgchange", "lvcreate", "lvremove", "lvconvert",
+	"vgimportdevices", "vgexportdevices",
+	"lvscan", "vgscan", "pvscan", "scan",
+}
+
+// endangeredLvmArgv reports whether argv invokes one of the
+// endangeredLvmVerbs through the host's lvm binary.
+func endangeredLvmArgv(argv []string) bool {
+	return len(argv) >= 2 && argv[0] == lvmBinary && slices.Contains(endangeredLvmVerbs, argv[1])
+}
+
+// timeoutBound describes the host-side wrapper applyHostTimeout put (or
+// did not put) around a command, so run() can classify its death.
+type timeoutBound struct {
+	// bounded says a `timeout` wrapper guards the real command (we
+	// injected one, or the caller brought their own).
+	bounded bool
+	// termFirst is true for the `-s TERM -k <lvmKillGrace>` shape:
+	// SIGTERM is the primary bound, and a SIGKILL death means the
+	// wrapper escalated past the grace - the ErrSuspectedLvmWedge
+	// shape.
+	termFirst bool
+}
+
+// applyHostTimeout puts the bounded-execution `timeout` wrapper
+// directly in front of command, INSIDE whatever namespace wrapper
+// (nsenter) the caller adds: nsenter forks into the host namespaces, so
+// killing nsenter from the container leaves the real command running
+// there.  timeout runs with the target namespaces already joined and
+// kills the real process at the right place.
+//
+// Endangered lvm commands (endangeredLvmArgv) get the TERM-first shape
+// `-s TERM -k <lvmKillGrace> <secs>` instead of plain `-s KILL <secs>`:
+// SIGKILLing a scan that is mid-AIO on a blocked device stack is the
+// documented wedge trigger (issue #354, see ErrSuspectedLvmWedge), so
+// such a command first gets a termination request it can honor between
+// I/Os, and SIGKILL remains only the escalation after the grace.
 //
 // A non-positive timeout leaves the command unchanged (unbounded).  A
 // command that already starts with `timeout` is caller-managed (the
 // bounded NBD probe) and is never double-wrapped; it still counts as
 // bounded so its exit codes classify.  Sub-second bounds round up to
 // whole seconds (minimum 1).
-func applyHostTimeout(command []string, timeout time.Duration) (argv []string, bounded bool) {
+func applyHostTimeout(command []string, timeout time.Duration) (argv []string, bound timeoutBound) {
 	if len(command) > 0 && command[0] == timeoutCommand {
-		return command, true
+		return command, timeoutBound{bounded: true}
 	}
 	if timeout <= 0 {
-		return command, false
+		return command, timeoutBound{}
 	}
 	secs := int64((timeout + time.Second - 1) / time.Second)
 	if secs < 1 {
 		secs = 1
 	}
+	if endangeredLvmArgv(command) {
+		return append(
+			[]string{
+				timeoutCommand, "-s", "TERM",
+				"-k", strconv.FormatInt(int64(lvmKillGrace/time.Second), 10),
+				strconv.FormatInt(secs, 10),
+			},
+			command...,
+		), timeoutBound{bounded: true, termFirst: true}
+	}
 	return append(
 		[]string{timeoutCommand, "-s", "KILL", strconv.FormatInt(secs, 10)},
 		command...,
-	), true
+	), timeoutBound{bounded: true}
 }
 
 // deadlineTimeout sizes a host-side wrapper from the caller's context
@@ -151,14 +272,18 @@ func newCmd(ctx context.Context, argv []string) *exec.Cmd {
 	return cmd
 }
 
-// run executes argv and maps the result onto Output.  bounded says a
-// `timeout` wrapper guards the real command (we injected one, or the
-// caller brought their own), so its kill exit codes classify as
-// ErrTimedOut.  An exceeded caller deadline classifies even without a
-// wrapper (the context kill then at least reaped the local process).
+// run executes argv and maps the result onto Output.  bound describes
+// the `timeout` wrapper guarding the real command (we injected one, or
+// the caller brought their own), so its kill exit codes classify as
+// ErrTimedOut.  For the TERM-first lvm wrapper (bound.termFirst) a
+// death by the SIGKILL escalation additionally marks the
+// ErrSuspectedLvmWedge shape and notifies the wedge observer (issue
+// #354, see ErrSuspectedLvmWedge for what that does and does not mean).
+// An exceeded caller deadline classifies even without a wrapper (the
+// context kill then at least reaped the local process).
 //
 // If the command exits with a non-zero status, an error is returned alongside the output.
-func run(ctx context.Context, argv []string, bounded bool) (Output, error) {
+func run(ctx context.Context, argv []string, bound timeoutBound) (Output, error) {
 	cmd := newCmd(ctx, argv)
 
 	// Capture the streams separately (NOT CombinedOutput): stderr
@@ -189,8 +314,19 @@ func run(ctx context.Context, argv []string, bounded bool) (Output, error) {
 			"command \"%s\" failed with exit code %d: %s",
 			strings.Join(argv, " "), output.ExitCode, combined,
 		)
-		if bounded && timedOutStatus(e) {
+		if bound.bounded && timedOutStatus(e, bound) {
 			err = fmt.Errorf("%w (killed by the host-side timeout wrapper): %s", ErrTimedOut, err)
+		}
+		if bound.termFirst && killDeath(e) {
+			// The TERM-first wrapper escalated to SIGKILL.  On an
+			// endangered lvm verb this is the issue #354 shape: the
+			// command may now sit in D holding /run/lock/lvm/P_global,
+			// and NOTHING in this process will ever reap it - only
+			// releasing its carrier stack (losetup -d + dm error
+			// table) makes it leave D.  Say so, loudly, and hand the
+			// alert to whoever can put it on the cluster's record.
+			notifyLvmWedge(argv)
+			err = fmt.Errorf("%w (this command's death is chained below): %w", ErrSuspectedLvmWedge, err)
 		}
 	default:
 		output.ExitCode = -1
@@ -206,14 +342,86 @@ func run(ctx context.Context, argv []string, bounded bool) (Output, error) {
 
 // timedOutStatus reports whether an ExitError looks like the bound of a
 // `timeout` wrapper expiring (see timeoutKillExitCode for the shapes).
-func timedOutStatus(e *exec.ExitError) bool {
+// A TERM-first wrapper adds the reflected-SIGTERM death to them.
+func timedOutStatus(e *exec.ExitError, bound timeoutBound) bool {
 	if code := e.ExitCode(); code == timeoutKillExitCode || code == timeoutStatusExitCode {
+		return true
+	}
+	if status, ok := e.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		if status.Signal() == syscall.SIGKILL {
+			return true
+		}
+		return bound.termFirst && status.Signal() == syscall.SIGTERM
+	}
+	return false
+}
+
+// killDeath reports whether an ExitError reflects death by SIGKILL -
+// either the raw reflected signal or the 137 spelling (see
+// timeoutKillExitCode).  For a TERM-first wrapper that is the
+// escalation past the grace, i.e. the wedge shape; for a plain
+// `-s KILL` wrapper it is simply the bound firing.
+func killDeath(e *exec.ExitError) bool {
+	if e.ExitCode() == timeoutKillExitCode {
 		return true
 	}
 	if status, ok := e.Sys().(syscall.WaitStatus); ok {
 		return status.Signaled() && status.Signal() == syscall.SIGKILL
 	}
 	return false
+}
+
+// lvmWedgeObserver is the optional bridge the node controller manager
+// installs (see internal/manager/node/lvmwedge.go) so a KILL escalation
+// becomes a Warning event next to the affected VG; components without
+// API access (the lvmlockd sidecar's lease keeper) rely on the Error
+// log line notifyLvmWedge always writes.
+var (
+	lvmWedgeObserverMu sync.Mutex
+	lvmWedgeObserver   func(LvmWedgeAlert)
+)
+
+// SetLvmWedgeObserver registers (nil clears) the wedge observer.  It is
+// called synchronously from the goroutine whose command was killed;
+// implementations must not block on the API (queue and go).
+func SetLvmWedgeObserver(observer func(LvmWedgeAlert)) {
+	lvmWedgeObserverMu.Lock()
+	defer lvmWedgeObserverMu.Unlock()
+	lvmWedgeObserver = observer
+}
+
+// notifyLvmWedge logs the KILL-escalation as the suspected-P_global
+// event and hands it to the observer, if any.
+func notifyLvmWedge(argv []string) {
+	verb := ""
+	if len(argv) > 1 {
+		verb = argv[1]
+	}
+	// The injected --config block is a constant; drop it from the
+	// display/Args so events and logs stay readable.
+	var args []string
+	for i := 0; i < len(argv); i++ {
+		if argv[i] == "--config" {
+			i++
+			continue
+		}
+		args = append(args, argv[i])
+	}
+	alert := LvmWedgeAlert{
+		Command: excerptOneLine([]byte(strings.Join(args, " "))),
+		Args:    args,
+	}
+	log := log.FromContext(context.Background())
+	log.Error(ErrSuspectedLvmWedge,
+		"an endangered LVM command was SIGKILLed after its SIGTERM grace; it may now be stuck in D holding /run/lock/lvm/P_global (issue #354). The wedge clears only when its carrier stack is released (losetup -d of any loop backed by a kubusan dm device, dmsetup suspend --noflush + error-table on the dm target); no signal from here can reap it",
+		"verb", verb, "command", alert.Command)
+
+	lvmWedgeObserverMu.Lock()
+	observer := lvmWedgeObserver
+	lvmWedgeObserverMu.Unlock()
+	if observer != nil {
+		observer(alert)
+	}
 }
 
 // RunInContainerContext runs command in the container's own namespaces

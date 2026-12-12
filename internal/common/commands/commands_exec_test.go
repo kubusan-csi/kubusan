@@ -718,6 +718,25 @@ func assertTimeoutWrapper(t *testing.T, fake *fakeexec.Fake, wantSecs string, wa
 	}
 }
 
+// assertTermTimeoutWrapper is the issue #354 sibling of
+// assertTimeoutWrapper for the TERM-first escalation shape
+// `-s TERM -k <grace> <secs>` that endangered lvm verbs must carry.
+func assertTermTimeoutWrapper(t *testing.T, fake *fakeexec.Fake, wantSecs string, wantRealCmd string) {
+	t.Helper()
+	calls := fake.Calls("timeout")
+	if len(calls) != 1 {
+		t.Fatalf("recorded %d timeout calls, want 1: %v", len(calls), calls)
+	}
+	call := calls[0]
+	if !containsSeq(call, "-s", "TERM", "-k", "60", wantSecs) {
+		t.Fatalf("timeout argv = %v, want -s TERM -k 60 %s ...", call, wantSecs)
+	}
+	rest := call[5:]
+	if len(rest) == 0 || filepath.Base(rest[0]) != wantRealCmd {
+		t.Errorf("wrapped command = %v, want %s to be the real command right after the wrapper", rest, wantRealCmd)
+	}
+}
+
 func TestRunOnHostDefaultTimeoutWrapperPosition(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("lvm", 0, "  67108864 \n")
@@ -751,7 +770,9 @@ func TestLvmLockStartCarriesTakeoverWindow(t *testing.T) {
 	if _, err := commands.LvmLockStart("vg0"); err != nil {
 		t.Fatalf("LvmLockStart() unexpected error: %v", err)
 	}
-	assertTimeoutWrapper(t, fake, "360", "lvm")
+	// vgchange is an endangered verb (issue #354): TERM first, KILL only
+	// after the grace - and still the takeover-sized 360 s primary bound.
+	assertTermTimeoutWrapper(t, fake, "360", "lvm")
 	// Still a lock-start of exactly that VG.
 	calls := fake.Calls("lvm")
 	if len(calls) != 1 || !containsSeq(calls[0], "--lock-start", "vg0") {
@@ -770,7 +791,7 @@ func TestLvmLockStartWindowBeatsEnvKnob(t *testing.T) {
 	if _, err := commands.LvmLockStart("vg0"); err != nil {
 		t.Fatal(err)
 	}
-	assertTimeoutWrapper(t, fake, "360", "lvm")
+	assertTermTimeoutWrapper(t, fake, "360", "lvm")
 }
 
 func TestNBDClientDefaultTimeoutWrapperPosition(t *testing.T) {
@@ -933,6 +954,146 @@ func TestTimeoutClassification(t *testing.T) {
 			t.Errorf("errors.Is(%v, ErrTimedOut) = false, want true for an exceeded deadline", err)
 		}
 	})
+}
+
+// --- issue #354: kill strategy for endangered lvm verbs -----------------
+
+// The wrapper-shape matrix: verbs that activate/create/remove/scan
+// block devices (the classes that entered the circular migration dm/loop
+// stack) must be bounded SIGTERM-first with a SIGKILL escalation grace;
+// read-only reports keep the plain SIGKILL bound.
+func TestEndangeredLvmVerbsGetTermFirstWrapper(t *testing.T) {
+	t.Run("lvchange activation is TERM-first", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "")
+		if _, err := commands.LvmLvLockStart("vg0", "lv1"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertTermTimeoutWrapper(t, fake, "300", "lvm")
+	})
+
+	t.Run("read-only reports keep the plain KILL bound", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "1\n")
+		if _, err := commands.LvmSize("vg0", "lv1"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertTimeoutWrapper(t, fake, "300", "lvm")
+	})
+
+	t.Run("unbounded override stays unbounded for endangered verbs too", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "")
+		if _, err := commands.RunOnHostWithTimeout(-1, "lvm", "lvremove", "vg0/lv1"); err != nil {
+			t.Fatal(err)
+		}
+		if calls := fake.Calls("timeout"); len(calls) != 0 {
+			t.Errorf("negative timeout must not wrap, got %v", calls)
+		}
+	})
+}
+
+// Classification and observation of the escalation: 124 (the primary
+// TERM bound fired) is a plain timeout; 137 (SIGKILL after the grace)
+// additionally marks the suspected-P_global wedge and reaches the
+// observer - on an endangered verb only.
+func TestLvmWedgeClassification(t *testing.T) {
+	t.Run("TERM expiry on an endangered verb is a plain timeout", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "")
+		fake.Add("timeout", 124, "")
+		wedged := captureWedgeAlerts(t, func() error {
+			_, err := commands.LvmLvLockStart("vg0", "lv1")
+			return err
+		})
+		if wedged.err == nil {
+			t.Fatal("expected the wrapper expiry to fail the command")
+		}
+		if !errors.Is(wedged.err, commands.ErrTimedOut) {
+			t.Errorf("errors.Is(%v, ErrTimedOut) = false", wedged.err)
+		}
+		if errors.Is(wedged.err, commands.ErrSuspectedLvmWedge) {
+			t.Errorf("a SIGTERM death must not look wedged: %v", wedged.err)
+		}
+		if len(wedged.alerts) != 0 {
+			t.Errorf("no wedge alert expected for a SIGTERM death, got %v", wedged.alerts)
+		}
+	})
+
+	t.Run("KILL escalation on an endangered verb marks the wedge and alerts", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "")
+		fake.Add("timeout", 137, "")
+		wedged := captureWedgeAlerts(t, func() error {
+			_, err := commands.Lvm("lvchange", "--devicesfile", "test-vg1", "--activate", "ey", "test-vg1/pvc-1")
+			return err
+		})
+		if wedged.err == nil {
+			t.Fatal("expected the wrapper escalation to fail the command")
+		}
+		if !errors.Is(wedged.err, commands.ErrTimedOut) {
+			t.Errorf("the wedge error must stay a timeout too: %v", wedged.err)
+		}
+		if !errors.Is(wedged.err, commands.ErrSuspectedLvmWedge) {
+			t.Errorf("errors.Is(%v, ErrSuspectedLvmWedge) = false", wedged.err)
+		}
+		if len(wedged.alerts) != 1 {
+			t.Fatalf("recorded %d wedge alerts, want 1", len(wedged.alerts))
+		}
+		alert := wedged.alerts[0]
+		if !strings.Contains(alert.Command, "lvchange") || !strings.Contains(alert.Command, "--devicesfile test-vg1") {
+			t.Errorf("alert command = %q, want the lvchange invocation", alert.Command)
+		}
+		if strings.Contains(alert.Command, "--config") {
+			t.Errorf("the injected --config block must not pollute the alert: %q", alert.Command)
+		}
+		// The VG-carrying argv survives for the event bridge.
+		found := false
+		for i, a := range alert.Args {
+			if a == "--devicesfile" && i+1 < len(alert.Args) && alert.Args[i+1] == "test-vg1" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("alert args lost the --devicesfile scoping: %v", alert.Args)
+		}
+	})
+
+	t.Run("KILL on a read-only verb is not a wedge", func(t *testing.T) {
+		fake := fakeexec.New(t)
+		fake.Add("lvm", 0, "")
+		fake.Add("timeout", 137, "")
+		wedged := captureWedgeAlerts(t, func() error {
+			_, err := commands.LvmSize("vg0", "lv1")
+			return err
+		})
+		if wedged.err == nil || !errors.Is(wedged.err, commands.ErrTimedOut) {
+			t.Fatalf("expected a plain timeout, got %v", wedged.err)
+		}
+		if errors.Is(wedged.err, commands.ErrSuspectedLvmWedge) {
+			t.Errorf("lvs is not an endangered verb: %v", wedged.err)
+		}
+		if len(wedged.alerts) != 0 {
+			t.Errorf("no wedge alert expected for a non-endangered verb, got %v", wedged.alerts)
+		}
+	})
+}
+
+// wedgeCapture is the outcome of captureWedgeAlerts.
+type wedgeCapture struct {
+	err    error
+	alerts []commands.LvmWedgeAlert
+}
+
+// captureWedgeAlerts runs fn with a wedge observer installed and returns
+// its error plus every alert the observer saw.
+func captureWedgeAlerts(t *testing.T, fn func() error) wedgeCapture {
+	t.Helper()
+	var alerts []commands.LvmWedgeAlert
+	commands.SetLvmWedgeObserver(func(a commands.LvmWedgeAlert) { alerts = append(alerts, a) })
+	defer commands.SetLvmWedgeObserver(nil)
+	err := fn()
+	return wedgeCapture{err: err, alerts: alerts}
 }
 
 // TestRealExecTimeoutKillsRealProcess exercises the timeout mechanism with

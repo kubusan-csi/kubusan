@@ -135,6 +135,10 @@ func RunNodeControllers() error {
 	return runManager(ctrlOpts, []func(ctrl.Manager) error{
 		nodecontrollers.SetUpHostProvisioner,
 		nodecontrollers.SetUpLockspaceStarter,
+		// SIGKILL-after-TERM escalations of driver LVM commands become
+		// Warning events here (issue #354, see lvmwedge.go).  Register
+		// before the components that run endangered verbs.
+		nodecontrollers.SetUpLvmWedgeEvents,
 		nodecontrollers.SetUpNBDExportNodeReconciler,
 		nodecontrollers.SetUpThinPoolLvNodeReconciler,
 		nodecontrollers.SetUpVolumeNodeReconciler,
