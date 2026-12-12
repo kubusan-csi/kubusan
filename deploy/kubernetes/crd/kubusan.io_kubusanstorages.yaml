@@ -264,6 +264,11 @@ spec:
                   Abnormal: something needs an administrator: a device with
                     detected content awaiting allowExistingContent, a refused or
                     failed mutation, a stale probe.
+                  HostIDMismatch: written by the NODE, not by the cluster
+                    controller (see StorageConditionHostIDMismatch): the node's
+                    live sanlock daemon still holds a different host_id than the
+                    one reserved in the host-id ConfigMap; the message names the
+                    node and both ids.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

@@ -4,16 +4,22 @@ package node
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	k8serror "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
 )
@@ -68,6 +74,28 @@ type HostProvisioner struct {
 	writeLvmLocal func(contents string) error
 	pathExists    func(hostPath string) (bool, error)
 
+	// daemonHostIDs reads the EFFECTIVE host_id of the running sanlock
+	// daemon per registered lockspace (production:
+	// sanlockDaemonHostIDs).  Empty map: the daemon (if any) holds no
+	// registrations - the safe state.
+	daemonHostIDs func() (map[string]int, error)
+
+	// restartLockStack terminates the KubuSAN-managed lock-manager
+	// pair so the lockd container restarts it fresh (production:
+	// restartKubusanLockStack); it reports whether it acted.
+	restartLockStack func() (bool, error)
+
+	// reportHostIDMismatch mirrors the mismatch verdict into the
+	// KubuSanStorage CRs' status conditions (production:
+	// applyHostIDMismatchCondition); "" clears (sets False - the
+	// cluster controller PRESERVES foreign conditions in its own
+	// server-side-apply, so removal is not possible and flipping the
+	// status is the convention that survives every writer).
+	reportHostIDMismatch func(ctx context.Context, message string) error
+
+	// now is the clock seam for the restart backoff.
+	now func() time.Time
+
 	// step state
 	modulesDone  bool
 	hostIDDone   bool
@@ -78,7 +106,23 @@ type HostProvisioner struct {
 	socketGaveUp bool
 	done         bool
 
-	ready chan struct{}
+	// host-id effectiveness state (issue #351)
+	// effectiveCheckedID is the host_id whose daemon view was last
+	// confirmed (0: never, or invalidated by a re-key).
+	effectiveCheckedID int
+	// verifyFails counts consecutive daemon-query failures against the
+	// bounded grace (mirrors socketPasses).
+	verifyFails int
+	// mismatchReported remembers whether the last reported condition
+	// said "mismatch" (drives the event/condition transition edges).
+	mismatchReported bool
+	// nextRestartAt bounds the next restart attempt; mismatchStreak
+	// doubles the wait per attempt (backoff), reset on verification.
+	nextRestartAt  time.Time
+	mismatchStreak int
+
+	ready       chan struct{}
+	readyClosed bool
 }
 
 const (
@@ -90,6 +134,13 @@ const (
 	EventReasonKernelModuleFailed = "KernelModuleLoadFailed"
 	EventReasonHostIDFailed       = "HostIDReservationFailed"
 	EventReasonLvmLocalConfFailed = "LvmLocalConfWriteFailed"
+	// EventReasonHostIDMismatch fires while the RUNNING sanlock daemon
+	// disagrees with the reserved host_id (issue #351): the write to
+	// lvmlocal.conf only reaches daemons started afterwards, so a
+	// re-key without a lock-stack restart silently splits lease
+	// ownership on the shared VG.  The provisioner restarts its own
+	// lock stack and retries until the daemon's view agrees.
+	EventReasonHostIDMismatch = "HostIDMismatch"
 	// EventReasonLockdNotReady keeps its historical name (dashboards
 	// and runbooks grep for it); "Sidecar" in the reason predates the
 	// dedicated kubusan-lockd DaemonSet.
@@ -106,6 +157,32 @@ const (
 	// the 30 s interval cover slow image pulls and sanlock startup; past
 	// that the provisioner defers to the lockspace starter's reporting.
 	defaultLockdSocketGracePasses = 10
+
+	// hostIDVerifyGracePasses bounds the wait for the sanlock daemon
+	// to become queryable for the host-id cross-check (issue #351).
+	// The check runs after the socket step, so a still-booting lockd
+	// usually passes the socket by then; the grace only absorbs the
+	// short windows where the daemon answers its socket but the
+	// nsenter query fails (restarts, exec failures).  Past it the
+	// provisioner reports the inability to verify (one Warning) and
+	// proceeds - the same bounded posture as the socket wait, chosen
+	// over blocking forever because a permanently missing lockd shows
+	// up loudly in the lockspace starter's per-VG events.
+	hostIDVerifyGracePasses = 5
+
+	// hostIDRestartBaseBackoff is the first wait between restart
+	// attempts against a daemon that keeps reporting the old id; each
+	// attempt doubles it (up to hostIDRestartMaxBackoff).  Restarting
+	// more often than the supervisor's container restart can complete
+	// would only stack restarts on restarts.
+	hostIDRestartBaseBackoff = 30 * time.Second
+	hostIDRestartMaxBackoff  = 10 * time.Minute
+
+	// hostProvisionerFieldOwnerPrefix is the server-side-apply field
+	// manager of the HostProvisioner's own status writes (the
+	// HostIDMismatch condition on KubuSanStorage).  Per-node like the
+	// storage probe's, so several nodes' mismatches coexist.
+	hostProvisionerFieldOwnerPrefix = "kubusan-host-provisioner/"
 )
 
 // kernelModules lists the modules the driver needs loaded on every node
@@ -123,15 +200,18 @@ var hostProvisionerSingleton *HostProvisioner
 // NewHostProvisioner builds the provisioner against the real host.
 func NewHostProvisioner(c client.Client, rec record.EventRecorder) *HostProvisioner {
 	return &HostProvisioner{
-		Client:        c,
-		Recorder:      rec,
-		moduleLoaded:  commands.KernelModuleLoaded,
-		loadModule:    commands.LoadKernelModule,
-		assignHostID:  func(ctx context.Context, node string) (int, error) { return reserveHostID(ctx, c, node) },
-		readLvmLocal:  commands.ReadLvmLocalConf,
-		writeLvmLocal: commands.WriteLvmLocalConf,
-		pathExists:    commands.PathExistsOnHost,
-		ready:         make(chan struct{}),
+		Client:               c,
+		Recorder:             rec,
+		moduleLoaded:         commands.KernelModuleLoaded,
+		loadModule:           commands.LoadKernelModule,
+		assignHostID:         func(ctx context.Context, node string) (int, error) { return reserveHostID(ctx, c, node) },
+		readLvmLocal:         commands.ReadLvmLocalConf,
+		writeLvmLocal:        commands.WriteLvmLocalConf,
+		pathExists:           commands.PathExistsOnHost,
+		daemonHostIDs:        sanlockDaemonHostIDs,
+		restartLockStack:     restartKubusanLockStack,
+		reportHostIDMismatch: func(ctx context.Context, message string) error { return applyHostIDMismatchCondition(ctx, c, message) },
+		ready:                make(chan struct{}),
 	}
 }
 
@@ -172,9 +252,10 @@ func (p *HostProvisioner) Start(ctx context.Context) error {
 	}
 
 	for {
-		if !p.done && p.pass(ctx, logger) {
+		if p.pass(ctx, logger) && !p.readyClosed {
 			logger.Info("host provisioning complete",
 				"hostID", p.hostID, "lvmlockdSocketSeen", p.socketSeen)
+			p.readyClosed = true
 			close(p.ready)
 		}
 		select {
@@ -185,17 +266,20 @@ func (p *HostProvisioner) Start(ctx context.Context) error {
 	}
 }
 
-// pass runs one provisioning sweep and reports whether the provisioner
-// is done (all steps complete, or the bounded lockd wait expired).
+// pass runs one provisioning sweep and reports whether everything
+// agrees right now.  Passes keep running after readiness: a host-id
+// re-key at runtime (issue #351 - a recreated ConfigMap under a live
+// node) is exactly the case that only a continuing watch can catch,
+// and every step is cheap (a ConfigMap read, a file read, a stat) or
+// latched.
 func (p *HostProvisioner) pass(ctx context.Context, logger logr.Logger) bool {
-	if p.passModules(logger) &&
+	ok := p.passModules(logger) &&
 		p.passHostID(ctx, logger) &&
 		p.passLvmLocalConf(logger) &&
-		p.passLockdSocket(logger) {
-		p.done = true
-		return true
-	}
-	return false
+		p.passLockdSocket(logger) &&
+		p.passHostIDEffective(ctx, logger)
+	p.done = ok
+	return ok
 }
 
 // passModules loads (or verifies) every kernel module.
@@ -235,11 +319,12 @@ func (p *HostProvisioner) passModules(logger logr.Logger) bool {
 	return true
 }
 
-// passHostID reserves/reads this node's sanlock host_id.
+// passHostID reserves/reads this node's sanlock host_id.  It runs on
+// EVERY pass (no done-latch): the reservation is one cached ConfigMap
+// read, and catching a re-key while the node lives (a recreated
+// kubusan-host-ids map, issue #351) is the point - a changed id
+// invalidates the written file and the verified daemon view.
 func (p *HostProvisioner) passHostID(ctx context.Context, logger logr.Logger) bool {
-	if p.hostIDDone {
-		return true
-	}
 	id, err := p.assignHostID(ctx, config.LocalNodeName)
 	if err != nil {
 		p.eventf(EventReasonHostIDFailed,
@@ -249,6 +334,14 @@ func (p *HostProvisioner) passHostID(ctx context.Context, logger logr.Logger) bo
 	}
 	if p.hostID == 0 {
 		logger.Info("reserved sanlock host_id for this node", "hostID", id)
+	} else if id != p.hostID {
+		logger.Info("sanlock host_id changed for this node; rewriting lvmlocal.conf and re-verifying the lock stack",
+			"previous", p.hostID, "hostID", id)
+		p.lvmLocalDone = false
+		p.effectiveCheckedID = 0
+		p.verifyFails = 0
+		p.mismatchStreak = 0
+		p.nextRestartAt = time.Time{}
 	}
 	p.hostID = id
 	p.hostIDDone = true
@@ -324,6 +417,210 @@ func (p *HostProvisioner) passLockdSocket(logger logr.Logger) bool {
 	logger.Info("waiting for the lvmlockd socket on this node",
 		"path", LvmlockdSocketPath, "pass", p.socketPasses)
 	return false
+}
+
+// passHostIDEffective verifies that the EFFECTIVE host_id of the
+// running lock stack agrees with the id just written to
+// /etc/lvm/lvmlocal.conf (issue #351).
+//
+// The channel is sanlock's own daemon query ("sanlock client status",
+// see sanlockDaemonHostIDs in hostid.go): its per-lockspace host_id
+// is exactly what live lease renewals are written under, so it is the
+// only answer that matters - lvmlocal.conf agreeing with the ConfigMap
+// proves nothing about the daemon that registered the lockspace under
+// the PREVIOUS id.  A daemon with no registered lockspaces agrees by
+// construction (the next lock-start reads the fresh file).
+//
+// On a disagreement the KubuSAN-managed lock stack is restarted (the
+// fresh pair carries no registrations; the LockspaceStarter re-starts
+// the lockspaces with the new id) - while the disagreement stands the
+// pass fails, a Warning event and the HostIDMismatch condition on the
+// KubuSanStorage CRs name it, and the pass loop retries with a
+// doubling backoff on the restart.  Host-managed lock stacks are
+// never signaled: there the condition is all the driver does, plus a
+// message telling the administrator to restart sanlock/lvmlockd.
+func (p *HostProvisioner) passHostIDEffective(ctx context.Context, logger logr.Logger) bool {
+	if p.socketGaveUp && !p.socketSeen {
+		// The bounded lockd wait expired without a daemon ever
+		// answering: nothing stale can exist, and the lockspace
+		// starter carries the reporting for the missing lockd.
+		return true
+	}
+	if p.hostID != 0 && p.effectiveCheckedID == p.hostID {
+		return true
+	}
+	if p.daemonHostIDs == nil || p.restartLockStack == nil {
+		// Unit-constructed provisioner without the host seams (like
+		// the nil-Recorder tolerance): no verdict to invent.
+		return true
+	}
+	ids, err := p.daemonHostIDs()
+	if err != nil {
+		p.verifyFails++
+		if p.verifyFails < hostIDVerifyGracePasses {
+			logger.Info("could not query the lock stack's effective host_id; will retry",
+				"pass", p.verifyFails, "error", err.Error())
+			return false
+		}
+		// Grace expired: report honestly and proceed (the same bounded
+		// posture as the lockd socket wait - a deeper hang here would
+		// withhold readiness from the lockspace starter forever).
+		p.eventf(EventReasonHostIDMismatch,
+			"cannot verify that the sanlock daemon on node %s uses the reserved host_id %d: %s "+
+				"(proceeding after %d attempts; a daemon still holding an older host_id will fail lockspace start - "+
+				"restart the kubusan-lockd pod on this node if shared VGs misbehave)",
+			config.LocalNodeName, p.hostID, err, p.verifyFails)
+		p.effectiveCheckedID = p.hostID
+		return true
+	}
+	p.verifyFails = 0
+
+	var stale []string
+	for _, lockspace := range sortedLockspaces(ids) {
+		if ids[lockspace] != p.hostID {
+			stale = append(stale, fmt.Sprintf("%s=%d", lockspace, ids[lockspace]))
+		}
+	}
+	if len(stale) == 0 {
+		if p.mismatchReported {
+			if err := p.clearHostIDMismatch(ctx); err != nil {
+				logger.Error(err, "could not clear the HostIDMismatch condition; will retry")
+				return false
+			}
+			logger.Info("the sanlock daemon agrees with the reserved host_id again", "hostID", p.hostID)
+		}
+		p.effectiveCheckedID = p.hostID
+		p.mismatchStreak = 0
+		p.nextRestartAt = time.Time{}
+		return true
+	}
+
+	message := fmt.Sprintf(
+		"the sanlock daemon on node %s still holds stale registrations [%s] while the reserved host_id is %d "+
+			"(ConfigMap %s written to /etc/lvm/lvmlocal.conf): leases would be renewed under one id and claimed "+
+			"under another (split shared VG, issue #351)",
+		config.LocalNodeName, strings.Join(stale, ", "), p.hostID, config.HostIDConfigMapName)
+
+	// Restart with a doubling backoff; "restarted=false" means only
+	// host-managed daemons were found (or none appeared between the
+	// query and this call) - reported, never signaled.
+	restarted, restartErr := false, error(nil)
+	now := time.Now
+	if p.now != nil {
+		now = p.now
+	}
+	if !now().Before(p.nextRestartAt) {
+		restarted, restartErr = p.restartLockStack()
+		backoff := hostIDRestartBaseBackoff << p.mismatchStreak
+		if backoff > hostIDRestartMaxBackoff || backoff <= 0 {
+			backoff = hostIDRestartMaxBackoff
+		}
+		p.mismatchStreak++
+		p.nextRestartAt = now().Add(backoff)
+	}
+
+	if restartErr != nil {
+		message += fmt.Sprintf("; restarting the lock stack failed: %s", restartErr)
+	} else if restarted {
+		message += "; restarted the KubuSAN lock stack so the new id takes effect"
+	} else {
+		message += "; KubuSAN does not restart host-managed sanlock/lvmlockd - restart them to make the reserved id effective"
+	}
+
+	// The condition is re-APPLIED on every mismatching pass, not only
+	// on the transition: all nodes share the single
+	// conditions[type=HostIDMismatch] key (listType=map), so a node
+	// clearing it to False could otherwise mask a different node's
+	// still-standing mismatch until that one's next transition.
+	// Re-applying True keeps "some node mismatches right now" honest;
+	// the event below stays transition-/restart-triggered.
+	if p.reportHostIDMismatch != nil {
+		if err := p.reportHostIDMismatch(ctx, message); err != nil {
+			logger.Error(err, "could not set the HostIDMismatch condition; will retry")
+			return false
+		}
+	}
+	if p.mismatchReported && !restarted && restartErr == nil {
+		// Steady-state mismatch: the condition and the log carry it;
+		// no event flood per pass.
+		logger.Info(message)
+		return false
+	}
+	p.eventf(EventReasonHostIDMismatch, "%s", message)
+	p.mismatchReported = true
+	logger.Info(message)
+	return false
+}
+
+// clearHostIDMismatch flips the HostIDMismatch condition to False.
+// False rather than removal: the cluster controller's
+// server-side-apply re-applies every condition it OBSERVES (its
+// computed status starts from the current conditions), so a
+// node-owned entry can only be neutralised, not deleted, once the
+// cluster manager co-owns it.
+func (p *HostProvisioner) clearHostIDMismatch(ctx context.Context) error {
+	if p.reportHostIDMismatch == nil {
+		p.mismatchReported = false
+		return nil
+	}
+	if err := p.reportHostIDMismatch(ctx, ""); err != nil {
+		return err
+	}
+	p.mismatchReported = false
+	return nil
+}
+
+// sortedLockspaces / sortedKeys order maps for deterministic messages.
+func sortedLockspaces(m map[string]int) []string { return sortedKeys(m) }
+
+func sortedKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// applyHostIDMismatchCondition server-side-applies the node's verdict
+// onto every KubuSanStorage CR's status.conditions under a
+// per-node field owner (a shared CR carries one host-id story per
+// node; the CRD's listType=map merges by condition type and the other
+// owners' entries are untouched - pinned against a real API server in
+// the SSA tests).  message "" clears the verdict to False.
+func applyHostIDMismatchCondition(ctx context.Context, c client.Client, message string) error {
+	var list v1alpha1.KubuSanStorageList
+	if err := c.List(ctx, &list, client.InNamespace(config.Namespace)); err != nil {
+		return fmt.Errorf("could not list KubuSanStorage resources: %w", err)
+	}
+	var errs []error
+	for i := range list.Items {
+		cr := &list.Items[i]
+		apply := &v1alpha1.KubuSanStorage{}
+		apply.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("KubuSanStorage"))
+		apply.Name = cr.Name
+		apply.Namespace = cr.Namespace
+		status := metav1.ConditionTrue
+		reason := "SanlockDaemonStaleHostID"
+		if message == "" {
+			status = metav1.ConditionFalse
+			reason = "DaemonHostIDAgrees"
+			message = fmt.Sprintf("the sanlock daemon on node %s uses the reserved host_id", config.LocalNodeName)
+		}
+		apply.Status.Conditions = []metav1.Condition{{
+			Type:               v1alpha1.StorageConditionHostIDMismatch,
+			Status:             status,
+			Reason:             reason,
+			Message:            message,
+			LastTransitionTime: metav1.Now(),
+		}}
+		if err := c.Status().Patch(ctx, apply, client.Apply,
+			client.FieldOwner(hostProvisionerFieldOwnerPrefix+config.LocalNodeName),
+			client.ForceOwnership); err != nil && !k8serror.IsNotFound(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // eventf emits on this pod (the node's "my storage host is not ready"
