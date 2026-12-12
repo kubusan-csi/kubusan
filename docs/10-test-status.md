@@ -147,28 +147,64 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
-## Latest full acceptance — v0.21.0 (PENDING)
+## Latest full acceptance — v0.21.0 (2026-12-12, image v0.21.0-rc3)
 
-**Status: PENDING.** Placeholder opened under the KSA-22 release gate
-(issue #324): `release.sh` now refuses to cut a release unless this
-file records a full-suite acceptance for the exact cut image (or an
-acceptance run dated on/after the previous release's cut commit).
-The acceptance round only has to fill the fields below and drop the
-`PENDING` marker from the heading — until then the gate skips this
-block.
+**Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh ...
+suite` (pod suite + all `tests/t/vm-*.sh`, incl.
+`vm-migration-trio-integrity` and `vm-migration-zero-eio`; CNV on the
+masters, shared-LUN VG, `KUBUSAN_FEATURE_FS_SNAPSHOTS=1`), against
+image `ghcr.io/kubusan-csi/kubusan:v0.21.0-rc3` cut from the
+release-pinned main tree. **31 PASS / 2 FAIL / 6 SKIP (39)** in the
+canon; the only two FAILs were harness artifacts of a maintainer-side
+SSH-tunnel outage mid-run and both PASS when re-run individually after
+the tunnel recovered (`vmrun-v0.21.0-rc3/re-run/`) — effectively
+**33 PASS / 0 FAIL / 6 SKIP, zero driver failures**. The SKIPs are the
+documented coverage gap of the external deployer (5× feature
+`test-image`: csi-sanity, migrate, mount-rwx, nbdexport, rwx-handoff;
+1× feature `second-vg`: two-sc). No `LvmKillSuspectedWedge` events and
+no `suspected-P_global` log entries occurred across the whole run —
+the #354 post-migration teardown hardening held on exactly the
+scenarios (live migration, trio migration integrity) that failed the
+rc1 and rc2 rounds.
 
-* Suite scope: full canon on the ocp4bm trio — `tests/run.sh ... suite`
-  (pod suite + all `tests/t/vm-*.sh`, incl.
-  `vm-migration-trio-integrity` and `vm-migration-zero-eio`; needs CNV
-  and ≥ 3 nodes; `KUBUSAN_FEATURE_FS_SNAPSHOTS=1` for the FS snapshot
-  rows)
-* Date: (open — YYYY-MM-DD, the gate compares it to the predecessor's
-  release commit)
-* Image tag: (fill in as `image vX.Y.Z` — the gate matches this token
-  against the cut version)
-* Run log: (path in the maintainer test records)
-* JUnit reports: (path in the maintainer test records)
-* Result: (n/n PASS + per-test verdict table)
+Run log: `~/tmp/kubusan/vmrun-v0.21.0-rc3/suite.log` ·
+JUnit: `~/tmp/kubusan/vmrun-v0.21.0-rc3/junit.xml` (+ `re-run/`) ·
+Diagnostics: `~/tmp/kubusan/vmrun-v0.21.0-rc3/kubusan-suite-diagnostics.tar.gz`
+
+| test | verdict |
+|---|---|
+| autoextend | PASS (146 s) |
+| clone | PASS (79 s) |
+| consecutive-nodes / consecutive-nodes-rwx | PASS (50 s / 46 s) |
+| csi-sanity | SKIP (test-image) |
+| fs-consecutive-nodes | PASS (43 s) |
+| fs-fsgroup | PASS (38 s) |
+| fs-mount-rwo | FAIL (tunnel outage mid-test) → re-run PASS (72 s) |
+| fs-resize-offline | FAIL (tunnel outage mid-test) → re-run PASS (32 s) |
+| fs-resize-rwo | PASS (111 s) |
+| migrate | SKIP (test-image) |
+| mount-rwo | PASS (78 s) |
+| mount-rwx | SKIP (test-image) |
+| nbd-pod-restart | PASS (73 s) |
+| nbdexport | SKIP (test-image) |
+| resize-offline / resize-rwo / resize-rwx | PASS (35 s / 27 s / 35 s) |
+| rwx-handoff | SKIP (test-image) |
+| snapshot / snapshot-fs / snapshot-cross-node | PASS (75 s / 45 s / 63 s) |
+| storage-quota / storage-reuse | PASS (17 s / 57 s) |
+| thinpoollv | PASS (26 s) |
+| two-sc | SKIP (second-vg) |
+| vm-block | PASS (211 s) |
+| vm-boot-reattach | PASS (203 s) |
+| vm-clone | PASS (223 s) |
+| vm-clone-meta-extend | PASS (234 s) |
+| vm-failure-consumer-flap | PASS (340 s) |
+| vm-failure-controller | PASS (249 s) |
+| vm-failure-node-agent | PASS (233 s) |
+| vm-hotplug | PASS (159 s) |
+| vm-live-migration | PASS (178 s) |
+| vm-migration-trio-integrity | PASS (656 s) |
+| vm-migration-zero-eio | PASS (186 s) |
+| vm-snapshot-restore / vm-snapshot-restore-block | PASS (231 s / 225 s) |
 
 ## Latest full acceptance — all 12 VM tests on the ocp4bm trio (2026-12-05/06, image v0.17.0-rc1)
 
