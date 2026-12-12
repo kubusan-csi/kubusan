@@ -3,6 +3,7 @@
 resources:
 - kubusan.io_kubusandeviceinventories.yaml
 - kubusan.io_kubusanstorages.yaml
+- kubusan.io_linearlvs.yaml
 - kubusan.io_nbdexports.yaml
 - kubusan.io_snapshots.yaml
 - kubusan.io_thinpoollvs.yaml
