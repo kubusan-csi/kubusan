@@ -781,6 +781,25 @@ they keep running until an administrator removes them. The order:
    kubectl -n kubusan-system get volumes,snapshots,thinpoollvs   # must end up empty
    ```
 
+   **Uninstall is guarded while volumes are in use (issue #347).**
+   The `KubuSanStorage` CR carries the guard finalizer
+   `kubusan.io/uninstall-guard` (existing CRs pick it up on the
+   operator's next ordinary pass). Deleting the CR while Volume CRs of
+   its volume group still report attachments — or pending attaches, or
+   a ThinPoolLv of it still active on a node — **does not proceed**:
+   the CR hangs in `Terminating` with condition
+   `UninstallBlockedVolumesInUse=True`, whose message names the
+   blocking objects and their nodes and points at this step 1, and a
+   `UninstallVolumesInUse` Warning event fires on the CR (once per
+   distinct blocker set, not per retry). The guard deliberately never
+   stops user workloads and never deletes LVM data — it only enforces
+   this order; when the last attachment is gone, the finalizer
+   releases and the deletion runs through on its own. Honest limit:
+   the guard protects the deletion of *this CR*; deleting the CRDs
+   (step 5) strips every finalizer unconditionally, and the gotchas
+   section at the end of this document names what that leaves behind
+   on the nodes.
+
 2. **Subscription and CSV away.** OLM owns the two controller
    Deployments and everything its `permissions`/`clusterPermissions`
    derived (ServiceAccounts, Roles, ClusterRoles, bindings) and
@@ -1157,3 +1176,30 @@ is in [6-public-migration.md](6-public-migration.md).
   `deploy/operator/extras/daemonsets.yaml` already contain it.  The
   CSV's `minKubeVersion`
   is 1.31 (sidecar/CSI feature baseline).
+* Uninstalling under running workloads wedges the **nodes**, not just
+  the CRs (issue #347, observed live with two KubeVirt VMIs still
+  running on KubuSAN volumes when the CRDs vanished).  Recognize the
+  wall by these symptoms:
+  - The kernel devices stay live on the nodes — dm-thin mapper and
+    NBD clients — while no driver exists anymore to unmount or detach
+    them; VMI Pods wedge in `Terminating` because the kubelet retries
+    `NodeUnpublishVolume` against the missing driver forever.
+  - PVs with `reclaimPolicy: Delete` wedge in `Terminating` too —
+    `DeleteVolume` has no endpoint to answer them.
+  - `dmsetup ls` / `lsblk` on the nodes show active KubuSAN mappers
+    with no owning driver; the `kubusan-lockd` DaemonSet is gone, so
+    the lock daemons that guarded those activations are gone as well.
+  - Wiping (or re-provisioning) the underlying LUN while those mappers
+    are active is exactly the stale-dm/D-state trap this document's
+    lab lore describes: I/O hangs uninterruptibly in D, processes
+    cannot be killed, and recovery costs a **node reboot**.
+  The `kubusan.io/uninstall-guard` finalizer on `KubuSanStorage` keeps
+  the documented CR-deletion path from ever reaching this state —
+  it holds the CR until step 1 above is done.  Only the brachial
+  order (CRDs deleted first, or the CRD of a still-attached Volume
+  removed out of hand) bypasses it, because CRD deletion strips every
+  finalizer unconditionally.  From the wedge there is no clean way
+  back: bring the whole driver back so the finalizers can run their
+  orderly teardown; for already-stale mapper and D-state victims,
+  reboot the node (the LVM data on the LUN survives — it is the
+  in-flight I/O that is lost), then finish the uninstall from step 1.
