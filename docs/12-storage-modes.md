@@ -79,7 +79,7 @@ Notes per row:
   node; remote NBD consumers of a shared Block volume are not covered,
   and shared multi-node *Filesystem* volumes do not exist yet (see
   [docs/1, "Read-only mounts"](1-getting-started.md#read-only-mounts)
-  and the support matrix there — its ROX row predates this work).
+  and the support matrix there).
 - **RWX** — multi-node works for `Block` volumes in both modes; any
   multi-node `Filesystem` claim is rejected already at `CreateVolume`.
   Thin RWX means the pool is active on exactly one owner node and

@@ -1434,10 +1434,10 @@ support in a future release:
 
 | Description         | RWO  | RWX  | ROX     | Online Expand  | Offline Expand | Snapshots/Clonable | Creation by Contents    |
 | :------------------ | :--- | :--- | :------ | :------ | :------ | :--------- | :---------- |
-| LinearLV Block      | Yes  | Yes  | Planned | No      | Yes     | No         | Yes         |
-| LinearLV Filesystem | Yes  | No   | Planned | No      | Yes     | No         | Planned     |
-| ThinLV Block        | Yes  | Yes  | Planned | Yes     | Yes     | Yes        | Yes         |
-| ThinLV Filesystem   | Yes  | No   | Planned | Yes (ext4/xfs) | Yes (ext4/xfs, completes on next mount) | Yes        | Yes         |
+| LinearLV Block      | Yes  | Yes  | Yes (per-node, since v0.17.0-beta) | No      | Yes     | No         | Yes         |
+| LinearLV Filesystem | Yes  | No   | Yes (per-node, since v0.17.0-beta) | No      | Yes     | No         | Planned     |
+| ThinLV Block        | Yes  | Yes  | Yes (per-node, since v0.17.0-beta) | Yes     | Yes     | Yes        | Yes         |
+| ThinLV Filesystem   | Yes  | No   | Yes (per-node, since v0.17.0-beta) | Yes (ext4/xfs) | Yes (ext4/xfs, completes on next mount) | Yes        | Yes         |
 
 There are two parts to volume cloning: Clonable represents whether a
 volume can serve as the source of another volume at creation time,
