@@ -71,13 +71,21 @@ func ValidateVolumeContext(context map[string]string) error {
 	return nil
 }
 
+// ValidateVolumeCapability checks that a capability names one of the
+// access types this plugin serves. The access-type dispatch is the
+// shared normalization from NormalizeVolumeCapability, so the node
+// plugin and the controller accept exactly the same shapes (issue
+// #314); the extra single-node restriction below stays node-only
+// because only the node mounts Filesystem volumes.
 func ValidateVolumeCapability(capability *csi.VolumeCapability) error {
-	if mount := capability.GetMount(); mount != nil {
-		return validateVolumeCapabilityMount(capability)
-	} else if capability.GetBlock() == nil {
-		return status.Error(codes.InvalidArgument, "expected a block or mount volume")
+	access, err := NormalizeVolumeCapability(capability)
+	if err != nil {
+		return err
 	}
-	return nil
+	if access.IsBlock {
+		return nil
+	}
+	return validateVolumeCapabilityMount(capability)
 }
 
 func validateVolumeCapabilityMount(capability *csi.VolumeCapability) error {
