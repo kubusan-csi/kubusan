@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Relaxation companion to the shipped NBD containment default
+# (nbd-restrict.yaml, part of the base install since issue #317).
+# NOT referenced by the kustomize install on purpose: applying this
+# file is how an administrator deliberately re-opens what the default
+# closes.  Do not apply it unless the header's scenarios describe
+# yours.
+#
+# NetworkPolicies are additive: this policy selects the same
+# node-controller-manager pods as the default and UNIONs its rules on
+# top - it widens access without replacing or weakening the default,
+# and deleting it restores the tightened state within one CNI sync.
+#
+# WHEN YOU NEED THIS
+#
+#   1. Your CNI enforces cross-node host-origin traffic but does not
+#      implement the synthetic host-network namespace selector the
+#      default relies on (it is an OVN-Kubernetes feature; Calico,
+#      Cilium and kube-router leave host traffic unpoliced, see the
+#      per-CNI table in nbd-restrict.yaml).  Symptom: after the base
+#      install, consuming a thin volume from ANOTHER node than the one
+#      serving its export fails while local activation works.  Fix:
+#      fill the ipBlock placeholder below with your node subnet(s).
+#   2. Your Prometheus does not run in openshift-monitoring (community
+#      monitoring stacks): add or adjust a namespaceSelector rule for
+#      port 8080 - otherwise the scrape of the node-manager metrics
+#      endpoint is silently dropped (issue #320).
+#   3. A documented operational tool outside the driver (e.g. an
+#      external NBD client in your storage-ops namespace) must reach
+#      10809: grant exactly that namespace, never a wider class.
+#
+# WHAT TO EDIT
+#
+#   * the ipBlock placeholder (RFC 5737 documentation space matches
+#     nothing; leaving it unedited is a harmless no-op, not a
+#     fail-closed footgun like the pre-#317 template was);
+#   * the placeholder namespace in rule 3, or delete that rule.
+#
+# Do NOT add the pod CIDR as an ipBlock - excluding the pod source
+# class is the entire point of the default.
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kubusan-nbd-allow
+  namespace: kubusan-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: node-controller-manager
+  policyTypes:
+    - Ingress
+  ingress:
+    # 1. Node subnets, for enforcing CNIs without host-network
+    #    selector support.  Add one ipBlock entry per node subnet.
+    - from:
+        - ipBlock:
+            cidr: 198.51.100.0/24 # REPLACE with your node subnet(s)
+      ports:
+        - protocol: TCP
+          port: 10809
+    # 3. An explicit namespace allowed to open NBD connections.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: REPLACE-ME
+      ports:
+        - protocol: TCP
+          port: 10809

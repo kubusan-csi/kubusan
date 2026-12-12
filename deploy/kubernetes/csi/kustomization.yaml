@@ -3,5 +3,9 @@
 resources:
 - controller-plugin.yaml
 - driver.yaml
+- nbd-restrict.yaml
 - node-plugin.yaml
 - volume_snapshot_class.yaml
+# nbd-allow.yaml is deliberately NOT here: it is the documented
+# relaxation companion administrators apply only when the containment
+# default is too tight for their CNI (see the file header).

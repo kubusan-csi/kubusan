@@ -335,6 +335,38 @@ spec:
           type: Directory
         name: dev
 ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/name: kubusan
+    app.kubernetes.io/version: v0.21.0
+  name: kubusan-nbd-restrict
+spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          policy-group.network.openshift.io/host-network: ''
+    ports:
+    - port: 10809
+      protocol: TCP
+    - port: 8081
+      protocol: TCP
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: openshift-monitoring
+    ports:
+    - port: 8080
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: node-controller-manager
+      app.kubernetes.io/name: kubusan
+  policyTypes:
+  - Ingress
+---
 apiVersion: scheduling.k8s.io/v1
 description: KubuSAN privileged node components (lock-manager DaemonSet, node
   controller, CSI node plugin). Losing these pods stalls every volume operation

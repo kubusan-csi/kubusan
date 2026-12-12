@@ -68,7 +68,15 @@ const (
 	serviceMonitorResource  = "servicemonitors"
 	prometheusRuleKind      = "PrometheusRule"
 	prometheusRuleResource  = "prometheusrules"
-	serviceKind             = "Service"
+	// networkPolicyKind ships with the base install since issue #317
+	// (NBD containment).  The API is part of every conformant cluster,
+	// but a cluster may have dropped networking.k8s.io entirely, so
+	// the operand is gated on API presence like the monitoring pair
+	// rather than failing every pass there.
+	networkPolicyKind      = "NetworkPolicy"
+	networkingGroupVersion = "networking.k8s.io/v1"
+	networkPolicyResource  = "networkpolicies"
+	serviceKind            = "Service"
 	roleKind                = "Role"
 	roleBindingKind         = "RoleBinding"
 	clusterRoleKind         = "ClusterRole"
@@ -124,9 +132,14 @@ var DriverServiceAccounts = []string{
 // are cheap prerequisites; the DaemonSets must only come after the SCC
 // grants (enforced in Reconcile before this loop); the API-gated
 // kinds (snapshot class, ServiceMonitor/PrometheusRule) last because
-// they depend on externally installed CRDs.
+// they depend on externally installed CRDs.  The NBD containment
+// NetworkPolicy (issue #317) is gated too - on the networking API
+// itself, which core clusters all have - and lands right after the
+// DaemonSets: it selects those pods but nothing in the rollout
+// depends on it, so its position only keeps the isolation converged
+// once the workloads it protects exist.
 var applyOrder = []string{priorityClassKind, clusterRoleKind, clusterRoleBindingKind,
-	csiDriverKind, daemonSetKind, serviceKind,
+	csiDriverKind, daemonSetKind, serviceKind, networkPolicyKind,
 	volumeSnapshotClassKind, serviceMonitorKind, prometheusRuleKind}
 
 // gatedResources are the operand kinds that only exist where an
@@ -138,6 +151,7 @@ var gatedResources = map[string]struct{ groupVersion, resource string }{
 	volumeSnapshotClassKind: {snapshotGroupVersion, snapshotClassResource},
 	serviceMonitorKind:      {monitoringGroupVersion, serviceMonitorResource},
 	prometheusRuleKind:      {monitoringGroupVersion, prometheusRuleResource},
+	networkPolicyKind:       {networkingGroupVersion, networkPolicyResource},
 }
 
 // APIPresence answers which resources a (group, version) serves.  The
