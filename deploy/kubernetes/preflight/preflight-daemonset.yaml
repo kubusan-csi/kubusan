@@ -12,7 +12,9 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: storage-preflight
-  namespace: kubusan-system
+  # No metadata.namespace (issue #328): the namespace is decided at
+  # apply time — pass it explicitly (`kubectl -n <driver namespace>
+  # apply -k`) or let your own overlay's namespace transformer set it.
 spec:
   selector:
     matchLabels: &labels
@@ -27,8 +29,8 @@ spec:
       # namespaces and root filesystem); it needs NO Kubernetes API
       # access, so it runs under its own service account with no token
       # mounted.  On OpenShift grant that SA the privileged SCC once
-      # before applying (issue #204):
-      #   oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system
+      # before applying (issue #204), in the namespace you apply to:
+      #   oc adm policy add-scc-to-user privileged -z storage-preflight -n <namespace>
       hostPID: true
       automountServiceAccountToken: false
       serviceAccountName: storage-preflight

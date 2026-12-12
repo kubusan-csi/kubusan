@@ -5,13 +5,18 @@
 # you run before or instead of fighting the Runbook, not a component of
 # the driver.
 #
-# Deliberately contains NO Namespace object: its manifests carry an
-# explicit metadata.namespace (kubusan-system), created by the driver's
-# own install (docs/1 Steps 1A/1B).  Including the shared namespace
-# resource here once made 'kubectl delete -k' tear down the whole
-# driver namespace along with the preflight objects (2026-12-08).
-# Applying this kustomization against a cluster without kubusan-system
-# fails with a named NotFound - that is the point: run the install first.
+# Deliberately contains NO Namespace object: including the shared
+# namespace resource here once made 'kubectl delete -k' tear down the
+# whole driver namespace along with the preflight objects (2026-12-08).
+#
+# The manifests likewise carry NO metadata.namespace (issue #328): the
+# namespace is decided at apply time.  Pass it explicitly against the
+# driver's own namespace — `kubectl -n kubusan-system apply -k .` on
+# the operator and plain-kustomize installs, `-n openshift-storage` on
+# the deploy/openshift overlay — or set a namespace transformer in
+# your own overlay.  Applying into a namespace that does not exist
+# fails with a named NotFound - that is still the point: run the
+# install first.
 
 resources:
   - preflight-serviceaccount.yaml
