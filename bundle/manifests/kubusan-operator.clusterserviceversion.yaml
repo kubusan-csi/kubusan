@@ -26,7 +26,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.21.0
-    createdAt: '2026-12-12T15:31:07Z'
+    createdAt: '2026-12-12T16:12:47Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -662,6 +662,14 @@ spec:
           - patch
         - &id017
           apiGroups:
+          - operator.openshift.io
+          resources:
+          - consoles
+          verbs:
+          - get
+          - patch
+        - &id018
+          apiGroups:
           - snapshot.storage.k8s.io
           resources:
           - volumesnapshotcontents
@@ -942,7 +950,7 @@ spec:
           - patch
       - serviceAccountName: csi-node-plugin
         rules:
-        - &id018
+        - &id019
           apiGroups:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
@@ -959,6 +967,7 @@ spec:
         - *id016
         - *id017
         - *id018
+        - *id019
   customresourcedefinitions:
     owned:
     - name: kubusandeviceinventories.kubusan.io
@@ -994,11 +1003,11 @@ spec:
         description: Per-node scans, one entry per node that runs the operator's
           node workload. Each node-controller-manager writes only its own entry.
       resources:
-      - &id019
+      - &id020
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id020
+      - &id021
         name: node-controller-manager
         version: v1
         kind: DaemonSet
@@ -1115,8 +1124,8 @@ spec:
         description: Last observed facts about the managed volume group itself;
           absent until some node reports seeing it.
       resources:
-      - *id019
       - *id020
+      - *id021
     - name: nbdexports.kubusan.io
       version: v1alpha1
       kind: NBDExport
@@ -1155,8 +1164,8 @@ spec:
         description: NBD URI for connecting to the NBD export, using IP address.
           write-once when Conditions["Available"] is first set
       resources:
-      - *id019
       - *id020
+      - *id021
     - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
@@ -1216,8 +1225,8 @@ spec:
         displayName: Size Bytes
         description: The size of the snapshot, immutable once set.
       resources:
-      - *id019
       - *id020
+      - *id021
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -1256,8 +1265,8 @@ spec:
         description: The status of each LVM thin LV that currently exists in the
           LVM thin pool LV.
       resources:
-      - *id019
       - *id020
+      - *id021
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -1331,8 +1340,8 @@ spec:
         displayName: Size Bytes
         description: Reflects the current size of the volume.
       resources:
-      - *id019
       - *id020
+      - *id021
     required: []
   apiservicedefinitions:
     owned: []

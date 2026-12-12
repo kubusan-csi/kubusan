@@ -31,8 +31,12 @@ import (
 // exists, the operator stands up the pieces the Console needs to offer
 // the KubuSanStorage create form backed by the device inventory -
 // ServiceAccount, Service (with the serving-cert injection
-// annotation), Deployment and the ConsolePlugin resource that
-// activates the plugin.  Where no console exists, it does nothing.
+// annotation), Deployment and the ConsolePlugin resource that defines
+// the plugin.  Activation is a separate step: the Console only serves
+// plugins named in spec.plugins of the cluster Console operator
+// config (consoles.operator.openshift.io/v1 "cluster"), so the enabler
+// appends "kubusan" to that list as the last step of every pass
+// (ensureEnabledInConsole).  Where no console exists, it does nothing.
 //
 // Why an operator reconciler instead of static manifests: the
 // ConsolePlugin API (console.openshift.io/v1) does not exist on plain
@@ -56,7 +60,9 @@ import (
 //
 // Ownership uses server-side apply under a dedicated field manager;
 // the Console's own controllers may co-own status, which we never
-// touch.
+// touch.  The single exception is the Console operator config itself:
+// the CVO co-owns its spec.plugins activation list, so that one write
+// is a surgical merge patch (see ensureEnabledInConsole).
 const (
 	// consolePluginFieldOwner is the SSA field manager name.
 	consolePluginFieldOwner = "kubusan-console-plugin-enabler"
@@ -75,6 +81,14 @@ const (
 	// (plain Kubernetes) means nothing to enable, and no error either.
 	consoleAPIGroupVersion = "console.openshift.io/v1"
 	consolePluginResource  = "consoleplugins"
+
+	// The cluster Console operator config whose spec.plugins list is
+	// the actual activation record (verified live on 4.22, issue #356
+	// follow-up): the ConsolePlugin CR alone defines the backend but
+	// stays invisible to the Console until its name joins this list.
+	consoleOperatorAPIVersion = "operator.openshift.io/v1"
+	consoleOperatorKind       = "Console"
+	consoleOperatorCRName     = "cluster"
 
 	// consolePluginListenPort must match the consoleplugin flavor's
 	// DefaultAddress; consolePluginServicePort is the port the console
@@ -99,6 +113,11 @@ const (
 )
 
 // +kubebuilder:rbac:groups=console.openshift.io,resources=consoleplugins,verbs=create;patch
+// Activation of the plugin edits the CVO-owned cluster Console operator
+// config: read the activation list, append our name (ensureEnabledIn-
+// Console).  Never create: the CR belongs to the CVO and may legitimately
+// be absent off OpenShift.
+// +kubebuilder:rbac:groups=operator.openshift.io,resources=consoles,verbs=get;patch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;create;patch,namespace=kubusan-system
 // +kubebuilder:rbac:groups="",resources=services,verbs=create;patch,namespace=kubusan-system
 // The plugin's own ServiceAccount needs only create;patch (SSA) - the
@@ -136,6 +155,10 @@ type ConsolePluginEnabler struct {
 	// ConsolePluginImageEnvVar, then the live
 	// cluster-controller-manager Deployment.
 	Image string
+	// consoleCRMissingLogged keeps the "console operator CR not found"
+	// notice to one line per process (Start drives pass serially from
+	// a single goroutine, so no synchronisation is needed).
+	consoleCRMissingLogged bool
 }
 
 var _ interface {
@@ -220,7 +243,80 @@ func (e *ConsolePluginEnabler) pass(ctx context.Context) (bool, error) {
 				obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), err))
 		}
 	}
+	// Activation last, and only over a cleanly applied object set:
+	// listing the plugin while its ConsolePlugin CR or backend failed
+	// to apply would hand the console-operator a dangling entry to log
+	// about until the next pass fixes the set.  The early retry
+	// interval then re-runs the whole sequence.
+	if len(errs) == 0 {
+		if err := e.ensureEnabledInConsole(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return true, errors.Join(errs...)
+}
+
+// ensureEnabledInConsole appends "kubusan" to spec.plugins of the
+// cluster Console operator config (consoles.operator.openshift.io/v1
+// "cluster"), which is what actually activates the plugin: the 4.22
+// lab proved the Console ignores a mere ConsolePlugin CR until its
+// name joins that list (console-config then gains the plugin__kubusan
+// key and proxy, and the Console rolls).
+//
+// Merge patch, not SSA: the Console CR belongs to the CVO, and its
+// spec.plugins list is co-owned by every plugin an administrator (or
+// another operator) has enabled.  SSA would have us claim the whole
+// list under our field manager — deleting entries we never added the
+// moment they appear in another owner's apply, and fighting the CVO
+// over spec otherwise.  A read-modify-write JSON merge patch of the
+// observed list plus our name preserves foreign entries and their
+// order, touches nothing else in spec, and re-runs are no-ops once
+// the name is present.  The millisecond GET→PATCH window can in
+// theory drop a concurrent foreign append; the level-triggered pass
+// (and the other owner's own reconcile) re-converge, so no extra
+// machinery is warranted.
+//
+// The CR is CVO-managed and may be absent (non-OCP clusters where
+// the discovery gate still passed): that reads as "plugin stays
+// disabled" — one log line, never a create, never an error.
+func (e *ConsolePluginEnabler) ensureEnabledInConsole(ctx context.Context) error {
+	logger := log.FromContext(ctx)
+	console := &unstructured.Unstructured{}
+	console.SetAPIVersion(consoleOperatorAPIVersion)
+	console.SetKind(consoleOperatorKind)
+	key := client.ObjectKey{Name: consoleOperatorCRName}
+	if err := e.Client.Get(ctx, key, console); err != nil {
+		if apierrors.IsNotFound(err) {
+			if !e.consoleCRMissingLogged {
+				logger.Info("console operator CR not found; plugin remains disabled",
+					"apiVersion", consoleOperatorAPIVersion, "name", consoleOperatorCRName)
+				e.consoleCRMissingLogged = true
+			}
+			return nil
+		}
+		return fmt.Errorf("reading %s %s for plugin activation: %w",
+			consoleOperatorAPIVersion, consoleOperatorCRName, err)
+	}
+	plugins, _, err := unstructured.NestedStringSlice(console.Object, "spec", "plugins")
+	if err != nil {
+		return fmt.Errorf("reading spec.plugins of %s %s: %w",
+			consoleOperatorKind, consoleOperatorCRName, err)
+	}
+	if slices.Contains(plugins, consolePluginCRName) {
+		return nil
+	}
+	updated := append(plugins, consolePluginCRName)
+	original := console.DeepCopy()
+	if err := unstructured.SetNestedStringSlice(console.Object, updated, "spec", "plugins"); err != nil {
+		return fmt.Errorf("building spec.plugins patch: %w", err)
+	}
+	if err := e.Client.Patch(ctx, console, client.MergeFrom(original)); err != nil {
+		return fmt.Errorf("adding %q to spec.plugins of %s %s: %w",
+			consolePluginCRName, consoleOperatorAPIVersion, consoleOperatorCRName, err)
+	}
+	logger.Info("enabled console plugin: appended name to console operator spec.plugins",
+		"plugin", consolePluginCRName)
+	return nil
 }
 
 // consoleAPIPresent reports whether the cluster serves
@@ -396,10 +492,13 @@ func consolePluginDeploymentObj(namespace, image string) *appsv1.Deployment {
 // consolePluginCRObj builds the ConsolePlugin resource (OCP 4.22
 // shape, verified live): the backend is the plugin Service, port is
 // the SERVICE port, basePath "/" because the plugin serves its
-// manifest at the root.  In 4.22 the mere existence of this resource
-// activates the plugin - there is no spec.plugins toggle on the
-// console operator config anymore, and no contentSecurityPolicy
-// entry is needed because the plugin only serves same-origin assets.
+// manifest at the root.  Correction from the live lab (issue #356
+// follow-up): the earlier assumption that this resource's mere
+// existence activates the plugin is wrong — the Console only loads
+// plugins named in spec.plugins of the Console operator config; the
+// enabler's ensureEnabledInConsole maintains that entry.  No
+// contentSecurityPolicy entry is needed because the plugin only
+// serves same-origin assets.
 func consolePluginCRObj(namespace string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": consoleAPIGroupVersion,

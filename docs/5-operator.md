@@ -277,17 +277,37 @@ ConsolePlugin CR has no bundle representation):
 | --- | --- |
 | `Deployment/kubusan-console-plugin` (driver namespace) | runs the operator image's `console-plugin` flavor: an HTTPS file server (`:9443`) with the plugin assets — `plugin-manifest.json` and the dynamic form module — compiled into the binary. No cluster access at all: the form talks to the API through the console proxy with the *signed-in user's* token, which is why `ServiceAccount/console-plugin` deliberately carries zero RBAC. |
 | `Service/kubusan-console-plugin` | 443 → 9443, annotated `service.beta.openshift.io/serving-cert-secret-name` — the OpenShift service CA writes and rotates `kubusan-console-plugin-serving-cert`, which the pod mounts at `/var/serving-cert`; the flavor waits tolerantly for the files and reloads them on rotation (mtime poll, no restart). |
-| `ConsolePlugin/kubusan` (cluster-scoped) | the 4.22 activation record: `backend.service` names the Service above (its **service** port 443, `basePath: /`), `i18n.loadType: Preload`. On 4.22 the mere *existence* of this resource activates the plugin — the old `spec.plugins` toggle on the console operator config is gone. No `contentSecurityPolicy` entry is needed: the plugin serves same-origin assets only. |
+| `ConsolePlugin/kubusan` (cluster-scoped) | the plugin's definition record: `backend.service` names the Service above (its **service** port 443, `basePath: /`), `i18n.loadType: Preload`. No `contentSecurityPolicy` entry is needed: the plugin serves same-origin assets only. |
+
+**Activation** (the live-lab lesson of issue #356 on 4.22 — and a
+correction of an earlier assumption in this file): the Console does
+*not* load a plugin because the `ConsolePlugin` CR exists. What
+activates it is the `spec.plugins` list of the cluster Console
+**operator** config `consoles.operator.openshift.io/v1` named
+`cluster` (not `config.openshift.io`, whose `spec` stays empty).
+Adding the name makes console-config gain a `plugin__kubusan` key and
+proxy route within ~20 s, and the Console rolls. The enabler does this
+itself as the last step of every pass: it reads the CR and, if the
+name is missing, merge-patches the observed list plus `kubusan` —
+foreign entries keep their order, the rest of `spec` is untouched, and
+re-runs write nothing once the name is listed. The CR is CVO-managed
+and may be absent off OpenShift: that yields one log line (`console
+operator CR not found; plugin remains disabled`) and never a create or
+an error. Merge patch rather than server-side apply is deliberate —
+the CVO co-owns the list, and SSA would claim the entire list under
+our field manager.
 
 **Who reconciles:** the *console plugin enabler* inside the
 cluster-controller-manager (`internal/manager/cluster/
 consoleplugin_enabler.go`) — the single owner of all four objects on
 both install paths. It drives them with server-side apply (field
-manager `kubusan-console-plugin-enabler`) every five minutes, and the
-plugin container image is this operator's own image, resolved per
-pass from the `cluster-controller-manager` Deployment — an operator
-upgrade therefore re-points the plugin at the asset set compiled into
-the new binary (override: `KUBUSAN_CONSOLE_PLUGIN_IMAGE`). The
+manager `kubusan-console-plugin-enabler`) every five minutes, keeps
+the `kubusan` entry in the console operator's `spec.plugins` (merge
+patch, see **Activation** above), and the plugin container image is
+this operator's own image, resolved per pass from the
+`cluster-controller-manager` Deployment — an operator upgrade therefore
+re-points the plugin at the asset set compiled into the new binary
+(override: `KUBUSAN_CONSOLE_PLUGIN_IMAGE`). The
 kustomize base ships only the ServiceAccount declaratively
 (`deploy/kubernetes/console-plugin/`, twin-safe via create-if-missing)
 so `kubectl delete -k` sees it; the pods appear there because the
@@ -302,15 +322,27 @@ form degrades symmetrically: with the plugin down or absent, creating
 `KubuSanStorage` via YAML keeps working unchanged.
 
 **Removing it** (this belongs between the Subscription removal and the
-operand sweep of the Uninstall walkthrough below — the four objects
-carry no finalizers, order among them does not matter):
+operand sweep of the Uninstall walkthrough below — with the operator
+gone nothing rewrites the list for you):
 
 ```console
+# deactivate first: drop kubusan from the console operator's
+# activation list, keeping every other entry. Skipping this leaves the
+# console-operator logging 'failed to get "kubusan" plugin' forever —
+# the lab's live precedent was a leftover network-observability-plugin
+# entry from an operator that had uninstalled without cleaning up.
+oc get consoles.operator.openshift.io cluster -o json \
+  | jq '{spec:{plugins:[.spec.plugins[]? | select(. != "kubusan")]}}' \
+  | oc patch consoles.operator.openshift.io cluster --type=merge --patch-file=/dev/stdin
 kubectl delete consoleplugin kubusan
 kubectl -n kubusan-system delete deployment kubusan-console-plugin
 kubectl -n kubusan-system delete service kubusan-console-plugin
 kubectl -n kubusan-system delete serviceaccount console-plugin
 ```
+
+The four objects carry no finalizers; among them the order does not
+matter — only the `spec.plugins` cleanup must happen, on every cluster
+where the plugin had been activated.
 
 ## The KubuSanStorage resource (storage onboarding wizard)
 
