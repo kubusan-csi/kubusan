@@ -253,19 +253,34 @@ func getVolumeType(capabilities []*csi.VolumeCapability) (*v1alpha1.VolumeType, 
 	var isTypeMount bool
 
 	for _, capability := range capabilities {
+		access, err := validate.NormalizeVolumeCapability(capability)
+		if err != nil {
+			return nil, err
+		}
+
+		// An unknown fsType used to be recorded on the Volume and only
+		// failed much later at mkfs time on the node, after the PVC was
+		// already bound; reject it here instead (issue #314). The node
+		// keeps its existing checks (NodeExpandVolume's own switch);
+		// this is the same supported set the formatting and resize code
+		// implements, see validate.SupportedFsTypes.
+		if !access.IsBlock && !validate.IsSupportedFsType(access.FsType) {
+			return nil, status.Errorf(codes.InvalidArgument,
+				"unsupported fsType %q: the driver can format and grow %s (an unspecified fsType means %s)",
+				access.FsType, strings.Join(validate.SupportedFsTypes, ", "), validate.FsTypeExt4)
+		}
+
 		var vt v1alpha1.VolumeType
 
-		if block := capability.GetBlock(); block != nil {
+		if access.IsBlock {
 			isTypeBlock = true
 			vt.Block = &v1alpha1.VolumeTypeBlock{}
-		} else if mount := capability.GetMount(); mount != nil {
+		} else {
 			isTypeMount = true
 			vt.Filesystem = &v1alpha1.VolumeTypeFilesystem{
-				FsType:       mount.FsType,
-				MountOptions: mount.MountFlags,
+				FsType:       access.FsType,
+				MountOptions: access.MountFlags,
 			}
-		} else {
-			return nil, status.Error(codes.InvalidArgument, "invalid volume capabilities")
 		}
 
 		if isTypeBlock && isTypeMount {
@@ -275,7 +290,7 @@ func getVolumeType(capabilities []*csi.VolumeCapability) (*v1alpha1.VolumeType, 
 		if volumeType == nil {
 			volumeType = &v1alpha1.VolumeType{}
 			*volumeType = vt
-		} else if *volumeType != vt {
+		} else if !volumeTypesEqual(volumeType, &vt) {
 			return nil, status.Error(codes.InvalidArgument, "inconsistent volume capabilities")
 		}
 	}
@@ -285,6 +300,21 @@ func getVolumeType(capabilities []*csi.VolumeCapability) (*v1alpha1.VolumeType, 
 	}
 
 	return volumeType, nil
+}
+
+// volumeTypesEqual compares two volume types semantically. The old
+// `*volumeType != vt` compared structs that contain pointers, so two
+// semantically identical capabilities - which is what every
+// multi-capability request carries, one per access mode - came out
+// unequal and the whole request failed (issue #314). Equal means: the
+// same nil-ness of Block and Filesystem (one nil, one set is the
+// block-vs-mount mismatch caught above), and DeepEqual of the
+// structures behind the pointers.
+func volumeTypesEqual(a, b *v1alpha1.VolumeType) bool {
+	if (a.Block == nil) != (b.Block == nil) || (a.Filesystem == nil) != (b.Filesystem == nil) {
+		return false
+	}
+	return reflect.DeepEqual(*a, *b)
 }
 
 // requestedVolumeContents derives the contents a CreateVolume request

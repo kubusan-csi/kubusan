@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"kubusan.io/kubusan/api/v1alpha1"
@@ -448,12 +449,37 @@ func TestThinVolumeReconcileInputValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("block and filesystem type together is rejected by admission", func(t *testing.T) {
+		volume := newThinVolume("vol-badtype")
+		volume.Spec.Type.Filesystem = &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}
+		// Issue #314 (KSA-11): the CEL rules on spec.type reject the
+		// shape before the reconciler ever sees it.
+		err := apiClient.Create(context.Background(), volume)
+		if !errors.IsInvalid(err) {
+			t.Errorf("create with both block and filesystem = %v, want an admission rejection", err)
+		}
+	})
+
+	t.Run("clone contents without source is rejected by admission", func(t *testing.T) {
+		volume := newThinVolume("vol-badcontents")
+		volume.Spec.Contents.ContentsType = v1alpha1.VolumeContentsTypeCloneVolume
+		// Issue #314 (KSA-11): see above for the contents union rule.
+		err := apiClient.Create(context.Background(), volume)
+		if !errors.IsInvalid(err) {
+			t.Errorf("create CloneContents contents without a source = %v, want an admission rejection", err)
+		}
+	})
+
+	// The reconciler keeps its own guards for objects that predate the
+	// CEL rules (an upgraded cluster never re-admits a stored spec).
+	// Such shapes can no longer be persisted through the API server, so
+	// the guards are exercised against a fake client, which admits
+	// anything.
 	t.Run("block and filesystem type together is rejected", func(t *testing.T) {
 		volume := newThinVolume("vol-badtype")
 		volume.Spec.Type.Filesystem = &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}
-		mustCreate(t, volume)
 
-		err := reconcile(t, "vol-badtype")
+		err := reconcileFake(t, volume)
 		if !errors.IsBadRequest(err) {
 			t.Errorf("reconcile err = %v, want BadRequest", err)
 		}
@@ -462,13 +488,28 @@ func TestThinVolumeReconcileInputValidation(t *testing.T) {
 	t.Run("clone contents without source is rejected", func(t *testing.T) {
 		volume := newThinVolume("vol-badcontents")
 		volume.Spec.Contents.ContentsType = v1alpha1.VolumeContentsTypeCloneVolume
-		mustCreate(t, volume)
 
-		err := reconcile(t, "vol-badcontents")
+		err := reconcileFake(t, volume)
 		if !errors.IsBadRequest(err) {
 			t.Errorf("reconcile err = %v, want BadRequest", err)
 		}
 	})
+}
+
+// reconcileFake reconciles name against a fake client seeded with
+// objects, for shapes the API server's CEL validation no longer admits.
+func reconcileFake(t *testing.T, objects ...client.Object) error {
+	t.Helper()
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithStatusSubresource(&v1alpha1.Volume{}, &v1alpha1.ThinPoolLv{}).
+		WithObjects(objects...).
+		Build()
+	r := &cluster.VolumeReconciler{Client: c, Scheme: config.Scheme}
+	_, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: objects[0].GetName(), Namespace: config.Namespace},
+	})
+	return err
 }
 
 // Issue #39: the Volume reconciler also sweeps abandoned Volume CRs, judging

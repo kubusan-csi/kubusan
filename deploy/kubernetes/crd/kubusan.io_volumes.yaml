@@ -145,6 +145,12 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - rule: oldSelf==self
+                - message: 'the cloneVolume and cloneSnapshot fields must match contentsType:
+                    exactly the one it names, no other'
+                  rule: 'self.contentsType == ''Empty'' ? !has(self.cloneVolume) &&
+                    !has(self.cloneSnapshot) : self.contentsType == ''CloneVolume''
+                    ? has(self.cloneVolume) && !has(self.cloneSnapshot) : !has(self.cloneVolume)
+                    && has(self.cloneSnapshot)'
               mode:
                 description: Should be set from creation and never updated.
                 enum:
@@ -180,6 +186,8 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - rule: oldSelf==self
+                - message: exactly one of block or filesystem must be set
+                  rule: has(self.block) != has(self.filesystem)
               vgName:
                 description: Should be set from creation and never updated.
                 maxLength: 63
