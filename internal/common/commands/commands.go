@@ -1652,15 +1652,26 @@ func verifyExistingLvOwned(binding string, args []string) error {
 			"cannot verify ownership of pre-existing volume %s/%s: %w",
 			vgName, lvName, err)
 	}
-	if slices.Contains(tags, ManagedTag) {
-		return nil
-	}
-	if binding != "" && slices.Contains(tags, bindingTag(binding)) {
+	if LvCarriesOwnershipTag(tags, binding) {
 		return nil
 	}
 	return fmt.Errorf(
 		"refusing to adopt pre-existing volume %s/%s: it does not carry the %q ownership tag (tags: %s)",
 		vgName, lvName, ManagedTag, strings.Join(tags, " "))
+}
+
+// LvCarriesOwnershipTag reports whether the tags read from an existing LV
+// prove it belongs to the driver's request for this binding: the managed
+// tag, or - for volumes predating it - the binding tag of this very
+// binding.  This is the adoption rule of issue #307, factored out of
+// verifyExistingLvOwned so the LinearLv executor's probe path (issue #304)
+// applies exactly the same discipline before trusting an LV it did not
+// just create.
+func LvCarriesOwnershipTag(tags []string, binding string) bool {
+	if slices.Contains(tags, ManagedTag) {
+		return true
+	}
+	return binding != "" && slices.Contains(tags, bindingTag(binding))
 }
 
 // Call lvcreate, and filter out errors if device is already removed.
