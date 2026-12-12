@@ -90,6 +90,14 @@ type leaseKeeper struct {
 	// commands.LvmThinPoolSuperblockGone for why the full thin_check
 	// stays on the controller's activation path).
 	lvSuperblockGone func(vgName, lvName string) (bool, string, error)
+	// releaseLoops sweeps the issue #354 circular loop relics (loops
+	// backed by this node's kubusan dm targets) before the keeper's
+	// LVM verbs run - the `lvchange --activate ey` re-locks were the
+	// commands that wedged in D behind P_global in the rc2 incident.
+	// The production seam is the rate-limited
+	// commands.MaybeDetachDmBackedLoops; nil (unit-constructed keepers)
+	// skips the sweep.
+	releaseLoops func() []string
 
 	// test seams
 	interval    time.Duration
@@ -106,6 +114,7 @@ func newLeaseKeeper() *leaseKeeper {
 		lockStartLV:      commands.LvmLvLockStart,
 		lvNeedsCheck:     commands.LvmThinPoolNeedsCheck,
 		lvSuperblockGone: commands.LvmThinPoolSuperblockGone,
+		releaseLoops:     commands.MaybeDetachDmBackedLoops,
 	}
 }
 
@@ -131,6 +140,16 @@ func (k *leaseKeeper) run(ctx context.Context, logger logr.Logger) {
 	quiet := 0
 
 	for {
+		// Issue #354: before this pass' LVM verbs (the `lvchange
+		// --activate ey` re-locks were the observed wedge victims),
+		// sweep circular loop relics off the node.  Rate-limited inside
+		// commands; failures are logged there and never fail a pass.
+		if k.releaseLoops != nil {
+			if released := k.releaseLoops(); len(released) > 0 {
+				logger.Info("released circular loop relics before the lease pass",
+					"loops", released)
+			}
+		}
 		pending := k.pass(logger)
 		if pending == 0 {
 			quiet++

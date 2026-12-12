@@ -325,3 +325,39 @@ func TestKeeperRetriesUnreadableSuperblock(t *testing.T) {
 		t.Fatalf("no LV locks while the superblock state is unreadable: %v", f.rec.lockStarts)
 	}
 }
+
+// Issue #354: the run loop releases circular loop relics (loops backed
+// by this node's kubusan dm targets - the migration teardown residue
+// that wedged `lvchange --activate ey` in D behind P_global) BEFORE the
+// pass' LVM verbs, once per pass; the production seam is rate-limited
+// inside commands, and the nil seam (unit fixtures) skips the sweep.
+func TestKeeperSweepsLoopRelicsBeforeItsLvmVerbs(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"shared-vg"}
+	f.shared = map[string]bool{"shared-vg": true}
+
+	k := f.keeper()
+	var seq []string
+	k.releaseLoops = func() []string {
+		seq = append(seq, "sweep")
+		return nil
+	}
+	origLockStart := k.lockStartVG
+	k.lockStartVG = func(vg string) (commands.Output, error) {
+		seq = append(seq, "lockstart")
+		return origLockStart(vg)
+	}
+
+	k.run(context.Background(), quiet())
+
+	// Two quiet passes end the walk; each must open with the sweep.
+	want := []string{"sweep", "lockstart", "sweep", "lockstart"}
+	if len(seq) != len(want) {
+		t.Fatalf("sequence = %v, want %v", seq, want)
+	}
+	for i := range want {
+		if seq[i] != want[i] {
+			t.Fatalf("sequence = %v, want %v", seq, want)
+		}
+	}
+}
