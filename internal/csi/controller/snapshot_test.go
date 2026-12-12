@@ -4,6 +4,7 @@ package controller_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -558,4 +559,153 @@ func TestListSnapshotsEmptyCollectionStaleToken(t *testing.T) {
 	s := newServer(t)
 	_, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{StartingToken: "5"})
 	requireCode(t, err, codes.Aborted)
+}
+
+// Issue #313 (KSA-10) exact repro: StartingToken "5" and MaxEntries 0
+// against a collection that emptied in the meantime.  The old guards
+// both passed on the empty list and the make() below got a negative
+// capacity - the makeslice panic that crashed the controller pod while
+// the sidecar's retries re-triggered it.
+func TestListSnapshotsStaleTokenZeroMaxEntriesNoPanic(t *testing.T) {
+	s := newServer(t)
+	_, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{
+		StartingToken: "5",
+		MaxEntries:    0,
+	})
+	requireCode(t, err, codes.Aborted)
+}
+
+// Pagination with the SourceVolumeId filter active must neither repeat
+// nor skip snapshots (issue #313): the token indexes the filtered,
+// name-sorted entries, not the raw items.  Matching snapshots are
+// interleaved with a non-matching and a not-yet-Available one so a
+// page-local match counter cannot masquerade as an absolute index.
+func TestListSnapshotsFilteredPaginationNoRepeatNoSkip(t *testing.T) {
+	keep1 := makeSnapshot("snapshot-a0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+	other := makeSnapshot("snapshot-b0000000-1111-2222-3333-444444444444", "pvc-bbb", nil)
+	keep2 := makeSnapshot("snapshot-c0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+	pending := makeSnapshot("snapshot-d0000000-1111-2222-3333-444444444444", "pvc-aaa", func(s *v1alpha1.Snapshot) {
+		s.Status.Conditions = nil
+	})
+	keep3 := makeSnapshot("snapshot-e0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+
+	s := newServer(t, keep1, other, keep2, pending, keep3)
+
+	var got []string
+	token := ""
+	for page := 0; ; page++ {
+		if page > 10 {
+			t.Fatal("pagination does not terminate")
+		}
+		resp, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{
+			SourceVolumeId: "pvc-aaa",
+			MaxEntries:     1,
+			StartingToken:  token,
+		})
+		if err != nil {
+			t.Fatalf("page %d: %v", page, err)
+		}
+		for _, e := range resp.Entries {
+			got = append(got, e.Snapshot.SnapshotId)
+		}
+		if resp.NextToken == "" {
+			break
+		}
+		token = resp.NextToken
+	}
+
+	want := []string{keep1.Name, keep2.Name, keep3.Name}
+	if !slices.Equal(got, want) {
+		t.Errorf("paged listing = %v, want %v (name-sorted, filtered, no repeats or skips)", got, want)
+	}
+}
+
+// MaxEntries == 0 means "everything up to the end" (CSI semantics),
+// also - and especially - when a token resumes the listing mid-way;
+// the old zero-substitution path made this a special case worth testing.
+func TestListSnapshotsZeroMaxEntriesFinishesListing(t *testing.T) {
+	a := makeSnapshot("snapshot-a0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+	b := makeSnapshot("snapshot-b0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+	c := makeSnapshot("snapshot-c0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+	s := newServer(t, c, b, a)
+
+	resp, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{MaxEntries: 2})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if len(resp.Entries) != 2 || resp.NextToken == "" {
+		t.Fatalf("first page entries=%d nextToken=%q, want 2 entries and a next token",
+			len(resp.Entries), resp.NextToken)
+	}
+
+	resp2, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{
+		MaxEntries:    0,
+		StartingToken: resp.NextToken,
+	})
+	if err != nil {
+		t.Fatalf("final page with MaxEntries=0: %v", err)
+	}
+	if len(resp2.Entries) != 1 || resp2.NextToken != "" {
+		t.Fatalf("final page entries=%d nextToken=%q, want 1 entry and no token",
+			len(resp2.Entries), resp2.NextToken)
+	}
+}
+
+// A direct SnapshotId lookup ignores the paging parameters entirely:
+// exactly that one snapshot, never a token, regardless of MaxEntries
+// (issue #313 - it is also served by a Get now, without the full List
+// that used to run first).
+func TestListSnapshotsByIDIgnoresPaging(t *testing.T) {
+	a := makeSnapshot("snapshot-a0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+	b := makeSnapshot("snapshot-b0000000-1111-2222-3333-444444444444", "pvc-bbb", nil)
+	s := newServer(t, a, b)
+
+	for _, maxEntries := range []int32{0, 1} {
+		resp, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{
+			SnapshotId: a.Name,
+			MaxEntries: maxEntries,
+		})
+		if err != nil {
+			t.Fatalf("SnapshotId lookup with MaxEntries=%d: %v", maxEntries, err)
+		}
+		if len(resp.Entries) != 1 || resp.Entries[0].Snapshot.SnapshotId != a.Name || resp.NextToken != "" {
+			t.Errorf("MaxEntries=%d: entries=%v nextToken=%q, want only %s and no token",
+				maxEntries, resp.Entries, resp.NextToken, a.Name)
+		}
+	}
+}
+
+// Pruning across calls: once the token lands exactly at the shrunk end
+// (the objects behind the cursor are gone), the listing converges -
+// empty page, empty token - instead of erroring forever.
+func TestListSnapshotsTokenAtEndAfterPrune(t *testing.T) {
+	a := makeSnapshot("snapshot-a0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+	b := makeSnapshot("snapshot-b0000000-1111-2222-3333-444444444444", "pvc-aaa", nil)
+	fakeClient := buildFakeClient(t, a, b)
+	s := newControllerServer(fakeClient)
+
+	resp, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{MaxEntries: 1})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if len(resp.Entries) != 1 || resp.NextToken == "" {
+		t.Fatalf("first page entries=%d nextToken=%q, want 1 entry and a next token",
+			len(resp.Entries), resp.NextToken)
+	}
+
+	// Remove the snapshot the token points at.
+	if err := fakeClient.Delete(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+
+	resp2, err := s.ListSnapshots(context.Background(), &csi.ListSnapshotsRequest{
+		StartingToken: resp.NextToken,
+	})
+	if err != nil {
+		t.Fatalf("token at end after prune: %v", err)
+	}
+	if len(resp2.Entries) != 0 || resp2.NextToken != "" {
+		t.Errorf("after prune entries=%d nextToken=%q, want empty list and no token",
+			len(resp2.Entries), resp2.NextToken)
+	}
 }
