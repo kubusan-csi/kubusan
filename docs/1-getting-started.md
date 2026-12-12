@@ -347,9 +347,14 @@ arrive ([docs/5-operator.md](5-operator.md)).
 **NBD data port.** The cross-node NBD data port (TCP 10809 on the
 node-controller-manager pods) serves exports without TLS or
 authentication — the planned TLS/authentication work has not landed
-yet; read "Known exposure" in [SECURITY.md](../SECURITY.md) and
-consider applying the `deploy/kubernetes/csi/nbd-restrict.yaml`
-NetworkPolicy template.
+yet; read "Known exposure" in [SECURITY.md](../SECURITY.md).
+Containment ships by default: a NetworkPolicy restricts the port to
+host-originated traffic (the node controllers' own data path) and
+denies ordinary pods on any policy-enforcing CNI. Verify it on your
+cluster as described at the top of
+`deploy/kubernetes/csi/nbd-restrict.yaml`; if your CNI enforces
+cross-node host traffic without the host-network namespace selector,
+apply the additive `nbd-allow.yaml` companion with your node subnets.
 
 ## Choosing an installation path
 
