@@ -85,9 +85,25 @@ carry:
   them — to cluster-wide grants, undoing the least-privilege scoping;
   the driver is a per-namespace install anyway (one OperatorGroup,
   one target namespace).
-* Owned CRDs: `Volume`, `Snapshot`, `ThinPoolLv`, `NBDExport`
+* Owned CRDs: `Volume`, `Snapshot`, `ThinPoolLv`, `LinearLv`, `NBDExport`
   (group `kubusan.io`, v1alpha1), with `alm-examples` and
   short descriptions for the OperatorHub CRD table.
+
+The Linear LV lifecycle is routed the same way the thin pool work was
+(issue #304, following the ThinPoolLv precedent): the cluster controller
+has no host access, so it never runs LVM for linear volumes.  Instead its
+Volume reconciler writes a generation-aware `LinearLv` request
+(`spec.mode: Create|Grow|Remove`), every node manager watches those
+requests, and one storage-eligible node (fresh device-inventory report
+resolving the VG) claims it with a lease, runs the idempotent LVM
+commands and reports `LVMComplete`; only then does the cluster controller
+publish the result to the Volume (`Published`) — a crashed executor is
+replaced after the lease expires without any second destructive command,
+because the LV is re-discovered under its deterministic name.  The
+population node for a linear volume is therefore the LV's executor node,
+never the cluster pod's own node.  (Until the lab verification of this
+path completes, provisioning of NEW linear volumes remains gated off; see
+docs/12 "Linear".)
 
 ## What the operator creates for you
 
@@ -808,10 +824,11 @@ they keep running until an administrator removes them. The order:
    finalized — with the controllers still up, their
    `kubusan.io/finalizer` owners release the LVM volumes cleanly; doing
    this after step 2 is the documented wall (see the gotchas further
-   down).
+   down).  (`LinearLv` requests finalize on their own once their LV is
+   removed; watching `volumes` is the authoritative gate.)
 
    ```console
-   kubectl -n kubusan-system get volumes,snapshots,thinpoollvs   # must end up empty
+   kubectl -n kubusan-system get volumes,snapshots,thinpoollvs,linearlvs   # must end up empty
    ```
 
    **Uninstall is guarded while volumes are in use (issue #347).**
@@ -883,7 +900,7 @@ they keep running until an administrator removes them. The order:
    kubectl delete priorityclass kubusan-node-critical
    kubectl delete clusterrole aggregate-kubusan-view
    kubectl delete crd volumes.kubusan.io snapshots.kubusan.io \
-       thinpoollvs.kubusan.io nbdexports.kubusan.io
+       thinpoollvs.kubusan.io linearlvs.kubusan.io nbdexports.kubusan.io
    ```
 
    Deleting a CRD deletes every remaining CR of that kind
