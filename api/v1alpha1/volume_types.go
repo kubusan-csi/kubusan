@@ -185,6 +185,43 @@ const (
 	VolumeConditionDataSourceCompleted = "DataSourceCompleted"
 	VolumeConditionAvailable           = "Available"
 	VolumeConditionAbnormal            = "Abnormal"
+
+	// VolumeConditionFailed marks a provisioning failure the manager
+	// considers terminal for the volume's current spec generation:
+	// retrying the identical request cannot succeed, so the CSI
+	// driver aborts its waits on this condition instead of letting
+	// every RPC suffocate in a timeout (issue #316, assessment
+	// KSA-17).
+	//
+	// The condition is generation-aware on purpose: it is only
+	// terminal while status.observedGeneration equals
+	// metadata.generation, because a spec change invalidates the
+	// manager's verdict (the next reconcile re-evaluates and either
+	// re-reports the failure for the new generation or clears it).
+	// The manager sets it only for the whitelisted terminal reasons
+	// below; transient failures (API hiccups, incomplete inventory)
+	// stay plain retryable errors without a condition, so a flaking
+	// dependency cannot make volumes blink red.
+	VolumeConditionFailed = "Failed"
+
+	// VolumeConditionFailedReasonVolumeGroupMissing: the volume's
+	// volume group is absent from a COMPLETED device inventory - the
+	// KubuSanStorage managing that volume group reports every
+	// expected node fresh (Covered) and no fresh report sees the
+	// volume group.  Until the volume group exists (onboarding, see
+	// docs/1), no amount of retrying creates it.
+	VolumeConditionFailedReasonVolumeGroupMissing = "VolumeGroupMissing"
+
+	// VolumeConditionFailedReasonInvalidSpec: the spec violates the
+	// invariants the reconciler requires (volume type, contents or
+	// mode); no admission or LVM action will ever accept it, only a
+	// spec change (or deleting the CR) can.
+	VolumeConditionFailedReasonInvalidSpec = "InvalidSpec"
+
+	// VolumeConditionFailedReasonReconciling is the Reason while the
+	// condition is False: a previously terminal failure no longer
+	// applies and reconciliation continues.
+	VolumeConditionFailedReasonReconciling = "Reconciling"
 )
 
 type VolumeStatus struct {
@@ -202,6 +239,8 @@ type VolumeStatus struct {
 	// DataSourceCompleted: Any data source has been copied into the LVM,
 	// so that it is now ready to be attached to nodes
 	// Abnormal: Indicates the health of a volume
+	// Failed: A terminal failure of this spec generation; see
+	// VolumeConditionFailed for the generation-aware semantics
 	// +optional
 	// +listType=map
 	// +listMapKey=type

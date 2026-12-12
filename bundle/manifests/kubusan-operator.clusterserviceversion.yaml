@@ -26,7 +26,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.21.0
-    createdAt: '2026-12-12T22:31:13Z'
+    createdAt: '2026-12-12T22:54:48Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -1307,7 +1307,9 @@ spec:
       statusDescriptors:
       - path: conditions
         displayName: Conditions
-        description: 'Conditions Available: The snapshot can be sourced by volumes.'
+        description: 'Conditions Available: The snapshot can be sourced by volumes.
+          Failed: A terminal failure of this spec generation; see SnapshotConditionFailed
+          for the generation-aware semantics.'
       - path: observedGeneration
         displayName: Observed Generation
         description: The generation of the spec used to produce this status. Useful
@@ -1406,7 +1408,9 @@ spec:
           Data has been populated from the data source Available: The LVM volume
           has been created DataSourceCompleted: Any data source has been copied
           into the LVM, so that it is now ready to be attached to nodes Abnormal:
-          Indicates the health of a volume'
+          Indicates the health of a volume Failed: A terminal failure of this
+          spec generation; see VolumeConditionFailed for the generation-aware
+          semantics'
       - path: freeze
         displayName: Freeze
         description: 'Freeze is a bounded file system quiesce request issued by

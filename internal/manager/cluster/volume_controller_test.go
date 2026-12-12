@@ -479,26 +479,35 @@ func TestThinVolumeReconcileInputValidation(t *testing.T) {
 		volume := newThinVolume("vol-badtype")
 		volume.Spec.Type.Filesystem = &v1alpha1.VolumeTypeFilesystem{FsType: "ext4"}
 
-		err := reconcileFake(t, volume)
-		if !errors.IsBadRequest(err) {
-			t.Errorf("reconcile err = %v, want BadRequest", err)
+		// Issue #316 (KSA-17): an invalid spec is definitive, not a
+		// requeue - it lands on the CR as a terminal Failed condition
+		// the CSI wait can see.  The CEL rules now reject this shape at
+		// admission, so the legacy-object guard runs (and asserts its
+		// verdict) on the fake client.
+		c, err := reconcileFake(t, volume)
+		if err != nil {
+			t.Errorf("reconcile err = %v, want nil (terminal verdict)", err)
 		}
+		requireFakeVolumeTerminalFailure(t, c, "vol-badtype",
+			v1alpha1.VolumeConditionFailedReasonInvalidSpec, "invalid volume type")
 	})
 
 	t.Run("clone contents without source is rejected", func(t *testing.T) {
 		volume := newThinVolume("vol-badcontents")
 		volume.Spec.Contents.ContentsType = v1alpha1.VolumeContentsTypeCloneVolume
 
-		err := reconcileFake(t, volume)
-		if !errors.IsBadRequest(err) {
-			t.Errorf("reconcile err = %v, want BadRequest", err)
+		c, err := reconcileFake(t, volume)
+		if err != nil {
+			t.Errorf("reconcile err = %v, want nil (terminal verdict)", err)
 		}
+		requireFakeVolumeTerminalFailure(t, c, "vol-badcontents",
+			v1alpha1.VolumeConditionFailedReasonInvalidSpec, "invalid volume contents")
 	})
 }
 
 // reconcileFake reconciles name against a fake client seeded with
 // objects, for shapes the API server's CEL validation no longer admits.
-func reconcileFake(t *testing.T, objects ...client.Object) error {
+func reconcileFake(t *testing.T, objects ...client.Object) (client.Client, error) {
 	t.Helper()
 	c := crfake.NewClientBuilder().
 		WithScheme(config.Scheme).
@@ -509,7 +518,35 @@ func reconcileFake(t *testing.T, objects ...client.Object) error {
 	_, err := r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: objects[0].GetName(), Namespace: config.Namespace},
 	})
-	return err
+	return c, err
+}
+
+// requireFakeVolumeTerminalFailure checks the terminal verdict on an
+// object that only a fake client can hold (CEL rejects it at
+// admission; it models a stored shape that predates the rules).
+func requireFakeVolumeTerminalFailure(t *testing.T, c client.Client, name, wantReason, wantMessageSubstr string) {
+	t.Helper()
+	var volume v1alpha1.Volume
+	key := types.NamespacedName{Name: name, Namespace: config.Namespace}
+	if err := c.Get(context.Background(), key, &volume); err != nil {
+		t.Fatalf("get fake Volume %s: %v", name, err)
+	}
+	cond := meta.FindStatusCondition(volume.Status.Conditions, v1alpha1.VolumeConditionFailed)
+	if cond == nil {
+		t.Fatalf("fake Volume %s has no Failed condition: %+v", name, volume.Status.Conditions)
+	}
+	if cond.Status != metav1.ConditionTrue {
+		t.Errorf("Failed = %v, want True (conditions: %+v)", cond.Status, volume.Status.Conditions)
+	}
+	if cond.Reason != wantReason {
+		t.Errorf("Failed reason = %q, want %q", cond.Reason, wantReason)
+	}
+	if !strings.Contains(cond.Message, wantMessageSubstr) {
+		t.Errorf("Failed message = %q, want it to contain %q", cond.Message, wantMessageSubstr)
+	}
+	if volume.Status.ObservedGeneration != volume.Generation {
+		t.Errorf("observedGeneration = %d, want %d", volume.Status.ObservedGeneration, volume.Generation)
+	}
 }
 
 // Issue #39: the Volume reconciler also sweeps abandoned Volume CRs, judging

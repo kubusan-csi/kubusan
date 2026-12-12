@@ -933,6 +933,26 @@ func (r *SnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if snapshot.DeletionTimestamp != nil {
 		err = r.reconcileDeleting(ctx, blobMgr, snapshot)
 	} else {
+		// Issue #316 (KSA-17): a source volume group absent from a
+		// completed device inventory can never host the capture -
+		// report the terminal condition so the waiting
+		// CreateSnapshot RPC fails immediately and explained.  An
+		// unreadable or incomplete inventory retries silently (see
+		// terminal_failure.go).
+		msg, vgErr := vgMissingVerdict(ctx, r.Client, snapshot.Spec.VgName, time.Now())
+		if vgErr != nil {
+			return ctrl.Result{}, vgErr
+		}
+		if msg != "" {
+			if err := r.setTerminalFailure(ctx, snapshot,
+				v1alpha1.SnapshotConditionFailedReasonVolumeGroupMissing, msg); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, nil
+		}
+		if err := r.clearTerminalFailure(ctx, snapshot); err != nil {
+			return ctrl.Result{}, err
+		}
 		err = r.reconcileNotDeleting(ctx, blobMgr, snapshot)
 	}
 
@@ -960,4 +980,39 @@ var snapshotWatchPendingRequeue = 15 * time.Second
 func (r *SnapshotReconciler) statusUpdate(ctx context.Context, snapshot *v1alpha1.Snapshot) error {
 	snapshot.Status.ObservedGeneration = snapshot.Generation
 	return r.Status().Update(ctx, snapshot)
+}
+
+// setTerminalFailure records the definitive failure verdict on the
+// Snapshot, bumping status.observedGeneration to the generation the
+// verdict was computed for; the CSI wait treats the condition as
+// terminal only while those match (issue #316, KSA-17).  See
+// VolumeReconciler.setTerminalFailure for the shared semantics.
+func (r *SnapshotReconciler) setTerminalFailure(ctx context.Context, snapshot *v1alpha1.Snapshot, reason, message string) error {
+	changed := meta.SetStatusCondition(&snapshot.Status.Conditions, metav1.Condition{
+		Type:    v1alpha1.SnapshotConditionFailed,
+		Status:  metav1.ConditionTrue,
+		Reason:  reason,
+		Message: message,
+	})
+	if !changed && snapshot.Status.ObservedGeneration == snapshot.Generation {
+		return nil
+	}
+	return r.statusUpdate(ctx, snapshot)
+}
+
+// clearTerminalFailure transitions a previously set Failed condition
+// back to False once the terminal cause is gone; snapshots that never
+// failed are not touched (issue #316).
+func (r *SnapshotReconciler) clearTerminalFailure(ctx context.Context, snapshot *v1alpha1.Snapshot) error {
+	cond := meta.FindStatusCondition(snapshot.Status.Conditions, v1alpha1.SnapshotConditionFailed)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		return nil
+	}
+	meta.SetStatusCondition(&snapshot.Status.Conditions, metav1.Condition{
+		Type:    v1alpha1.SnapshotConditionFailed,
+		Status:  metav1.ConditionFalse,
+		Reason:  v1alpha1.SnapshotConditionFailedReasonReconciling,
+		Message: "the terminal failure no longer applies; reconciliation continues",
+	})
+	return r.statusUpdate(ctx, snapshot)
 }

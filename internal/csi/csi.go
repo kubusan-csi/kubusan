@@ -29,14 +29,14 @@ import (
 
 func RunControllerPlugin() error {
 	return serve(true, func(server *grpc.Server, client *csiclient.CsiK8sClient) {
-		csi.RegisterIdentityServer(server, &identity.IdentityServer{})
+		csi.RegisterIdentityServer(server, &identity.IdentityServer{Health: client})
 		csi.RegisterControllerServer(server, controller.NewControllerServer(client))
 	})
 }
 
 func RunNodePlugin() error {
 	return serve(false, func(server *grpc.Server, client *csiclient.CsiK8sClient) {
-		csi.RegisterIdentityServer(server, &identity.IdentityServer{})
+		csi.RegisterIdentityServer(server, &identity.IdentityServer{Health: client})
 		csi.RegisterNodeServer(server, node.NewNodeServer(client))
 	})
 }
@@ -142,7 +142,35 @@ func serve(cluster bool, register func(*grpc.Server, *csiclient.CsiK8sClient)) e
 		log.Info("server stopped gracefully")
 	}()
 
+	// Withdraw the gRPC server when the client manager dies.
+	//
+	// The manager goroutine closes `done` whether it returned from an
+	// error or from a deliberate Cancel (issue #316, KSA-17): only the
+	// client's health tells the two apart.  Serving on means answering
+	// RPCs from the manager's cache, so a dead manager must end the
+	// gRPC server - otherwise the plugin lies "ready" against a dead
+	// cache until its sidecars time out.  Stopping the listener makes
+	// kubelet see connection failures, and the process exiting lets
+	// the kubelet restart the plugin with a fresh, healthy client.
+	// The SIGTERM path above cancels while the client is still
+	// healthy, so it does not trip this watchdog.
+	go func() {
+		<-done
+		if client.Health() {
+			return
+		}
+		log.Error(fmt.Errorf("%s", client.HealthMessage()),
+			"kubernetes client manager failed, withdrawing the gRPC server")
+		server.Stop()
+	}()
+
 	// run gRPC server
 
-	return server.Serve(listener)
+	err = server.Serve(listener)
+	if err == nil && !client.Health() {
+		// Stop() above ends Serve without an error; surface the real
+		// cause so the process exit is diagnosable.
+		err = fmt.Errorf("kubernetes client manager failed: %s", client.HealthMessage())
+	}
+	return err
 }

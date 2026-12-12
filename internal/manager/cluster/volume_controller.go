@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -581,7 +582,10 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	blobMgr, err := r.newBlobManager(volume)
 	if err != nil {
-		return ctrl.Result{}, err
+		// Issue #316 (KSA-17): an unusable mode can never be
+		// reconciled; report it on the CR instead of a naked requeue
+		// the waiting CSI RPC cannot see.
+		return r.reportInvalidSpec(ctx, volume, err)
 	}
 
 	if volume.DeletionTimestamp != nil {
@@ -593,7 +597,7 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		volume.Spec.Type.Block,
 		volume.Spec.Type.Filesystem,
 	) != 1 {
-		return ctrl.Result{}, errors.NewBadRequest("invalid volume type")
+		return r.reportInvalidSpec(ctx, volume, errors.NewBadRequest("invalid volume type"))
 	}
 
 	switch volume.Spec.Contents.ContentsType {
@@ -602,18 +606,39 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			volume.Spec.Contents.CloneVolume,
 			volume.Spec.Contents.CloneSnapshot,
 		) != 0 {
-			return ctrl.Result{}, errors.NewBadRequest("invalid volume contents")
+			return r.reportInvalidSpec(ctx, volume, errors.NewBadRequest("invalid volume contents"))
 		}
 
 	case v1alpha1.VolumeContentsTypeCloneVolume:
 		if volume.Spec.Contents.CloneVolume == nil || volume.Spec.Contents.CloneSnapshot != nil {
-			return ctrl.Result{}, errors.NewBadRequest("invalid volume contents")
+			return r.reportInvalidSpec(ctx, volume, errors.NewBadRequest("invalid volume contents"))
 		}
 
 	case v1alpha1.VolumeContentsTypeCloneSnapshot:
 		if volume.Spec.Contents.CloneSnapshot == nil || volume.Spec.Contents.CloneVolume != nil {
-			return ctrl.Result{}, errors.NewBadRequest("invalid volume contents")
+			return r.reportInvalidSpec(ctx, volume, errors.NewBadRequest("invalid volume contents"))
 		}
+	}
+
+	// Issue #316 (KSA-17): a volume group that is absent from a
+	// COMPLETED device inventory will never host this volume - say so
+	// on the CR so the waiting CreateVolume RPC fails immediately and
+	// explained.  An unreadable or incomplete inventory returns the
+	// error for a silent retry (see terminal_failure.go).
+	if msg, err := vgMissingVerdict(ctx, r.Client, volume.Spec.VgName, time.Now()); err != nil {
+		return ctrl.Result{}, err
+	} else if msg != "" {
+		if err := r.setTerminalFailure(ctx, volume,
+			v1alpha1.VolumeConditionFailedReasonVolumeGroupMissing, msg); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
+	}
+
+	// The terminal verdict no longer applies (if there was one): one
+	// False transition, then the normal flow.
+	if err := r.clearTerminalFailure(ctx, volume); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	err = r.reconcileNotDeleting(ctx, blobMgr, volume)
@@ -627,4 +652,62 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 func (r *VolumeReconciler) statusUpdate(ctx context.Context, volume *v1alpha1.Volume) error {
 	volume.Status.ObservedGeneration = volume.Generation
 	return r.Status().Update(ctx, volume)
+}
+
+// reportInvalidSpec turns a spec rejection into the terminal
+// VolumeConditionFailed verdict the waiting CSI RPC can observe
+// (issue #316, KSA-17) and stops the requeue storm: only a spec
+// change - or deleting the CR - can fix an invalid spec.
+//
+// Deleting CRs keep the old plain-error behaviour: their teardown
+// belongs to the finalizer flow, and a failure condition on an
+// object that is going away explains nothing.
+func (r *VolumeReconciler) reportInvalidSpec(ctx context.Context, volume *v1alpha1.Volume, err error) (ctrl.Result, error) {
+	if volume.DeletionTimestamp != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.setTerminalFailure(ctx, volume,
+		v1alpha1.VolumeConditionFailedReasonInvalidSpec, err.Error()); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
+}
+
+// setTerminalFailure records the definitive failure verdict on the
+// Volume, bumping status.observedGeneration to the generation the
+// verdict was computed for - that is what makes the condition
+// generation-aware for the CSI waits.  An unchanged verdict causes no
+// write; note that a spec change alone therefore keeps the stale
+// verdict NOT terminal (the observedGeneration check in the CSI
+// client), until this reconcile re-reports it for the new generation.
+func (r *VolumeReconciler) setTerminalFailure(ctx context.Context, volume *v1alpha1.Volume, reason, message string) error {
+	changed := meta.SetStatusCondition(&volume.Status.Conditions, metav1.Condition{
+		Type:    v1alpha1.VolumeConditionFailed,
+		Status:  metav1.ConditionTrue,
+		Reason:  reason,
+		Message: message,
+	})
+	if !changed && volume.Status.ObservedGeneration == volume.Generation {
+		return nil
+	}
+	return r.statusUpdate(ctx, volume)
+}
+
+// clearTerminalFailure transitions a previously set Failed condition
+// back to False once the terminal cause is gone (volume group
+// onboarded, spec fixed).  Volumes that never failed are not touched,
+// so transient errors alone never make the condition flicker
+// (issue #316).
+func (r *VolumeReconciler) clearTerminalFailure(ctx context.Context, volume *v1alpha1.Volume) error {
+	cond := meta.FindStatusCondition(volume.Status.Conditions, v1alpha1.VolumeConditionFailed)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		return nil
+	}
+	meta.SetStatusCondition(&volume.Status.Conditions, metav1.Condition{
+		Type:    v1alpha1.VolumeConditionFailed,
+		Status:  metav1.ConditionFalse,
+		Reason:  v1alpha1.VolumeConditionFailedReasonReconciling,
+		Message: "the terminal failure no longer applies; reconciliation continues",
+	})
+	return r.statusUpdate(ctx, volume)
 }
