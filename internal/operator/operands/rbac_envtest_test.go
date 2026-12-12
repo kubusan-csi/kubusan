@@ -27,11 +27,13 @@ import (
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
@@ -281,4 +283,77 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 		client.InNamespace("default")); !apierrors.IsForbidden(err) {
 		t.Errorf("listing pods in another namespace: got %v, want Forbidden", err)
 	}
+
+	// --- resourceNames pins (KSA-14) ------------------------------------
+
+	// The namespace grant must reach exactly the install namespaces:
+	// a real patch attempt against an unrelated one is Forbidden.
+	foreignNS := &unstructured.Unstructured{}
+	foreignNS.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
+	foreignNS.SetName("default")
+	if err := restricted.Patch(ctx, foreignNS, client.RawPatch(types.MergePatchType,
+		[]byte(`{"metadata":{"labels":{"kubusan.io/pwned":"true"}}}`))); !apierrors.IsForbidden(err) {
+		t.Errorf("patching an unrelated namespace: got %v, want Forbidden", err)
+	}
+
+	// The name pins for every pinned cluster-scoped kind, evaluated as
+	// SubjectAccessReviews for the operand identity: the authorizer
+	// answers from the very rules under test (and unlike real requests
+	// this also covers kinds envtest does not serve, which the SCC
+	// additions in the same table rely on).
+	operandSA := "system:serviceaccount:" + testNamespace + ":cluster-controller-manager"
+	operandGroups := []string{"system:serviceaccounts", "system:serviceaccounts:" + testNamespace}
+	for _, tc := range []struct {
+		what, group, resource, name, namespace, verb string
+		want                                          bool
+	}{
+		{"own CSIDriver readable", "storage.k8s.io", "csidrivers", "kubusan.io", "", "get", true},
+		{"own CSIDriver writable", "storage.k8s.io", "csidrivers", "kubusan.io", "", "update", true},
+		{"foreign CSIDriver readable", "storage.k8s.io", "csidrivers", "ebs.csi.aws.com", "", "get", false},
+		{"foreign CSIDriver writable", "storage.k8s.io", "csidrivers", "ebs.csi.aws.com", "", "update", false},
+		{"own PriorityClass writable", "scheduling.k8s.io", "priorityclasses", "kubusan-node-critical", "", "patch", true},
+		{"foreign PriorityClass writable", "scheduling.k8s.io", "priorityclasses", "user-critical", "", "patch", false},
+		{"own VolumeSnapshotClass writable", "snapshot.storage.k8s.io", "volumesnapshotclasses", "kubusan.io", "", "patch", true},
+		{"foreign VolumeSnapshotClass writable", "snapshot.storage.k8s.io", "volumesnapshotclasses", "cloud-vsc", "", "patch", false},
+		// StorageClass names are declared by administrators, so the
+		// grant stays name-free by design; the parser pins the
+		// provisioner instead (storageclasses.go).
+		{"declared StorageClass writable", "storage.k8s.io", "storageclasses", "site-class", "", "update", true},
+		{"install namespace patchable", "", "namespaces", "kubusan-system", "", "patch", true},
+		{"overlay namespace patchable", "", "namespaces", "openshift-storage", "", "patch", true},
+		{"unrelated namespace patchable", "", "namespaces", "kube-node-lease", "", "patch", false},
+	} {
+		got := accessAllowed(ctx, t, operandSA, operandGroups, tc.group, tc.resource, tc.name, tc.namespace, tc.verb)
+		if got != tc.want {
+			t.Errorf("%s (%s %s/%s %q): allowed=%v, want %v",
+				tc.what, tc.verb, tc.group, tc.resource, tc.name, got, tc.want)
+		}
+	}
+}
+
+// accessAllowed asks the API server's authorizer (via SubjectAccessReview,
+// created by the admin client, evaluated against the same RBAC) whether
+// the given principal may perform the verb on the named resource.
+func accessAllowed(ctx context.Context, t *testing.T, user string, groups []string,
+	group, resource, name, namespace, verb string) bool {
+	t.Helper()
+	sar := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   user,
+			Groups: groups,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Group:     group,
+				Version:   "v1",
+				Resource:  resource,
+				Namespace: namespace,
+				Name:      name,
+				Verb:      verb,
+			},
+		},
+	}
+	if err := apiClient.Create(ctx, sar); err != nil {
+		t.Fatalf("SubjectAccessReview %s %s/%s %q in %q: %v",
+			verb, group, resource, name, namespace, err)
+	}
+	return sar.Status.Allowed
 }
