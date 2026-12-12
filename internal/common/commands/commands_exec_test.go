@@ -92,6 +92,39 @@ func TestLvmInjectsConfig(t *testing.T) {
 	}
 }
 
+// Issue #354: every lvm invocation of the driver - scoped or unscoped -
+// must carry the devices/global_filter that keeps /dev/loop* and the
+// driver's own kubusan dm wrappers unopened, so no label scan can enter
+// the circular loop/dm stack that wedged node LVM after a live-migration
+// switch-over.  The config constants hold the text; this proves the text
+// actually reaches the host commands.
+func TestLvmInvocationsCarryScanFilter(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "")
+
+	if _, err := commands.LvmLvLockStart("vg0", "lv1"); err != nil {
+		t.Fatalf("LvmLvLockStart() unexpected error: %v", err)
+	}
+	if _, err := commands.LvmUnscoped("pvs", "-o", "vg_name", "/dev/x"); err != nil {
+		t.Fatalf("LvmUnscoped() unexpected error: %v", err)
+	}
+
+	calls := fake.Calls("lvm")
+	if len(calls) != 2 {
+		t.Fatalf("recorded %d lvm calls, want 2", len(calls))
+	}
+	for i, call := range calls {
+		if len(call) < 4 || call[1] != lvmConfigFlag {
+			t.Fatalf("call %d must carry --config after the verb, got %v", i, call)
+		}
+		for _, want := range []string{"r|^/dev/loop[0-9]|", "r|^/dev/mapper/kubusan-|"} {
+			if !strings.Contains(call[2], want) {
+				t.Errorf("call %d config must reject %s, got %s", i, want, call[2])
+			}
+		}
+	}
+}
+
 func TestLvmSize(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("lvm", 0, "  67108864 \n")
