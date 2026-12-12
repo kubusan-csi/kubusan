@@ -347,7 +347,11 @@ spec:
                   \ is empty, Completed when Configured holds.\nAbnormal: something\
                   \ needs an administrator: a device with\n  detected content\
                   \ awaiting allowExistingContent, a refused or\n  failed mutation,\
-                  \ a stale probe."
+                  \ a stale probe.\nHostIDMismatch: written by the NODE, not by\
+                  \ the cluster\n  controller (see StorageConditionHostIDMismatch):\
+                  \ the node's\n  live sanlock daemon still holds a different\
+                  \ host_id than the\n  one reserved in the host-id ConfigMap;\
+                  \ the message names the\n  node and both ids."
                 items:
                   description: Condition contains details for one aspect of the
                     current state of this API Resource.

@@ -26,7 +26,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.21.0
-    createdAt: '2026-12-11T18:56:30Z'
+    createdAt: '2026-12-12T03:28:30Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -1051,7 +1051,10 @@ spec:
           false, NoDevicesDeclared while spec.devices is empty, Completed when
           Configured holds. Abnormal: something needs an administrator: a device
           with detected content awaiting allowExistingContent, a refused or failed
-          mutation, a stale probe.'
+          mutation, a stale probe. HostIDMismatch: written by the NODE, not by
+          the cluster controller (see StorageConditionHostIDMismatch): the node''s
+          live sanlock daemon still holds a different host_id than the one reserved
+          in the host-id ConfigMap; the message names the node and both ids.'
       - path: devices
         displayName: Devices
         description: 'Fleet-wide device inventory: one entry per storage device
