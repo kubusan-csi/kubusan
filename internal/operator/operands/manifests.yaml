@@ -298,7 +298,10 @@ spec:
         - --monitor
         - chardev=qmp-sock
         - --nbd-server
-        - addr.type=inet,addr.host=0.0.0.0,addr.port=10809,max-connections=0
+        - addr.type=inet,addr.host=0.0.0.0,addr.port=10809,max-connections=$(KUBUSAN_NBD_MAX_CONNECTIONS)
+        env:
+        - name: KUBUSAN_NBD_MAX_CONNECTIONS
+          value: '1024'
         image: ghcr.io/kubusan-csi/kubusan:v0.21.0
         name: qemu-storage-daemon
         ports:

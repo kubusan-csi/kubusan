@@ -96,6 +96,21 @@ spec:
         - name: qemu-storage-daemon
           image: kubusan
           restartPolicy: Always
+          # max-connections (issue #317): QEMU enforces the limit per
+          # NBD server instance, i.e. across every export this sidecar
+          # serves; 0 means unlimited and used to be the shipped value.
+          # Legitimate demand: every consumer node opens exactly 8 TCP
+          # connections per export it consumes (nbd-client
+          # --connections 8, internal/common/commands NBDClientConnect),
+          # so a node serving E exports to C consumer nodes needs
+          # 8*E*C.  1024 covers ~128 export-x-node pairs (e.g. 8 RWX
+          # volumes each mounted on 16 nodes, or one volume hot on all
+          # nodes of a ~128-node cluster) while keeping the
+          # connection-exhaustion surface of the unauthenticated port
+          # bounded until the authenticated transport lands.  Raise
+          # KUBUSAN_NBD_MAX_CONNECTIONS on bigger fan-outs (the memory
+          # limit below is what to grow with it); 0 restores the
+          # unlimited behaviour.
           command:
             - /usr/bin/qemu-storage-daemon
             - --chardev
@@ -103,7 +118,16 @@ spec:
             - --monitor
             - chardev=qmp-sock
             - --nbd-server
-            - addr.type=inet,addr.host=0.0.0.0,addr.port=10809,max-connections=0
+            # addr.host stays 0.0.0.0 deliberately (issue #317 audit):
+            # the sidecar shares the pod network namespace, whose only
+            # non-loopback interface is the pod IP the clients dial,
+            # so a narrower bind excludes nothing - containment of the
+            # unauthenticated port is policy-side, see
+            # deploy/kubernetes/csi/nbd-restrict.yaml.
+            - addr.type=inet,addr.host=0.0.0.0,addr.port=10809,max-connections=$(KUBUSAN_NBD_MAX_CONNECTIONS)
+          env:
+            - name: KUBUSAN_NBD_MAX_CONNECTIONS
+              value: "1024"
           securityContext:
             privileged: true
           ports:

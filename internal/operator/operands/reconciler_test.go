@@ -107,6 +107,39 @@ func TestManifestSetSanity(t *testing.T) {
 		}
 	}
 
+	// The qemu-storage-daemon sidecar must never listen with
+	// max-connections=0 again (issue #317): the shipped operand pins
+	// the bounded default through the KUBUSAN_NBD_MAX_CONNECTIONS
+	// knob, and the knob's value must be that default.
+	for _, o := range objs {
+		if o.GetKind() != "DaemonSet" || o.GetName() != "node-controller-manager" {
+			continue
+		}
+		initContainers, _, err := unstructured.NestedSlice(
+			o.Object, "spec", "template", "spec", "initContainers")
+		if err != nil {
+			t.Fatalf("%s: initContainers: %v", o.GetName(), err)
+		}
+		var found bool
+		for _, ic := range initContainers {
+			c, ok := ic.(map[string]any)
+			if !ok || c["name"] != "qemu-storage-daemon" {
+				continue
+			}
+			found = true
+			if !strings.Contains(fmt.Sprint(c["command"]), "max-connections=$(KUBUSAN_NBD_MAX_CONNECTIONS)") {
+				t.Errorf("qemu-storage-daemon: --nbd-server must route max-connections through the knob, got %v",
+					c["command"])
+			}
+			if got := qsdEnvValue(c, "KUBUSAN_NBD_MAX_CONNECTIONS"); got != "1024" {
+				t.Errorf("qemu-storage-daemon: KUBUSAN_NBD_MAX_CONNECTIONS = %q, want the bounded default 1024", got)
+			}
+		}
+		if !found {
+			t.Errorf("node-controller-manager lost its qemu-storage-daemon sidecar")
+		}
+	}
+
 	for _, o := range objs {
 		if o.GetKind() != "DaemonSet" {
 			continue
