@@ -5,6 +5,7 @@ package controller_test
 import (
 	"context"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -834,4 +835,120 @@ func TestListVolumesEmptyCollectionStaleToken(t *testing.T) {
 	s := newServer(t)
 	_, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{StartingToken: "5"})
 	requireCode(t, err, codes.Aborted)
+}
+
+// Issue #313 (KSA-10) exact repro: StartingToken "5" and MaxEntries 0
+// against a collection that emptied in the meantime must be Aborted -
+// the old guards passed on the empty list and the positional paging hit
+// the negative-capacity make() panic.
+func TestListVolumesStaleTokenZeroMaxEntriesNoPanic(t *testing.T) {
+	s := newServer(t)
+	_, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{
+		StartingToken: "5",
+		MaxEntries:    0,
+	})
+	requireCode(t, err, codes.Aborted)
+}
+
+// The continuation token is bound to a stable (namespace, name) order
+// (issue #313): walking single-entry pages must visit every volume
+// exactly once in sorted order, no matter what order the objects were
+// created in.
+func TestListVolumesSortedPagination(t *testing.T) {
+	c := makeVolume("pvc-ccc", 100*mib, nil)
+	a := makeVolume("pvc-aaa", 100*mib, nil)
+	b := makeVolume("pvc-bbb", 100*mib, nil)
+	s := newServer(t, c, a, b)
+
+	var got []string
+	token := ""
+	for page := 0; ; page++ {
+		if page > 10 {
+			t.Fatal("pagination does not terminate")
+		}
+		resp, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{
+			MaxEntries:    1,
+			StartingToken: token,
+		})
+		if err != nil {
+			t.Fatalf("page %d: %v", page, err)
+		}
+		for _, e := range resp.Entries {
+			got = append(got, e.Volume.VolumeId)
+		}
+		if resp.NextToken == "" {
+			break
+		}
+		token = resp.NextToken
+	}
+
+	want := []string{"pvc-aaa", "pvc-bbb", "pvc-ccc"}
+	if !slices.Equal(got, want) {
+		t.Errorf("paged listing = %v, want %v (stable sorted, no repeats or skips)", got, want)
+	}
+}
+
+// MaxEntries == 0 means "everything up to the end" (CSI semantics), also
+// when a token resumes the listing mid-way.
+func TestListVolumesZeroMaxEntriesFinishesListing(t *testing.T) {
+	a := makeVolume("pvc-aaa", 100*mib, nil)
+	b := makeVolume("pvc-bbb", 100*mib, nil)
+	c := makeVolume("pvc-ccc", 100*mib, nil)
+	s := newServer(t, a, b, c)
+
+	resp, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{MaxEntries: 2})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if len(resp.Entries) != 2 || resp.NextToken == "" {
+		t.Fatalf("first page entries=%d nextToken=%q, want 2 entries and a next token",
+			len(resp.Entries), resp.NextToken)
+	}
+
+	resp2, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{
+		MaxEntries:    0,
+		StartingToken: resp.NextToken,
+	})
+	if err != nil {
+		t.Fatalf("final page with MaxEntries=0: %v", err)
+	}
+	if len(resp2.Entries) != 1 || resp2.NextToken != "" {
+		t.Fatalf("final page entries=%d nextToken=%q, want 1 entry and no token",
+			len(resp2.Entries), resp2.NextToken)
+	}
+}
+
+// Pruning across calls: a token that lands exactly at the shrunk end
+// (the volume behind the cursor was deleted) completes the listing
+// gracefully - empty page, empty token.
+func TestListVolumesTokenAtEndAfterPrune(t *testing.T) {
+	a := makeVolume("pvc-aaa", 100*mib, nil)
+	b := makeVolume("pvc-bbb", 100*mib, nil)
+	fakeClient := buildFakeClient(t, a, b)
+	s := newControllerServer(fakeClient)
+
+	resp, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{MaxEntries: 1})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if len(resp.Entries) != 1 || resp.NextToken == "" {
+		t.Fatalf("first page entries=%d nextToken=%q, want 1 entry and a next token",
+			len(resp.Entries), resp.NextToken)
+	}
+
+	// Remove the volume the token points at.
+	if err := fakeClient.Delete(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+
+	resp2, err := s.ListVolumes(context.Background(), &csi.ListVolumesRequest{
+		StartingToken: resp.NextToken,
+	})
+	if err != nil {
+		t.Fatalf("token at end after prune: %v", err)
+	}
+	if len(resp2.Entries) != 0 || resp2.NextToken != "" {
+		t.Errorf("after prune entries=%d nextToken=%q, want empty list and no token",
+			len(resp2.Entries), resp2.NextToken)
+	}
 }

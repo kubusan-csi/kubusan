@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strconv"
+	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -813,33 +813,25 @@ func (s *ControllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumes
 		return nil, err
 	}
 
-	// validate pagination inputs
+	// The continuation token indexes this list positionally, so it must
+	// be sorted by a stable key first (issue #313): the (cached) client
+	// makes no ordering guarantees, and paging over an unstable order
+	// repeats and skips volumes between calls.
+	slices.SortFunc(volumeList.Items, func(volA, volB v1alpha1.Volume) int {
+		if cmp := strings.Compare(volA.Namespace, volB.Namespace); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(volA.Name, volB.Name)
+	})
 
-	startingToken, err := strconv.Atoi(req.StartingToken)
-	if (err != nil || startingToken < 0) && req.StartingToken != "" {
-		return nil, status.Error(codes.Aborted, "StartingToken does not match a token returned by an earlier call")
-	} else if startingToken > 0 && startingToken >= len(volumeList.Items) {
-		// also when the collection emptied since the token was issued:
-		// without this, the make() below gets a negative capacity and
-		// panics the controller (issue #313)
-		return nil, status.Error(codes.Aborted, "No volume at StartingToken")
+	start, end, nextToken, err := paginationWindow("volume", len(volumeList.Items), req.StartingToken, req.MaxEntries)
+	if err != nil {
+		return nil, err
 	}
 
-	maxEntries := int(req.MaxEntries)
-	if maxEntries < 0 {
-		return nil, status.Error(codes.InvalidArgument, "MaxEntries cannot be negative")
-	} else if maxEntries == 0 {
-		maxEntries = len(volumeList.Items)
-	}
+	listVolumeEntries := make([]*csi.ListVolumesResponse_Entry, 0, end-start)
 
-	endToken := len(volumeList.Items)
-	if startingToken+maxEntries < len(volumeList.Items) {
-		endToken = startingToken + maxEntries
-	}
-
-	listVolumeEntries := make([]*csi.ListVolumesResponse_Entry, 0, endToken-startingToken)
-
-	for i := startingToken; i < endToken; i++ {
+	for i := start; i < end; i++ {
 		volume := volumeList.Items[i]
 		abnormal := false
 		message := "Volume is operational"
@@ -865,12 +857,6 @@ func (s *ControllerServer) ListVolumes(ctx context.Context, req *csi.ListVolumes
 		}
 
 		listVolumeEntries = append(listVolumeEntries, &entry)
-	}
-
-	// nextToken is empty if end of volumeList was reached
-	nextToken := strconv.Itoa(endToken)
-	if endToken == len(volumeList.Items) {
-		nextToken = ""
 	}
 
 	return &csi.ListVolumesResponse{
