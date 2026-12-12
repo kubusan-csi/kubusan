@@ -1636,9 +1636,11 @@ event `RetainedByPvObservation`) every CR it ever saw a bound PV for
 and never reclaims those.  Before that version, deleting the `PV`
 object removed the last evidence that the volume was real and the
 sweep deleted the CR - and with it the logical volumes - within about
-five minutes.  A volume keeps only two ways to lose its data: a
-Delete-policy reclaim, or an explicit `kubectl delete volume` on the
-CR.
+five minutes.  The driver's own automated behaviour leaves exactly two
+ways for a volume to lose its data: a Delete-policy reclaim, or an
+explicit `kubectl delete volume` on the CR; anything beyond that is
+operator-commanded, like the corruption risk of forcing activation
+away from a node that was never fenced (next section).
 
 ## Recovering a volume pinned to a dead node (forced takeover)
 
