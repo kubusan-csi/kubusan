@@ -26,7 +26,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.21.0
-    createdAt: '2026-12-12T13:46:18Z'
+    createdAt: '2026-12-12T15:31:07Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -501,6 +501,25 @@ spec:
           - watch
         - &id006
           apiGroups:
+          - ''
+          resources:
+          - events
+          - serviceaccounts
+          - services
+          verbs:
+          - create
+          - patch
+        - &id007
+          apiGroups:
+          - apps
+          resources:
+          - deployments
+          verbs:
+          - create
+          - get
+          - patch
+        - &id008
+          apiGroups:
           - kubusan.io
           resources:
           - kubusandeviceinventories
@@ -509,7 +528,7 @@ spec:
           - get
           - list
           - watch
-        - &id007
+        - &id009
           apiGroups:
           - kubusan.io
           resources:
@@ -518,7 +537,7 @@ spec:
           verbs:
           - get
           - patch
-        - &id008
+        - &id010
           apiGroups:
           - kubusan.io
           resources:
@@ -528,7 +547,7 @@ spec:
           - list
           - update
           - watch
-        - &id009
+        - &id011
           apiGroups:
           - kubusan.io
           resources:
@@ -544,7 +563,7 @@ spec:
           - patch
           - update
           - watch
-        - &id010
+        - &id012
           apiGroups:
           - kubusan.io
           resources:
@@ -553,7 +572,7 @@ spec:
           - volumes/finalizers
           verbs:
           - update
-        - &id011
+        - &id013
           apiGroups:
           - kubusan.io
           resources:
@@ -605,30 +624,25 @@ spec:
       - serviceAccountName: node-controller-manager
         rules:
         - *id005
-        - apiGroups:
-          - ''
-          resources:
-          - events
-          verbs:
-          - create
-          - patch
         - *id006
         - *id007
         - *id008
         - *id009
         - *id010
         - *id011
+        - *id012
+        - *id013
       clusterPermissions:
       - serviceAccountName: cluster-controller-manager
         rules:
-        - &id012
+        - &id014
           apiGroups:
           - ''
           resources:
           - nodes
           verbs:
           - get
-        - &id013
+        - &id015
           apiGroups:
           - ''
           resources:
@@ -638,7 +652,15 @@ spec:
           verbs:
           - get
           - list
-        - &id014
+        - &id016
+          apiGroups:
+          - console.openshift.io
+          resources:
+          - consoleplugins
+          verbs:
+          - create
+          - patch
+        - &id017
           apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -920,7 +942,7 @@ spec:
           - patch
       - serviceAccountName: csi-node-plugin
         rules:
-        - &id015
+        - &id018
           apiGroups:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
@@ -932,10 +954,11 @@ spec:
           - use
       - serviceAccountName: node-controller-manager
         rules:
-        - *id012
-        - *id013
         - *id014
         - *id015
+        - *id016
+        - *id017
+        - *id018
   customresourcedefinitions:
     owned:
     - name: kubusandeviceinventories.kubusan.io
@@ -971,11 +994,11 @@ spec:
         description: Per-node scans, one entry per node that runs the operator's
           node workload. Each node-controller-manager writes only its own entry.
       resources:
-      - &id016
+      - &id019
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id017
+      - &id020
         name: node-controller-manager
         version: v1
         kind: DaemonSet
@@ -1092,8 +1115,8 @@ spec:
         description: Last observed facts about the managed volume group itself;
           absent until some node reports seeing it.
       resources:
-      - *id016
-      - *id017
+      - *id019
+      - *id020
     - name: nbdexports.kubusan.io
       version: v1alpha1
       kind: NBDExport
@@ -1132,8 +1155,8 @@ spec:
         description: NBD URI for connecting to the NBD export, using IP address.
           write-once when Conditions["Available"] is first set
       resources:
-      - *id016
-      - *id017
+      - *id019
+      - *id020
     - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
@@ -1193,8 +1216,8 @@ spec:
         displayName: Size Bytes
         description: The size of the snapshot, immutable once set.
       resources:
-      - *id016
-      - *id017
+      - *id019
+      - *id020
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -1233,8 +1256,8 @@ spec:
         description: The status of each LVM thin LV that currently exists in the
           LVM thin pool LV.
       resources:
-      - *id016
-      - *id017
+      - *id019
+      - *id020
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -1308,8 +1331,8 @@ spec:
         displayName: Size Bytes
         description: Reflects the current size of the volume.
       resources:
-      - *id016
-      - *id017
+      - *id019
+      - *id020
     required: []
   apiservicedefinitions:
     owned: []
