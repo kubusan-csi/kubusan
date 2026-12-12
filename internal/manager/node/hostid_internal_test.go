@@ -5,8 +5,10 @@ package node
 import (
 	"context"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -181,5 +183,168 @@ func TestLvmLocalConfContent(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("lvmlocal.conf content missing %q:\n%s", want, got)
 		}
+	}
+}
+
+// parseSanlockStatusLockspaceIDs pins the "s <name>:<host_id>:..."
+// extraction to the sanlock 5.1.1 client_cmd.c status_lockspace
+// printf ("s %.48s:%llu:%s:%llu" plus the optional list marker).
+// The host_id on that line is what the RUNNING daemon renews this
+// host's leases under - the very value issue #351 lost when
+// lvmlocal.conf was re-keyed underneath a live daemon.
+func TestParseSanlockStatusLockspaceIDs(t *testing.T) {
+	out := "daemon acm2\n" +
+		"s lvm_acm-vg:3:/dev/acm-vg/leases:1048576\n" +
+		"p 4142 \n" +
+		"r lvm_acm-vg:pvc-0001:\\/dev/acm-vg/pvc-0001:0:1 p 4142\n" +
+		"s lvm_other-vg:2:/dev/other-vg/leases:1048576 REM\n"
+	got := parseSanlockStatusLockspaceIDs(out)
+	if len(got) != 2 {
+		t.Fatalf("want both lockspace lines, got %v", got)
+	}
+	if got["lvm_acm-vg"] != 3 || got["lvm_other-vg"] != 2 {
+		t.Fatalf("host ids misread: %v", got)
+	}
+}
+
+// Junk must never fake a registration: unparseable ids, missing
+// fields and foreign line types all drop out; an empty output (a
+// daemon without any registered lockspace) parses to an empty map -
+// the SAFE direction the verification treats as "nothing stale".
+func TestParseSanlockStatusLockspaceIDsJunk(t *testing.T) {
+	cases := []string{
+		"",
+		"daemon acm3\n",
+		"s broken-notanumber:/dev/x:0\n",
+		"s :3:/dev/x:0\n",
+		"garbage\n",
+		"s two:words here:1:x\n", // embedded space: malformed, ignored
+	}
+	for _, in := range cases {
+		if got := parseSanlockStatusLockspaceIDs(in); len(got) != 0 {
+			t.Errorf("input %q must parse to no registrations, got %v", in, got)
+		}
+	}
+}
+
+// writeFakeProc plants a /proc-style pid entry (argv NUL-separated,
+// trailing NUL, like the real cmdline file).
+func writeFakeProc(t *testing.T, pid string, argv ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(dir+"/"+pid, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/"+pid+"/cmdline",
+		[]byte(strings.Join(argv, "\x00")+"\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestFindLockDaemonPIDPreferenceAndForeign(t *testing.T) {
+	old := hostProcRoot
+	t.Cleanup(func() { hostProcRoot = old })
+
+	// A KubuSAN pair and an unrelated "sanlock-srv" comm: only exact
+	// argv[0] basenames match, and earlier names win.
+	hostProcRoot = writeFakeProc(t, "101", "lvmlockd", "--foreground", "--pid-file", "/run/lvmlockd.pid")
+	if err := os.Mkdir(hostProcRoot+"/202", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostProcRoot+"/202/cmdline",
+		[]byte("/usr/sbin/sanlock\x00daemon\x00-D\x00-w\x000\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pid := findLockDaemonPID("sanlock", "lvmlockd"); pid != "202" {
+		t.Fatalf("sanlock preferred, got %q", pid)
+	}
+	if pid := findLockDaemonPID("lvmlockd"); pid != "101" {
+		t.Fatalf("lvmlockd lookup, got %q", pid)
+	}
+	hostProcRoot = t.TempDir() // no daemon at all
+	if pid := findLockDaemonPID("sanlock", "lvmlockd"); pid != "" {
+		t.Fatalf("empty proc tree must find nothing, got %q", pid)
+	}
+}
+
+// The spawn-signature matchers must agree with internal/lockd's
+// Supervisor.Run argvs (see internal/lockd/foreign.go): only those
+// processes may be signaled.
+func TestCmdlineIsKubusanMatchers(t *testing.T) {
+	if !cmdlineIsKubusanLockd([]string{"/usr/sbin/lvmlockd", "--foreground", "--pid-file", "/run/lvmlockd.pid"}) {
+		t.Error("the supervisor's lvmlockd spawn must match")
+	}
+	if cmdlineIsKubusanLockd([]string{"/usr/sbin/lvmlockd"}) {
+		t.Error("a plain systemd lvmlockd must NOT match")
+	}
+	if cmdlineIsKubusanLockd([]string{"lvmlockd", "--foreground"}) {
+		t.Error("--foreground alone is an admin terminal run, not ours")
+	}
+	if !cmdlineIsKubusanSanlock([]string{"/usr/sbin/sanlock", "daemon", "-D", "-w", "0", "-e", "node"}) {
+		t.Error("the supervisor's sanlock spawn must match")
+	}
+	if cmdlineIsKubusanSanlock([]string{"/usr/sbin/sanlock", "daemon"}) {
+		t.Error("a host systemd sanlock (no -D/-w 0) must NOT match")
+	}
+}
+
+// The restart acts on the KubuSAN pair only: signaling the lvmlockd
+// is enough (the supervisor takes sanlock down with it and the
+// container restarts), and host-managed daemons are left untouched -
+// the caller keeps reporting instead.
+func TestRestartKubusanLockStackSignals(t *testing.T) {
+	oldRoot, oldSignal := hostProcRoot, signalHostPid
+	t.Cleanup(func() { hostProcRoot, signalHostPid = oldRoot, oldSignal })
+
+	var signaled []string
+	signalHostPid = func(pid int, sig syscall.Signal) error {
+		if sig != syscall.SIGTERM {
+			t.Errorf("signal %v, want SIGTERM", sig)
+		}
+		signaled = append(signaled, strconv.Itoa(pid))
+		return nil
+	}
+
+	hostProcRoot = writeFakeProc(t, "4242", "lvmlockd", "--foreground", "--pid-file", "/run/lvmlockd.pid")
+	if err := os.Mkdir(hostProcRoot+"/4243", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostProcRoot+"/4243/cmdline",
+		[]byte("sanlock\x00daemon\x00-D\x00-w\x000\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acted, err := restartKubusanLockStack()
+	if err != nil || !acted {
+		t.Fatalf("expected the KubuSAN pair restart, got acted=%v err=%v", acted, err)
+	}
+	if len(signaled) != 1 || signaled[0] != "4242" {
+		t.Fatalf("only the lvmlockd carries the pair down, signaled %v", signaled)
+	}
+
+	// Host-managed daemons only: report, never signal.
+	signaled = nil
+	hostProcRoot = writeFakeProc(t, "55", "/usr/sbin/lvmlockd")
+	if err := os.Mkdir(hostProcRoot+"/56", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostProcRoot+"/56/cmdline",
+		[]byte("/usr/sbin/sanlock\x00-w\x001\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acted, err = restartKubusanLockStack()
+	if err != nil || acted {
+		t.Fatalf("host-managed daemons must never be signaled, got acted=%v err=%v", acted, err)
+	}
+	if len(signaled) != 0 {
+		t.Fatalf("host-managed daemons must never be signaled, signaled %v", signaled)
+	}
+
+	// KubuSAN sanlock without a matching lvmlockd: the orphans go.
+	signaled = nil
+	hostProcRoot = writeFakeProc(t, "77", "sanlock", "daemon", "-D", "-w", "0")
+	acted, err = restartKubusanLockStack()
+	if err != nil || !acted || len(signaled) != 1 || signaled[0] != "77" {
+		t.Fatalf("orphaned KubuSAN sanlock must be terminated, acted=%v err=%v signaled=%v", acted, err, signaled)
 	}
 }

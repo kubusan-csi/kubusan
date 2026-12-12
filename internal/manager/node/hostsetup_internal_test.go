@@ -31,6 +31,17 @@ type provisionerFixture struct {
 	socket  bool
 	hostID  int
 	hostErr error
+
+	// issue #351 seams: the live daemon's registered host_ids per
+	// lockspace, and the restart behavior.
+	daemonIDs   map[string]int
+	daemonErr   error
+	restartActs bool     // true: the fake pair is KubuSAN's and restarts take effect
+	restartErr  error    // surfaced by the restart seam
+	restarts    int      // restart seam calls
+	rekeyFixes  bool     // when true, a restart makes the daemon report the wanted id
+	mismatches  []string // reportHostIDMismatch calls ("" = clear)
+	fakeNow     time.Time
 }
 
 func newProvisionerFixture(t *testing.T) *provisionerFixture {
@@ -68,6 +79,44 @@ func newProvisionerFixture(t *testing.T) *provisionerFixture {
 		},
 		pathExists: func(hostPath string) (bool, error) {
 			return hostPath == LvmlockdSocketPath && f.socket, nil
+		},
+		daemonHostIDs: func() (map[string]int, error) {
+			if f.daemonErr != nil {
+				return nil, f.daemonErr
+			}
+			if f.daemonIDs == nil {
+				return map[string]int{}, nil
+			}
+			snapshot := map[string]int{}
+			for k, v := range f.daemonIDs {
+				snapshot[k] = v
+			}
+			return snapshot, nil
+		},
+		restartLockStack: func() (bool, error) {
+			f.restarts++
+			if f.restartErr != nil {
+				return false, f.restartErr
+			}
+			if f.rekeyFixes && f.daemonIDs != nil {
+				// The fresh pair carries no registrations; the next
+				// lock-start (done elsewhere) re-reads lvmlocal.conf,
+				// so the daemon reports the wanted id from here on.
+				for k := range f.daemonIDs {
+					f.daemonIDs[k] = f.p.hostID
+				}
+			}
+			return f.restartActs, nil
+		},
+		reportHostIDMismatch: func(ctx context.Context, message string) error {
+			f.mismatches = append(f.mismatches, message)
+			return nil
+		},
+		now: func() time.Time {
+			if f.fakeNow.IsZero() {
+				return time.Now()
+			}
+			return f.fakeNow
 		},
 		ready: make(chan struct{}),
 	}
@@ -279,5 +328,206 @@ func TestWaitReadyNilProvisioner(t *testing.T) {
 	var p *HostProvisioner
 	if err := p.WaitReady(context.Background()); err != nil {
 		t.Fatalf("nil provisioner WaitReady: %v", err)
+	}
+}
+
+// Issue #351, the fake-hostexec core case: lvmlocal.conf is written,
+// the socket is there, but the RUNNING daemon still reports the old
+// host_id (the lab split-brain).  The pass must not report success:
+// Warning event, mismatch report, restart of the KubuSAN lock stack -
+// and while the daemon keeps lying, it keeps failing.
+func TestProvisionerStaleDaemonHostIDBlocksSuccess(t *testing.T) {
+	f := newProvisionerFixture(t)
+	f.socket = true
+	f.daemonIDs = map[string]int{"lvm_acm-vg": 2} // daemon still on the old id
+	f.restartActs = true                          // our own pair: restart attempted
+	f.rekeyFixes = false                          // ... but the daemon keeps lying
+
+	if f.pass(t) {
+		t.Fatal("a daemon still holding the old host_id must not be reported as success")
+	}
+	if !f.p.lvmLocalDone {
+		t.Fatal("the file write itself happened; only the EFFECTIVENESS gate failed")
+	}
+	warns := f.rec.find(EventReasonHostIDMismatch)
+	if len(warns) != 1 {
+		t.Fatalf("expected one HostIDMismatch warning, got %v", f.rec.events)
+	}
+	for _, want := range []string{"lvm_acm-vg=2", "host_id is 3", "#351"} {
+		if !strings.Contains(warns[0].message, want) {
+			t.Errorf("warning missing %q: %s", want, warns[0].message)
+		}
+	}
+	if f.restarts != 1 {
+		t.Fatalf("the KubuSAN lock stack must be restarted once, got %d", f.restarts)
+	}
+	if len(f.mismatches) != 1 || f.mismatches[0] == "" {
+		t.Fatalf("the mismatch condition must be reported, got %v", f.mismatches)
+	}
+
+	// The retry keeps hammering the same verdict (no success while the
+	// daemon disagrees), but with a backoff: no second restart inside
+	// the first backoff window, no event flood per pass.
+	if f.pass(t) {
+		t.Fatal("second pass with a lying daemon must still fail")
+	}
+	if f.restarts != 1 {
+		t.Fatalf("the restart backoff must hold the second attempt, got %d", f.restarts)
+	}
+	if n := len(f.rec.find(EventReasonHostIDMismatch)); n != 1 {
+		t.Fatalf("steady-state mismatch must not flood events, got %d", n)
+	}
+}
+
+// The other fake the acceptance names: the restart makes the new id
+// effective (fresh pair, lockspace re-started from lvmlocal.conf) -
+// the next pass succeeds and the mismatch verdict is CLEARED.
+func TestProvisionerRestartMakesNewHostIDEffective(t *testing.T) {
+	f := newProvisionerFixture(t)
+	f.socket = true
+	f.daemonIDs = map[string]int{"lvm_acm-vg": 2}
+	f.restartActs = true
+	f.rekeyFixes = true
+
+	if f.pass(t) {
+		t.Fatal("the first pass still sees the stale daemon")
+	}
+	if !f.pass(t) {
+		t.Fatalf("after an effective restart the provisioner must converge, done=%v", f.p.done)
+	}
+	if len(f.mismatches) != 2 || f.mismatches[0] == "" || f.mismatches[1] != "" {
+		t.Fatalf("expected report then clear, got %q", f.mismatches)
+	}
+	if f.restarts != 1 {
+		t.Fatalf("expected exactly one restart, got %d", f.restarts)
+	}
+}
+
+// A running daemon WITHOUT registered lockspaces cannot be split
+// (the next lock-start reads the fresh file): no event, no restart.
+func TestProvisionerDaemonWithoutRegistrationsSucceeds(t *testing.T) {
+	f := newProvisionerFixture(t)
+	f.socket = true
+	f.daemonIDs = map[string]int{}
+
+	if !f.pass(t) {
+		t.Fatal("a fresh daemon with no registrations is the safe state")
+	}
+	if f.restarts != 0 || len(f.mismatches) != 0 {
+		t.Fatalf("healthy verification must stay silent, restarts=%d mismatches=%v", f.restarts, f.mismatches)
+	}
+}
+
+// A re-key while the node lives (the ConfigMap is recreated under a
+// running provisioner - the exact lab scenario): the next pass
+// rewrites lvmlocal.conf, re-verifies, and catches the daemon that is
+// still renewing leases under the previous id.
+func TestProvisionerRuntimeRekeyIsRewrittenAndReverified(t *testing.T) {
+	f := newProvisionerFixture(t)
+	f.socket = true
+	f.daemonIDs = map[string]int{"lvm_acm-vg": 3} // agrees today
+
+	if !f.pass(t) {
+		t.Fatal("expected done before the re-key")
+	}
+	if f.restarts != 0 || len(f.mismatches) != 0 {
+		t.Fatalf("steady state must not act, restarts=%d mismatches=%v", f.restarts, f.mismatches)
+	}
+
+	f.hostID = 7 // the ConfigMap changed under us
+	if f.pass(t) {
+		t.Fatal("after a re-key the stale daemon view must hold the pass back")
+	}
+	if len(f.written) != 2 || !strings.Contains(f.written[1], "host_id = 7") {
+		t.Fatalf("lvmlocal.conf must be rewritten with the new id, got %d writes", len(f.written))
+	}
+	if f.restarts != 1 {
+		t.Fatalf("the re-key must restart the lock stack, got %d restarts", f.restarts)
+	}
+	if len(f.mismatches) != 1 || !strings.Contains(f.mismatches[0], "host_id is 7") {
+		t.Fatalf("the mismatch report must name the new id, got %q", f.mismatches)
+	}
+}
+
+// Host-managed lock stacks (docs/1 adoption mode) are honoured: the
+// restart seam reports "did not act", and the mismatch is still loud
+// (event + condition) without ever signaling foreign daemons.
+func TestProvisionerHostManagedMismatchReportedNotFought(t *testing.T) {
+	f := newProvisionerFixture(t)
+	f.socket = true
+	f.daemonIDs = map[string]int{"lvm_acm-vg": 2}
+	f.restartActs = false // only host-managed daemons exist
+
+	if f.pass(t) {
+		t.Fatal("a host-managed stale daemon must not be reported as success")
+	}
+	warns := f.rec.find(EventReasonHostIDMismatch)
+	if len(warns) != 1 || !strings.Contains(warns[0].message, "host-managed sanlock/lvmlockd") {
+		t.Fatalf("the warning must tell the admin to restart the host daemons, got %v", f.rec.events)
+	}
+	if len(f.mismatches) != 1 {
+		t.Fatalf("the condition must be set, got %v", f.mismatches)
+	}
+}
+
+// A failing restart attempt is part of the warning, and the backoff
+// doubles between attempts (issue #351 "retry mit Backoff").
+func TestProvisionerRestartFailureBacksOff(t *testing.T) {
+	f := newProvisionerFixture(t)
+	f.socket = true
+	f.daemonIDs = map[string]int{"lvm_acm-vg": 2}
+	f.restartActs = true
+	f.restartErr = errors.New("no such process")
+	f.fakeNow = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	if f.pass(t) {
+		t.Fatal("expected failure")
+	}
+	warns := f.rec.find(EventReasonHostIDMismatch)
+	if len(warns) != 1 || !strings.Contains(warns[0].message, "restarting the lock stack failed") {
+		t.Fatalf("the warning must quote the restart failure, got %v", f.rec.events)
+	}
+	// Inside the doubled windows no further attempt fires; stepping
+	// the fake clock past each window does.
+	f.pass(t)
+	if f.restarts != 1 {
+		t.Fatalf("no restart attempt inside the backoff window, got %d", f.restarts)
+	}
+	f.fakeNow = f.fakeNow.Add(hostIDRestartBaseBackoff + time.Second)
+	f.pass(t)
+	if f.restarts != 2 {
+		t.Fatalf("the expired first window must allow a second attempt, got %d", f.restarts)
+	}
+	f.pass(t)
+	if f.restarts != 2 {
+		t.Fatalf("the second window is already doubled, got %d", f.restarts)
+	}
+	f.fakeNow = f.fakeNow.Add(2*hostIDRestartBaseBackoff + time.Second)
+	f.pass(t)
+	if f.restarts != 3 {
+		t.Fatalf("the doubled window must allow the third attempt, got %d", f.restarts)
+	}
+}
+
+// The daemon query failing (lockd restarting, exec trouble) is waited
+// on with its own bounded grace, then reported once and not held
+// against readiness forever - the lockd-socket posture (issue #351
+// cross-check must never wedge the node on its own probe channel).
+func TestProvisionerDaemonQueryGrace(t *testing.T) {
+	f := newProvisionerFixture(t)
+	f.socket = true
+	f.daemonErr = errors.New("nsenter: No such file or directory")
+
+	for i := 1; i < hostIDVerifyGracePasses; i++ {
+		if f.pass(t) {
+			t.Fatalf("pass %d must still retry the query", i)
+		}
+	}
+	if !f.pass(t) {
+		t.Fatal("the query grace expiry must report Ready so the manager proceeds")
+	}
+	warns := f.rec.find(EventReasonHostIDMismatch)
+	if len(warns) != 1 || !strings.Contains(warns[0].message, "cannot verify") {
+		t.Fatalf("expected exactly one honest unverifiable warning, got %v", f.rec.events)
 	}
 }

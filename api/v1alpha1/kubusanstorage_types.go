@@ -29,6 +29,20 @@ const (
 
 	// StorageConditionAbnormal: a human needs to look at something.
 	StorageConditionAbnormal = "Abnormal"
+
+	// StorageConditionHostIDMismatch: the sanlock daemon live on one
+	// of the nodes disagrees with the host_id reserved for that node
+	// (issue #351 - lvmlocal.conf was rewritten while the daemon kept
+	// renewing leases under the old id, splitting lease ownership on
+	// the shared VG).  Unlike the conditions above this one is
+	// written by the NODE's HostProvisioner (server-side apply, field
+	// owner "kubusan-host-provisioner/<node>"), because only the node
+	// can ask its own daemon; the cluster controller neither writes
+	// nor clears it.  True while the disagreement stands; the
+	// provisioner flips it to False (reason DaemonHostIDAgrees) once
+	// its daemon agrees again - removal is impossible once the cluster
+	// controller's preservation loop co-owns the entry.
+	StorageConditionHostIDMismatch = "HostIDMismatch"
 )
 
 // KubuSanStorageSpec defines the desired storage onboarding state: one
@@ -212,6 +226,11 @@ type KubuSanStorageStatus struct {
 	// Abnormal: something needs an administrator: a device with
 	//   detected content awaiting allowExistingContent, a refused or
 	//   failed mutation, a stale probe.
+	// HostIDMismatch: written by the NODE, not by the cluster
+	//   controller (see StorageConditionHostIDMismatch): the node's
+	//   live sanlock daemon still holds a different host_id than the
+	//   one reserved in the host-id ConfigMap; the message names the
+	//   node and both ids.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
