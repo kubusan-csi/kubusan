@@ -12,5 +12,5 @@ metadata:
     rbac.authorization.k8s.io/aggregate-to-view: "true"
 rules:
   - apiGroups: [kubusan.io]
-    resources: [volumes, snapshots, thinpoollvs, nbdexports]
+    resources: [volumes, snapshots, thinpoollvs, linearlvs, nbdexports]
     verbs: [get, list, watch]

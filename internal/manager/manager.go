@@ -145,6 +145,7 @@ func RunNodeControllers() error {
 		nodecontrollers.SetUpLvmWedgeEvents,
 		nodecontrollers.SetUpNBDExportNodeReconciler,
 		nodecontrollers.SetUpThinPoolLvNodeReconciler,
+		nodecontrollers.SetUpLinearLvNodeReconciler,
 		nodecontrollers.SetUpVolumeNodeReconciler,
 		nodecontrollers.SetUpKubuSanStorageNodeReconciler,
 		nodecontrollers.SetUpDeviceInventoryRunner,
