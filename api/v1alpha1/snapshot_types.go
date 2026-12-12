@@ -85,6 +85,25 @@ type SnapshotSpec struct {
 
 const (
 	SnapshotConditionAvailable = "Available"
+
+	// SnapshotConditionFailed marks a capture failure the manager
+	// considers terminal for the snapshot's current spec generation,
+	// with the same generation-aware semantics as
+	// VolumeConditionFailed: the CSI driver aborts its waits on a
+	// fresh True verdict instead of timing out (issue #316,
+	// assessment KSA-17).
+	SnapshotConditionFailed = "Failed"
+
+	// SnapshotConditionFailedReasonVolumeGroupMissing: the source
+	// volume's volume group is absent from a COMPLETED device
+	// inventory (see VolumeConditionFailedReasonVolumeGroupMissing);
+	// no capture can succeed until the volume group exists.
+	SnapshotConditionFailedReasonVolumeGroupMissing = "VolumeGroupMissing"
+
+	// SnapshotConditionFailedReasonReconciling is the Reason while
+	// the condition is False: a previously terminal failure no longer
+	// applies and reconciliation continues.
+	SnapshotConditionFailedReasonReconciling = "Reconciling"
 )
 
 type SnapshotStatus struct {
