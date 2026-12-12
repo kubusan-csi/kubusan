@@ -5,6 +5,7 @@ package cluster
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -70,6 +71,70 @@ func operatorDeployment() *appsv1.Deployment {
 					Containers: []corev1.Container{{Name: "manager", Image: "example.test/kubusan:v9.9.9"}},
 				},
 			},
+		},
+	}
+}
+
+// consoleOperatorTypes registers the cluster Console operator config
+// as unstructured aliases so the fake client can serve it without a
+// vendored openshift/api dependency (same pattern as the SCC helper in
+// internal/operator/operands/reconciler_test.go).
+func consoleOperatorTypes() {
+	config.Scheme.AddKnownTypeWithName(
+		schema.GroupVersionKind{Group: "operator.openshift.io", Version: "v1", Kind: "Console"},
+		&unstructured.Unstructured{})
+	config.Scheme.AddKnownTypeWithName(
+		schema.GroupVersionKind{Group: "operator.openshift.io", Version: "v1", Kind: "ConsoleList"},
+		&unstructured.UnstructuredList{})
+}
+
+// consoleOperatorCR seeds the cluster Console operator config with the
+// given activation list (nil leaves spec without a plugins key).
+func consoleOperatorCR(plugins ...string) *unstructured.Unstructured {
+	c := &unstructured.Unstructured{}
+	c.SetAPIVersion(consoleOperatorAPIVersion)
+	c.SetKind(consoleOperatorKind)
+	c.SetName(consoleOperatorCRName)
+	if plugins != nil {
+		if err := unstructured.SetNestedStringSlice(c.Object, plugins, "spec", "plugins"); err != nil {
+			panic(err)
+		}
+	}
+	return c
+}
+
+// getConsolePlugins reads spec.plugins back off the fake cluster.
+func getConsolePlugins(t *testing.T, c client.Client) []string {
+	t.Helper()
+	console := &unstructured.Unstructured{}
+	console.SetAPIVersion(consoleOperatorAPIVersion)
+	console.SetKind(consoleOperatorKind)
+	if err := c.Get(context.Background(),
+		client.ObjectKey{Name: consoleOperatorCRName}, console); err != nil {
+		t.Fatalf("reading console operator CR: %v", err)
+	}
+	plugins, found, err := unstructured.NestedStringSlice(console.Object, "spec", "plugins")
+	if err != nil {
+		t.Fatalf("reading spec.plugins: %v", err)
+	}
+	if !found {
+		return nil
+	}
+	return plugins
+}
+
+// countConsolePatches counts Patch calls aimed at the Console operator
+// config specifically - the enabler's other writes (SSA applies for
+// typed objects without TypeMeta, the unstructured ConsolePlugin)
+// resolve to other groups and are not counted.
+func countConsolePatches(n *int) interceptor.Funcs {
+	return interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
+			patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetObjectKind().GroupVersionKind().Group == "operator.openshift.io" {
+				*n++
+			}
+			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}
 }
@@ -292,5 +357,126 @@ func TestConsolePluginEnablerResolvesImage(t *testing.T) {
 	broken := &ConsolePluginEnabler{Client: c, Namespace: "elsewhere"}
 	if _, err := broken.resolveImage(ctx); err == nil {
 		t.Fatal("resolveImage must fail when the operator deployment is missing")
+	}
+}
+
+// The activation list on the cluster Console operator config is the
+// real switch (live 4.22 finding, issue #356 follow-up): the enabler
+// must append its name, preserve foreign entries and their order, and
+// never write when the name is already there.
+func TestConsolePluginEnablerAppendsToConsoleOperatorPlugins(t *testing.T) {
+	consoleOperatorTypes()
+	seed := consoleOperatorCR("network-observability-plugin", "open-cost")
+	// A foreign spec field proves the merge patch touches only
+	// spec.plugins (and the CVO's fields stay intact).
+	if err := unstructured.SetNestedField(seed.Object, "Normal", "spec", "logLevel"); err != nil {
+		t.Fatal(err)
+	}
+	var consolePatches int
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(operatorDeployment(), seed).
+		WithInterceptorFuncs(countConsolePatches(&consolePatches)).
+		Build()
+	e := &ConsolePluginEnabler{
+		Client:      c,
+		APIPresence: fakeConsoleAPI{present: true},
+		Namespace:   config.Namespace,
+	}
+	ctx := context.Background()
+
+	if _, err := e.pass(ctx); err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	want := []string{"network-observability-plugin", "open-cost", "kubusan"}
+	if got := getConsolePlugins(t, c); !slices.Equal(got, want) {
+		t.Fatalf("spec.plugins = %v, want %v (own name appended, foreign order kept)", got, want)
+	}
+	if consolePatches != 1 {
+		t.Fatalf("console operator patches = %d, want exactly one append", consolePatches)
+	}
+
+	// Idempotency (two passes): the second pass must not patch again.
+	if _, err := e.pass(ctx); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if consolePatches != 1 {
+		t.Fatalf("console operator patches after second pass = %d, want still 1", consolePatches)
+	}
+	if got := getConsolePlugins(t, c); !slices.Equal(got, want) {
+		t.Fatalf("spec.plugins after second pass = %v, want %v", got, want)
+	}
+
+	// The merge patch must not have clobbered the rest of spec.
+	console := &unstructured.Unstructured{}
+	console.SetAPIVersion(consoleOperatorAPIVersion)
+	console.SetKind(consoleOperatorKind)
+	if err := c.Get(ctx, client.ObjectKey{Name: consoleOperatorCRName}, console); err != nil {
+		t.Fatalf("reading console operator CR: %v", err)
+	}
+	if lt, _, _ := unstructured.NestedString(console.Object, "spec", "logLevel"); lt != "Normal" {
+		t.Fatalf("spec.logLevel = %q, want the untouched Normal (merge patch scope)", lt)
+	}
+}
+
+func TestConsolePluginEnablerLeavesAnEnabledConsoleUntouched(t *testing.T) {
+	consoleOperatorTypes()
+	// Already enabled, with the name in the middle: no write, and the
+	// list (order included) stays exactly as it was.
+	want := []string{"dev-console", "kubusan", "open-cost"}
+	var consolePatches int
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(operatorDeployment(), consoleOperatorCR(want...)).
+		WithInterceptorFuncs(countConsolePatches(&consolePatches)).
+		Build()
+	e := &ConsolePluginEnabler{
+		Client:      c,
+		APIPresence: fakeConsoleAPI{present: true},
+		Namespace:   config.Namespace,
+	}
+
+	if _, err := e.pass(context.Background()); err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	if consolePatches != 0 {
+		t.Fatalf("console operator patches = %d, want 0 (already enabled: no write)", consolePatches)
+	}
+	if got := getConsolePlugins(t, c); !slices.Equal(got, want) {
+		t.Fatalf("spec.plugins = %v, want the untouched %v", got, want)
+	}
+}
+
+func TestConsolePluginEnablerWithoutConsoleOperatorCREnablesNothing(t *testing.T) {
+	consoleOperatorTypes()
+	// No consoles.operator.openshift.io "cluster" (non-OCP clusters
+	// that still serve console.openshift.io, or a cluster mid-install):
+	// the plugin stays disabled — one log line, no create, no error,
+	// no patch attempts.
+	var consolePatches int
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(operatorDeployment()).
+		WithInterceptorFuncs(countConsolePatches(&consolePatches)).
+		Build()
+	e := &ConsolePluginEnabler{
+		Client:      c,
+		APIPresence: fakeConsoleAPI{present: true},
+		Namespace:   config.Namespace,
+	}
+	ctx := context.Background()
+
+	applied, err := e.pass(ctx)
+	if err != nil {
+		t.Fatalf("pass without the console operator CR must not error: %v", err)
+	}
+	if !applied {
+		t.Fatal("pass reported the console API absent although it was present")
+	}
+	if _, err := e.pass(ctx); err != nil {
+		t.Fatalf("second pass without the console operator CR must not error: %v", err)
+	}
+	if consolePatches != 0 {
+		t.Fatalf("console operator patches = %d, want 0 (the CR is never created)", consolePatches)
 	}
 }
