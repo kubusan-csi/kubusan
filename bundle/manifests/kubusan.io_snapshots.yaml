@@ -201,7 +201,11 @@ spec:
               conditions:
                 description: 'Conditions
 
-                  Available: The snapshot can be sourced by volumes.'
+                  Available: The snapshot can be sourced by volumes.
+
+                  Failed: A terminal failure of this spec generation; see
+
+                  SnapshotConditionFailed for the generation-aware semantics.'
                 items:
                   description: Condition contains details for one aspect of the
                     current state of this API Resource.

@@ -115,6 +115,8 @@ type SnapshotStatus struct {
 
 	// Conditions
 	// Available: The snapshot can be sourced by volumes.
+	// Failed: A terminal failure of this spec generation; see
+	// SnapshotConditionFailed for the generation-aware semantics.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
