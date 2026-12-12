@@ -24,6 +24,13 @@ rules:
   - get
   - list
 - apiGroups:
+  - console.openshift.io
+  resources:
+  - consoleplugins
+  verbs:
+  - create
+  - patch
+- apiGroups:
   - snapshot.storage.k8s.io
   resources:
   - volumesnapshotcontents
@@ -52,8 +59,18 @@ rules:
   - ""
   resources:
   - events
+  - serviceaccounts
+  - services
   verbs:
   - create
+  - patch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - create
+  - get
   - patch
 - apiGroups:
   - kubusan.io

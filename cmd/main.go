@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/consoleplugin"
 	"kubusan.io/kubusan/internal/csi"
 	"kubusan.io/kubusan/internal/lockd"
 	"kubusan.io/kubusan/internal/manager"
@@ -24,6 +25,7 @@ func badUsage() {
 	fmt.Fprintf(os.Stderr, "       kubusan node-controller-manager [options...]\n")
 	fmt.Fprintf(os.Stderr, "       kubusan preflight-storage [--vg NAME]...\n")
 	fmt.Fprintf(os.Stderr, "       kubusan lvmlockd\n")
+	fmt.Fprintf(os.Stderr, "       kubusan console-plugin [--address ADDR]\n")
 	os.Exit(2)
 }
 
@@ -59,6 +61,21 @@ func main() {
 			// Non-zero exit is the restart signal: kubelet brings the
 			// container (and with it a consistent sanlock+lvmlockd
 			// pair) back up.
+			os.Exit(1)
+		}
+		return
+	}
+
+	// The console plugin asset server likewise needs no Kubernetes API:
+	// it only serves the embedded plugin assets over HTTPS (issue #356)
+	// — the Console fetches them, and the form talks to the API through
+	// the console proxy with the user's token, so this process has no
+	// service account and no watch namespace by design.  Same reasoning
+	// as above: keep it ahead of the NamespaceErr check.
+	if flavor == "console-plugin" {
+		ctrl.SetLogger(zap.New(zap.UseDevMode(config.DevLogsEnabled())))
+		if err := consoleplugin.Run(os.Args[1:], ctrl.SetupSignalHandler()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
