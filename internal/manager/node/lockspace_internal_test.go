@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	clog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/commands"
@@ -547,5 +550,274 @@ func TestLockspaceFailureHints(t *testing.T) {
 		if got := lockspaceFailureHint(c.output); !strings.Contains(got, c.want) {
 			t.Errorf("hint for %q = %q, want substring %q", c.output, got, c.want)
 		}
+	}
+}
+
+// --- takeover tolerance (issue #350) -------------------------------------
+//
+// lvm2 documents a lockspace TAKEOVER (reclaiming the leases a dead node
+// held) inside vgchange --lock-start as possibly taking "a few seconds to
+// 3 min"; the v0.21.0-rc1 lab proved what happens when the driver does
+// not grant that window: every cut-off attempt makes sanlock discard the
+// lease acquisition it is performing, so the expiry wait restarts from
+// zero and the retry loop livelocks.  These tests scale the clock 1000:1
+// (a 100 s takeover -> 100 ms, the 3-min documented maximum -> 180 ms)
+// so the package suite stays fast while keeping the issue's shape.
+
+// takeoverSleep is the scaled stand-in for the 100 s sanlock wait the
+// issue observed before the (manual) lock-start succeeded.
+const takeoverSleep = 100 * time.Millisecond
+
+// infoCapture is a minimal logr sink that records Info and Error
+// messages for assertions.
+type infoCapture struct {
+	mu     sync.Mutex
+	infos  []string
+	errors []string
+}
+
+func (c *infoCapture) Init(logr.RuntimeInfo)                  {}
+func (c *infoCapture) Enabled(int) bool                       { return true }
+func (c *infoCapture) WithValues(...interface{}) logr.LogSink { return c }
+func (c *infoCapture) WithName(string) logr.LogSink           { return c }
+func (c *infoCapture) Info(_ int, msg string, _ ...interface{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.infos = append(c.infos, msg)
+}
+func (c *infoCapture) Error(_ error, msg string, _ ...interface{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.errors = append(c.errors, msg)
+}
+
+func (c *infoCapture) countInfo(substr string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, m := range c.infos {
+		if strings.Contains(m, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+// chanEventRecorder signals the first occurrence of each lockspace event
+// reason on a channel, so a Start-driven test can await confirmation
+// without racing a recorder slice.
+type chanEventRecorder struct {
+	started      chan struct{}
+	startedOnce  sync.Once
+	failed       chan struct{}
+	failedOnce   sync.Once
+	atStartEvent func() // runs on the pass goroutine at the success event
+}
+
+func (r *chanEventRecorder) record(reason string) {
+	switch reason {
+	case EventReasonLockspaceStarted:
+		if r.atStartEvent != nil {
+			r.atStartEvent()
+		}
+		r.startedOnce.Do(func() { close(r.started) })
+	case EventReasonLockspaceStartFailed:
+		r.failedOnce.Do(func() { close(r.failed) })
+	}
+}
+
+func (r *chanEventRecorder) Event(_ runtime.Object, _, reason, _ string) { r.record(reason) }
+func (r *chanEventRecorder) Eventf(_ runtime.Object, _, reason, _ string, _ ...interface{}) {
+	r.record(reason)
+}
+func (r *chanEventRecorder) AnnotatedEventf(obj runtime.Object, _ map[string]string, eventType, reason, messageFmt string, args ...interface{}) {
+	r.Eventf(obj, eventType, reason, messageFmt, args...)
+}
+
+// Issue #350's acceptance test, scaled: a fake vgchange that sleeps ONCE
+// for a takeover-length time and then succeeds.  The starter must let
+// that single attempt run to completion - never issue another lock-start
+// while one is in flight (that is what livelocked the lab) - and confirm
+// the lockspace from the FIRST attempt, inside one takeover window.
+func TestLockspaceSurvivesSanlockTakeover(t *testing.T) {
+	rec := &chanEventRecorder{
+		started: make(chan struct{}),
+		failed:  make(chan struct{}),
+	}
+
+	var (
+		mu       sync.Mutex
+		attempts int
+		inFlight bool
+	)
+	rec.atStartEvent = func() {
+		// Snapshot the attempt count at the exact moment the success
+		// event fires (on the starter's goroutine): confirmation must
+		// have been earned by attempt #1.
+		mu.Lock()
+		defer mu.Unlock()
+		if attempts != 1 {
+			t.Errorf("lockspace confirmed after %d attempts, want the single takeover attempt to confirm it", attempts)
+		}
+	}
+
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "vg0"))
+	s.Interval = 20 * time.Millisecond
+	s.takeoverNoticeDelay = 10 * time.Millisecond
+	s.lockStart = func(string) (commands.Output, error) {
+		mu.Lock()
+		attempts++
+		first := attempts == 1
+		if first {
+			inFlight = true
+		}
+		mu.Unlock()
+
+		out := commands.Output{Combined: []byte("  Global lock for VG vg0 started for node node-a (1)")}
+		if !first {
+			return out, nil
+		}
+		// The takeover wait ("Starting locking. Waiting for sanlock
+		// may take a few seconds to 3 min..."), scaled 1000:1.
+		time.Sleep(takeoverSleep)
+		mu.Lock()
+		inFlight = false
+		mu.Unlock()
+		return out, nil
+	}
+
+	logs := &infoCapture{}
+	ctx, cancel := context.WithCancel(clog.IntoContext(context.Background(), logr.New(logs)))
+	defer cancel()
+	go func() {
+		if err := s.Start(ctx); err != nil {
+			t.Errorf("Start: %v", err)
+		}
+	}()
+
+	// Wait for the first attempt to be in flight.
+	flightDeadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		inFlightNow := inFlight
+		mu.Unlock()
+		if inFlightNow {
+			break
+		}
+		if time.Now().After(flightDeadline) {
+			t.Fatal("no lock-start attempt got under way")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Sample across the whole sleep: that spans ~5 poll intervals, and
+	// any second attempt while the first is still waiting is exactly the
+	// issue #350 livelock.
+	for i := 0; i < 15; i++ {
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		n := attempts
+		mu.Unlock()
+		if n != 1 {
+			t.Fatalf("issued a second lock-start while the takeover attempt was still running (attempts=%d); issue #350: an overlapping call cuts off the sanlock lease takeover", n)
+		}
+	}
+
+	// Confirmation arrives with the first attempt finishing - within one
+	// takeover window (scaled 180 ms; generous CI margin below).
+	select {
+	case <-rec.started:
+	case <-rec.failed:
+		t.Fatal("the takeover attempt succeeded; the starter must not raise a start-failure event")
+	case <-time.After(2 * time.Second):
+		t.Fatal("lockspace was never confirmed after the takeover attempt completed")
+	}
+
+	// The long wait was called out at Info level while it was still
+	// running (issue #350: "Log-Aussage bei Takeover-Verdaacht"), so an
+	// operator grepping the node pod sees patience, not silence.
+	if logs.countInfo("sanlock lease takeover") == 0 {
+		t.Fatal("no Info line about the sanlock lease takeover while the attempt ran long")
+	}
+}
+
+// A liveness probe that runs out of its window is NOT proof that the
+// lockspace went away - on a host whose lockd restarted it is the
+// takeover itself.  Demoting the VG there would fire the next pass'
+// lock-start into the running takeover (issue #350), so the starter
+// keeps the started state; only a REAL (non-zero, in-time) failure
+// demotes and warns.
+func TestLockspaceTakeoverProbeTimeoutKeepsStarted(t *testing.T) {
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "vg0"))
+	s.started["vg0"] = true
+
+	s.lockStart = func(string) (commands.Output, error) {
+		return commands.Output{Combined: []byte("Starting locking. Waiting for sanlock may take a few seconds to 3 min...")},
+			fmt.Errorf("%w (killed by the host-side timeout wrapper): command failed with exit code -1", commands.ErrTimedOut)
+	}
+	runLockspacePass(t, s)
+
+	if !s.started["vg0"] {
+		t.Fatal("a timed-out probe must not demote the VG: the kill cut the takeover off, it did not prove the lockspace gone")
+	}
+	if n := len(rec.find(EventReasonLockspaceStartFailed)); n != 0 {
+		t.Fatalf("a takeover wait must not raise the regression warning, got %d", n)
+	}
+
+	// The genuine failure shape (lvmlockd answers with exit 113 inside
+	// the window) still demotes and warns.
+	s.lockStart = func(string) (commands.Output, error) {
+		return commands.Output{Combined: []byte(lockdMissingErr)},
+			errors.New("command failed with exit code 113")
+	}
+	runLockspacePass(t, s)
+	if s.started["vg0"] {
+		t.Fatal("a real failure must demote the VG")
+	}
+	if n := len(rec.find(EventReasonLockspaceStartFailed)); n != 1 {
+		t.Fatalf("expected exactly 1 regression warning, got %d", n)
+	}
+}
+
+// A fresh (not yet started) VG whose attempt exhausts the whole takeover
+// window: the Warning must name the sanlock takeover as the suspicion
+// (not the setup-step hint table), and the retry follows only AFTER the
+// killed attempt returned - converging as soon as sanlock is through.
+func TestLockspaceStartWindowExpiryNamesTakeover(t *testing.T) {
+	rec := &lockspaceEventRecorder{}
+	s := newTestLockspaceStarter(t, rec, testPool("pool-a", "vg0"))
+
+	attempts := 0
+	s.lockStart = func(string) (commands.Output, error) {
+		attempts++
+		if attempts == 1 {
+			return commands.Output{Combined: []byte("Starting locking. Waiting for sanlock may take a few seconds to 3 min...")},
+				fmt.Errorf("%w (killed by the host-side timeout wrapper): command failed with exit code -1", commands.ErrTimedOut)
+		}
+		return commands.Output{Combined: []byte("  Global lock for VG vg0 started for node node-a (1)")}, nil
+	}
+
+	runLockspacePass(t, s)
+	if s.started["vg0"] {
+		t.Fatal("an attempt that never returned success must not mark the VG started")
+	}
+	warns := rec.find(EventReasonLockspaceStartFailed)
+	if len(warns) != 1 {
+		t.Fatalf("expected 1 %s event, got %d", EventReasonLockspaceStartFailed, len(warns))
+	}
+	if !strings.Contains(warns[0].message, "sanlock") ||
+		!strings.Contains(warns[0].message, "takeover") {
+		t.Fatalf("window-expiry warning must name the sanlock takeover suspicion, got: %s", warns[0].message)
+	}
+
+	// Pass 2: the retry starts after the previous attempt returned and
+	// converges.
+	runLockspacePass(t, s)
+	if !s.started["vg0"] {
+		t.Fatal("the retry must converge once the sanlock wait is through")
+	}
+	if attempts != 2 {
+		t.Fatalf("expected exactly 2 attempts, got %d", attempts)
 	}
 }

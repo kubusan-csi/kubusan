@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -34,11 +35,26 @@ import (
 // stays out of the way of the reconcilers' activation and handoff logic.
 
 const (
-	// lockspacePollInterval bounds how long a failing lockspace start
-	// takes to be retried.  30 s keeps boot-time races (lvmlockd or
-	// sanlock still coming up after a node boot) short-lived without
-	// hammering a node whose storage is genuinely broken.
+	// lockspacePollInterval is the pause BETWEEN passes.  A failing
+	// lockspace start is therefore retried within ~30 s, which keeps
+	// boot-time races (lvmlockd or sanlock still coming up after a node
+	// boot) short-lived without hammering a node whose storage is
+	// genuinely broken.  The interval never overtakes an attempt:
+	// passes are sequential, so a lock-start that blocks in a sanlock
+	// lease takeover (see attemptLockStart and
+	// commands.LvmLockStart's takeover window) simply delays the next
+	// pass instead of being re-issued underneath.
 	lockspacePollInterval = 30 * time.Second
+
+	// lockspaceTakeoverNotice is when a still-running lock-start
+	// attempt becomes worth a log line: lvm2 documents the sanlock
+	// lease takeover inside lock-start as "may take a few seconds to 3
+	// min" (issue #350), while a healthy lock-start answers in
+	// sub-second time (v0.21.0-rc1 lab logs).  Past one minute the wait
+	// is almost certainly a takeover in progress, and the Info line
+	// distinguishes a driver patiently letting it finish from one
+	// livelocked on short retries.
+	lockspaceTakeoverNotice = 60 * time.Second
 
 	// Event reasons emitted on the VG's ThinPoolLv (or Volume) object.
 	// They are the observable trail an admin greps for when provisioning
@@ -70,16 +86,22 @@ const (
 //   - started: re-run the same lock-start as the cheap, idempotent
 //     liveness probe (current lvm2 treats an already-started lockspace
 //     as success and exits 0, so this costs one local vgchange per VG
-//     and pass).  A failure means the lockspace went away underneath us
-//   - the containerized lvmlockd restarted, or someone ran
-//     --lock-stop - and the VG drops back to "not started" with a
-//     Warning event, so the next pass (once lockd answers again)
-//     re-establishes it.  Success stays silent: events mark
-//     transitions, not polls.
+//     and pass).  A REAL (in-time, non-zero) failure means the lockspace
+//     went away underneath us - the containerized lvmlockd restarted, or
+//     someone ran --lock-stop - and the VG drops back to "not started"
+//   - with a Warning event, so the next pass (once lockd answers again)
+//     re-establishes it.  A probe that merely runs out of its window is
+//     a takeover still waiting on sanlock, not a regression, and keeps
+//     the started state (see pass; issue #350).  Success stays silent:
+//     events mark transitions, not polls.
 //
 // Failures never crash the manager and never block the CSI path: each VG
 // is attempted independently, errors are logged with root-cause hints and
-// mirrored as Warning events, and the next pass retries.
+// mirrored as Warning events, and the next pass retries.  A retry only
+// ever follows an attempt that actually RETURNED (exit code or the
+// command's own takeover-sized kill) - never a short poll window - so an
+// in-progress sanlock lease takeover is never cut off by the loop (see
+// attemptLockStart; issue #350).
 type LockspaceStarter struct {
 	// Client lists the driver's objects to discover the shared VGs.
 	Client client.Client
@@ -116,6 +138,11 @@ type LockspaceStarter struct {
 	// the provisioner singleton; unit tests leave it nil to run cold.
 	WaitFor func(ctx context.Context) error
 
+	// takeoverNoticeDelay overrides lockspaceTakeoverNotice; zero
+	// selects the default.  Tests shorten it to exercise the
+	// takeover-suspicion logging at real-clock speed.
+	takeoverNoticeDelay time.Duration
+
 	// started remembers the VGs whose lockspace start succeeded.
 	started map[string]bool
 
@@ -140,10 +167,13 @@ func SetUpLockspaceStarter(mgr ctrl.Manager) error {
 }
 
 // Start runs the first pass immediately, then repeats on the poll
-// interval until the manager shuts down.  It always returns nil: a
-// lockspace that cannot start (missing lvmlockd, missing host_id, ...)
-// must degrade to events and log lines, never crash the node controller
-// or wedge the CSI driver.
+// interval until the manager shuts down.  Passes never overlap: the
+// next attempt for a VG can only start once the previous one has
+// returned on its own, which is what keeps a sanlock lease takeover
+// (up to ~3 min, issue #350) undisturbed by this loop.  It always
+// returns nil: a lockspace that cannot start (missing lvmlockd, missing
+// host_id, ...) must degrade to events and log lines, never crash the
+// node controller or wedge the CSI driver.
 func (s *LockspaceStarter) Start(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 	if s.started == nil {
@@ -270,9 +300,24 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 			// this doubles as the liveness probe for "our lockspace is
 			// still up in lvmlockd" - which the started map alone cannot
 			// know once the lockd sidecar has been restarted.
-			output, err := lockStart(vg)
+			output, err := s.attemptLockStart(lockStart, vg, logger)
 			if err == nil {
 				continue // still up: silence
+			}
+			if errors.Is(err, commands.ErrTimedOut) {
+				// The probe ran out of its window while waiting on the
+				// lock stack - NOT evidence that the lockspace went
+				// away.  On a host whose lockd restarted this very
+				// probe is the takeover attempt; demoting the VG to
+				// "not started" here would fire the next pass'
+				// --lock-start (and a Warning event) straight into the
+				// takeover still in progress - the issue #350 livelock
+				// shape.  Keep the state and re-probe next pass; a real
+				// regression answers with a quick non-zero exit and
+				// lands in the branch below.
+				logger.Info("lockspace liveness probe ran out of its window while waiting on the lock stack; assuming a sanlock lease takeover is in progress and keeping the started state; will re-probe",
+					"vg", vg, "output", truncateOneLine(string(output.Combined)))
+				continue
 			}
 			combined := truncateOneLine(string(output.Combined))
 			delete(s.started, vg)
@@ -305,7 +350,7 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 			continue
 		}
 
-		output, err := lockStart(vg)
+		output, err := s.attemptLockStart(lockStart, vg, logger)
 		if err == nil {
 			s.started[vg] = true
 			logger.Info("lockspace started on this node",
@@ -316,6 +361,20 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 		}
 
 		combined := truncateOneLine(string(output.Combined))
+		if errors.Is(err, commands.ErrTimedOut) {
+			// The attempt got its full takeover-sized window and sanlock
+			// still had not finished (issue #350).  That is not the
+			// "setup step missing" class the hint below maps; name the
+			// real suspicion instead - and note that the next pass'
+			// retry can only start now, after this attempt returned, so
+			// it never cuts into a running takeover.
+			logger.Error(err, "lvmlockd lockspace start ran out of its takeover window on this node; the sanlock lease wait did not finish; will retry with a fresh window",
+				"vg", vg, "output", combined)
+			s.eventf(targets[vg], corev1.EventTypeWarning, EventReasonLockspaceStartFailed,
+				"lvmlockd lockspace for VG %s on node %s was still waiting on sanlock (lease takeover?) when its takeover-sized window expired: %s; check shared storage latency and LVM scan noise on this node",
+				vg, config.LocalNodeName, combined)
+			continue
+		}
 		hint := lockspaceFailureHint(string(output.Combined))
 		logger.Error(err, "could not start lvmlockd lockspace on this node; will retry",
 			"vg", vg, "output", combined, "hint", hint)
@@ -324,6 +383,52 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 			vg, config.LocalNodeName, combined, hint)
 	}
 	return nil
+}
+
+// attemptLockStart runs exactly one lock-start attempt and waits for it
+// to RETURN.  When it is still running past lockspaceTakeoverNotice the
+// wait gets an Info line (sanlock lease takeover suspicion - issue #350
+// diagnosis), and the attempt is then simply let to finish.
+//
+// The waiting is the fix: the issue #350 livelock came from attempts
+// being cut off - short poll windows piling new --lock-start calls onto
+// one another and the generic command bound SIGKILLing the waiter - and
+// every killed vgchange makes sanlock discard the lease acquisition it
+// is performing, restarting the documented up-to-3-minute expiry wait
+// from zero so that no takeover ever completes.  Therefore an attempt is
+// never abandoned and never re-issued while in flight: retries follow
+// the previous attempt's real return only (exit code, or the command's
+// own takeover-sized window, see commands.LvmLockStart), which also
+// paces the loop without a busy-wait.
+func (s *LockspaceStarter) attemptLockStart(
+	lockStart func(vgName string) (commands.Output, error),
+	vg string,
+	logger logr.Logger,
+) (commands.Output, error) {
+	notice := s.takeoverNoticeDelay
+	if notice <= 0 {
+		notice = lockspaceTakeoverNotice
+	}
+
+	type outcome struct {
+		output commands.Output
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		output, err := lockStart(vg)
+		done <- outcome{output: output, err: err}
+	}()
+
+	select {
+	case o := <-done:
+		return o.output, o.err
+	case <-time.After(notice):
+		logger.Info("lock-start attempt is still running: a sanlock lease takeover can take up to 3 minutes; letting this attempt finish instead of re-issuing it",
+			"vg", vg, "runningFor", notice.String())
+		o := <-done
+		return o.output, o.err
+	}
 }
 
 // listVGs collects the distinct shared VG names from the driver objects

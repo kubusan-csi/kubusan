@@ -703,6 +703,43 @@ func TestRunOnHostDefaultTimeoutWrapperPosition(t *testing.T) {
 	}
 }
 
+// Issue #350: vgchange --lock-start must carry its own takeover-sized
+// host-side window (6 min = double the sanlock lease takeover documented
+// by lvm2 as "may take a few seconds to 3 min").  The driver-wide default
+// (300 s) proved too tight in the v0.21.0-rc1 lab: the wrapper kill landed
+// while sanlock still waited out the dead owner's leases, and a killed
+// vgchange restarts that wait from zero - the retry loop livelocked.  The
+// window is deliberately independent of the driver-wide knob: lock-start
+// keeps its documented floor even on hosts that tune commands down.
+func TestLvmLockStartCarriesTakeoverWindow(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "  Global lock for VG vg0 started for node node-a (1)")
+
+	if _, err := commands.LvmLockStart("vg0"); err != nil {
+		t.Fatalf("LvmLockStart() unexpected error: %v", err)
+	}
+	assertTimeoutWrapper(t, fake, "360", "lvm")
+	// Still a lock-start of exactly that VG.
+	calls := fake.Calls("lvm")
+	if len(calls) != 1 || !containsSeq(calls[0], "--lock-start", "vg0") {
+		t.Fatalf("lvm calls = %v", calls)
+	}
+}
+
+// The takeover window is a floor for the takeover wait, not the generic
+// knob's victim: a lowered KUBUSAN_HOST_CMD_TIMEOUT must not shrink it
+// back below the documented 3 minutes.
+func TestLvmLockStartWindowBeatsEnvKnob(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvm", 0, "1\n")
+	t.Setenv(config.HostCmdTimeoutEnvVar, "42")
+
+	if _, err := commands.LvmLockStart("vg0"); err != nil {
+		t.Fatal(err)
+	}
+	assertTimeoutWrapper(t, fake, "360", "lvm")
+}
+
 func TestNBDClientDefaultTimeoutWrapperPosition(t *testing.T) {
 	fake := fakeexec.New(t)
 	fake.Add("nbd-client", 0, "Connected /dev/nbd7\n")
