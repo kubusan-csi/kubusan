@@ -43,6 +43,12 @@ type VolumeSpec struct {
 
 	// Should be set from creation and never updated.
 	// +kubebuilder:validation:XValidation:rule=oldSelf==self
+	// + Issue #314 (KSA-11): a Volume's type must name exactly one of
+	// + block or filesystem; the CSI create path (getVolumeType) has
+	// + always produced exactly one, so this cannot reject any existing
+	// + object - spec and spec.type are immutable, so no stored value
+	// + is ever re-checked against a stricter rule on update.
+	// +kubebuilder:validation:XValidation:rule="has(self.block) != has(self.filesystem)",message="exactly one of block or filesystem must be set"
 	// +required
 	Type VolumeType `json:"type"`
 
@@ -123,6 +129,14 @@ const (
 )
 
 // +union
+// + Issue #314 (KSA-11): the union fields must match the discriminator:
+// + CloneVolume names cloneVolume, CloneSnapshot names cloneSnapshot,
+// + Empty names neither - never a conflicting combination.  The CSI
+// + create path (requestedVolumeContents/getVolumeContents) has always
+// + written exactly this shape, contents are immutable, and the shipped
+// + manifests contain no Volume objects, so the rule cannot reject any
+// + existing object.
+// +kubebuilder:validation:XValidation:rule="self.contentsType == 'Empty' ? !has(self.cloneVolume) && !has(self.cloneSnapshot) : self.contentsType == 'CloneVolume' ? has(self.cloneVolume) && !has(self.cloneSnapshot) : !has(self.cloneVolume) && has(self.cloneSnapshot)",message="the cloneVolume and cloneSnapshot fields must match contentsType: exactly the one it names, no other"
 type VolumeContents struct {
 	// +unionDiscriminator
 	// +kubebuilder:validation:Enum:="Empty";"CloneVolume";"CloneSnapshot"
