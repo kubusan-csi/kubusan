@@ -77,7 +77,9 @@ podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.21.0
 CHAIN=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.21.0 --format '{{.Digest}}')
 podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.21.0
 CHAIN="${CHAIN},quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.21.0 --format '{{.Digest}}')"
-# build the catalog index and push it
+# build the catalog index and push it (add --skip-tls-verify when a
+# bundle lives on the cluster's internal registry: its serving cert is
+# signed by the cluster CA, which opm does not trust from this host)
 opm index add --bundles "${CHAIN},${BUNDLE}" --generate
 sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
 podman build -t "${REGISTRY}/kubusan-catalog-index:v0.21.0" -f index.Dockerfile .
@@ -580,7 +582,11 @@ steps 1-6 and use `source: redhat-operators`.
    # the index must carry the release's complete replaces chain (see
    # the Quickstart: CHAIN holds every chained predecessor, oldest
    # first); opm refuses - or with --permissive silently drops - a
-   # bundle whose spec.replaces target is absent from the index
+   # bundle whose spec.replaces target is absent from the index.
+   # When any bundle reference points at the cluster's internal
+   # registry (its route is served with the cluster CA, unknown to
+   # opm on this host), add --skip-tls-verify or resolution fails
+   # with "certificate signed by unknown authority"
    opm index add --bundles "${CHAIN},${BUNDLE}" --generate   # writes index.Dockerfile
    sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
    podman build -t "${REGISTRY}/kubusan-catalog-index:v0.21.0" -f index.Dockerfile .
