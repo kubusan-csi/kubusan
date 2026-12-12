@@ -43,6 +43,19 @@ const (
 	// its daemon agrees again - removal is impossible once the cluster
 	// controller's preservation loop co-owns the entry.
 	StorageConditionHostIDMismatch = "HostIDMismatch"
+
+	// StorageConditionUninstallBlockedVolumesInUse: the KubuSanStorage
+	// CR is deleting (uninstall) while Volume CRs of its volume group
+	// still report attachments or pending attaches, or ThinPoolLv CRs
+	// of it are still active on a node (issue #347).  The cluster
+	// controller holds the CR in Terminating on its guard finalizer
+	// and keeps this condition True until every attachment is gone -
+	// the message names the blocking objects, their nodes, and points
+	// at step 1 of the docs/5-operator.md "Uninstall" sequence.  The
+	// guard protects the documented uninstall path (deleting the CR);
+	// deleting the CRD itself still bypasses every finalizer, as the
+	// docs' gotchas section spells out.
+	StorageConditionUninstallBlockedVolumesInUse = "UninstallBlockedVolumesInUse"
 )
 
 // KubuSanStorageSpec defines the desired storage onboarding state: one

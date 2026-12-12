@@ -217,6 +217,18 @@ var (
 	CloneSourceLabel    = Domain + "/cloneSourcePool"
 	PopulationNodeLabel = Domain + "/populationNode"
 
+	// UninstallGuardFinalizer guards the KubuSanStorage CR against an
+	// uninstall that races live attachments (issue #347): while any
+	// Volume of the CR's volume group still reports attachments (or
+	// pending attaches) - or any ThinPoolLv of it is active on a node -
+	// the cluster controller refuses to release this finalizer, keeps
+	// the CR Terminating with condition UninstallBlockedVolumesInUse,
+	// and fires the matching Warning event.  It deliberately never
+	// stops user workloads and never touches LVM data; it only holds
+	// the CR until the documented order (docs/5 "Uninstall" step 1) is
+	// followed.  Deleting the CRD bypasses it - honestly.
+	UninstallGuardFinalizer = Domain + "/uninstall-guard"
+
 	// ClaimRefAnnotation records, on a Volume CR created by CreateVolume,
 	// the PersistentVolumeClaim that provisioning was started for, as
 	// "<namespace>/<name>".  It is the claim identity the cluster
