@@ -15,9 +15,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -69,6 +72,10 @@ type KubuSanStorageReconciler struct {
 	// VolumeReconciler.APIReader).
 	APIReader client.Reader
 
+	// Recorder hosts the Warning event of the uninstall in-use guard
+	// (issue #347) on the KubuSanStorage CR that is deleting.
+	Recorder record.EventRecorder
+
 	// expectedNodes lists the nodes the driver's node workload runs
 	// (or is scheduled) on.  Production is scheduledNodes; unit
 	// tests inject the matrix directly.
@@ -80,16 +87,22 @@ func SetUpKubuSanStorageReconciler(mgr ctrl.Manager) error {
 		Client:    client.NewNamespacedClient(mgr.GetClient(), config.Namespace),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorderFor("kubusan-storage-cluster"),
 	}
 	r.expectedNodes = r.scheduledNodes
 
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(controller.Options{MaxConcurrentReconciles: config.MaxConcurrentReconciles}).
 		For(&v1alpha1.KubuSanStorage{}).
+		// Issue #347: the uninstall guard must wake the moment the last
+		// attachment goes away, not only on its 30 s requeue - Volume
+		// and ThinPoolLv changes enqueue the deleting CRs of their VG.
+		Watches(&v1alpha1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.mapVolumeToStorage)).
+		Watches(&v1alpha1.ThinPoolLv{}, handler.EnqueueRequestsFromMapFunc(r.mapVolumeToStorage)).
 		Complete(r)
 }
 
-// +kubebuilder:rbac:groups=kubusan.io,resources=kubusanstorages,verbs=get;list;watch,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=kubusanstorages,verbs=get;list;watch;update,namespace=kubusan-system
 // +kubebuilder:rbac:groups=kubusan.io,resources=kubusanstorages/status,verbs=get;patch,namespace=kubusan-system
 
 // scheduledNodes derives the expected-node set from the driver's own
@@ -134,7 +147,28 @@ func (r *KubuSanStorageReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	expected, err := r.expectedNodes(ctx)
+	// The uninstall in-use guard (issue #347) owns the deletion path
+	// entirely: no coverage aggregation while a CR is Terminating.
+	if cr.DeletionTimestamp != nil {
+		return r.reconcileUninstall(ctx, &cr)
+	}
+
+	// Upgrade path: KubuSanStorage CRs created before the guard existed
+	// pick up its finalizer on their next ordinary pass, so an uninstall
+	// started later is guarded even for pre-existing CRs.
+	if controllerutil.AddFinalizer(&cr, config.UninstallGuardFinalizer) {
+		if err := r.Update(ctx, &cr); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+	}
+
+	// Direct construction (tests) without an injected expectation:
+	// fall back to the production pod view rather than panic.
+	expectedFn := r.expectedNodes
+	if expectedFn == nil {
+		expectedFn = r.scheduledNodes
+	}
+	expected, err := expectedFn(ctx)
 	if err != nil {
 		// Without the pod view the coverage question cannot be
 		// answered honestly; retry rather than claim anything.
