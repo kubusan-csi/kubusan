@@ -30,4 +30,8 @@ resources:
   - crd
   - csi
   - manager
+  # Console plugin (issue #356): only the ServiceAccount is
+  # declarative; the enabler owns the rest (see that directory's
+  # serviceaccount.yaml for the reasoning).
+  - console-plugin
   - rbac
