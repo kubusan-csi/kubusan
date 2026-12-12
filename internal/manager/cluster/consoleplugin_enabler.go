@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cluster
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/discovery"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"kubusan.io/kubusan/internal/common/config"
+)
+
+// The console plugin enabler (issue #356): where an OpenShift Console
+// exists, the operator stands up the pieces the Console needs to offer
+// the KubuSanStorage create form backed by the device inventory -
+// ServiceAccount, Service (with the serving-cert injection
+// annotation), Deployment and the ConsolePlugin resource that
+// activates the plugin.  Where no console exists, it does nothing.
+//
+// Why an operator reconciler instead of static manifests: the
+// ConsolePlugin API (console.openshift.io/v1) does not exist on plain
+// Kubernetes, and an owner of record must not fail on that.  The same
+// argument the operand reconciler uses for the monitoring kinds
+// (internal/operator/operands gatedResources) applies to all four
+// objects at once here - they are only wanted together with the
+// console anyway - which makes this enabler the single owner of the
+// whole set on both install paths (kustomize runs the same
+// cluster-controller-manager).  Consequences worth spelling out:
+//   - the bundle never carries them (no CSV representation for a
+//     gated CR), so the enabler also creates the ServiceAccount it
+//     runs the plugin pod under; the kustomize base carries the same
+//     ServiceAccount declaratively (deploy/kubernetes/console-plugin)
+//     for visibility and uninstall, and create-if-missing makes the
+//     two paths idempotent twins;
+//   - the plugin image is this operator's own image (same binary, new
+//     flavor), resolved per pass from the cluster-controller-manager
+//     Deployment - so an operator upgrade moves the plugin pod to the
+//     matching asset set without a second image to release.
+//
+// Ownership uses server-side apply under a dedicated field manager;
+// the Console's own controllers may co-own status, which we never
+// touch.
+const (
+	// consolePluginFieldOwner is the SSA field manager name.
+	consolePluginFieldOwner = "kubusan-console-plugin-enabler"
+
+	// Names of the four objects.  The Deployment/Service/secret names
+	// follow the component prefix; the ConsolePlugin is a cluster-wide
+	// singleton named after the product.
+	consolePluginCRName             = "kubusan"
+	consolePluginComponentName      = "kubusan-console-plugin"
+	consolePluginServiceAccount     = "console-plugin"
+	consolePluginServingCertName    = "kubusan-console-plugin-serving-cert"
+	servingCertSecretNameAnnotation = "service.beta.openshift.io/serving-cert-secret-name" //nolint:gosec // G101: OpenShift annotation key, not a credential
+	consoleOperatorDeploymentName   = "cluster-controller-manager"
+
+	// consoleAPIGroupVersion gates the whole feature: no such group
+	// (plain Kubernetes) means nothing to enable, and no error either.
+	consoleAPIGroupVersion = "console.openshift.io/v1"
+	consolePluginResource  = "consoleplugins"
+
+	// consolePluginListenPort must match the consoleplugin flavor's
+	// DefaultAddress; consolePluginServicePort is the port the console
+	// (and the ConsolePlugin backend) talks to, the Service mapping it
+	// to the container port.  The ConsolePlugin's backend.service.port
+	// therefore carries the SERVICE port, as the verified 4.22 lab
+	// reference (advanced-cluster-management) does.
+	consolePluginListenPort  = int32(9443)
+	consolePluginServicePort = int32(443)
+
+	// Cadences: after an applied pass and while the console API is
+	// absent the same leisurely 5 minutes (level-triggered SSA makes
+	// "someone deleted it" converge within one interval, and the skip
+	// case must produce no requeue storm); errors retry sooner.
+	consolePluginPassInterval  = 5 * time.Minute
+	consolePluginRetryInterval = 60 * time.Second
+
+	// ConsolePluginImageEnvVar overrides the operator-image lookup
+	// (emergency/dev builds; same idea as RELATED_IMAGE_KUBUSAN for
+	// the operands, issue #226).
+	ConsolePluginImageEnvVar = "KUBUSAN_CONSOLE_PLUGIN_IMAGE"
+)
+
+// +kubebuilder:rbac:groups=console.openshift.io,resources=consoleplugins,verbs=create;patch
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;create;patch,namespace=kubusan-system
+// +kubebuilder:rbac:groups="",resources=services,verbs=create;patch,namespace=kubusan-system
+// The plugin's own ServiceAccount needs only create;patch (SSA) - the
+// plugin holds no cluster permissions by design, so there is nothing
+// further to grant and no RBAC creation here.
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=create;patch,namespace=kubusan-system
+
+// consoleAPIPresence is the discovery slice this enabler needs (the
+// same shape the operand reconciler defines; kept local to avoid a
+// dependency between the two gate sites).
+type consoleAPIPresence interface {
+	ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error)
+}
+
+// ConsolePluginEnabler is a leader-elected poller Runnable: it drives
+// the four plugin objects toward the desired state with SSA and never
+// returns until ctx ends.  Polling instead of a watch: the ConsolePlugin
+// API may not exist at startup (plain Kubernetes), where a typed or
+// even unstructured informer cannot even be constructed; the objects
+// are static, so a 5-minute drift pass plus the discovery re-check is
+// the honest minimum, and a re-discovery watch would add machinery
+// without catching materially more.
+type ConsolePluginEnabler struct {
+	// Client talks to the API server directly (no cache): the
+	// ConsolePlugin is cluster-scoped (outside the manager's
+	// namespaced cache) and drift must be read from the source of
+	// truth.
+	Client client.Client
+	// APIPresence answers whether the console API exists.
+	APIPresence consoleAPIPresence
+	// Namespace is the operator namespace (WATCH_NAMESPACE): all names
+	// except the ConsolePlugin itself live there.
+	Namespace string
+	// Image overrides the operator-image lookup; empty reads
+	// ConsolePluginImageEnvVar, then the live
+	// cluster-controller-manager Deployment.
+	Image string
+}
+
+var _ interface {
+	Start(ctx context.Context) error
+} = &ConsolePluginEnabler{}
+
+// SetUpConsolePluginEnabler registers the enabler with the cluster
+// controller manager (both install paths run it; it self-disables
+// where the console API is absent).
+func SetUpConsolePluginEnabler(mgr ctrl.Manager) error {
+	cl, err := client.New(mgr.GetConfig(), client.Options{Scheme: config.Scheme})
+	if err != nil {
+		return err
+	}
+	disc, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
+	if err != nil {
+		return err
+	}
+	return mgr.Add(&ConsolePluginEnabler{
+		Client:      cl,
+		APIPresence: disc,
+		Namespace:   config.Namespace,
+		Image:       os.Getenv(ConsolePluginImageEnvVar),
+	})
+}
+
+// Start runs one pass, then one per pass interval (retry interval
+// after errors), until ctx ends.  Errors are logged, never fatal: a
+// broken pass must not take the whole operator down over a nicety.
+func (e *ConsolePluginEnabler) Start(ctx context.Context) error {
+	logger := log.FromContext(ctx).WithName("console-plugin-enabler")
+	skipLogged := false
+	interval := time.Duration(0)
+	for {
+		applied, err := e.pass(ctx)
+		switch {
+		case err != nil:
+			logger.Error(err, "console plugin pass failed, retrying early",
+				"retryIn", consolePluginRetryInterval.String())
+			interval = consolePluginRetryInterval
+		case !applied:
+			if !skipLogged {
+				// The common case on plain Kubernetes: say it once,
+				// then stay quiet while re-checking discovery.
+				logger.Info("no console.openshift.io/v1 ConsolePlugin API; "+
+					"console plugin disabled (re-checked periodically, no action taken)",
+					"groupVersion", consoleAPIGroupVersion)
+				skipLogged = true
+			}
+			interval = consolePluginPassInterval
+		default:
+			skipLogged = false
+			interval = consolePluginPassInterval
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(interval):
+		}
+	}
+}
+
+// pass runs one ensure cycle.  The bool reports whether the console
+// API was present (and the objects ensured or attempted).
+func (e *ConsolePluginEnabler) pass(ctx context.Context) (bool, error) {
+	present, err := consoleAPIPresent(e.APIPresence)
+	if err != nil {
+		return false, fmt.Errorf("checking %s availability: %w", consoleAPIGroupVersion, err)
+	}
+	if !present {
+		return false, nil
+	}
+	image, err := e.resolveImage(ctx)
+	if err != nil {
+		return true, err
+	}
+	var errs []error
+	for _, obj := range e.desired(image) {
+		if err := e.Client.Patch(ctx, obj, client.Apply,
+			client.FieldOwner(consolePluginFieldOwner), client.ForceOwnership); err != nil {
+			errs = append(errs, fmt.Errorf("applying %s/%s: %w",
+				obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), err))
+		}
+	}
+	return true, errors.Join(errs...)
+}
+
+// consoleAPIPresent reports whether the cluster serves
+// console.openshift.io/v1 consoleplugins; a missing group reads as
+// absent, not as an error.
+func consoleAPIPresent(presence consoleAPIPresence) (bool, error) {
+	list, err := presence.ServerResourcesForGroupVersion(consoleAPIGroupVersion)
+	if err != nil {
+		if discovery.IsGroupDiscoveryFailedError(err) ||
+			apierrors.IsNotFound(err) ||
+			strings.Contains(err.Error(), "not found") {
+			return false, nil
+		}
+		return false, err
+	}
+	return slices.ContainsFunc(list.APIResources,
+		func(r metav1.APIResource) bool { return r.Name == consolePluginResource }), nil
+}
+
+// resolveImage returns the image for the plugin container: this
+// operator's own image, per pass, so an operator upgrade re-points
+// the plugin pod at the asset set compiled into the new binary.
+func (e *ConsolePluginEnabler) resolveImage(ctx context.Context) (string, error) {
+	if e.Image != "" {
+		return e.Image, nil
+	}
+	dep := &appsv1.Deployment{}
+	key := client.ObjectKey{Namespace: e.Namespace, Name: consoleOperatorDeploymentName}
+	if err := e.Client.Get(ctx, key, dep); err != nil {
+		return "", fmt.Errorf("reading operator deployment %s for the plugin image: %w", key, err)
+	}
+	for _, c := range dep.Spec.Template.Spec.Containers {
+		if c.Name == "manager" && c.Image != "" {
+			return c.Image, nil
+		}
+	}
+	return "", fmt.Errorf("deployment %s has no manager container image", key)
+}
+
+// consolePluginSelectorLabels is the Deployment selector (immutable
+// once created, so these labels are load-bearing and fixed).
+func consolePluginSelectorLabels() map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":      "kubusan",
+		"app.kubernetes.io/component": "console-plugin",
+	}
+}
+
+// desired builds the full object set the enabler owns, in dependency
+// order (ServiceAccount before the pod that names it, Service before
+// the ConsolePlugin that points at it, Deployment with the secret the
+// Service annotation will provision).  Pure builders keep the unit
+// tests honest.
+func (e *ConsolePluginEnabler) desired(image string) []client.Object {
+	return []client.Object{
+		consolePluginServiceAccountObj(e.Namespace),
+		consolePluginServiceObj(e.Namespace),
+		consolePluginDeploymentObj(e.Namespace, image),
+		consolePluginCRObj(e.Namespace),
+	}
+}
+
+func consolePluginServiceAccountObj(namespace string) *corev1.ServiceAccount {
+	return &corev1.ServiceAccount{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consolePluginServiceAccount,
+			Namespace: namespace,
+			Labels:    consolePluginSelectorLabels(),
+		},
+	}
+}
+
+func consolePluginServiceObj(namespace string) *corev1.Service {
+	return &corev1.Service{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consolePluginComponentName,
+			Namespace: namespace,
+			Labels:    consolePluginSelectorLabels(),
+			Annotations: map[string]string{
+				// The OpenShift service CA signs a serving cert into
+				// this secret; the console-plugin flavor waits for
+				// and reloads it (internal/consoleplugin).
+				servingCertSecretNameAnnotation: consolePluginServingCertName,
+			},
+		},
+		Spec: corev1.ServiceSpec{
+			Selector: consolePluginSelectorLabels(),
+			Ports: []corev1.ServicePort{{
+				Name:       "https",
+				Port:       consolePluginServicePort,
+				TargetPort: intstr.FromInt32(consolePluginListenPort),
+			}},
+		},
+	}
+}
+
+func consolePluginDeploymentObj(namespace, image string) *appsv1.Deployment {
+	replicas := int32(1)
+	return &appsv1.Deployment{
+		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consolePluginComponentName,
+			Namespace: namespace,
+			Labels:    consolePluginSelectorLabels(),
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: consolePluginSelectorLabels()},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: consolePluginSelectorLabels()},
+				Spec: corev1.PodSpec{
+					ServiceAccountName: consolePluginServiceAccount,
+					Containers: []corev1.Container{{
+						Name:  "plugin",
+						Image: image,
+						Args:  []string{"console-plugin"},
+						Ports: []corev1.ContainerPort{{
+							Name:          "https",
+							ContainerPort: consolePluginListenPort,
+						}},
+						VolumeMounts: []corev1.VolumeMount{{
+							Name:      "serving-cert",
+							MountPath: "/var/serving-cert",
+							ReadOnly:  true,
+						}},
+						ReadinessProbe: &corev1.Probe{
+							ProbeHandler: corev1.ProbeHandler{
+								HTTPGet: &corev1.HTTPGetAction{
+									Path:   "/healthz",
+									Port:   intstr.FromInt32(consolePluginListenPort),
+									Scheme: corev1.URISchemeHTTPS,
+								},
+							},
+							InitialDelaySeconds: 5,
+							PeriodSeconds:       10,
+						},
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{
+								corev1.ResourceCPU:    resource.MustParse("10m"),
+								corev1.ResourceMemory: resource.MustParse("32Mi"),
+							},
+							Limits: corev1.ResourceList{
+								corev1.ResourceCPU:    resource.MustParse("100m"),
+								corev1.ResourceMemory: resource.MustParse("64Mi"),
+							},
+						},
+						SecurityContext: &corev1.SecurityContext{
+							AllowPrivilegeEscalation: ptr.To(false),
+							Capabilities: &corev1.Capabilities{
+								Drop: []corev1.Capability{"ALL"},
+							},
+							SeccompProfile: &corev1.SeccompProfile{
+								Type: corev1.SeccompProfileTypeRuntimeDefault,
+							},
+						},
+					}},
+					Volumes: []corev1.Volume{{
+						Name: "serving-cert",
+						VolumeSource: corev1.VolumeSource{
+							Secret: &corev1.SecretVolumeSource{
+								SecretName: consolePluginServingCertName,
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+}
+
+// consolePluginCRObj builds the ConsolePlugin resource (OCP 4.22
+// shape, verified live): the backend is the plugin Service, port is
+// the SERVICE port, basePath "/" because the plugin serves its
+// manifest at the root.  In 4.22 the mere existence of this resource
+// activates the plugin - there is no spec.plugins toggle on the
+// console operator config anymore, and no contentSecurityPolicy
+// entry is needed because the plugin only serves same-origin assets.
+func consolePluginCRObj(namespace string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": consoleAPIGroupVersion,
+		"kind":       "ConsolePlugin",
+		"metadata": map[string]any{
+			"name":   consolePluginCRName,
+			"labels": toAnyMap(consolePluginSelectorLabels()),
+		},
+		"spec": map[string]any{
+			"displayName": "KubuSAN",
+			"backend": map[string]any{
+				"type": "Service",
+				"service": map[string]any{
+					"name":      consolePluginComponentName,
+					"namespace": namespace,
+					"port":      int64(consolePluginServicePort),
+					"basePath":  "/",
+				},
+			},
+			"i18n": map[string]any{"loadType": "Preload"},
+		},
+	}}
+}
+
+func toAnyMap(in map[string]string) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}

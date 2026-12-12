@@ -94,6 +94,10 @@ func RunClusterControllers() error {
 		// Device inventory and VG capacity as Prometheus gauges
 		// (issue #286; docs/5 "Metrics").
 		clustercontrollers.SetUpInventoryMetrics,
+		// OpenShift console plugin (KubuSanStorage create form from
+		// the device inventory, issue #356); self-disables where the
+		// console.openshift.io API is absent.
+		clustercontrollers.SetUpConsolePluginEnabler,
 	})
 }
 
