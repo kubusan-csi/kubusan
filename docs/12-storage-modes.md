@@ -29,7 +29,7 @@ refer to the PVC's `volumeMode`.
 | RWX (multi-node Block) | ✅ short-window tuned (NBD) | ✅ native, no overhead |
 | Overcommit | ✅ sparse + auto-extend | ❌ fully allocated |
 | Capacity planability | ⚠️ needs quotas | ✅ hard guarantee |
-| Performance characteristics | local on owner; NBD remote; COW | native everywhere; thick zeroing |
+| Performance characteristics | local on owner; NBD remote; COW | native everywhere; thick zeroing (Block-only tail pass) |
 | Power-failure recovery evidence | ✅ scenario runs | ⚠️ shared machinery, untested specifically |
 
 Notes per row:
@@ -112,7 +112,15 @@ Notes per row:
   price is up front — thick creation and extension zero the allocation
   by default (the `wipePolicy` parameter, `Full` default vs
   `UnsafeFast`, only affects Linear volumes; new Thin space always
-  reads back zero for free).
+  reads back zero for free). The Linear zeroing itself is a Block-only
+  tail pass: Filesystem-mode volumes deliberately skip it —
+  "Filesystems, or an explicit UnsafeFast wipe policy, can skip this
+  wipe" (`internal/manager/node/volume_node_controller.go`) — because
+  the fresh file system serves only zeroed reads for new space anyway,
+  so wiping the raw LV would cost time without hiding anything from
+  the consumer. Clones and restores into a Linear volume are not
+  affected: they get a full-LV pre-wipe before the copy, whatever this
+  tail pass skips.
 - **Power-failure recovery** — the crash scenario matrix
   (S1/S2/S4/S6/S7, [docs/10](10-test-status.md#current-state--power-failure-scenarios-on-lab-a)
   and [docs/4](4-power-failure-spike.md)) passed on real hardware
@@ -177,7 +185,9 @@ Cons:
 - expansion only while the volume is detached (`FailedPrecondition`
   otherwise)
 - full allocation up front; creation/extension zeroes the data by
-  default (`wipePolicy: UnsafeFast` exists for trusted clusters)
+  default (`wipePolicy: UnsafeFast` exists for trusted clusters; the
+  zeroing tail pass is Block-only — Filesystem-mode volumes skip it,
+  see the performance note in the Mode matrix above)
 - restores into a Linear volume (from a Thin snapshot) are full copies
 
 ## VM workloads (the common case)
