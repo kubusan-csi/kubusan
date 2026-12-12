@@ -5,7 +5,6 @@ package controller
 import (
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -237,31 +236,15 @@ func (s *ControllerServer) DeleteSnapshot(ctx context.Context, req *csi.DeleteSn
 }
 
 // Get a (possibly filtered) list of snapshots.
+//
+// Pagination (issue #313, KSA-10): the continuation token indexes the
+// filtered, name-sorted entry list - see paginationWindow.  A direct
+// SnapshotId lookup bypasses the listing (and paging) entirely.
 func (s *ControllerServer) ListSnapshots(ctx context.Context, req *csi.ListSnapshotsRequest) (*csi.ListSnapshotsResponse, error) {
 
-	// retrieve all snapshots
-	// TODO consider using client.MatchingFields for faster listing when req.SourceVolumeId is set
-	snapshotList := &v1alpha1.SnapshotList{}
-	if err := s.client.List(ctx, snapshotList); err != nil {
-		return nil, err
-	}
-
 	// validate pagination inputs
-	startingToken, err := strconv.Atoi(req.StartingToken)
-	if (err != nil || startingToken < 0) && req.StartingToken != "" {
-		return nil, status.Error(codes.Aborted, "StartingToken does not match a token returned by an earlier call")
-	} else if startingToken > 0 && startingToken >= len(snapshotList.Items) {
-		// also when the collection emptied since the token was issued:
-		// without this, the make() below gets a negative capacity and
-		// panics the controller (issue #313)
-		return nil, status.Error(codes.Aborted, "No snapshot at StartingToken")
-	}
-
-	maxEntries := int(req.MaxEntries)
-	if maxEntries < 0 {
+	if req.MaxEntries < 0 {
 		return nil, status.Error(codes.InvalidArgument, "MaxEntries cannot be negative")
-	} else if maxEntries == 0 {
-		maxEntries = len(snapshotList.Items)
 	}
 
 	// At present, we don't use secrets, so this should be empty.
@@ -280,7 +263,9 @@ func (s *ControllerServer) ListSnapshots(ctx context.Context, req *csi.ListSnaps
 			return nil, err
 		}
 
-		// retrieve snapshot with SnapshotId
+		// Direct Get for the single-ID request: it must not pay for a
+		// full collection scan, and paging parameters do not apply to
+		// it (issue #313).
 		snapshot := &v1alpha1.Snapshot{}
 		if err := s.client.Get(ctx, namespacedName, snapshot); err != nil {
 			if errors.IsNotFound(err) {
@@ -301,42 +286,39 @@ func (s *ControllerServer) ListSnapshots(ctx context.Context, req *csi.ListSnaps
 		}, nil
 	}
 
-	// sort by SourceVolume to ensure consistency between calls
-	slices.SortFunc(snapshotList.Items, func(snapA, snapB v1alpha1.Snapshot) int {
-		cmp := strings.Compare(snapA.Spec.SourceVolume, snapB.Spec.SourceVolume)
-		if cmp == 0 {
-			cmp = strings.Compare(snapA.Name, snapB.Name)
-		}
+	// retrieve all snapshots
+	// TODO consider using client.MatchingFields for faster listing when req.SourceVolumeId is set
+	snapshotList := &v1alpha1.SnapshotList{}
+	if err := s.client.List(ctx, snapshotList); err != nil {
+		return nil, err
+	}
 
-		return cmp
+	// Sort by snapshot name - the unique, stable key the continuation
+	// token is bound to (issue #313).
+	slices.SortFunc(snapshotList.Items, func(snapA, snapB v1alpha1.Snapshot) int {
+		return strings.Compare(snapA.Name, snapB.Name)
 	})
 
-	listSnapEntries := make([]*csi.ListSnapshotsResponse_Entry, 0, len(snapshotList.Items)-startingToken)
-	nextToken := ""
-
-	// if SourceVolumeId is specified, return matching volumes
-	// otherwise return volumes from global list
-	counter := 0
-	for i := startingToken; i < len(snapshotList.Items); i++ {
+	// Build the complete FILTERED entry list first: the token must index
+	// this very list, not the raw items.  The old code counted matches
+	// page-locally but consumed the token as an absolute index into the
+	// unfiltered items, repeating and skipping snapshots whenever the
+	// filter dropped anything (issue #313).
+	listSnapEntries := make([]*csi.ListSnapshotsResponse_Entry, 0, len(snapshotList.Items))
+	for i := range snapshotList.Items {
 		entry := getListSnapshotEntry(&snapshotList.Items[i], req.SourceVolumeId)
 		if entry != nil {
-			if counter == maxEntries {
-				nextToken = strconv.Itoa(counter)
-				break
-			}
-
 			listSnapEntries = append(listSnapEntries, entry)
-			counter++
 		}
 	}
 
-	// if startingToken is not at the beginning of the list, that implies that there exists a match at startingToken
-	if len(listSnapEntries) == 0 && startingToken != 0 {
-		return nil, status.Error(codes.Aborted, "StartingToken no longer valid")
+	start, end, nextToken, err := paginationWindow("snapshot", len(listSnapEntries), req.StartingToken, req.MaxEntries)
+	if err != nil {
+		return nil, err
 	}
 
 	return &csi.ListSnapshotsResponse{
-		Entries:   listSnapEntries,
+		Entries:   listSnapEntries[start:end],
 		NextToken: nextToken,
 	}, nil
 }
