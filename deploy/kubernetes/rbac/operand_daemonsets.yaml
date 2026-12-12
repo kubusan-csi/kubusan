@@ -62,6 +62,13 @@ rules:
   - apiGroups: [""]
     resources: [services]
     verbs: [get, list, watch, create, update, patch]
+  # NBD containment (issue #317): the kubusan-nbd-restrict
+  # NetworkPolicy of the base install, created like every other
+  # operand (gated on the networking API's presence, which core
+  # clusters all have).  Namespaced by this Role's own scope.
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch]
   - apiGroups: [monitoring.coreos.com]
     resources: [servicemonitors, prometheusrules]
     verbs: [get, list, watch, create, update, patch]

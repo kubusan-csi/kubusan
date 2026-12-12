@@ -1,72 +1,111 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# OPTIONAL, opt-in hardening template for KubuSAN's NBD data port.
-# NOT part of the kustomize install: the ipBlock below is a placeholder
-# that must be edited for YOUR cluster before applying.
+# KubuSAN's NBD containment: part of the base install since issue #317
+# (KSA-02).  Before that it was an opt-in template whose ipBlock
+# placeholders had to be edited first; the default shipped here works
+# unedited and fails OPEN for node traffic (it never breaks the data
+# path) while denying the untrusted source class (ordinary pods) on
+# every NetworkPolicy-enforcing CNI we audit below.
 #
 # WHAT THIS RESTRICTS
 #
 # The qemu-storage-daemon sidecar of every node-controller-manager pod
 # serves the NBD exports of thin volumes on TCP port 10809, bound to
 # all interfaces of the pod network, with no TLS and no authentication
-# (the known exposure documented in SECURITY.md; TLS/authz is the
-# v0.17 work item).  Without a policy like this one, ANY pod that can
-# route to a node-controller-manager pod IP can list every export and
-# read or write every volume while it is exported.
+# (the known exposure documented in SECURITY.md; an authenticated
+# transport is the planned follow-up, tracked from that document).
+# Without a policy like this one, ANY pod that can route to a
+# node-controller-manager pod IP can list every export and read or
+# write every volume while it is exported.
 #
-# WHY A NETWORKPOLICY WORKS AT ALL HERE (connect-path audit, v0.16.1)
+# WHY A NETWORKPOLICY WORKS AT ALL HERE (connect-path audit, v0.16.1,
+# re-verified for issue #317)
 #
 #   * qemu-storage-daemon is a container of the node-controller-manager
 #     DaemonSet pods.  Those pods run on the CNI pod network - hostPID
 #     yes, hostNetwork NO - so an ingress NetworkPolicy on them DOES
 #     gate port 10809; policies apply per pod, which includes the
-#     sidecar's port.
+#     sidecar's port.  (The lockd DaemonSet IS hostNetwork, but it
+#     serves no NBD; policies never reach hostNetwork pods, which is
+#     why the bind address of the NBD listener is NOT the lever here -
+#     see "Why the listener still binds 0.0.0.0" below.)
 #   * The only legitimate clients are the KubuSAN node controllers
 #     themselves: nothing else in the product opens an NBD connection
 #     (consuming pods see local /dev/nbdX devices).  They invoke
 #     nbd-client through `nsenter --target 1 --net`, i.e. in the HOST
-#     network namespace, so legitimate traffic SOURCES FROM NODE
-#     ADDRESSES, never from pod addresses.  Restricting 10809 to node
-#     subnets therefore blocks the untrusted source class (pods) while
-#     leaving the data path intact.
+#     network namespace, so legitimate traffic is HOST-ORIGINATED and
+#     never comes from a pod address.  That is the source class this
+#     policy keeps allowed and the pod class it keeps denied.
 #
-# WHAT TO EDIT BEFORE APPLYING
+# HOW THE RULES WORK WITHOUT ANY SITE-SPECIFIC EDITS
 #
-#   1. metadata.namespace: kubusan-system for the kustomize install;
-#      the operand namespace for the OLM operator install.
-#   2. Both ipBlock placeholders: replace 198.51.100.0/24 with your
-#      cluster's NODE subnet(s) - add one ipBlock entry per node
-#      subnet.  The kubelet probes (manager :8081 and the sidecar's
-#      TCP readiness probe on 10809) also originate from the node.
+# Host-originated traffic is exactly what cannot be expressed with an
+# ipBlock without knowing the cluster's node subnets, so the policy
+# uses no ipBlock at all and leans on three structural facts instead:
 #
-# The placeholder is RFC 5737 documentation space and matches nothing:
-# applying this file unedited FAILS CLOSED - all NBD traffic and the
-# probes would be denied and the sidecars would go NotReady.  That is
-# deliberate; this is a template, not a default.
+#   1. Traffic from the pod's RESIDENT node can never be blocked
+#      (upstream NetworkPolicy contract; the kubelet probes of the
+#      manager and of the sidecar ride on it).
+#   2. Cross-node host traffic (the NBD data path itself) is matched
+#      by the synthetic host-network namespace selector on
+#      OVN-Kubernetes (the OpenShift CNI and upstream ovn-kubernetes),
+#      where host-origin flows live in a port group every
+#      namespaceSelector evaluates against.
+#   3. On the other mainstream enforcing CNIs host-origin traffic is
+#      not subject to pod policy in the first place - Calico polices
+#      workload endpoints only unless an administrator configures host
+#      endpoints, Cilium's host traffic is policy-permissive unless
+#      host namespace enforcement is enabled, and kube-router (k3s'
+#      embedded policy controller) only REJECTs sources inside the
+#      pod CIDRs.  The absence of a matching allow rule therefore does
+#      NOT drop node traffic there; it only ever denies pods.
 #
-# CNI CAVEATS - VERIFY AFTER APPLYING
+# Per-CNI summary (verify on YOUR cluster; see VERIFY below):
 #
-#   * Only CNIs that enforce NetworkPolicy (Calico, OVN-Kubernetes,
-#     Cilium, ...) change anything; plain flannel does not enforce, in
-#     which case nothing is restricted and nothing breaks.
-#   * Some CNIs source host-to-pod traffic on the SAME node from the
-#     CNI bridge/gateway address (inside the pod CIDR) instead of the
-#     node IP.  If consuming a volume on the node that serves its
-#     export fails after applying, that is why: add the gateway
-#     address as an extra ipBlock, or drop this policy.  Do NOT add
-#     the whole pod CIDR - that is exactly the source class this
-#     policy exists to exclude.
-#   * If your CNI does not enforce policies, use host-level rules
-#     instead: on each node, nftables in the forward chain dropping
-#     TCP 10809 toward the pod network unless the source is a node
-#     address - verified against your CNI's packet path first.
+#   | CNI                  | node traffic | pod traffic | mechanism                  |
+#   |----------------------|--------------|-------------|----------------------------|
+#   | OVN-K / OpenShift SDN-era policies | allowed | denied  | host-network namespace rule |
+#   | Calico               | allowed      | denied      | host traffic not policed    |
+#   | Cilium               | allowed      | denied      | host defaults permissive    |
+#   | kube-router (k3s)    | allowed      | denied      | REJECTs pod-CIDR sources    |
+#   | flannel (no policy controller) | allowed | allowed   | no enforcement at all       |
 #
-# VERIFY after applying: exercise a volume on the node serving its
-# export and on another node (RWX consumer pods), and confirm a pod
-# elsewhere cannot connect:
-#   kubectl run nbd-probe --image=busybox -- sleep 3600
-#   kubectl exec nbd-probe -- nc -z -w3 <manager-pod-ip> 10809 \
-#     && echo EXPOSED || echo BLOCKED
+# If your CNI enforces cross-node host traffic but does NOT implement
+# the host-network namespace selector, this default denies the data
+# path; apply `nbd-allow.yaml` (the documented relaxation companion,
+# NetworkPolicies are additive) with your node subnets as ipBlocks.
+#
+# WHY THE LISTENER STILL BINDS 0.0.0.0
+#
+# The sidecar shares the pod network namespace, which holds exactly
+# one non-loopback interface - the pod IP the clients dial
+# (NbdExport status URIs are nbd://<podIP>/...).  A narrower bind
+# could not exclude any reachable interface and would add a startup
+# dependency on the CNI-assigned address.  Containment is therefore
+# policy-side by design; the listener bounds its connection count
+# instead (max-connections, see manager/node.yaml).
+#
+# VERIFY after installing (any enforcing CNI):
+#   * exercise a thin volume from a second node (RWX consumer or live
+#     migration) - I/O must flow exactly as before;
+#   * confirm a pod elsewhere cannot connect:
+#       kubectl run nbd-probe --image=busybox -- sleep 3600
+#       kubectl exec nbd-probe -- nc -z -w3 <manager-pod-ip> 10809 \
+#         && echo EXPOSED || echo BLOCKED
+#
+# CAVEATS this policy does NOT cover (honest list, see SECURITY.md):
+#
+#   * Pod traffic that reaches the port with a NODE source address -
+#     e.g. SNATed through a Service or a hostNetwork pod - is
+#     indistinguishable from the data path and stays allowed.
+#   * The traffic itself remains unauthenticated and unencrypted;
+#     containment narrows WHO can connect, not WHAT travels.  An
+#     authenticated, encrypted transport is the planned follow-up.
+#   * CNIs without NetworkPolicy enforcement change nothing (nothing
+#     breaks, nothing is restricted).  Filter on the hosts instead:
+#     per-node nftables in the forward chain dropping TCP 10809
+#     toward the pod network unless the source is a node address,
+#     verified against your packet path first.
 
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -81,29 +120,29 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # NBD data port: nodes only.  Legitimate clients run nbd-client in
-    # the host network namespace (see header); pods never connect.
+    # NBD data port (and the manager's health/readiness port, which
+    # the cross-node traffic profile shares) from host-originated
+    # sources: on OVN-Kubernetes the synthetic host-network namespace
+    # matches every node's host traffic, and on CNIs that leave
+    # host-origin traffic unpoliced this rule is inert while the
+    # default isolation still denies pods.  See the header.
     - from:
-        - ipBlock:
-            cidr: 198.51.100.0/24 # REPLACE with your node subnet(s)
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
       ports:
         - protocol: TCP
           port: 10809
-    # Manager health/readiness endpoints (kubelet probes from every
-    # node).
-    - from:
-        - ipBlock:
-            cidr: 198.51.100.0/24 # REPLACE with the same node subnet(s)
-      ports:
         - protocol: TCP
           port: 8081
     # Prometheus metrics endpoint (:8080, both controller pods).  On
     # OpenShift the PLATFORM Prometheus scrapes from
     # openshift-monitoring (the driver namespace carries
     # openshift.io/cluster-monitoring=true); for a community monitoring
-    # stack replace the namespace label with yours.  Without this rule
-    # applying the policy silently drops every scrape - the dashboards
-    # go empty without any error (issue #320).
+    # stack add or replace the namespace label with yours - the
+    # relaxation companion nbd-allow.yaml is the place.  Without a
+    # rule like this the shipped policy silently drops every scrape -
+    # the dashboards go empty without any error (issue #320).
     - from:
         - namespaceSelector:
             matchLabels:

@@ -52,6 +52,9 @@ func podListGVK() schema.GroupVersionKind {
 func isNamespacedKind(kind string) bool {
 	return kind == daemonSetKind || kind == serviceKind ||
 		kind == serviceMonitorKind || kind == prometheusRuleKind ||
+		// The NBD containment policy (issue #317) selects the node
+		// DaemonSet pods, so it lives where they live.
+		kind == networkPolicyKind ||
 		// The metrics scrape Role/RoleBinding ride the extras
 		// (foreign-subject bindings are not CSV-expressible;
 		// hack/generate_bundle.py sa_bindings) and land in the driver

@@ -369,7 +369,13 @@ def split_objects(docs):
                       # them (the monitoring pair gated on API
                       # presence), the extras directory carries them
                       # for kustomize users and uninstall.
-                      "Service", "ServiceMonitor", "PrometheusRule"):
+                      "Service", "ServiceMonitor", "PrometheusRule",
+                      # NBD containment (issue #317): NetworkPolicy is
+                      # representable in a bundle, but shipping it
+                      # there would hand ownership to OLM next to the
+                      # reconciler that owns every other operand; it
+                      # rides the extras and the gated set instead.
+                      "NetworkPolicy"):
             # PriorityClass: cluster-scoped, not on the bundle
             # allow-list, and no CSV mechanism can express it — the
             # operand reconciler creates it (before the DaemonSets,
@@ -702,6 +708,8 @@ def main():
         "Service": lambda o: f"{o['metadata']['name']}.service.yaml",
         "ServiceMonitor": lambda o: f"{o['metadata']['name']}.servicemonitor.yaml",
         "PrometheusRule": lambda o: f"{o['metadata']['name']}.prometheusrule.yaml",
+        # NBD containment default (issue #317).
+        "NetworkPolicy": lambda o: f"{o['metadata']['name']}.networkpolicy.yaml",
         "Role": lambda o: f"{o['metadata']['name']}.role.yaml",
         "RoleBinding": lambda o: f"{o['metadata']['name']}.rolebinding.yaml",
     }

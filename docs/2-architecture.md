@@ -125,9 +125,12 @@ sequenceDiagram
 
 One device per (node, export URI) — connections are deduplicated, not
 re-allocated per mount. The export serves **only while ≥ 2 nodes are
-interested**, and it is unauthenticated today (TCP 10809): run in
-trusted clusters or apply `deploy/kubernetes/csi/nbd-restrict.yaml`,
-see the [NBD data path](#nbd-data-path) exposure note.
+interested**, and it is unauthenticated today (TCP 10809, eight
+connections per consumer): the shipped NBD containment default
+(`deploy/kubernetes/csi/nbd-restrict.yaml`, part of both install paths
+since issue #317) denies the pod source class while the data path
+stays allowed, but run in trusted clusters anyway — see the
+[NBD data path](#nbd-data-path) exposure note.
 
 ### Live migration: activation follows the VM
 
@@ -344,11 +347,19 @@ while an export is served.
 This data path is currently **unauthenticated**: the daemon listens on
 TCP 10809 of the node-controller-manager pod with no TLS and no auth,
 so any workload that can reach that port can read and write every
-export while it is served. The planned TLS/authentication work has
-not landed yet; until it does, run
-KubuSAN in trusted clusters or apply the
-`deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy template; see
-"Known exposure" in [SECURITY.md](../SECURITY.md).
+export while it is served. Since issue #317 the reachability side is
+contained **by default**, in both install paths: the
+`deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy is part of the
+base install (and an operator operand), default-denying the pod source
+class while host-originated traffic — the only legitimate source,
+since node controllers run `nbd-client` in the host network namespace
+— stays allowed; `nbd-allow.yaml` is the documented relaxation
+companion, and the listener bounds its connection count
+(`KUBUSAN_NBD_MAX_CONNECTIONS`, default 1024). Containment narrows
+*who* can connect; the wire itself remains unauthenticated and
+unencrypted until the planned TLS/authentication work lands. Until
+then run KubuSAN in trusted clusters; see "Known exposure" in
+[SECURITY.md](../SECURITY.md).
 
 ### Activation handoff (drain handshake)
 

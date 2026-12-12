@@ -5,6 +5,7 @@ package operands_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,85 @@ import (
 )
 
 const testNamespace = "kubusan-system"
+
+// qsdEnvValue returns the plain-string value of an environment
+// variable on an unstructured container map, or "" when absent.
+func qsdEnvValue(container map[string]any, name string) string {
+	env, _, _ := unstructured.NestedSlice(container, "env")
+	for _, e := range env {
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if m["name"] == name {
+			v, _ := m["value"].(string)
+			return v
+		}
+	}
+	return ""
+}
+
+// checkNBDContainment pins the containment policy of the embedded set
+// (issue #317): it must select the node workloads and its ingress
+// must keep the host-network allow, so a kustomize label drift or an
+// accidental rewrite of the rules fails here, not on an enforcing CNI.
+func checkNBDContainment(t *testing.T, objs []*unstructured.Unstructured) {
+	t.Helper()
+	for _, o := range objs {
+		if o.GetKind() != "NetworkPolicy" {
+			continue
+		}
+		sel, _, err := unstructured.NestedStringMap(o.Object, "spec", "podSelector", "matchLabels")
+		if err != nil || sel["app.kubernetes.io/component"] != "node-controller-manager" {
+			t.Errorf("%s: podSelector = %v, want it to select node-controller-manager",
+				o.GetName(), sel)
+		}
+		raw, found, err := unstructured.NestedSlice(o.Object, "spec", "ingress")
+		if err != nil || !found || len(raw) == 0 {
+			t.Fatalf("%s: spec.ingress missing; the default must allow host-origin traffic", o.GetName())
+		}
+		if !strings.Contains(fmt.Sprint(raw), "policy-group.network.openshift.io/host-network") {
+			t.Errorf("%s: ingress rules lost the host-network namespace selector: %v",
+				o.GetName(), raw)
+		}
+	}
+}
+
+// checkNBDConnectionBound pins that the qemu-storage-daemon sidecar
+// never listens with max-connections=0 again (issue #317): the
+// shipped operand routes the bound through the KUBUSAN_NBD_MAX_CONNECTIONS
+// knob and the knob carries the bounded default.
+func checkNBDConnectionBound(t *testing.T, objs []*unstructured.Unstructured) {
+	t.Helper()
+	for _, o := range objs {
+		if o.GetKind() != "DaemonSet" || o.GetName() != "node-controller-manager" {
+			continue
+		}
+		initContainers, _, err := unstructured.NestedSlice(
+			o.Object, "spec", "template", "spec", "initContainers")
+		if err != nil {
+			t.Fatalf("%s: initContainers: %v", o.GetName(), err)
+		}
+		var found bool
+		for _, ic := range initContainers {
+			c, ok := ic.(map[string]any)
+			if !ok || c["name"] != "qemu-storage-daemon" {
+				continue
+			}
+			found = true
+			if !strings.Contains(fmt.Sprint(c["command"]), "max-connections=$(KUBUSAN_NBD_MAX_CONNECTIONS)") {
+				t.Errorf("qemu-storage-daemon: --nbd-server must route max-connections through the knob, got %v",
+					c["command"])
+			}
+			if got := qsdEnvValue(c, "KUBUSAN_NBD_MAX_CONNECTIONS"); got != "1024" {
+				t.Errorf("qemu-storage-daemon: KUBUSAN_NBD_MAX_CONNECTIONS = %q, want the bounded default 1024", got)
+			}
+		}
+		if !found {
+			t.Errorf("node-controller-manager lost its qemu-storage-daemon sidecar")
+		}
+	}
+}
 
 var namespaceObject = corev1.Namespace{
 	ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
@@ -57,11 +137,23 @@ func TestManifestSetSanity(t *testing.T) {
 		"VolumeSnapshotClass": 1,
 		"ClusterRole":         1,
 		"PriorityClass":       1,
+		// NBD containment default (issue #317): shipped as an operand
+		// so the OLM path installs it exactly like the kustomize path.
+		"NetworkPolicy": 1,
 	} {
 		if kinds[kind] != want {
 			t.Errorf("embedded set has %d %s, want %d", kinds[kind], kind, want)
 		}
 	}
+
+	// The containment policy and the bounded NBD listener (issue #317),
+	// extracted so the test's own pinning stays readable.
+	t.Run("nbd-containment", func(t *testing.T) {
+		checkNBDContainment(t, objs)
+	})
+	t.Run("nbd-connection-bound", func(t *testing.T) {
+		checkNBDConnectionBound(t, objs)
+	})
 
 	for _, o := range objs {
 		if o.GetKind() != "DaemonSet" {

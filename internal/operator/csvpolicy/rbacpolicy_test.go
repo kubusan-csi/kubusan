@@ -196,6 +196,14 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 			APIGroups: []string{""}, Resources: []string{"services"},
 			Verbs: []string{"get", "list", "watch", "create", "update", "patch"},
 		},
+		// NBD containment (issue #317): the kubusan-nbd-restrict
+		// NetworkPolicy operand, gated on the networking API's
+		// presence; namespaced scope bounds it to the install
+		// namespace.
+		{
+			APIGroups: []string{"networking.k8s.io"}, Resources: []string{"networkpolicies"},
+			Verbs: []string{"get", "list", "watch", "create", "update", "patch"},
+		},
 		{
 			APIGroups: []string{"monitoring.coreos.com"},
 			Resources: []string{"servicemonitors", "prometheusrules"},
