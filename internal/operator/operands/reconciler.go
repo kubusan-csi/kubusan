@@ -63,20 +63,20 @@ const (
 	// metrics overlay ships (issue #285): a cluster without the
 	// monitoring.coreos.com API simply never gets them, same pattern
 	// as the snapshot class above.
-	monitoringGroupVersion  = "monitoring.coreos.com/v1"
-	serviceMonitorKind      = "ServiceMonitor"
-	serviceMonitorResource  = "servicemonitors"
-	prometheusRuleKind      = "PrometheusRule"
-	prometheusRuleResource  = "prometheusrules"
+	monitoringGroupVersion = "monitoring.coreos.com/v1"
+	serviceMonitorKind     = "ServiceMonitor"
+	serviceMonitorResource = "servicemonitors"
+	prometheusRuleKind     = "PrometheusRule"
+	prometheusRuleResource = "prometheusrules"
 	// networkPolicyKind ships with the base install since issue #317
 	// (NBD containment).  The API is part of every conformant cluster,
 	// but a cluster may have dropped networking.k8s.io entirely, so
 	// the operand is gated on API presence like the monitoring pair
 	// rather than failing every pass there.
-	networkPolicyKind      = "NetworkPolicy"
-	networkingGroupVersion = "networking.k8s.io/v1"
-	networkPolicyResource  = "networkpolicies"
-	serviceKind            = "Service"
+	networkPolicyKind       = "NetworkPolicy"
+	networkingGroupVersion  = "networking.k8s.io/v1"
+	networkPolicyResource   = "networkpolicies"
+	serviceKind             = "Service"
 	roleKind                = "Role"
 	roleBindingKind         = "RoleBinding"
 	clusterRoleKind         = "ClusterRole"
