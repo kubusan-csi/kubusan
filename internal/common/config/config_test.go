@@ -6,9 +6,42 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+// TestLvmConfigsCarryScanFilter pins the issue #354 wedge mitigation:
+// both injected LVM config variants must carry the devices/global_filter
+// that keeps loop devices and the driver's own kubusan dm wrappers
+// unopened by LVM scans - and must not degrade into a catch-all reject
+// that could blind the driver to legitimate LUN PVs.
+func TestLvmConfigsCarryScanFilter(t *testing.T) {
+	t.Parallel()
+	for name, cfg := range map[string]string{
+		"LvmLockdConfig":         LvmLockdConfig,
+		"LvmLockdConfigUnscoped": LvmLockdConfigUnscoped,
+	} {
+		for _, want := range []string{
+			`devices {`,
+			`global_filter = [ "r|^/dev/loop[0-9]|", "r|^/dev/mapper/kubusan-|" ]`,
+		} {
+			if !strings.Contains(cfg, want) {
+				t.Errorf("%s must contain %q, got %s", name, want, cfg)
+			}
+		}
+		// No catch-all reject: devices the filter does not mention stay
+		// usable (a "r|.*" tail would hide every LUN).
+		if strings.Contains(cfg, `r|.*`) {
+			t.Errorf("%s must not end in a catch-all reject, got %s", name, cfg)
+		}
+		// The single --config string must stay balanced: every section
+		// opened with { is closed again, or lvm rejects the injection.
+		if n := strings.Count(cfg, "{"); n != strings.Count(cfg, "}") {
+			t.Errorf("%s has %d '{' but %d '}': %s", name, n, strings.Count(cfg, "}"), cfg)
+		}
+	}
+}
 
 func TestGetNamespaceFromEnv(t *testing.T) {
 	t.Setenv("WATCH_NAMESPACE", "my-ns")

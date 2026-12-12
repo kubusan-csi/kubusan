@@ -106,6 +106,11 @@ func newTestLockspaceStarter(t *testing.T, rec record.EventRecorder, objects ...
 		importDevices: func(string) (commands.Output, error) {
 			return commands.Output{}, nil
 		},
+		// The issue #354 relic sweep is its own test subject; here it
+		// stays inert so every scenario keeps counting exactly the
+		// commands it is about (and no test reaches for the real host
+		// losetup through the fake PATH fallback).
+		releaseLoops: func() []string { return nil },
 	}
 }
 

@@ -132,6 +132,15 @@ type LockspaceStarter struct {
 	// selects commands.LvmImportDevices (tests inject a stub).
 	importDevices func(vgName string) (commands.Output, error)
 
+	// releaseLoops sweeps the issue #354 circular loop relics off the
+	// node before its LVM commands run; nil selects
+	// commands.MaybeDetachDmBackedLoops (rate-limited; tests inject a
+	// stub).  The driver's scans are already filter-guarded
+	// (config.LvmLockdConfig), but the sweep additionally un-pins the
+	// dm targets so detach can proceed and foreign LVM users on the
+	// host stop walking into the relic.
+	releaseLoops func() []string
+
 	// WaitFor gates the first pass on node provisioning (kernel modules,
 	// host_id, lvmlocal.conf, and a bounded wait for the lvmlockd
 	// socket - see HostProvisioner).  SetUpLockspaceStarter wires it to
@@ -230,6 +239,19 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 	targets, err := s.listVGs(ctx)
 	if err != nil {
 		return err
+	}
+
+	// Issue #354: sweep circular loop relics (loops backed by this
+	// node's kubusan dm targets) before the pass' first LVM command.
+	// Rate-limited inside commands; the vgimportdevices here is exactly
+	// the scan class that historically walked into the relic stack.
+	releaseLoops := s.releaseLoops
+	if releaseLoops == nil {
+		releaseLoops = commands.MaybeDetachDmBackedLoops
+	}
+	if released := releaseLoops(); len(released) > 0 {
+		logger.Info("released circular loop relics before the lockspace pass",
+			"loops", released)
 	}
 
 	vgs := make([]string, 0, len(targets))

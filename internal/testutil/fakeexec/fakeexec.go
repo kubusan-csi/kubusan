@@ -92,11 +92,14 @@ exec "${args[@]}"
 
 	// Fake coreutils timeout (the bounded-execution wrapper):
 	// records the invocation - so tests can assert the wrapper's PRESENCE
-	// and POSITION relative to nsenter - then strips "-s <signal>
-	// <duration>" and execs the wrapped command unchanged.  Not honoring
-	// the duration keeps faked inner commands running at full speed;
+	// and POSITION relative to nsenter, and its SIGNAL shape (`-s KILL`
+	// vs the issue #354 `-s TERM -k <grace>` escalation for endangered
+	// lvm verbs) - then strips "-s <signal>", "-k <duration>" and the
+	// duration and execs the wrapped command unchanged.  Not honoring
+	// the durations keeps faked inner commands running at full speed;
 	// Add("timeout", ...) replaces this passthrough when a test needs to
-	// simulate the wrapper itself expiring (exit 137).
+	// simulate the wrapper itself expiring (exit 124 for a plain TERM
+	// bound, 137 for a KILL or an escalation past the grace).
 	timeoutTemplate = `#!/bin/bash
 {
     printf 'CALL'
@@ -109,7 +112,12 @@ mode=0
 for a in "$@"; do
     case "$mode" in
         1) mode=2; continue ;; # signal name after -s
-        2) mode=0; continue ;; # duration after the signal
+        2)
+            # duration after the signal, or the -k escalation flag before it
+            if [ "$a" = "-k" ]; then mode=3; continue; fi
+            mode=0; continue ;;
+        3) mode=4; continue ;; # grace duration after -k
+        4) mode=0; continue ;; # main duration after the escalation pair
     esac
     if [ "$a" = "-s" ]; then mode=1; continue; fi
     args+=("$a")

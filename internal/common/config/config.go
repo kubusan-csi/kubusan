@@ -90,19 +90,74 @@ const (
 	//     copies the driver cannot use.
 	//   - activation/reserved_memory=0: supports more volumes.
 	//
-	// Deliberately NOT in here: devices/global_filter and any devicesfile
-	// setting - the driver keeps scoping every command with its own
-	// "--devicesfile <vg>" convention (the one exception is
-	// LvmLockdConfigUnscoped, see there); and local/host_id, which
-	// belongs into the host's lvmlocal.conf (written from the central
-	// host-id ConfigMap by the node controller, see
-	// internal/manager/node/hostid.go) so that admin tools and the
-	// sidecar see the same identity.
+	// Deliberately NOT in here: any devicesfile setting - the driver
+	// keeps scoping every command with its own "--devicesfile <vg>"
+	// convention (the one exception is LvmLockdConfigUnscoped, see
+	// there); and local/host_id, which belongs into the host's
+	// lvmlocal.conf (written from the central host-id ConfigMap by the
+	// node controller, see internal/manager/node/hostid.go) so that
+	// admin tools and the sidecar see the same identity.
+	//
+	// The devices/global_filter IS in here (lvmDeviceScanFilter): the
+	// one class of host device that must never even be OPENED by the
+	// driver's LVM commands, because a scan through it can wedge a node
+	// permanently (issue #354, see there).
 	LvmLockdConfig = "global { use_lvmlockd = 1 io_memory_size = 32768 " +
 		"thin_check_options = [ \"-q\", \"--clear-needs-check-flag\", \"--skip-mappings\" ] } " +
 		"config { validate_metadata = \"none\" } " +
-		"devices { multipath_component_detection = 0 md_component_detection = 0 } " +
+		"devices { multipath_component_detection = 0 md_component_detection = 0 " +
+		lvmDeviceScanFilter + " } " +
 		lvmConfigTail
+
+	// lvmDeviceScanFilter is the devices/global_filter both config
+	// variants inject, and the reason it exists even though every
+	// command is already scoped with "--devicesfile <vg>":
+	//
+	//   - The wedge (v0.21.0-rc2 acceptance, ocp4bm trio; maintainer
+	//     dossiers ~/tmp/kubusan/vmrun-v0.21.0-rc2/forensics/ and
+	//     ~/tmp/kubusan/trio-debug-rc2/, issue #354): after a KubeVirt
+	//     live-migration switch-over the source node can carry a
+	//     read-only /dev/loopN whose backing file is the kubelet
+	//     volumeDevices globalMap path of the migrated volume - a bind
+	//     of the very kubusan-upper dm handoff bridge.  That stack is
+	//     circular (loop -> dm bridge -> LV), and an AIO label scan
+	//     running into it blocks uninterruptibly; when the driver's
+	//     bounded host-command wrapper then kills the scan, the dying
+	//     process stays in D (exit_aio) holding /run/lock/lvm/P_global
+	//     WRITE forever and every subsequent LVM command on the node
+	//     hangs.  Only releasing the loop (losetup -d) and error-table
+	//     loading the dm target clears it by hand.
+	//
+	//   - Why --devicesfile scoping does not cover this: a devices file
+	//     restricts which devices LVM USES for VG operations, but label
+	//     DISCOVERY still probes the rest of the device tree -
+	//     vgimportdevices, which every node pass runs to learn about
+	//     grown VGs, exists precisely because new PVs must be found
+	//     OUTSIDE the file, and the wedged scan's open fds (loop0-3,
+	//     sda..sdf, kubusan-upper-pvc-...) show it doing exactly that.
+	//     global_filter is the one knob that keeps a device unopened:
+	//     "Devices rejected by global_filter are not opened by LVM"
+	//     (lvm.conf(5)).  Filtered families are the loop devices (the
+	//     circular edge) and /dev/mapper/kubusan-*, the driver's own
+	//     dm handoff bridge (internal/common/dm): a linear mirror of
+	//     the LV that carries no LVM metadata of its own, so scanning
+	//     it adds nothing but another path into the blocking stack.
+	//
+	//   - Why this cannot blind the driver to a legitimate PV: the
+	//     wizard declares storage by WWID, resolves it through
+	//     /dev/disk/by-id and identifies devices by lsblk WWN/SERIAL
+	//     (internal/manager/node/blockio.go); the inventory never
+	//     reports loop or ram devices (docs/5 "Metrics").  A KubuSAN PV
+	//     is a real LUN and neither its by-wwid spellings nor its sd/
+	//     cciss/nvme names match either pattern.  (The historical T1
+	//     mini-lab hand-built a VG on a loopback LUN - docs/10 retires
+	//     that tier; a hand-made loop-PV VG is exactly what the filter
+	//     refuses to see, and by design.)
+	//
+	// The kubelet globalMap path itself needs no filter entry: it is
+	// not a device node; the circularity is reached THROUGH the loop
+	// device, and that is the edge this filter cuts.
+	lvmDeviceScanFilter = "global_filter = [ \"r|^/dev/loop[0-9]|\", \"r|^/dev/mapper/kubusan-|\" ]"
 
 	// LvmLockdConfigUnscoped is LvmLockdConfig plus
 	// devices/use_devicesfile = 0, for the one query that must see a
@@ -120,7 +175,8 @@ const (
 	LvmLockdConfigUnscoped = "global { use_lvmlockd = 1 io_memory_size = 32768 " +
 		"thin_check_options = [ \"-q\", \"--clear-needs-check-flag\", \"--skip-mappings\" ] } " +
 		"config { validate_metadata = \"none\" } " +
-		"devices { multipath_component_detection = 0 md_component_detection = 0 use_devicesfile = 0 } " +
+		"devices { multipath_component_detection = 0 md_component_detection = 0 use_devicesfile = 0 " +
+		lvmDeviceScanFilter + " } " +
 		lvmConfigTail
 
 	// lvmConfigTail is the trailing sections shared by both LVM config

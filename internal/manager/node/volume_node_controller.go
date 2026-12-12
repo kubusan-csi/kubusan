@@ -371,10 +371,36 @@ func (r *VolumeNodeReconciler) attachClientDevice(
 	return device, nbdExport.Spec.SizeBytes, nil
 }
 
+// detachDmBackedLoops is the issue #354 relic sweep seam: forced (every
+// detach, see reconcileThinDetaching); the periodic paths - the lockspace
+// starter's pass and the lockd lease keeper - use the rate-limited
+// commands.MaybeDetachDmBackedLoops instead.  A var so unit tests can
+// stub or count the sweep without faking losetup.
+var detachDmBackedLoops = commands.DetachDmBackedLoops
+
 // Ensure that the volume is detached from this node.
 // Triggered by CSI NodeUnstageVolume.
 func (r *VolumeNodeReconciler) reconcileThinDetaching(ctx context.Context, volume *v1alpha1.Volume, thinPoolLv *v1alpha1.ThinPoolLv) error {
 	oldThinPoolLv := thinPoolLv.DeepCopy()
+
+	// Issue #354 detach ORDER: a circular loop relic (a /dev/loopN whose
+	// backing file is a kubusan dm target of this node - the kubelet
+	// globalMap bind the migration handed off through) pins the dm stack
+	// against the removal below (dmsetup remove EBUSY, kubelet looping
+	// on "UnmapBlockVolume: target is busy") and is the exact stack the
+	// next LVM action on this node would scan into.  Release it FIRST;
+	// this is the step the maintainers performed by hand to clear the
+	// incident (losetup -d, then everything self-healed).
+	if released, err := detachDmBackedLoops(); err != nil {
+		// Best effort: the sweep must not fail the detach, and the
+		// injected global_filter keeps our own scans off loops even
+		// while a relic survives this pass.
+		log.FromContext(ctx).V(1).Info("loop relic sweep could not run before the dm teardown; continuing",
+			"err", err.Error())
+	} else if len(released) > 0 {
+		log.FromContext(ctx).Info("released circular loop relics before the dm teardown",
+			"loops", released, "volume", volume.Name)
+	}
 
 	// RemoveForDetach, not Remove: the kernel-6.19 frozen-superblock
 	// leak (umount succeeded outside the driver, the device stays open,

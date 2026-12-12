@@ -238,17 +238,28 @@ func TestApplyHostTimeout(t *testing.T) {
 			want:        []string{"timeout", "-s", "KILL", "5", "dd", "if=/dev/nbd3", "of=/dev/null"},
 			wantBounded: true,
 		},
+		{
+			// Issue #354: verbs that activate/create/remove/scan
+			// devices get the TERM-first shape - SIGTERM at the
+			// bound, SIGKILL only after the grace - because
+			// killing a scan mid-AIO is the wedge trigger.
+			name:        "endangered lvm verbs wrap TERM-first with a kill grace",
+			command:     []string{"lvm", "lvchange", "--activate", "ey", "vg0/lv1"},
+			timeout:     300 * time.Second,
+			want:        []string{"timeout", "-s", "TERM", "-k", "60", "300", "lvm", "lvchange", "--activate", "ey", "vg0/lv1"},
+			wantBounded: true,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			argv, bounded := applyHostTimeout(tc.command, tc.timeout)
+			argv, bound := applyHostTimeout(tc.command, tc.timeout)
 			if !reflect.DeepEqual(argv, tc.want) {
 				t.Errorf("applyHostTimeout(%v, %v) argv = %v, want %v", tc.command, tc.timeout, argv, tc.want)
 			}
-			if bounded != tc.wantBounded {
-				t.Errorf("applyHostTimeout(%v, %v) bounded = %v, want %v", tc.command, tc.timeout, bounded, tc.wantBounded)
+			if bound.bounded != tc.wantBounded {
+				t.Errorf("applyHostTimeout(%v, %v) bounded = %v, want %v", tc.command, tc.timeout, bound, tc.wantBounded)
 			}
 		})
 	}
