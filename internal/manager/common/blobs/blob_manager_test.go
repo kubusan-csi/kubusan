@@ -38,7 +38,7 @@ func TestThinBlobManagerPathAndPolicies(t *testing.T) {
 func TestLinearBlobManagerPathAndPolicies(t *testing.T) {
 	t.Parallel()
 
-	m := NewLinearBlobManager("vg0")
+	m := NewLinearBlobManager(nil, nil, "vg0")
 
 	if got := m.GetPath("vol-1"); got != "/dev/vg0/vol-1" {
 		t.Errorf("GetPath() = %q, want %q", got, "/dev/vg0/vol-1")

@@ -66,12 +66,18 @@ func SetUpVolumeReconciler(mgr ctrl.Manager) error {
 		WithOptions(controller.Options{MaxConcurrentReconciles: config.MaxConcurrentReconciles}).
 		For(&v1alpha1.Volume{}).
 		Owns(&v1alpha1.ThinPoolLv{}, builder.MatchEveryOwner). // for ThinBlobManager
+		Owns(&v1alpha1.LinearLv{}, builder.MatchEveryOwner).   // for LinearBlobManager (issue #304)
 		Complete(r)
 }
 
 // +kubebuilder:rbac:groups=kubusan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubusan-system
 // +kubebuilder:rbac:groups=kubusan.io,resources=volumes/status,verbs=get;update;patch,namespace=kubusan-system
 // +kubebuilder:rbac:groups=kubusan.io,resources=volumes/finalizers,verbs=update,namespace=kubusan-system
+// The Linear lifecycle (issue #304): this controller is the producer of
+// LinearLv requests and consumes their status; the LVM execution belongs
+// to the node manager (see internal/manager/node/linearlv_node_controller.go).
+// +kubebuilder:rbac:groups=kubusan.io,resources=linearlvs,verbs=get;list;watch;create;update;patch,namespace=kubusan-system
+// +kubebuilder:rbac:groups=kubusan.io,resources=linearlvs/status,verbs=get;update;patch,namespace=kubusan-system
 // The abandoned-CR sweep (issue #39) judges a Volume CR against its claim and
 // its PersistentVolume.  Those live outside the driver namespace, so they need
 // cluster-scoped rules; see deploy/kubernetes/rbac/cluster_controller_clusterrole.yaml.
@@ -83,7 +89,8 @@ func (r *VolumeReconciler) newBlobManager(volume *v1alpha1.Volume) (blobs.BlobMa
 	case v1alpha1.VolumeModeThin:
 		return blobs.NewThinBlobManager(r.Client, r.Scheme, volume.Spec.VgName, volume.Name), nil
 	case v1alpha1.VolumeModeLinear:
-		return blobs.NewLinearBlobManager(volume.Spec.VgName), nil
+		// Routes through LinearLv request CRs; no host access here (issue #304).
+		return blobs.NewLinearBlobManager(r.Client, r.Scheme, volume.Spec.VgName), nil
 	default:
 		return nil, errors.NewBadRequest("invalid volume mode")
 	}

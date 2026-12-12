@@ -17,6 +17,7 @@ rules:
   - volumes
   - snapshots
   - thinpoollvs
+  - linearlvs
   - nbdexports
   verbs:
   - get

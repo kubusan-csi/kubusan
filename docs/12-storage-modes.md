@@ -151,6 +151,18 @@ Cons:
 > volumes that already exist keep working (attach, expand, snapshot
 > rules, delete); use `mode: Thin` for new storage.
 
+> **Architecture update (issue #304).**  The fix for the gate is merged:
+> the Linear LV lifecycle now runs where the host rights are — the
+> cluster controller writes a generation-aware `LinearLv` request CR, a
+> storage-eligible node-controller-manager claims it (first-writer
+> election with a lease, same pattern as `ThinPoolLv`), executes
+> `lvcreate`/`lvextend`/`lvremove` idempotently and reports
+> `LVMComplete`; only then does the cluster controller publish the
+> Volume, and population is directed to the LV's executor node instead
+> of the cluster pod's node.  New provisioning stays gated until that
+> node path has completed its lab verification (run.sh harness plus the
+> Linear crash/failover canon); this page flips with the enable.
+
 Pros:
 
 - hard capacity guarantee: what the PVC asks for is reserved from the

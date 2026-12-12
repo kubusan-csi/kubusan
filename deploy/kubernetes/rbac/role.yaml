@@ -108,6 +108,29 @@ rules:
 - apiGroups:
   - kubusan.io
   resources:
+  - linearlvs
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - kubusan.io
+  resources:
+  - linearlvs/status
+  - nbdexports/status
+  - snapshots/status
+  - thinpoollvs/status
+  - volumes/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - kubusan.io
+  resources:
   - nbdexports
   - snapshots
   - thinpoollvs
@@ -127,15 +150,4 @@ rules:
   - snapshots/finalizers
   - volumes/finalizers
   verbs:
-  - update
-- apiGroups:
-  - kubusan.io
-  resources:
-  - nbdexports/status
-  - snapshots/status
-  - thinpoollvs/status
-  - volumes/status
-  verbs:
-  - get
-  - patch
   - update

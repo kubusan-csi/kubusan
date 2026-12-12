@@ -573,10 +573,12 @@ func markProvisioned(t *testing.T, name, path string, sizeBytes int64) {
 // Abnormal untouched - the volume advertised itself as ready, and nothing as
 // abnormal, for the whole resize and re-wipe window.
 func TestLinearVolumeOfflineResizeMarksUnavailable(t *testing.T) {
+	// Issue #304: the resize is ROUTED through a LinearLv request; the
+	// cluster controller must not run any LVM itself.  The fake answers
+	// nothing successfully - if a host command slips back in, the test
+	// fails.
 	fake := fakeexec.New(t)
-	// lvcreate/lvextend are idempotent no-ops here; lvs still reports the old
-	// size, which is exactly the offline state the node has not caught up with.
-	fake.Add("lvm", 0, "104857600")
+	fake.Add("lvm", 1, "refused: cluster controller has no host access")
 
 	mustCreate(t, newLinearVolume("vol-lin-resize"))
 	markProvisioned(t, "vol-lin-resize", "/dev/vg0/vol-lin-resize", 100*mib)
@@ -584,6 +586,9 @@ func TestLinearVolumeOfflineResizeMarksUnavailable(t *testing.T) {
 
 	if err := reconcile(t, "vol-lin-resize"); err != nil {
 		t.Fatalf("resize reconcile = %v, want nil", err)
+	}
+	if calls := fake.Calls("lvm"); len(calls) != 0 {
+		t.Errorf("cluster controller ran LVM during linear resize, want none: %v", calls)
 	}
 
 	volume := getVolume(t, "vol-lin-resize")
