@@ -112,15 +112,29 @@ Notes per row:
   price is up front — thick creation and extension zero the allocation
   by default (the `wipePolicy` parameter, `Full` default vs
   `UnsafeFast`, only affects Linear volumes; new Thin space always
-  reads back zero for free). The Linear zeroing itself is a Block-only
-  tail pass: Filesystem-mode volumes deliberately skip it —
-  "Filesystems, or an explicit UnsafeFast wipe policy, can skip this
-  wipe" (`internal/manager/node/volume_node_controller.go`) — because
-  the fresh file system serves only zeroed reads for new space anyway,
-  so wiping the raw LV would cost time without hiding anything from
-  the consumer. Clones and restores into a Linear volume are not
-  affected: they get a full-LV pre-wipe before the copy, whatever this
-  tail pass skips.
+  reads back zero for free).  What the Linear wipe actually
+  guarantees, and what it does not:
+
+  - It is *inbound* protection — the wipe guards the **next** tenant
+    of the same volume group against the previous one's bytes, because
+    LVM recycles extents inside the VG. It happens on creation and on
+    extension, runs as a Block-only tail pass with a safe-offset
+    counter so expansion neither re-zeroes already-written data nor
+    exposes un-zeroed space; a Filesystem volume deliberately skips the
+    wipe ("Filesystems, or an explicit UnsafeFast wipe policy, can skip
+    this wipe" — `internal/manager/node/volume_node_controller.go`)
+    because the file-system API does not let its consumer see those
+    bytes in the first place. A clone or restore into a Linear volume
+    gets a full-LV pre-wipe *before* the copy, on top of the tail pass.
+  - It is **not** a sanitizer. Deleting a volume frees the extents and
+    stops the data being reachable; it does not scrub the physical
+    medium, which keeps the old content until the volume group
+    allocates those extents to a new volume. Retiring, donating or
+    selling drives therefore calls for wiping them outside the driver —
+    `wipefs`/`dd` against the block devices, or hardware sanitize —
+    see [docs/1, "Keeping a Retain volume"](1-getting-started.md#keeping-a-retain-volume).
+  - Thin needs no wipe at all: freshly allocated pool space reads back
+    zero by design (see the bullet above).
 - **Power-failure recovery** — the crash scenario matrix
   (S1/S2/S4/S6/S7, [docs/10](10-test-status.md#current-state--power-failure-scenarios-on-lab-a)
   and [docs/4](4-power-failure-spike.md)) passed on real hardware

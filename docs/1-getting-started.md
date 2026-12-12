@@ -1645,6 +1645,16 @@ explicit `kubectl delete volume` on the CR; anything beyond that is
 operator-commanded, like the corruption risk of forcing activation
 away from a node that was never fenced (next section).
 
+Neither way erases anything.  The driver's zeroing is *inbound*
+protection: when the volume group hands the freed extents to the next
+volume, that volume is wiped before its consumer sees it (for Linear
+Block volumes; see [docs/12](12-storage-modes.md)).  Until then — and
+forever, if the VG never re-allocates them — the old bytes stay on the
+physical disks.  So a Delete reclaim is not a sanitizer: before
+retiring, donating or selling the drives behind the volume group, wipe
+them outside the driver (`wipefs`/`dd` on the block devices, or a
+hardware sanitize).
+
 ## Recovering a volume pinned to a dead node (forced takeover)
 
 When the node that activates a volume's LVM thin LV dies, the volume
