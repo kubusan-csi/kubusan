@@ -259,6 +259,59 @@ stale declaration cannot be exploited to write anything else. The RBAC
 flows through both install paths identically (kustomize applies the
 roles; on the OLM path the CSV carries the grants).
 
+## Console plugin
+
+The operator ships a small OpenShift Console dynamic plugin (issue
+#356) that replaces the stock YAML create page for `KubuSanStorage`
+with a form offering the inventorised disks — the same
+`KubuSanDeviceInventory` picture docs/1 "Look first" describes — as a
+device multiselect. It exists to spare the administrator the
+`kubectl get kdevinv -o yaml` → type-WWIDs-into-YAML round trip; the
+YAML path stays available (a live YAML tab mirrors the form state,
+and without the plugin the stock page is untouched).
+
+**Components** (all created by the operator, none in the CSV — a
+ConsolePlugin CR has no bundle representation):
+
+| Object | What it is |
+| --- | --- |
+| `Deployment/kubusan-console-plugin` (driver namespace) | runs the operator image's `console-plugin` flavor: an HTTPS file server (`:9443`) with the plugin assets — `plugin-manifest.json` and the dynamic form module — compiled into the binary. No cluster access at all: the form talks to the API through the console proxy with the *signed-in user's* token, which is why `ServiceAccount/console-plugin` deliberately carries zero RBAC. |
+| `Service/kubusan-console-plugin` | 443 → 9443, annotated `service.beta.openshift.io/serving-cert-secret-name` — the OpenShift service CA writes and rotates `kubusan-console-plugin-serving-cert`, which the pod mounts at `/var/serving-cert`; the flavor waits tolerantly for the files and reloads them on rotation (mtime poll, no restart). |
+| `ConsolePlugin/kubusan` (cluster-scoped) | the 4.22 activation record: `backend.service` names the Service above (its **service** port 443, `basePath: /`), `i18n.loadType: Preload`. On 4.22 the mere *existence* of this resource activates the plugin — the old `spec.plugins` toggle on the console operator config is gone. No `contentSecurityPolicy` entry is needed: the plugin serves same-origin assets only. |
+
+**Who reconciles:** the *console plugin enabler* inside the
+cluster-controller-manager (`internal/manager/cluster/
+consoleplugin_enabler.go`) — the single owner of all four objects on
+both install paths. It drives them with server-side apply (field
+manager `kubusan-console-plugin-enabler`) every five minutes, and the
+plugin container image is this operator's own image, resolved per
+pass from the `cluster-controller-manager` Deployment — an operator
+upgrade therefore re-points the plugin at the asset set compiled into
+the new binary (override: `KUBUSAN_CONSOLE_PLUGIN_IMAGE`). The
+kustomize base ships only the ServiceAccount declaratively
+(`deploy/kubernetes/console-plugin/`, twin-safe via create-if-missing)
+so `kubectl delete -k` sees it; the pods appear there because the
+same controller manager runs the enabler.
+
+**Gating:** the whole feature is discovery-gated on
+`console.openshift.io/v1 consoleplugins`. Clusters without an OpenShift
+Console (plain Kubernetes) get one log line — "console plugin
+disabled" — and a quiet five-minute re-check; no objects, no error
+conditions, no requeue storm, and operator health is unaffected. The
+form degrades symmetrically: with the plugin down or absent, creating
+`KubuSanStorage` via YAML keeps working unchanged.
+
+**Removing it** (this belongs between the Subscription removal and the
+operand sweep of the Uninstall walkthrough below — the four objects
+carry no finalizers, order among them does not matter):
+
+```console
+kubectl delete consoleplugin kubusan
+kubectl -n kubusan-system delete deployment kubusan-console-plugin
+kubectl -n kubusan-system delete service kubusan-console-plugin
+kubectl -n kubusan-system delete serviceaccount console-plugin
+```
+
 ## The KubuSanStorage resource (storage onboarding wizard)
 
 `kubusanstorages.kubusan.io` (one CR per shared volume group, in the
