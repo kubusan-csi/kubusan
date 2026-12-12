@@ -13,6 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
+
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 const (
@@ -35,14 +37,29 @@ const (
 	StorageClassConfigMapName = "kubusan-storageclasses"
 
 	storageClassKind = "StorageClass"
+
+	// storageClassAPIVersion is the canonical GVK half of the
+	// declaration check below.  Requiring it keeps a typo like
+	// "storage.k8s.io/v1beta1" from being applied as an object the
+	// API server would reject later (or, worse on an older server,
+	// accept with different semantics).
+	storageClassAPIVersion = "storage.k8s.io/v1"
 )
 
 // declaredStorageClasses reads and validates the administrator's
 // StorageClass declarations.  It returns nil (no error) when the
 // ConfigMap or its data is absent.  Every entry must parse as a
-// StorageClass with a metadata.name; a wrong kind or a nameless
-// object is an error naming the key, because silently skipping it
-// would recreate the silent-loss failure this feature closes.
+// canonical (storage.k8s.io/v1) StorageClass with a metadata.name and
+// the KubuSAN driver as provisioner; a wrong kind, a nameless object,
+// a foreign apiVersion or a provisioner the driver does not serve is an
+// error naming the key, because silently skipping it would recreate the
+// silent-loss failure this feature closes.
+//
+// The provisioner check (KSA-14) is what bounds the operator's
+// unrestricted storageclasses RBAC: the bootstrap role cannot pin
+// StorageClass names (administrators declare them), but a stolen
+// operand token still cannot make this operator write StorageClasses
+// for foreign drivers — every declaration is rejected before apply().
 func (r *Reconciler) declaredStorageClasses(ctx context.Context) ([]*unstructured.Unstructured, error) {
 	cm := &unstructured.Unstructured{}
 	cm.SetGroupVersionKind(configMapGVK())
@@ -83,6 +100,19 @@ func (r *Reconciler) declaredStorageClasses(ctx context.Context) ([]*unstructure
 		if obj.GetName() == "" {
 			return nil, fmt.Errorf("%s key %q: the StorageClass declares no metadata.name",
 				StorageClassConfigMapName, key)
+		}
+		if obj.GetAPIVersion() != storageClassAPIVersion {
+			return nil, fmt.Errorf("%s key %q: apiVersion %q is not the canonical %s",
+				StorageClassConfigMapName, key, obj.GetAPIVersion(), storageClassAPIVersion)
+		}
+		provisioner, found, err := unstructured.NestedString(obj.Object, "provisioner")
+		if err != nil {
+			return nil, fmt.Errorf("%s key %q: reading provisioner: %w",
+				StorageClassConfigMapName, key, err)
+		}
+		if !found || provisioner != config.Domain {
+			return nil, fmt.Errorf("%s key %q declares provisioner %q; only KubuSAN's own driver %q is accepted",
+				StorageClassConfigMapName, key, provisioner, config.Domain)
 		}
 		// Cluster-scoped regardless of what the declaration says.
 		obj.SetNamespace("")
