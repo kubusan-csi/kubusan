@@ -33,6 +33,32 @@ the follow-up rounds shipped as v0.16.1 and the v0.17.0-beta
 automation wave and are tracked in the CHANGELOG, not here.  Treat
 this page as the v0.16-era snapshot it is.
 
+## Current state — Linear runs on lab A (2026-12-13, enable canon, issue #304)
+
+First Linear-mode runs since provisioning was gated off (PR #337).
+Driver: the un-gated enable build (branch image, LinearLv node routing
+per #363); kustomize install, `run.sh --mode Linear`, VG `test-vg1`
+bootstrapped `--shared` on one 200 GiB SAN LUN.
+
+| Test | Area | Status | Note |
+|---|---|---|---|
+| mount-rwo | RWO mount/IO lifecycle | PASS (74 s) | Linear LV created on a node executor (`lvcreate` via the node nsenter path); cluster-controller log verified 0 LVM invocations |
+| consecutive-nodes | re-attach across nodes | PASS (33 s) | |
+| resize-offline | offline expansion | PASS (34 s) | Grow travels as a new `LinearLv` generation |
+| storage-reuse | PV delete + reuse | PASS (46 s) | Remove request deletes the LV on a node; `LinearLv` set drains to empty |
+
+Manual failover canon (same run, 100 GiB Linear PVCs): a Create claim
+whose executor kept failing on VG capacity stayed `Claimed`; after the
+lease expired a **second node stole it**, its existence probe saw no
+LV, and exactly one `lvcreate` succeeded — `Published` on the new
+executor with the ownership and binding tags present and precisely
+one LV in the VG.  Deleting the claimant PVCs routed the Removes
+through nodes (all `LinearLv` objects drained, LVs gone).  Two side
+findings: capacity pressure correctly parks a claim in bounded retries
+(no CSI-side timeout burn), and the `KubuSanStorage` wizard cannot
+bootstrap the *first* shared VG (`pvcreate` before the sanlock global
+lock exists) — filed as issue #370.
+
 ## Current state — container (Pod) tests on lab A
 
 Latest combined suite run 2026-11-26/27

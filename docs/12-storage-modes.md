@@ -172,8 +172,11 @@ Cons:
 > architecture note below and
 > [docs/2, Volume modes](2-architecture.md#volume-modes-and-the-blob-abstraction).
 > Linear volumes that already existed are unaffected either way
-> (attach, expand, snapshot rules, delete).  Lab verdicts for Linear
-> runs are recorded in [docs/10](10-test-status.md).
+> (attach, expand, snapshot rules, delete).  Validated on a three-node
+> OpenShift 4.22 cluster with real SAN LUNs (2026-12-13), including a
+> live lease failover of an in-flight request between nodes; the lab
+> verdicts for Linear runs are recorded in
+> [docs/10](10-test-status.md).
 
 > **Architecture (issue #304).**  The Linear LV lifecycle runs where
 > the host rights are: the cluster controller writes a
