@@ -981,7 +981,25 @@ func (s *ControllerServer) ControllerExpandVolume(ctx context.Context, req *csi.
 	}
 
 	err = s.client.WatchVolumeUntil(ctx, volume, func() bool {
-		return capacity <= volume.Status.SizeBytes
+		if capacity > volume.Status.SizeBytes {
+			return false
+		}
+		// KSA-07 (issue #305): for Linear volumes the enlarged size is
+		// published BEFORE the expansion's device work is done - the
+		// tail zeroing of the new space runs as a population stage on
+		// the executor node after the resize.  Size alone would
+		// acknowledge the resize with the wipe still running (and a
+		// restart between lvextend and zeroing would leave nothing to
+		// re-fail this ack), so the expansion counts complete only
+		// when the population stage reports done beside the size.
+		// That witness is always this expansion's: the resize pass
+		// marks DataSourceCompleted false (and that write survives
+		// restarts) BEFORE Status.SizeBytes grows, so a completed
+		// condition next to the grown size postdates this resize.
+		if volume.Spec.Mode == v1alpha1.VolumeModeLinear {
+			return meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionDataSourceCompleted)
+		}
+		return true
 	})
 	if err != nil {
 		// Issue #316 (KSA-17): abort on a fresh terminal Failed

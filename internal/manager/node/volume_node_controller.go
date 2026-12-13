@@ -144,7 +144,7 @@ func (r *VolumeNodeReconciler) quiescePopulation(
 		// holder's own detach flow to resolve - erroring here would
 		// only add requeue noise while the cluster waits.
 		if volume.Spec.Mode == v1alpha1.VolumeModeLinear {
-			if err := r.deactivateLinearForDeletion(ctx, volume); err != nil {
+			if err := r.deactivateLinearForDeletion(volume); err != nil {
 				log.Info("could not deactivate the deleting LV from this node", "error", err.Error())
 			}
 		}
@@ -156,7 +156,7 @@ func (r *VolumeNodeReconciler) quiescePopulation(
 		// restart that lost the worker map - may have left the LV
 		// active; it must not survive into the lvremove, and the
 		// witness below may only be stamped from reality.
-		if err := r.deactivateLinearForDeletion(ctx, volume); err != nil {
+		if err := r.deactivateLinearForDeletion(volume); err != nil {
 			// e.g. the device is still held by an orphaned worker of a
 			// previous manager life: error out, the requeue tries again.
 			return err
@@ -180,7 +180,7 @@ func (r *VolumeNodeReconciler) quiescePopulation(
 // this node.  An LV (or its VG) that this node cannot see is already
 // clear; anything else - a busy device most of all - is reported so
 // the caller can retry.
-func (r *VolumeNodeReconciler) deactivateLinearForDeletion(ctx context.Context, volume *v1alpha1.Volume) error {
+func (r *VolumeNodeReconciler) deactivateLinearForDeletion(volume *v1alpha1.Volume) error {
 	output, err := commands.Lvm("lvchange",
 		"--devicesfile", volume.Spec.VgName,
 		"--activate", "n",
