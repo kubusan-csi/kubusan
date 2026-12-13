@@ -13,10 +13,12 @@
 // the RBAC authorizer matches the ServiceAccount principal and its
 // groups exactly like a real token would).
 //
-// What envtest cannot cover: the OpenShift SCC API and the CSV form
-// of the same rules (no OLM here).  The SCC grant is already
-// name-scoped; the CSV shape is pinned by the YAML policy test in
-// internal/operator/csvpolicy (rbacpolicy_test.go).
+// What envtest cannot cover: the SCC API itself (no security.openshift.io
+// in the control plane) and the CSV form of the same rules (no OLM here).
+// The SCC name pins are still proven below — a SubjectAccessReview is
+// answered by the real RBAC authorizer from the rules alone, with or
+// without the kind existing; the CSV shape is pinned by the YAML policy
+// test in internal/operator/csvpolicy (rbacpolicy_test.go).
 
 package operands_test
 
@@ -27,11 +29,13 @@ import (
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
@@ -281,4 +285,99 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 		client.InNamespace("default")); !apierrors.IsForbidden(err) {
 		t.Errorf("listing pods in another namespace: got %v, want Forbidden", err)
 	}
+
+	// --- resourceNames pins (KSA-14) ------------------------------------
+
+	// The namespace grant must reach exactly the install namespaces:
+	// a real patch attempt against an unrelated one is Forbidden.
+	foreignNS := &unstructured.Unstructured{}
+	foreignNS.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
+	foreignNS.SetName("default")
+	if err := restricted.Patch(ctx, foreignNS, client.RawPatch(types.MergePatchType,
+		[]byte(`{"metadata":{"labels":{"kubusan.io/pwned":"true"}}}`))); !apierrors.IsForbidden(err) {
+		t.Errorf("patching an unrelated namespace: got %v, want Forbidden", err)
+	}
+
+	// The name pins for every pinned cluster-scoped kind, evaluated as
+	// SubjectAccessReviews for the operand identity: the authorizer
+	// answers from the very rules under test (and unlike real requests
+	// this also covers kinds envtest does not serve, which the SCC
+	// additions in the same table rely on).
+	operandSA := "system:serviceaccount:" + testNamespace + ":cluster-controller-manager"
+	operandGroups := []string{"system:serviceaccounts", "system:serviceaccounts:" + testNamespace}
+	for _, tc := range []struct {
+		what, group, resource, name, namespace, verb string
+		want                                         bool
+	}{
+		{"own CSIDriver readable", "storage.k8s.io", "csidrivers", "kubusan.io", "", "get", true},
+		{"own CSIDriver writable", "storage.k8s.io", "csidrivers", "kubusan.io", "", "update", true},
+		{"foreign CSIDriver readable", "storage.k8s.io", "csidrivers", "ebs.csi.aws.com", "", "get", false},
+		{"foreign CSIDriver writable", "storage.k8s.io", "csidrivers", "ebs.csi.aws.com", "", "update", false},
+		{"own PriorityClass writable", "scheduling.k8s.io", "priorityclasses", "kubusan-node-critical", "", "patch", true},
+		{"foreign PriorityClass writable", "scheduling.k8s.io", "priorityclasses", "user-critical", "", "patch", false},
+		{"own VolumeSnapshotClass writable", "snapshot.storage.k8s.io", "volumesnapshotclasses", "kubusan.io", "", "patch", true},
+		{"foreign VolumeSnapshotClass writable", "snapshot.storage.k8s.io", "volumesnapshotclasses", "cloud-vsc", "", "patch", false},
+		// StorageClass names are declared by administrators, so the
+		// grant stays name-free by design; the parser pins the
+		// provisioner instead (storageclasses.go).
+		{"declared StorageClass writable", "storage.k8s.io", "storageclasses", "site-class", "", "update", true},
+		{"install namespace patchable", "", "namespaces", "kubusan-system", "", "patch", true},
+		{"overlay namespace patchable", "", "namespaces", "openshift-storage", "", "patch", true},
+		{"unrelated namespace patchable", "", "namespaces", "kube-node-lease", "", "patch", false},
+		// SCC pins (KSA-14): envtest does not serve security.openshift.io,
+		// so real requests cannot reach it — the SubjectAccessReview is
+		// answered by the same RBAC authorizer from the rules alone, which
+		// is exactly what the name pins must prove, for a kind the
+		// control plane does not even have.
+		{"built-in privileged SCC readable", "security.openshift.io", "securitycontextconstraints", "privileged", "", "get", false},
+		{"built-in privileged SCC writable", "security.openshift.io", "securitycontextconstraints", "privileged", "", "update", false},
+		{"built-in privileged SCC patchable", "security.openshift.io", "securitycontextconstraints", "privileged", "", "patch", false},
+		{"built-in privileged SCC escalating", "security.openshift.io", "securitycontextconstraints", "privileged", "", "escalate", false},
+		{"own node SCC readable", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "get", true},
+		{"own node SCC writable", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "update", true},
+		{"own node SCC grantable", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "patch", true},
+		{"own node SCC escalating", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "escalate", true},
+		// Even its OWN SCC the operator token may only escalate grants
+		// into, never USE: SCC admission picks the most privileged SCC a
+		// service account can use, so a `use` grant would re-privilege
+		// the restricted operator pod (the proof pinned in docs/5).
+		{"operator may not use its own SCC", "security.openshift.io", "securitycontextconstraints", "kubusan-node", "", "use", false},
+		// SCC create is the documented collection exception: it binds
+		// nobody until a principal joins, and every grant path rides the
+		// name-pinned guard above (see the bootstrap yaml + csvpolicy).
+		{"SCC create is name-free by design", "security.openshift.io", "securitycontextconstraints", "whatever", "", "create", true},
+	} {
+		got := accessAllowed(ctx, t, operandSA, operandGroups, tc.group, tc.resource, tc.name, tc.namespace, tc.verb)
+		if got != tc.want {
+			t.Errorf("%s (%s %s/%s %q): allowed=%v, want %v",
+				tc.what, tc.verb, tc.group, tc.resource, tc.name, got, tc.want)
+		}
+	}
+}
+
+// accessAllowed asks the API server's authorizer (via SubjectAccessReview,
+// created by the admin client, evaluated against the same RBAC) whether
+// the given principal may perform the verb on the named resource.
+func accessAllowed(ctx context.Context, t *testing.T, user string, groups []string,
+	group, resource, name, namespace, verb string) bool {
+	t.Helper()
+	sar := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   user,
+			Groups: groups,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Group:     group,
+				Version:   "v1",
+				Resource:  resource,
+				Namespace: namespace,
+				Name:      name,
+				Verb:      verb,
+			},
+		},
+	}
+	if err := apiClient.Create(ctx, sar); err != nil {
+		t.Fatalf("SubjectAccessReview %s %s/%s %q in %q: %v",
+			verb, group, resource, name, namespace, err)
+	}
+	return sar.Status.Allowed
 }

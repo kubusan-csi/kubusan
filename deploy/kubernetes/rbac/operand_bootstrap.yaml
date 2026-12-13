@@ -6,8 +6,9 @@
 # the namespaced role in operand_daemonsets.yaml), the node
 # PriorityClass, the CSIDriver, the default VolumeSnapshotClass, the
 # aggregated view role, the privileged PSA labels on the driver
-# namespace - and grants the privileged SCC to the driver service
-# accounts on OpenShift.
+# namespace - and, on OpenShift, creates and grants its OWN privileged
+# SCC (kubusan-node) to the driver service accounts instead of editing
+# the built-in privileged one.
 #
 # See docs/5-operator.md ("Operand bootstrap").
 
@@ -24,9 +25,22 @@ rules:
   # suffices — see operand_daemonsets.yaml; on the OLM path
   # hack/generate_bundle.py folds it into the CSV's install.spec
   # .permissions, bounding it to the install namespace there too.
+  # csidrivers: the operand set names exactly one driver object,
+  # kubusan.io (deploy/kubernetes/csi/driver.yaml; the same name the
+  # CSI identity server registers via GetPluginInfo, config.Domain).
+  # The object-scoped verbs are pinned to it; the collection verbs
+  # stay name-free because RBAC cannot match create/list/watch against
+  # resourceNames (the authorizer sees no object name on a collection
+  # request — see the class guard in internal/operator/csvpolicy).
+  # A foreign CSIDriver would be product configuration, not a
+  # privilege, but the reconciler never touches one either.
   - apiGroups: [storage.k8s.io]
     resources: [csidrivers]
-    verbs: [get, list, watch, create, update, patch]
+    verbs: [list, watch, create]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers]
+    resourceNames: [kubusan.io]
+    verbs: [get, update, patch]
   # storageclasses: the administrator-declared classes of the
   # kubusan-storageclasses ConfigMap (storageclasses.go, docs/5
   # "Operator-managed storage classes").  Objects are cluster-scoped,
@@ -34,19 +48,38 @@ rules:
   # a namespaced configmaps rule (operand_daemonsets.yaml).  Update
   # stays escalation-safe the usual way: apply() only rewrites objects
   # carrying the kubusan.io/managed marker.
+  #
+  # Deliberately NOT resourceName-pinned: administrators choose the
+  # names, so no static set exists to pin.  What bounds the grant
+  # instead is the parser: a declaration that is not a canonical
+  # StorageClass for KubuSAN's own provisioner (kubusan.io) is
+  # rejected before apply (storageclasses.go, KSA-14), so this role
+  # can never make the operator write classes for foreign drivers.
   - apiGroups: [storage.k8s.io]
     resources: [storageclasses]
     verbs: [get, list, watch, create, update, patch]
+  # volumesnapshotclasses: the operand set ships exactly one default
+  # class, kubusan.io, named after the driver.  Same collection-verb
+  # split as csidrivers above.
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshotclasses]
-    verbs: [get, list, watch, create, update, patch]
+    verbs: [list, watch, create]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    resourceNames: [kubusan.io]
+    verbs: [get, update, patch]
   # priorityclasses: the kubusan-node-critical class the node DaemonSet
   # pod templates reference (deploy/kubernetes/priorityclass.yaml).
   # Created before the DaemonSets (applyOrder); preemption-relevant,
-  # deliberately not namespaced.
+  # deliberately not namespaced.  Same collection-verb split; the one
+  # object this operator maintains is named, and it is pinned.
   - apiGroups: [scheduling.k8s.io]
     resources: [priorityclasses]
-    verbs: [get, list, watch, create, update, patch]
+    verbs: [list, watch, create]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    resourceNames: [kubusan-node-critical]
+    verbs: [get, update, patch]
   # clusterroles: maintain the ONE ClusterRole the operand reconciler
   # owns, aggregate-kubusan-view.  Name-scoping is the whole point:
   # whoever can edit an aggregated role — or create a new one bearing
@@ -88,27 +121,49 @@ rules:
   - apiGroups: [kubusan.io]
     resources: [volumes, snapshots, thinpoollvs, linearlvs, nbdexports]
     verbs: [get, list, watch]
-  # namespaces: add the privileged pod-security labels to the driver
-  # namespace (merge patch, labels only).
+  # namespaces: add the privileged pod-security (and cluster-monitoring)
+  # labels to the driver namespace (merge patch, labels only).  The
+  # reconciler patches exactly its OWN install namespace —
+  # ensureNamespace reads only r.Namespace (= WATCH_NAMESPACE) — and
+  # the shipped install shapes land in exactly two names:
+  # kubusan-system (kustomize base and the documented OLM procedure,
+  # docs/1) and openshift-storage (the OpenShift overlay).  An
+  # installation that deliberately picks a different name must add it
+  # here; unrelated namespaces must never be reachable (KSA-14).
   - apiGroups: [""]
     resources: [namespaces]
+    resourceNames: [kubusan-system, openshift-storage]
     verbs: [get, patch]
   # serviceaccounts: existence checks before creating workloads.
   - apiGroups: [""]
     resources: [serviceaccounts]
     verbs: [get]
   # securitycontextconstraints (OpenShift only; inert elsewhere): the
-  # explicit user-list grant on the privileged SCC, i.e. what
-  # `oc adm policy add-scc-to-user privileged` does.  The grant guard
-  # ("you may only add users to an SCC you can use yourself") used to be
-  # satisfied by the operator's own use of the privileged SCC; since the
-  # self-service install the operator pod is restricted and must NOT be
-  # able to use it (else OLM would admit it under the privileged SCC and
-  # the restricted-boot proof would be hollow), so the guard rides on
-  # `escalate` for this one named SCC instead.
+  # operator's OWN kubusan-node SCC (deploy/kubernetes/scc/scc.yaml),
+  # which the operand reconciler creates and fills instead of editing
+  # the built-in privileged SCC (KSA-14: a stolen operand token must
+  # not be able to add arbitrary subjects to the cluster-wide
+  # privileged constraint — cluster-admin blast radius).
+  #
+  # The grant guard ("you may only add users to an SCC you can use
+  # yourself") is satisfied by `escalate` pinned to this one name: the
+  # operator pod itself stays restricted and must never be able to USE
+  # the SCC (else OLM would admit it privileged and the
+  # restricted-boot proof would be hollow), so `use` is granted only to
+  # the two node service accounts (kubusan-privileged-scc below).
+  #
+  # get/update/patch/escalate are name-pinned; create is the documented
+  # collection exception — RBAC cannot name-restrict create, and an
+  # operator that owns its SCC must be able to create it on a fresh
+  # cluster (the standard OpenShift operator pattern; create alone
+  # binds nobody — membership still rides the name-pinned escalate/
+  # grant guard, and the operand set only ever names kubusan-node).
   - apiGroups: [security.openshift.io]
     resources: [securitycontextconstraints]
-    resourceNames: [privileged]
+    verbs: [create]
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [kubusan-node]
     verbs: [get, update, patch, escalate]
 
 ---
@@ -126,12 +181,14 @@ subjects:
     namespace: kubusan-system
 
 ---
-# The privileged SCC for the two NODE driver service accounts, expressed
-# as an RBAC `use` rule instead of (or in addition to) the SCC's own user
-# list: the DaemonSet pods are privileged and SCC admission happens at
-# pod creation.  This is the primary mechanism on the kustomize-on-OCP
-# path (where the DaemonSets are applied directly, not by the operand
-# reconciler) and the belt-and-braces on the OLM path.
+# The kubusan-node SCC for the two NODE driver service accounts,
+# expressed as an RBAC `use` rule instead of (or in addition to) the
+# SCC's own user list: the DaemonSet pods are privileged and SCC
+# admission happens at pod creation.  This is the primary mechanism on
+# the kustomize-on-OCP path (where the DaemonSets are applied directly,
+# not by the operand reconciler) and the belt-and-braces on the OLM
+# path.  It is pinned to KubuSAN's own SCC, never the built-in
+# privileged one (KSA-14).
 #
 # The two CSV service accounts (cluster-controller-manager,
 # csi-controller-plugin) are deliberately NOT subjects: since the
@@ -151,7 +208,7 @@ metadata:
 rules:
   - apiGroups: [security.openshift.io, securitycontextconstraints.openshift.io]
     resources: [securitycontextconstraints]
-    resourceNames: [privileged]
+    resourceNames: [kubusan-node]
     verbs: [use]
 
 ---

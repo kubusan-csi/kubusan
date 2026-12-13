@@ -38,16 +38,26 @@ const (
 	// reconciler to update an existing object.
 	ManagedValue = "true"
 
-	// privilegedSCC is the OpenShift SecurityContextConstraint the node
-	// driver pods need (privileged + hostPID).  The reconciler grants it
-	// to them before creating the workloads: pods without it would sit in
-	// CreateContainerConfigError (ocp4bm UAT finding), and SCC admission
-	// is checked at pod creation, so a grant racing the DaemonSets from
-	// the same pass is too late.  The two CSV deployments (the operator
-	// itself, the CSI controller plugin) are restricted since the
-	// self-service install and are deliberately NOT granted: they must
-	// be admitted by restricted-v2.
-	privilegedSCC = "privileged"
+	// nodeSCCName is the OpenShift SecurityContextConstraint the node
+	// driver pods need (privileged + hostPID).  KubuSAN OWNS this SCC
+	// (deploy/kubernetes/scc/scc.yaml rides the embedded operand set):
+	// the reconciler creates it and grants it to the node service
+	// accounts before creating the workloads — pods without it would
+	// sit in CreateContainerConfigError (ocp4bm UAT finding), and SCC
+	// admission is checked at pod creation, so a grant racing the
+	// DaemonSets from the same pass is too late.  It replaced the
+	// built-in `privileged` SCC (KSA-14): the operand token's escalate
+	// is pinned to this one kubusan-owned name, so a stolen token can
+	// neither re-grant nor widen the cluster-wide constraint every
+	// privileged workload on the platform depends on.  The two CSV
+	// deployments (the operator itself, the CSI controller plugin) are
+	// restricted since the self-service install and are deliberately
+	// NOT granted: they must be admitted by restricted-v2.
+	nodeSCCName = "kubusan-node"
+
+	// sccKind is the operand kind ensureNodeSCC owns; the generic
+	// apply loop skips it (its users list is shared state).
+	sccKind = "SecurityContextConstraints"
 
 	// sccAPIGroupVersion is where the SCC API lives.  The RBAC `use`
 	// rules reference it under both group spellings (see
@@ -115,12 +125,13 @@ const (
 )
 
 // DriverServiceAccounts are the service accounts of the two privileged
-// node workloads; the privileged SCC is granted to them on OpenShift.
-// The names match deploy/kubernetes (and the CSV permissions OLM derives
-// from it, which carry the RBAC `use` rule for the same accounts).  The
-// operator's own service accounts are not on the list: their pods are
-// restricted since the self-service install, and a `use` grant would
-// make SCC admission prefer the privileged SCC for them.
+// node workloads; the operator's kubusan-node SCC is granted to them on
+// OpenShift.  The names match deploy/kubernetes (and the CSV
+// permissions OLM derives from it, which carry the RBAC `use` rule for
+// the same accounts).  The operator's own service accounts are not on
+// the list: their pods are restricted since the self-service install,
+// and a `use` grant would make SCC admission prefer the privileged SCC
+// for them.
 var DriverServiceAccounts = []string{
 	"node-controller-manager",
 	"csi-node-plugin",
@@ -251,9 +262,10 @@ func (r *Reconciler) Start(ctx context.Context) error {
 }
 
 // Reconcile runs one level-triggered pass.  Order matters (ocp4bm UAT):
-// PSA labels first, then the privileged SCC grants, then the workloads.
-// It continues past individual operand failures and returns the joined
-// errors, so one flaky step does not hide progress on the others.
+// PSA labels first, then the node SCC (created if absent, then
+// granted), then the workloads.  It continues past individual operand
+// failures and returns the joined errors, so one flaky step does not
+// hide progress on the others.
 func (r *Reconciler) Reconcile(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
 
@@ -264,10 +276,10 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		// of the pass cannot succeed; report and retry.
 		return fmt.Errorf("ensuring namespace %q PSA labels: %w", r.Namespace, err)
 	}
-	if err := r.grantPrivilegedSCC(ctx); err != nil {
+	if err := r.ensureNodeSCC(ctx); err != nil {
 		// Same reasoning: pods created now would fail SCC admission and
 		// the DaemonSet rollout would CrashLoop until the next grant.
-		return fmt.Errorf("granting the %q SCC: %w", privilegedSCC, err)
+		return fmt.Errorf("ensuring the %q SCC: %w", nodeSCCName, err)
 	}
 
 	// CR-declared runtime tuning (#131) rides on this pass: the
@@ -283,6 +295,13 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 
 	for _, desired := range objs {
 		kind := desired.GetKind()
+		if kind == sccKind {
+			// The grant step above owns this operand (ensureNodeSCC):
+			// its users list is SHARED state that cluster administrators
+			// edit concurrently, and apply()'s full-object Update would
+			// squash whatever they added between two passes.
+			continue
+		}
 		if gate, gated := gatedResources[kind]; gated {
 			present, err := resourcePresent(r.APIPresence, gate.groupVersion, gate.resource)
 			if err != nil {
@@ -750,16 +769,29 @@ func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 	return nil
 }
 
-// grantPrivilegedSCC adds the node driver service accounts to the users
-// of the privileged SCC - the explicit grant that `oc adm policy
-// add-scc-to-user privileged -z ... -n <ns>` performs, so admins see the
-// principals where they expect them.  The RBAC `use` rules the CSV
-// derives from deploy/kubernetes/rbac/operand_bootstrap.yaml are the
-// primary mechanism for those same accounts; this is the belt.  The
-// operator grants the SCC without using it itself: the operand-bootstrap
-// rules carry `escalate` for this one named SCC (see that file for why
-// the operator's own service accounts must not be able to `use` it).
-// Skipped quietly on clusters without the SCC API.
+// ensureNodeSCC owns the operator's own kubusan-node SCC
+// (deploy/kubernetes/scc/scc.yaml, riding the embedded operand set):
+// missing → create it with the node driver service accounts already in
+// its users list (so the DaemonSets created later in the SAME pass are
+// admissible); present → add the accounts to whatever list is there.
+// That is the explicit grant `oc adm policy add-scc-to-user` performs,
+// so admins see the principals where they expect them; the RBAC `use`
+// rules the CSV derives from deploy/kubernetes/rbac/operand_bootstrap.
+// yaml are the belt-and-braces for those same accounts.
+//
+// Creating this SCC instead of editing the built-in `privileged` one is
+// the KSA-14 fix: the operand-bootstrap rules pin get/update/patch/
+// escalate to this single kubusan-owned name, so a stolen operand
+// token cannot touch the platform's shared constraints.  (Create itself
+// cannot be name-pinned — RBAC has no object name on a collection
+// request — which is harmless here: a fresh SCC binds no workload until
+// a principal joins it, and every path that adds principals rides the
+// name-pinned grant guard.)
+//
+// The operator grants the SCC without ever being able to USE it: SCC
+// admission picks the most privileged SCC a service account can use,
+// so a `use` grant on the operator's own accounts would silently
+// re-privilege the restricted operator pod.
 //
 // The users list is a SHARED resource: cluster administrators (and
 // other automation) edit it concurrently.  A plain merge patch applies
@@ -768,8 +800,10 @@ func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 // is the upstream optimistic-concurrency idiom: patch with a
 // resourceVersion precondition (MergeFromWithOptimisticLock) and retry
 // the whole Get→merge→Patch on Conflict, so every attempt merges into
-// the freshly read list.
-func (r *Reconciler) grantPrivilegedSCC(ctx context.Context) error {
+// the freshly read list.  The SCC SPEC is converged by deletion: delete
+// the object and the next pass recreates it from the embedded manifest.
+// Skipped quietly on clusters without the SCC API.
+func (r *Reconciler) ensureNodeSCC(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
 	present, err := resourcePresent(r.APIPresence, sccAPIGroupVersion, sccResource)
 	if err != nil {
@@ -780,12 +814,47 @@ func (r *Reconciler) grantPrivilegedSCC(ctx context.Context) error {
 		return nil
 	}
 
-	logger = logger.WithValues("scc", privilegedSCC)
-	key := client.ObjectKey{Name: privilegedSCC}
-	var added int
+	logger = logger.WithValues("scc", nodeSCCName)
+	key := client.ObjectKey{Name: nodeSCCName}
+	principals := make([]string, 0, len(DriverServiceAccounts))
+	for _, sa := range DriverServiceAccounts {
+		principals = append(principals, fmt.Sprintf("system:serviceaccount:%s:%s", r.Namespace, sa))
+	}
+	var created, added int
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		obj := newSCC()
-		if err := r.Client.Get(ctx, key, obj); err != nil {
+		err := r.Client.Get(ctx, key, obj)
+		if apierrors.IsNotFound(err) {
+			wanted := findSCC(r.desired())
+			if wanted == nil {
+				// The operand set carries no SCC spec (a hand-trimmed
+				// set in tests); without one there is nothing to
+				// create.  Never fail the pass over it.
+				logger.V(1).Info("no kubusan-node SCC exists and the operand set carries no spec for it; skipping")
+				return nil
+			}
+			fresh := wanted.DeepCopy()
+			labels := fresh.GetLabels()
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			labels[ManagedLabel] = ManagedValue
+			fresh.SetLabels(labels)
+			if err := unstructured.SetNestedStringSlice(fresh.Object, principals, "users"); err != nil {
+				return err
+			}
+			if err := r.Client.Create(ctx, fresh); err != nil {
+				if apierrors.IsAlreadyExists(err) {
+					// Created between Get and Create; next pass merges
+					// the users list.
+					return nil
+				}
+				return err
+			}
+			created = len(principals)
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		users, _, err := unstructured.NestedStringSlice(obj.Object, "users")
@@ -793,8 +862,7 @@ func (r *Reconciler) grantPrivilegedSCC(ctx context.Context) error {
 			return fmt.Errorf("reading SCC users: %w", err)
 		}
 		desired := append([]string(nil), users...)
-		for _, sa := range DriverServiceAccounts {
-			principal := fmt.Sprintf("system:serviceaccount:%s:%s", r.Namespace, sa)
+		for _, principal := range principals {
 			if !slices.Contains(desired, principal) {
 				desired = append(desired, principal)
 			}
@@ -814,16 +882,28 @@ func (r *Reconciler) grantPrivilegedSCC(ctx context.Context) error {
 		added = len(desired) - len(users)
 		return nil
 	})
-	if apierrors.IsNotFound(err) {
-		logger.Info("SCC API is present but the privileged SCC does not exist; skipping grants")
-		return nil
-	}
 	if err != nil {
 		return err
 	}
+	if created > 0 {
+		logger.Info("created the operator-owned node SCC with the driver service accounts granted",
+			"namespace", r.Namespace)
+	}
 	if added > 0 {
-		logger.Info("granted the privileged SCC to the driver service accounts",
+		logger.Info("granted the node SCC to the driver service accounts",
 			"namespace", r.Namespace, "added", added)
+	}
+	return nil
+}
+
+// findSCC returns the SecurityContextConstraints operand of the desired
+// set (the spec ensureNodeSCC creates from), or nil when the set
+// carries none.
+func findSCC(objs []*unstructured.Unstructured) *unstructured.Unstructured {
+	for _, o := range objs {
+		if o.GetKind() == sccKind {
+			return o
+		}
 	}
 	return nil
 }

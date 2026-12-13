@@ -19,3 +19,7 @@ resources:
   # embedded operand set, where the reconciler gates the monitoring
   # kinds on API presence.
   - ../../deploy/kubernetes/metrics
+  # KubuSAN's own privileged SCC (issue #318): rides the embedded
+  # operand set like the monitoring pair; the reconciler creates it
+  # only where the security.openshift.io API exists.
+  - ../../deploy/kubernetes/scc

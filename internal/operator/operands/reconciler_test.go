@@ -446,7 +446,7 @@ func sccObject(users ...string) *unstructured.Unstructured {
 	obj.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: "security.openshift.io", Version: "v1", Kind: "SecurityContextConstraints",
 	})
-	obj.SetName("privileged")
+	obj.SetName("kubusan-node")
 	if err := unstructured.SetNestedStringSlice(obj.Object, users, "users"); err != nil {
 		panic(err)
 	}
@@ -493,7 +493,7 @@ func TestSCCGrant(t *testing.T) {
 	}
 
 	scc := sccObject()
-	if err := cl.Get(ctx, client.ObjectKey{Name: "privileged"}, scc); err != nil {
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, scc); err != nil {
 		t.Fatal(err)
 	}
 	users, _, err := unstructured.NestedStringSlice(scc.Object, "users")
@@ -503,7 +503,7 @@ func TestSCCGrant(t *testing.T) {
 	for _, sa := range operands.DriverServiceAccounts {
 		want := "system:serviceaccount:" + testNamespace + ":" + sa
 		if !slices.Contains(users, want) {
-			t.Errorf("privileged SCC users missing %q (have %v)", want, users)
+			t.Errorf("kubusan-node SCC users missing %q (have %v)", want, users)
 		}
 	}
 	if !slices.Contains(users, "system:serviceaccount:other:existing") {
@@ -514,7 +514,7 @@ func TestSCCGrant(t *testing.T) {
 	if err := r.Reconcile(ctx); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
-	if err := cl.Get(ctx, client.ObjectKey{Name: "privileged"}, scc); err != nil {
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, scc); err != nil {
 		t.Fatal(err)
 	}
 	again, _, _ := unstructured.NestedStringSlice(scc.Object, "users")
@@ -529,7 +529,7 @@ func TestSCCGrant(t *testing.T) {
 	}
 }
 
-// TestSCCGrantConflictRetry pins the retry contract: the privileged SCC's
+// TestSCCGrantConflictRetry pins the retry contract: the node SCC's
 // users list is edited concurrently by cluster administrators, and a
 // plain merge patch would silently overwrite whatever they added in
 // the read-modify-write gap.  The interceptor writes an
@@ -566,7 +566,7 @@ func TestSCCGrantConflictRetry(t *testing.T) {
 					// The administrator grants someone else first; our
 					// preconditioned patch loses the race.
 					fresh := sccObject()
-					if err := c.Get(ctx, client.ObjectKey{Name: "privileged"}, fresh); err != nil {
+					if err := c.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, fresh); err != nil {
 						return err
 					}
 					users, _, err := unstructured.NestedStringSlice(fresh.Object, "users")
@@ -583,7 +583,7 @@ func TestSCCGrantConflictRetry(t *testing.T) {
 					return apierrors.NewConflict(
 						schema.GroupResource{Group: "security.openshift.io",
 							Resource: "securitycontextconstraints"},
-						"privileged", errors.New("admin updated the SCC first"))
+						"kubusan-node", errors.New("admin updated the SCC first"))
 				}
 				return c.Patch(ctx, obj, patch, opts...)
 			},
@@ -597,7 +597,7 @@ func TestSCCGrantConflictRetry(t *testing.T) {
 		t.Errorf("expected the grant to retry after the Conflict, saw %d patch attempts", patchCalls)
 	}
 	scc := sccObject()
-	if err := cl.Get(ctx, client.ObjectKey{Name: "privileged"}, scc); err != nil {
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, scc); err != nil {
 		t.Fatal(err)
 	}
 	users, _, err := unstructured.NestedStringSlice(scc.Object, "users")
@@ -616,36 +616,69 @@ func TestSCCGrantConflictRetry(t *testing.T) {
 	}
 }
 
-// TestSCCGrantBeforeDaemonSets covers the ocp4bm lesson: on an OpenShift
-// cluster where the SCC step fails, the pass must abort before creating
-// the workloads (their pods would CrashLoop) and say why.
-func TestSCCGrantBeforeDaemonSets(t *testing.T) {
+// TestNodeSCCCreatedBeforeDaemonSets covers the KSA-14 SCC ownership
+// plus the ocp4bm lesson: on a fresh OpenShift cluster the operator's
+// own kubusan-node SCC does not exist yet, so the grant step must
+// CREATE it — node service accounts already granted — before the
+// workloads are applied; pods admitted without it would CrashLoop.
+func TestNodeSCCCreatedBeforeDaemonSets(t *testing.T) {
 	ctx := context.Background()
-	scc := sccObject()
-	// Make the SCC unreadable by deleting it *and* having the client fail
-	// on create-time lookups is contrived; instead: the API is announced
-	// but the privileged object is gone → skip grants, continue (the
-	// cluster admin removed the constraint on purpose).
-	cl := fake.NewClientBuilder().
-		WithScheme(sccScheme(t)).
-		WithObjects(&namespaceObject, scc).
-		Build()
-	// Remove it while the API stays announced via the stub.
-	if err := cl.Delete(ctx, scc); err != nil {
-		t.Fatal(err)
-	}
-	r := &operands.Reconciler{
-		Client:      cl,
-		APIPresence: sccStub(),
-		Namespace:   testNamespace,
-	}
+	// Fresh cluster: the SCC API is announced, no SCC object exists.
+	cl := fakeBuilder(t).Build()
+	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
 	if err := r.Reconcile(ctx); err != nil {
-		t.Fatalf("missing privileged SCC must be a skip, not an error: %v", err)
+		t.Fatalf("pass on a cluster without the operator SCC: %v", err)
+	}
+	scc := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, scc); err != nil {
+		t.Fatalf("the pass must create the operator's own SCC: %v", err)
+	}
+	if scc.GetLabels()[operands.ManagedLabel] != operands.ManagedValue {
+		t.Error("the created SCC lacks the kubusan.io/managed marker")
+	}
+	users, _, _ := unstructured.NestedStringSlice(scc.Object, "users")
+	for _, sa := range operands.DriverServiceAccounts {
+		want := "system:serviceaccount:" + testNamespace + ":" + sa
+		if !slices.Contains(users, want) {
+			t.Errorf("created SCC users missing %q (have %v)", want, users)
+		}
 	}
 	ds := &appsv1.DaemonSet{}
 	if err := cl.Get(ctx,
 		client.ObjectKey{Namespace: testNamespace, Name: "node-controller-manager"}, ds); err != nil {
-		t.Errorf("workloads should still be created when no privileged SCC exists: %v", err)
+		t.Errorf("workloads should be created in the same pass as the SCC: %v", err)
+	}
+}
+
+// The ocp4bm half: when the SCC step FAILS, the pass must abort before
+// creating any privileged workload and say why — pods created without
+// an admissible SCC sit in CrashLoop.
+func TestSCCStepFailureBlocksWorkloads(t *testing.T) {
+	ctx := context.Background()
+	cl := fakeBuilder(t).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object,
+			opts ...client.CreateOption) error {
+			if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "SecurityContextConstraints" {
+				return apierrors.NewForbidden(
+					schema.GroupResource{Group: "security.openshift.io",
+						Resource: "securitycontextconstraints"},
+					"kubusan-node", errors.New("simulated: escalate refused"))
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}).Build()
+	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
+	err := r.Reconcile(ctx)
+	if err == nil {
+		t.Fatal("a refused SCC step must fail the pass")
+	}
+	if !strings.Contains(err.Error(), "kubusan-node") {
+		t.Errorf("the error must name the SCC, got: %v", err)
+	}
+	ds := &appsv1.DaemonSet{}
+	if err := cl.Get(ctx,
+		client.ObjectKey{Namespace: testNamespace, Name: "node-controller-manager"}, ds); !apierrors.IsNotFound(err) {
+		t.Errorf("no privileged workload may exist when the SCC step failed (got %v)", err)
 	}
 }
 

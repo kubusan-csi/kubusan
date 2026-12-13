@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# KubuSAN's own privileged SCC (issue #318 / KSA-14): the node
+# workloads' SecurityContextConstraint, created and granted by the
+# operator instead of editing the built-in `privileged` SCC.
+#
+# Deliberately NOT part of ../kustomization.yaml: the
+# security.openshift.io API does not exist on plain Kubernetes, and a
+# plain cluster must stay able to apply the base.  OpenShift users get
+# it through the deploy/openshift overlay; on the OLM path this same
+# object rides the embedded operand set (hack/generate_operands.py),
+# where the operand reconciler creates it — gated on the SCC API's
+# presence, so plain Kubernetes passes skip it (docs/5-operator.md).
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - scc.yaml

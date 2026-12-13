@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# KubuSAN's own privileged SCC for the two node workloads
+# (node-controller-manager, csi-node-plugin).  The operator creates and
+# fills it (operand reconciler, "SCC bootstrap" in docs/5-operator.md);
+# kustomize installs apply it up front so pods are admissible from the
+# first second.
+#
+# Why not the built-in `privileged` SCC (KSA-14): granting the node
+# service accounts membership there means editing the cluster-wide SCC
+# every other privileged workload depends on, and the operand token
+# needs escalate on that shared object to do it.  An operator-owned SCC
+# keeps the built-ins untouched: the token's escalate is pinned to this
+# one name, and a compromised operand token can neither re-grant the
+# platform's privileged SCC nor silently widen it.
+#
+# The rights mirror what the node workloads actually need: privileged
+# containers (device/LVM plumbing), hostPID for the lock daemons' peer
+# checks, hostPath for the driver sockets and /dev, and no host network,
+# ports, IPC or extra capabilities.
+#
+# users is deliberately empty: admission works through the RBAC `use`
+# rule (ClusterRole kubusan-privileged-scc in
+# deploy/kubernetes/rbac/operand_bootstrap.yaml, bound to the node
+# service accounts), and the operator adds the two service accounts
+# here as an explicit, visible grant — the same change
+# `oc adm policy add-scc-to-user` makes.
+
+---
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: kubusan-node
+allowPrivilegedContainer: true
+allowHostDirVolumePlugin: true
+priority:
+allowHostNetwork: false
+allowHostPorts: false
+allowedCapabilities: []
+allowHostPID: true
+allowHostIPC: false
+readOnlyRootFilesystem: false
+requiredDropCapabilities: []
+defaultAddCapabilities: []
+runAsUser:
+  type: RunAsAny
+seLinuxContext:
+  type: MustRunAs
+fsGroup:
+  type: MustRunAs
+supplementalGroups:
+  type: RunAsAny
+volumes:
+  - configMap
+  - emptyDir
+  - hostPath
+  - persistentVolumeClaim
+  - secret

@@ -26,7 +26,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.21.0
-    createdAt: '2026-12-12T22:54:48Z'
+    createdAt: '2026-12-12T23:41:06Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -58,9 +58,10 @@ spec:
     \n**After installing this operator** nothing else is required for the\ndriver\
     \ itself: the operator creates and maintains the node DaemonSets,\nthe CSIDriver\
     \ object, the default VolumeSnapshotClass (once the\nexternal-snapshotter\
-    \ CRDs exist), the aggregated `view` role and — on\nOpenShift — the privileged\
-    \ SCC grants. You only need to add your own\nStorageClasses; they encode site\
-    \ choices (volume group names, resize\nbehavior).\n"
+    \ CRDs exist), the aggregated `view` role and — on\nOpenShift — its own privileged\
+    \ SCC (`kubusan-node`) with the node\nservice accounts granted; the built-in\
+    \ `privileged` SCC stays\nuntouched. You only need to add your own\nStorageClasses;\
+    \ they encode site choices (volume group names, resize\nbehavior).\n"
   keywords:
   - storage
   - csi
@@ -706,10 +707,17 @@ spec:
           resources:
           - csidrivers
           verbs:
-          - get
           - list
           - watch
           - create
+        - apiGroups:
+          - storage.k8s.io
+          resourceNames:
+          - kubusan.io
+          resources:
+          - csidrivers
+          verbs:
+          - get
           - update
           - patch
         - apiGroups:
@@ -728,10 +736,17 @@ spec:
           resources:
           - volumesnapshotclasses
           verbs:
-          - get
           - list
           - watch
           - create
+        - apiGroups:
+          - snapshot.storage.k8s.io
+          resourceNames:
+          - kubusan.io
+          resources:
+          - volumesnapshotclasses
+          verbs:
+          - get
           - update
           - patch
         - apiGroups:
@@ -739,10 +754,17 @@ spec:
           resources:
           - priorityclasses
           verbs:
-          - get
           - list
           - watch
           - create
+        - apiGroups:
+          - scheduling.k8s.io
+          resourceNames:
+          - kubusan-node-critical
+          resources:
+          - priorityclasses
+          verbs:
+          - get
           - update
           - patch
         - apiGroups:
@@ -775,6 +797,9 @@ spec:
           - watch
         - apiGroups:
           - ''
+          resourceNames:
+          - kubusan-system
+          - openshift-storage
           resources:
           - namespaces
           verbs:
@@ -788,8 +813,14 @@ spec:
           - get
         - apiGroups:
           - security.openshift.io
+          resources:
+          - securitycontextconstraints
+          verbs:
+          - create
+        - apiGroups:
+          - security.openshift.io
           resourceNames:
-          - privileged
+          - kubusan-node
           resources:
           - securitycontextconstraints
           verbs:
@@ -981,7 +1012,7 @@ spec:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
           resourceNames:
-          - privileged
+          - kubusan-node
           resources:
           - securitycontextconstraints
           verbs:

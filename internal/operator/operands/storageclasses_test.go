@@ -166,6 +166,48 @@ func TestDeclaredStorageClassesUpdateMarked(t *testing.T) {
 	}
 }
 
+// The provisioner pin (KSA-14) in both directions: the driver's own
+// provisioner (config.Domain, i.e. the name GetPluginInfo registers)
+// is accepted, anything else names the offending value in the error.
+func TestDeclaredStorageClassesProvisionerPin(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		provisioner string
+		wantErr     bool
+	}{
+		{"kubusan", "kubusan.io", false},
+		{"kubernetes in-tree", "kubernetes.io/aws-ebs", true},
+		{"other csi driver", "ebs.csi.aws.com", true},
+		{"near miss", "kubusan.io.evil", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			decl := "apiVersion: storage.k8s.io/v1\nkind: StorageClass\n" +
+				"metadata:\n  name: pinned\nprovisioner: " + tc.provisioner + "\n"
+			cl := fakeBuilder(t, declConfigMap(map[string]string{"01": decl})).Build()
+			r := &operands.Reconciler{
+				Client: cl, APIPresence: sccStub(), Namespace: testNamespace,
+				Manifests: []*unstructured.Unstructured{},
+			}
+			err := r.Reconcile(ctx)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("foreign provisioner %q accepted", tc.provisioner)
+				}
+				if !strings.Contains(err.Error(), tc.provisioner) ||
+					!strings.Contains(err.Error(), "kubusan.io") {
+					t.Errorf("error must name both the foreign provisioner and the driver, got: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the driver's own provisioner must be accepted: %v", err)
+			}
+			getStorageClass(t, cl, "pinned")
+		})
+	}
+}
+
 // Without the ConfigMap the pass must not touch StorageClasses at all
 // — installs following docs/1 Step 3 keep their manual contract.
 func TestNoDeclarationConfigMapNoClasses(t *testing.T) {
@@ -188,14 +230,20 @@ func TestNoDeclarationConfigMapNoClasses(t *testing.T) {
 	}
 }
 
-// A declaration entry that is not a StorageClass, or lacks a name,
-// fails loudly: silently skipping it would recreate the silent-loss
-// failure the feature closes.
+// A declaration entry that is not a canonical, kubusan-provisioned
+// StorageClass, or lacks a name, fails loudly: silently skipping it
+// would recreate the silent-loss failure the feature closes, and a
+// foreign provisioner must be rejected outright (KSA-14: the operator's
+// storageclasses RBAC is not name-pinned, so the parser is the guard
+// that keeps it from writing classes for other drivers).
 func TestDeclaredStorageClassesRejectBadEntries(t *testing.T) {
 	for name, data := range map[string]string{
-		"wrong kind":  "apiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n  name: x\n",
-		"no name":     "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nprovisioner: kubusan.io\n",
-		"broken yaml": "\t-not: yaml\n",
+		"wrong kind":     "apiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n  name: x\n",
+		"no name":        "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nprovisioner: kubusan.io\n",
+		"broken yaml":    "\t-not: yaml\n",
+		"foreign prov":   "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: x\nprovisioner: kubernetes.io/aws-ebs\n",
+		"no provisioner": "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: x\n",
+		"foreign gvk":    "apiVersion: storage.k8s.io/v1beta1\nkind: StorageClass\nmetadata:\n  name: x\nprovisioner: kubusan.io\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()

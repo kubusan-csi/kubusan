@@ -48,7 +48,12 @@ HEADER = (
 # reconciler gates them on API availability.  Listed here to keep the
 # generator honest if the set grows.
 GATED_KINDS = {"VolumeSnapshotClass", "ServiceMonitor", "PrometheusRule",
-               "NetworkPolicy"}
+               "NetworkPolicy",
+               # The SCC operand is API-gated like the rest; the
+               # reconciler's grant step (not the generic apply loop)
+               # creates and fills it, see internal/operator/operands
+               # ensureNodeSCC.
+               "SecurityContextConstraints"}
 
 
 def operand_objects(docs):

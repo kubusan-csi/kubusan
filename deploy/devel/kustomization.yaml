@@ -34,17 +34,13 @@ configMapGenerator:
       - shortname-start=d
 
 replacements:
-  - source:
-      kind: SecurityContextConstraints
-      fieldPath: metadata.namespace
-    targets:
-      - select:
-          kind: SecurityContextConstraints
-        options:
-          delimiter: ':'
-          index: 2
-        fieldPaths:
-          - users.*
+  # (removed) rewriting the SCC users list into the devel namespace: the
+  # operator-owned kubusan-node SCC (KSA-14) ships with an empty users
+  # list on purpose.  Devel admission rides the RBAC `use` rule of the
+  # operand bootstrap - the ClusterRoleBinding is namespaced, so under
+  # `namespace: kubusan-devel` it already binds the devel service
+  # accounts - and the operand reconciler adds the explicit user grant
+  # for the devel namespace at runtime.
   - source:
       kind: ConfigMap
       name: devel-configmap

@@ -9,7 +9,8 @@
 #   deploy/operator/extras/
 #                       cluster-scoped objects OLM cannot install from a
 #                       bundle (Namespace, CSIDriver, VolumeSnapshotClass,
-#                       PriorityClass, the aggregated view ClusterRole)
+#                       PriorityClass, the SecurityContextConstraints, the
+#                       aggregated view ClusterRole)
 #                       plus the node DaemonSets.  The operator's operand
 #                       reconciler (internal/operator/operands) creates
 #                       and maintains these itself starting with 0.18;
@@ -232,7 +233,9 @@ Kubernetes-managed volumes using LVM.
 driver itself: the operator creates and maintains the node DaemonSets,
 the CSIDriver object, the default VolumeSnapshotClass (once the
 external-snapshotter CRDs exist), the aggregated `view` role and — on
-OpenShift — the privileged SCC grants. You only need to add your own
+OpenShift — its own privileged SCC (`kubusan-node`) with the node
+service accounts granted; the built-in `privileged` SCC stays
+untouched. You only need to add your own
 StorageClasses; they encode site choices (volume group names, resize
 behavior).
 """
@@ -363,6 +366,13 @@ def split_objects(docs):
             out["serviceaccounts"].append(name)
         elif kind in ("Namespace", "CSIDriver", "VolumeSnapshotClass",
                       "PriorityClass",
+                      # KubuSAN's own privileged SCC (issue #318): not
+                      # on the bundle allow-list either; the operand
+                      # reconciler's grant step creates it where the
+                      # security.openshift.io API exists, the extras
+                      # directory carries it for kustomize users and
+                      # uninstall.
+                      "SecurityContextConstraints",
                       # Metrics surface (issue #285): a Service and the
                       # two monitoring.coreos.com kinds have no CSV
                       # representation; the operand reconciler creates
@@ -702,6 +712,8 @@ def main():
         "CSIDriver": lambda o: "csidriver.yaml",
         "VolumeSnapshotClass": lambda o: "volume-snapshot-class.yaml",
         "PriorityClass": lambda o: f"{o['metadata']['name']}.priorityclass.yaml",
+        # KubuSAN's own privileged SCC (issue #318).
+        "SecurityContextConstraints": lambda o: f"{o['metadata']['name']}.scc.yaml",
         "ClusterRole": lambda o: f"{o['metadata']['name']}.clusterrole.yaml",
         # Metrics surface (issue #285) and the foreign-subject scrape
         # RBAC that no CSV entry can express.

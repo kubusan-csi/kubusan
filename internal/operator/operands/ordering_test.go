@@ -158,12 +158,12 @@ func TestNamespaceLabelsVetoedByPolicy(t *testing.T) {
 	}
 }
 
-// TestCSVServiceAccountsNotGrantedPrivilegedSCC pins the least-privilege
+// TestCSVServiceAccountsNotGrantedNodeSCC pins the least-privilege
 // decision of the self-service install: only the two node workloads are
 // granted. Granting the operator's or the CSI controller's service
 // account would make SCC admission prefer the privileged SCC for their
 // pods and hollow out the restricted-boot proof.
-func TestCSVServiceAccountsNotGrantedPrivilegedSCC(t *testing.T) {
+func TestCSVServiceAccountsNotGrantedNodeSCC(t *testing.T) {
 	ctx := context.Background()
 	cl := fake.NewClientBuilder().
 		WithScheme(sccScheme(t)).
@@ -175,7 +175,7 @@ func TestCSVServiceAccountsNotGrantedPrivilegedSCC(t *testing.T) {
 	}
 
 	scc := sccObject()
-	if err := cl.Get(ctx, client.ObjectKey{Name: "privileged"}, scc); err != nil {
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, scc); err != nil {
 		t.Fatal(err)
 	}
 	users, _, err := unstructured.NestedStringSlice(scc.Object, "users")
@@ -186,7 +186,7 @@ func TestCSVServiceAccountsNotGrantedPrivilegedSCC(t *testing.T) {
 		principal := "system:serviceaccount:" + testNamespace + ":" + sa
 		for _, u := range users {
 			if u == principal {
-				t.Errorf("privileged SCC users contains %q; CSV pods must not be granted", principal)
+				t.Errorf("kubusan-node SCC users contains %q; CSV pods must not be granted", principal)
 			}
 		}
 	}
