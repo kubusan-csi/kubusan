@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -39,6 +40,12 @@ type VolumeNodeReconciler struct {
 	client.Client
 	Scheme  *runtime.Scheme
 	workers *workers.Workers
+
+	// workersOnce guards the lazy initialization in workersFor(), so a
+	// reconciler assembled outside SetUpVolumeNodeReconciler (tests)
+	// still gets one shared worker registry instead of a nil dereference
+	// on the deletion barrier.
+	workersOnce sync.Once
 
 	// APIReader reads straight from the API server, bypassing the informer
 	// cache. Issue #73: decisions that park a (suspended) consumer device
@@ -85,6 +92,103 @@ func SetUpVolumeNodeReconciler(mgr ctrl.Manager) error {
 		Owns(&v1alpha1.NBDExport{})
 	r.workers.SetUpReconciler(b)
 	return b.Complete(r)
+}
+
+// workersFor returns the background-worker registry, initializing it on
+// first use (see workersOnce).  Every Run/Cancel goes through it so all
+// work of one reconciler shares a single map.
+func (r *VolumeNodeReconciler) workersFor() *workers.Workers {
+	r.workersOnce.Do(func() {
+		if r.workers == nil {
+			r.workers = workers.NewWorkers()
+		}
+	})
+	return r.workers
+}
+
+// quiescePopulation is the deletion barrier of the population device
+// work (issue #306, KSA-18): it cancels the copy (dd) and zeroing
+// (blkdiscard) workers of this exact Volume object (UID-keyed, so a
+// same-named recreation is untouchable) and returns WatchPending until
+// both are reaped - workers.Cancel is the blocking barrier that makes
+// this a teardown guarantee, not a request.
+//
+// On the node the population label assigns, it then takes the LV out
+// of activation (an active shared-VG LV cannot be lvremoved - that is
+// the permanent wedge the assessment found; a vanished LV counts as
+// clear) and stamps VolumeConditionPopulationQuiesced, the witness the
+// cluster's deleting pass waits for before releasing the labels and
+// requesting blob removal.  Nodes that do not carry the label must not
+// write the witness: they cannot know whether this node's device work
+// is quiet.
+func (r *VolumeNodeReconciler) quiescePopulation(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+	labels map[string]string,
+) error {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName, "volumeName", volume.Name)
+
+	if err := r.workersFor().Cancel(ddWorkName(volume)); err != nil {
+		return err // WatchPending while the dd is being reaped
+	}
+	if err := r.workersFor().Cancel(blkdiscardWorkName(volume)); err != nil {
+		return err // WatchPending while the blkdiscard is being reaped
+	}
+
+	if labels[config.PopulationNodeLabel] != config.LocalNodeName {
+		// Best effort for a foreign node (issue #306): a volume whose
+		// label was already lost - e.g. deleted by a pre-fix cluster
+		// controller - would otherwise keep an activation nobody ever
+		// takes down again, and lvremove cannot remove it.  A node
+		// that cannot see the LV passes (lvmLvGone); a busy one is the
+		// holder's own detach flow to resolve - erroring here would
+		// only add requeue noise while the cluster waits.
+		if volume.Spec.Mode == v1alpha1.VolumeModeLinear {
+			if err := r.deactivateLinearForDeletion(ctx, volume); err != nil {
+				log.Info("could not deactivate the deleting LV from this node", "error", err.Error())
+			}
+		}
+		return nil // not this node's population bookkeeping to close
+	}
+
+	if volume.Spec.Mode == v1alpha1.VolumeModeLinear {
+		// The population pass - or a life of this manager before the
+		// restart that lost the worker map - may have left the LV
+		// active; it must not survive into the lvremove, and the
+		// witness below may only be stamped from reality.
+		if err := r.deactivateLinearForDeletion(ctx, volume); err != nil {
+			// e.g. the device is still held by an orphaned worker of a
+			// previous manager life: error out, the requeue tries again.
+			return err
+		}
+	}
+
+	if !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionPopulationQuiesced) {
+		log.Info("Population device work quiesced for deletion")
+		meta.SetStatusCondition(&volume.Status.Conditions, metav1.Condition{
+			Type:    v1alpha1.VolumeConditionPopulationQuiesced,
+			Status:  metav1.ConditionTrue,
+			Reason:  "Quiesced",
+			Message: "population device work stopped and device taken down",
+		})
+		return r.statusUpdate(ctx, volume)
+	}
+	return nil
+}
+
+// deactivateLinearForDeletion takes the Linear LV out of activation on
+// this node.  An LV (or its VG) that this node cannot see is already
+// clear; anything else - a busy device most of all - is reported so
+// the caller can retry.
+func (r *VolumeNodeReconciler) deactivateLinearForDeletion(ctx context.Context, volume *v1alpha1.Volume) error {
+	output, err := commands.Lvm("lvchange",
+		"--devicesfile", volume.Spec.VgName,
+		"--activate", "n",
+		volume.Spec.VgName+"/"+volume.Name)
+	if err != nil && !lvmLvGone(err, output.Combined) {
+		return err
+	}
+	return nil
 }
 
 // +kubebuilder:rbac:groups=kubusan.io,resources=volumes,verbs=get;list;watch;create;update;patch;delete,namespace=kubusan-system
@@ -914,23 +1018,31 @@ func (w *ddWork) Run(ctx context.Context) error {
 	return nil
 }
 
+// ddWorkName is the registry key of the copy work of THIS Volume
+// object.  The key carries the object's UID, not just its name
+// (issue #306, KSA-18): a recreation under the same name must never
+// adopt the previous object's live worker (workers.Run would wait on
+// it - or worse, complete its own population from its done-result
+// without ever copying), and a deletion must never cancel work that
+// belongs to the new object.
+func ddWorkName(volume *v1alpha1.Volume) string {
+	return "dd-" + volume.Name + "/" + string(volume.UID)
+}
+
 // Populate an activated destination volume from a snapshot source, and
 // return its size.  preWipeBytes > 0 zeroes that many bytes of the target
 // before the copy (Linear targets, see ddWork.wipeTarget); pass 0 where the
 // target provably reads back zeros in untouched areas.
+//
+// Callers must only invoke this for a Volume that is NOT being deleted:
+// Reconcile cancels and reaps the population workers of a deleting
+// Volume before the population branch is reachable (issue #306).
 func (r *VolumeNodeReconciler) reconcileSourcePopulating(ctx context.Context, volume *v1alpha1.Volume, targetPathOnHost string, preWipeBytes int64) (int64, error) {
 	if volume.Spec.Contents.ContentsType == v1alpha1.VolumeContentsTypeEmpty {
 		return 0, errors.NewBadRequest("unexpected empty source")
 	}
 
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
-
-	workName := "dd-" + volume.Name
-
-	if volume.DeletionTimestamp != nil {
-		log.Info("Canceling dd work due to volume deletion", "volumeName", volume.Name)
-		return 0, r.workers.Cancel(workName) // stop dd
-	}
 
 	// Cross-VG cloning is not supported, so it's safe to use the target Volume's VG
 	vgName := volume.Spec.VgName
@@ -954,7 +1066,7 @@ func (r *VolumeNodeReconciler) reconcileSourcePopulating(ctx context.Context, vo
 		preWipeBytes:     preWipeBytes,
 	}
 
-	err := r.workers.Run(workName, volume, work)
+	err := r.workersFor().Run(ddWorkName(volume), volume, work)
 	if err != nil {
 		return 0, err
 	}
@@ -991,12 +1103,19 @@ func (w *blkdiscardWork) Run(ctx context.Context) error {
 	return zeroRange(ctx, log, w.device, w.offset, w.size-w.offset)
 }
 
-// Returns a unique name for a blkdiscard work item
+// Returns a unique name for a blkdiscard work item.  Like the copy
+// work (ddWorkName), the key carries the object's UID so a recreation
+// under the same name can never share the worker (issue #306).
 func blkdiscardWorkName(volume *v1alpha1.Volume) string {
-	return "blkdiscard/" + volume.Spec.VgName + "/" + volume.Name
+	return "blkdiscard/" + volume.Spec.VgName + "/" + volume.Name + "/" + string(volume.UID)
 }
 
 // Populate a Linear volume from any source.
+//
+// Callers must only invoke this for a Volume that is NOT being deleted:
+// Reconcile cancels and reaps the population workers of a deleting
+// Volume before the population branch is reachable, and this function's
+// first LVM step ACTIVATES the LV (issue #306).
 func (r *VolumeNodeReconciler) reconcileLinearPopulating(ctx context.Context, volume *v1alpha1.Volume) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
@@ -1059,12 +1178,7 @@ func (r *VolumeNodeReconciler) reconcileLinearPopulating(ctx context.Context, vo
 	// image expansion.  We must never touch an offset prior to
 	// the stored value, and must never expose the image to the
 	// user while the stored value is less than the lv size.
-	if volume.DeletionTimestamp != nil {
-		log.Info("Canceling blkdiscard work due to volume deletion", "volumeName", volume.Name)
-		if err := r.workers.Cancel(blkdiscardWorkName(volume)); err != nil {
-			return err
-		}
-	} else if volume.Spec.Type.Block != nil {
+	if volume.Spec.Type.Block != nil {
 		sizeBytes, err := commands.LvmSize(volume.Spec.VgName, volume.Name)
 		if err != nil {
 			return err
@@ -1077,7 +1191,7 @@ func (r *VolumeNodeReconciler) reconcileLinearPopulating(ctx context.Context, vo
 				offset: offset,
 				size:   sizeBytes,
 			}
-			if err := r.workers.Run(blkdiscardWorkName(volume), volume, work); err != nil {
+			if err := r.workersFor().Run(blkdiscardWorkName(volume), volume, work); err != nil {
 				return err
 			}
 		}
@@ -1272,10 +1386,32 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return res, err
 	}
 
+	labels := volume.GetLabels()
+
+	// KSA-18 (issue #306): a Volume on its way out stops its
+	// population device work before anything else - whether or not the
+	// population label still points at this node, because the cluster
+	// deletes that label in its deleting pass and the node would then
+	// have no entry left into the stop path.  The workers are keyed by
+	// the object's UID, so this reaps THIS object's work and never a
+	// same-named recreation's.  WatchPending until the goroutines are
+	// reaped; nothing device-facing runs meanwhile.
+
+	if volume.DeletionTimestamp != nil {
+		err := r.quiescePopulation(ctx, volume, labels)
+		if err != nil {
+			if watch, ok := err.(*util.WatchPending); ok {
+				log.Info("reconcile waiting for population workers to be reaped", "why", watch.Why)
+				return withSweepRequeue(ctrl.Result{}, nil)
+			}
+			return withSweepRequeue(ctrl.Result{}, err)
+		}
+	}
+
 	// perform data population
 
-	labels := volume.GetLabels()
-	if meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionLvCreated) &&
+	if volume.DeletionTimestamp == nil &&
+		meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionLvCreated) &&
 		!meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionDataSourceCompleted) &&
 		labels != nil && labels[config.PopulationNodeLabel] == config.LocalNodeName {
 		var err error
@@ -1289,7 +1425,7 @@ func (r *VolumeNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			err = errors.NewBadRequest("invalid volume mode for data population")
 		}
 
-		if err != nil || volume.DeletionTimestamp != nil {
+		if err != nil {
 			if watch, ok := err.(*util.WatchPending); ok {
 				log.Info("reconcile waiting for Watch during data population", "why", watch.Why)
 				return withSweepRequeue(ctrl.Result{}, nil) // wait until Watch triggers

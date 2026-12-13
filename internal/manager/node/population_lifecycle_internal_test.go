@@ -136,10 +136,10 @@ func reconcilePop(t *testing.T, r *VolumeNodeReconciler, name string) error {
 }
 
 // popDDWorkerKey is the registry key of the copy work of the Volume
-// object.  It mirrors production keying: name-only today, UID-bearing
-// with the issue #306 fix (keep it in step with reconcileSourcePopulating).
+// object.  It mirrors production keying (UID-bearing since issue #306;
+// keep it in step with ddWorkName).
 func popDDWorkerKey(volume *v1alpha1.Volume) string {
-	return "dd-" + volume.Name
+	return ddWorkName(volume)
 }
 
 // blockingWork stands in for a long-running device worker: Run only

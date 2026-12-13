@@ -191,6 +191,9 @@ func TestLinearVolumeDeletionHoldsFinalizer(t *testing.T) {
 	if err := apiClient.Delete(context.Background(), volume); err != nil {
 		t.Fatal(err)
 	}
+	// The population this provisioning directed at the executor node
+	// is quiesced before the teardown may move on (issue #306).
+	markVolumeQuiesced(t, "vol-lin-del")
 
 	// Step 1: the controller requests removal; the node has not acted.
 	err := reconcile(t, "vol-lin-del")

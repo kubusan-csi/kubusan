@@ -248,6 +248,9 @@ type VolumeStatus struct {
 	// DataSourceCompleted: Any data source has been copied into the LVM,
 	// so that it is now ready to be attached to nodes
 	// Abnormal: Indicates the health of a volume
+	// PopulationQuiesced: During deletion, the population node stopped
+	// its device work and took the device down (see
+	// VolumeConditionPopulationQuiesced)
 	// Failed: A terminal failure of this spec generation; see
 	// VolumeConditionFailed for the generation-aware semantics
 	// +optional

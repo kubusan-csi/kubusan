@@ -808,6 +808,10 @@ func deleteCloneTarget(t *testing.T, poolLists *int, target, source string) {
 	if err := apiClient.Delete(context.Background(), volume); err != nil {
 		t.Fatalf("delete %s: %v", target, err)
 	}
+	// The clone's population (dd from the temporary snapshot) quiesces
+	// on its node before the teardown may release anything (issue #306).
+	// Labeled fixtures need this witness; unlabeled ones ignore it.
+	markVolumeQuiesced(t, target)
 
 	r := &cluster.VolumeReconciler{
 		Client: countingPoolListClient{Client: apiClient, poolLists: poolLists},
