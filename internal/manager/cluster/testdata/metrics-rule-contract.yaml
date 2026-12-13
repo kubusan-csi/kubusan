@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# KSA-28 executable rule contract (fixture - NOT part of the deploy/
+# overlays; the production recording rules live in
+# deploy/kubernetes/metrics/recording-rules.yaml, which the contract
+# test loads and evaluates next to this file).
+#
+# Why a Go test evaluates these expressions instead of `promtool`:
+# promtool is wired neither into the Makefile nor CI, and the
+# Prometheus promql engine is not vendored (and vendoring it is out
+# of scope).  internal/manager/cluster/invmetrics_rules_test.go
+# re-implements exactly the expression arithmetic used below (rate
+# over a two-sample window, sum/max/count by, clamp_min, absent,
+# scalar and 1:1 vector arithmetic, and `* on (...) group_left (...)`
+# including its duplicate-series-on-the-one-side error) and feeds
+# each expression synthetic series sets.  Editing an expression here
+# or in the production rules without the modelled semantics keeping
+# the four cases green breaks the test - which is the whole point.
+#
+# The four cases this contract pins (the KSA-28 acceptance list):
+#
+#  1. duplicate targets: the two cluster replicas scrape as two
+#     targets; if the standby ever exports the fleet-view gauges
+#     again, the wwid join breaks with duplicate series and this
+#     count alert fires (leader-only export, KSA/PR #295).
+#  2. idle I/O: with zero traffic the await rule must report 0 -
+#     the clamp_min guard in the production await expression, never
+#     NaN/Inf, and this alert must not page on an idle fleet.
+#  3. multipath column duplicates: a LUN behind multipath must
+#     arrive as exactly one row per (node, wwid); if path disks ever
+#     leak past the collector's dedup (blockio.go), the wwid join
+#     columns double and this count alert fires.
+#  4. stale reporter: the per-node gauges export only fresh scans
+#     (FreshWindow, KSA-23); once every node is silent the series
+#     disappear entirely and absent() pages - the fleet view must
+#     not silently keep plotting last-known truth.
+#
+# Native Prometheus rule format, so `promtool check rules` accepts
+# the file unchanged if it ever gets wired in.
+groups:
+  - name: kubusan.inventory-contract
+    rules:
+      # The docs/5 "Metrics" device-table join: per-LUN busy with the
+      # inventory row attached as labels only (the `* 0 + 1`).  Fails
+      # with "duplicate series for the match group" the moment the
+      # fleet-view side stops being one row per wwid - case 1 (two
+      # replica targets) and the column-doubling symptom of case 3
+      # ride on this expression.
+      - record: kubusan:disk_busy_on_inventory
+        expr: kubusan:disk_percent_busy * on (wwid) group_left (vg) (kubusan_inventory_device_size_bytes * 0 + 1)
+      # Case 1: the fleet view is one series per (wwid, vg); a second
+      # exporting replica makes the count 2.
+      - alert: KubuSanInventoryDuplicateSeries
+        expr: count by (wwid, vg) (kubusan_inventory_device_size_bytes) > 1
+        labels:
+          severity: warning
+        annotations:
+          summary: >-
+            kubusan_inventory_device_size_bytes has more than one
+            series for one device - both cluster replicas are
+            exporting and the wwid joins are breaking.
+      # Case 2: await over a truly idle device is 0 (clamp_min), so
+      # this only pages on genuine slow-completion I/O.
+      - alert: KubuSanDiskIdleAwaitSpikes
+        expr: kubusan:disk_await_milliseconds > 1000
+        labels:
+          severity: warning
+        annotations:
+          summary: >-
+            A LUN is averaging more than a second per completed I/O.
+      # Case 3: the collector exports one LUN row per (node, wwid);
+      # multipath path disks or LVM dm children leaking through make
+      # the count 2 and multiply the join's columns.
+      - alert: KubuSanMultipathPathLeak
+        expr: count by (node, wwid) (kubusan_disk_io_seconds_total) > 1
+        labels:
+          severity: warning
+        annotations:
+          summary: >-
+            More than one block device reports the same wwid on one
+            node - the multipath/LVM dedup of the block-I/O collector
+            regressed and per-LUN numbers double-count.
+      # Case 4: no fresh per-node scan survives the window anywhere -
+      # the per-node inventory view went dark.
+      - alert: KubuSanInventoryStale
+        expr: absent(kubusan_inventory_node_device_size_bytes)
+        labels:
+          severity: warning
+        annotations:
+          summary: >-
+            No node exported a per-node inventory scan within the
+            freshness window; the per-node view is stale everywhere.
