@@ -125,8 +125,14 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 
 		err = s.mounter.Mount(req.StagingTargetPath, req.TargetPath, "none", options)
 		if err != nil {
-			_ = os.Remove(req.TargetPath)
-			return nil, status.Errorf(codes.Internal, "failed to bind-mount %s at %s for volume %s: %v", req.StagingTargetPath, req.TargetPath, req.VolumeId, err)
+			// mount-utils establishes a read-only bind in two kernel
+			// steps (the bind, then its bind+remount pass): when the
+			// second step fails, the writable bind is already there.
+			// An os.Remove over it failed with EBUSY in silence and
+			// left the mount for the next retry to acknowledge, so the
+			// rollback takes this call's own bind down first
+			// (finding KSA-04).
+			return nil, s.rollbackOwnBind(ctx, req, err)
 		}
 	} else {
 		// Block volumes: enforce device-level read-only BEFORE handing
@@ -251,6 +257,42 @@ func (s *NodeServer) verifyPublishedMount(ctx context.Context, req *csi.NodePubl
 // data (Linux >= 2.6.26), hence the empty arguments.
 func enforceBindReadOnly(target string) error {
 	return mountSyscall("", target, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, "")
+}
+
+// rollbackOwnBind undoes a bind mount that THIS NodePublishVolume call
+// created when its final mode could not be established: unmount the
+// bind, then remove the target path it made.  The probe is sound
+// because the target was not a mount point when this call started, so
+// any mount there now was made by this call - a mount that predates it
+// is never cleaned up here.  An unmount that fails (EBUSY: consumers
+// already poking at the mount) is reported alongside the original mount
+// error instead of being swallowed, because the leftover mount is
+// exactly what the next retry would otherwise acknowledge.
+func (s *NodeServer) rollbackOwnBind(ctx context.Context, req *csi.NodePublishVolumeRequest, mountErr error) error {
+	bindFailure := status.Errorf(codes.Internal, "failed to bind-mount %s at %s for volume %s: %v",
+		req.StagingTargetPath, req.TargetPath, req.VolumeId, mountErr)
+
+	mounted, err := s.mounter.IsMountPoint(req.TargetPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return status.Errorf(codes.Internal,
+			"%v; the rollback could not determine whether this call left a bind at %s (%v) - check and unmount it manually",
+			bindFailure, req.TargetPath, err)
+	}
+	if mounted {
+		if umountErr := s.mounter.Unmount(req.TargetPath); umountErr != nil {
+			return status.Errorf(codes.Internal,
+				"%v; unmounting the bind this call created failed as well (%v) - %s is still mounted and must be removed manually",
+				bindFailure, umountErr, req.TargetPath)
+		}
+		log.FromContext(ctx).Info("NodePublishVolume: rolled back the bind mount created by this call",
+			"target", req.TargetPath, "volumeId", req.VolumeId)
+	}
+
+	if rmErr := os.Remove(req.TargetPath); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+		return status.Errorf(codes.Internal,
+			"%v; removing the target path after the rollback failed: %v", bindFailure, rmErr)
+	}
+	return bindFailure
 }
 
 // topMount returns the entry a process at path currently sees: the LAST
