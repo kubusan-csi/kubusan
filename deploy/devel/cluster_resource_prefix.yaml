@@ -13,5 +13,9 @@ fieldSpecs:
   path: metadata/name
 - kind: ClusterRoleBinding
   path: metadata/name
-- kind: SecurityContextConstraints
-  path: metadata/name
+# No SecurityContextConstraints fieldSpec: kubusan-node is one shared,
+# operator-owned object (issue #318) - the use-rule and escalate pins
+# name it literally (kustomize rewrites neither resourceNames nor the
+# operator's constant), and per-installation membership runs through
+# the namespaced bindings and the reconciler's grants.  Prefixing the
+# object name only orphaned it from every pin.
