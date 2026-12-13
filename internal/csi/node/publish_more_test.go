@@ -76,6 +76,7 @@ func TestNodePublishVolumeValidation(t *testing.T) {
 		{"invalid id", func(r *csi.NodePublishVolumeRequest) { r.VolumeId = "NOT AN ID" }, codes.InvalidArgument},
 		{"publish context rejected", func(r *csi.NodePublishVolumeRequest) { r.PublishContext = map[string]string{"x": "y"} }, codes.InvalidArgument},
 		{"missing target path", func(r *csi.NodePublishVolumeRequest) { r.TargetPath = "" }, codes.InvalidArgument},
+		{"missing staging target path", func(r *csi.NodePublishVolumeRequest) { r.StagingTargetPath = "" }, codes.InvalidArgument},
 		{"missing capability", func(r *csi.NodePublishVolumeRequest) { r.VolumeCapability = nil }, codes.InvalidArgument},
 		{"invalid capability", func(r *csi.NodePublishVolumeRequest) {
 			r.VolumeCapability = &csi.VolumeCapability{
