@@ -164,26 +164,29 @@ Cons:
 
 ## Linear — pros and cons
 
-> **Provisioning currently unavailable.**  Creating NEW Linear volumes
-> is disabled (issue [#304](https://github.com/kubusan-csi/kubusan/issues/304)):
-> the Linear LV lifecycle still executes LVM commands inside the
-> cluster controller, which ships without host access, so provisioning
-> could never complete.  `CreateVolume` now fails fast with
-> `FailedPrecondition` naming the issue instead of hanging.  Linear
-> volumes that already exist keep working (attach, expand, snapshot
-> rules, delete); use `mode: Thin` for new storage.
+> **Availability.**  Creating NEW Linear volumes works: StorageClasses
+> with `mode: Linear` provision again (issue [#304](https://github.com/kubusan-csi/kubusan/issues/304)
+> fixed).  The LV lifetime runs on the nodes — the cluster controller
+> routes create, grow and remove through generation-aware `LinearLv`
+> requests with first-writer election and safe-to-publish, see the
+> architecture note below and
+> [docs/2, Volume modes](2-architecture.md#volume-modes-and-the-blob-abstraction).
+> Linear volumes that already existed are unaffected either way
+> (attach, expand, snapshot rules, delete).  Validated on a three-node
+> OpenShift 4.22 cluster with real SAN LUNs (2026-12-13), including a
+> live lease failover of an in-flight request between nodes; the lab
+> verdicts for Linear runs are recorded in
+> [docs/10](10-test-status.md).
 
-> **Architecture update (issue #304).**  The fix for the gate is merged:
-> the Linear LV lifecycle now runs where the host rights are — the
-> cluster controller writes a generation-aware `LinearLv` request CR, a
-> storage-eligible node-controller-manager claims it (first-writer
-> election with a lease, same pattern as `ThinPoolLv`), executes
+> **Architecture (issue #304).**  The Linear LV lifecycle runs where
+> the host rights are: the cluster controller writes a
+> generation-aware `LinearLv` request CR, a storage-eligible
+> node-controller-manager claims it (first-writer election with a
+> lease, same pattern as `ThinPoolLv`), executes
 > `lvcreate`/`lvextend`/`lvremove` idempotently and reports
 > `LVMComplete`; only then does the cluster controller publish the
-> Volume, and population is directed to the LV's executor node instead
-> of the cluster pod's node.  New provisioning stays gated until that
-> node path has completed its lab verification (run.sh harness plus the
-> Linear crash/failover canon); this page flips with the enable.
+> Volume (safe-to-publish), and population is directed to the LV's
+> executor node instead of the cluster pod's node.
 
 Pros:
 

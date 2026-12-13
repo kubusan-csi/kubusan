@@ -101,9 +101,8 @@ publish the result to the Volume (`Published`) — a crashed executor is
 replaced after the lease expires without any second destructive command,
 because the LV is re-discovered under its deterministic name.  The
 population node for a linear volume is therefore the LV's executor node,
-never the cluster pod's own node.  (Until the lab verification of this
-path completes, provisioning of NEW linear volumes remains gated off; see
-docs/12 "Linear".)
+never the cluster pod's own node.  Provisioning of new linear volumes is
+enabled on this path; see docs/12 "Linear".
 
 ## What the operator creates for you
 
