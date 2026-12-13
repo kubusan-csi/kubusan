@@ -122,6 +122,49 @@ jobs:
             exit 1
           }
 
+  # The console plugin (issue #385): consoleplugin/web/dist is
+  # checked in because the Go binary embeds it (the Go pipeline must
+  # not need node), so the checkout is only trustworthy if CI rebuilds
+  # it from source with the pinned lockfile and demands the tree stay
+  # byte-identical (supply-chain gate).  Builds deliberately without
+  # PLUGIN_VERSION: the checked-in dist carries the stable 0.0.0-dev
+  # stamp, release images re-build with the release version (see the
+  # Containerfile's plugin-assets stage; #383).
+  console-plugin:
+    name: Console plugin build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Matches the plugin's package.json engines expectation and
+          # the Containerfile's node stage (native TypeScript type
+          # stripping for node --test needs >= 22.18).
+          node-version: 22
+          cache: npm
+          cache-dependency-path: consoleplugin/web/package-lock.json
+
+      - name: Install, typecheck, unit-test, build
+        working-directory: consoleplugin/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run verify
+
+      - name: Checked-in dist must match the build
+        run: |
+          git diff --exit-code -- consoleplugin/web/dist || {
+            echo '::error::consoleplugin/web/dist is out of date; run "make console-plugin" and commit the result'
+            exit 1
+          }
+          test -z "$(git status --porcelain -- consoleplugin/web/dist)" || {
+            echo '::error::the build left untracked or deleted files under consoleplugin/web/dist'
+            git status --short -- consoleplugin/web/dist
+            exit 1
+          }
+
   # Offline selftests for the shell/python test machinery itself: they
   # need no cluster and no build, but their bugs caused real red tests
   # lately (relay truncation, console parsing), so they get a CI gate.
