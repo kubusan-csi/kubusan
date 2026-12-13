@@ -29,7 +29,7 @@ refer to the PVC's `volumeMode`.
 | RWX (multi-node Block) | ✅ short-window tuned (NBD) | ✅ native, no overhead |
 | Overcommit | ✅ sparse + auto-extend | ❌ fully allocated |
 | Capacity planability | ⚠️ needs quotas | ✅ hard guarantee |
-| Performance characteristics | local on owner; NBD remote; COW | native everywhere; thick zeroing |
+| Performance characteristics | local on owner; NBD remote; COW | native everywhere; thick zeroing (Block-only tail pass) |
 | Power-failure recovery evidence | ✅ scenario runs | ⚠️ shared machinery, untested specifically |
 
 Notes per row:
@@ -79,7 +79,7 @@ Notes per row:
   node; remote NBD consumers of a shared Block volume are not covered,
   and shared multi-node *Filesystem* volumes do not exist yet (see
   [docs/1, "Read-only mounts"](1-getting-started.md#read-only-mounts)
-  and the support matrix there — its ROX row predates this work).
+  and the support matrix there).
 - **RWX** — multi-node works for `Block` volumes in both modes; any
   multi-node `Filesystem` claim is rejected already at `CreateVolume`.
   Thin RWX means the pool is active on exactly one owner node and
@@ -112,7 +112,29 @@ Notes per row:
   price is up front — thick creation and extension zero the allocation
   by default (the `wipePolicy` parameter, `Full` default vs
   `UnsafeFast`, only affects Linear volumes; new Thin space always
-  reads back zero for free).
+  reads back zero for free).  What the Linear wipe actually
+  guarantees, and what it does not:
+
+  - It is *inbound* protection — the wipe guards the **next** tenant
+    of the same volume group against the previous one's bytes, because
+    LVM recycles extents inside the VG. It happens on creation and on
+    extension, runs as a Block-only tail pass with a safe-offset
+    counter so expansion neither re-zeroes already-written data nor
+    exposes un-zeroed space; a Filesystem volume deliberately skips the
+    wipe ("Filesystems, or an explicit UnsafeFast wipe policy, can skip
+    this wipe" — `internal/manager/node/volume_node_controller.go`)
+    because the file-system API does not let its consumer see those
+    bytes in the first place. A clone or restore into a Linear volume
+    gets a full-LV pre-wipe *before* the copy, on top of the tail pass.
+  - It is **not** a sanitizer. Deleting a volume frees the extents and
+    stops the data being reachable; it does not scrub the physical
+    medium, which keeps the old content until the volume group
+    allocates those extents to a new volume. Retiring, donating or
+    selling drives therefore calls for wiping them outside the driver —
+    `wipefs`/`dd` against the block devices, or hardware sanitize —
+    see [docs/1, "Keeping a Retain volume"](1-getting-started.md#keeping-a-retain-volume).
+  - Thin needs no wipe at all: freshly allocated pool space reads back
+    zero by design (see the bullet above).
 - **Power-failure recovery** — the crash scenario matrix
   (S1/S2/S4/S6/S7, [docs/10](10-test-status.md#current-state--power-failure-scenarios-on-lab-a)
   and [docs/4](4-power-failure-spike.md)) passed on real hardware
@@ -177,7 +199,9 @@ Cons:
 - expansion only while the volume is detached (`FailedPrecondition`
   otherwise)
 - full allocation up front; creation/extension zeroes the data by
-  default (`wipePolicy: UnsafeFast` exists for trusted clusters)
+  default (`wipePolicy: UnsafeFast` exists for trusted clusters; the
+  zeroing tail pass is Block-only — Filesystem-mode volumes skip it,
+  see the performance note in the Mode matrix above)
 - restores into a Linear volume (from a Thin snapshot) are full copies
 
 ## VM workloads (the common case)

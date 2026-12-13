@@ -1430,14 +1430,17 @@ on your cluster to ensure that persistent volume claims do not request
 unreasonably large amounts of storage.
 
 The following matrix documents setups that KubuSAN supports or plans to
-support in a future release:
+support in a future release.  It is the install-guide view of the
+canonical Thin/Linear capability matrix in [docs/12, Mode matrix](12-storage-modes.md#mode-matrix)
+— the matrix the test catalog is written against; when a cell here and
+there disagree, docs/12 wins and this table should be corrected.
 
 | Description         | RWO  | RWX  | ROX     | Online Expand  | Offline Expand | Snapshots/Clonable | Creation by Contents    |
 | :------------------ | :--- | :--- | :------ | :------ | :------ | :--------- | :---------- |
-| LinearLV Block      | Yes  | Yes  | Planned | No      | Yes     | No         | Yes         |
-| LinearLV Filesystem | Yes  | No   | Planned | No      | Yes     | No         | Planned     |
-| ThinLV Block        | Yes  | Yes  | Planned | Yes     | Yes     | Yes        | Yes         |
-| ThinLV Filesystem   | Yes  | No   | Planned | Yes (ext4/xfs) | Yes (ext4/xfs, completes on next mount) | Yes        | Yes         |
+| LinearLV Block      | Yes  | Yes  | Yes (per-node, since v0.17.0-beta) | No      | Yes     | No         | Yes         |
+| LinearLV Filesystem | Yes  | No   | Yes (per-node, since v0.17.0-beta) | No      | Yes     | No         | Planned     |
+| ThinLV Block        | Yes  | Yes  | Yes (per-node, since v0.17.0-beta) | Yes     | Yes     | Yes        | Yes         |
+| ThinLV Filesystem   | Yes  | No   | Yes (per-node, since v0.17.0-beta) | Yes (ext4/xfs) | Yes (ext4/xfs, completes on next mount) | Yes        | Yes         |
 
 There are two parts to volume cloning: Clonable represents whether a
 volume can serve as the source of another volume at creation time,
@@ -1636,9 +1639,21 @@ event `RetainedByPvObservation`) every CR it ever saw a bound PV for
 and never reclaims those.  Before that version, deleting the `PV`
 object removed the last evidence that the volume was real and the
 sweep deleted the CR - and with it the logical volumes - within about
-five minutes.  A volume keeps only two ways to lose its data: a
-Delete-policy reclaim, or an explicit `kubectl delete volume` on the
-CR.
+five minutes.  The driver's own automated behaviour leaves exactly two
+ways for a volume to lose its data: a Delete-policy reclaim, or an
+explicit `kubectl delete volume` on the CR; anything beyond that is
+operator-commanded, like the corruption risk of forcing activation
+away from a node that was never fenced (next section).
+
+Neither way erases anything.  The driver's zeroing is *inbound*
+protection: when the volume group hands the freed extents to the next
+volume, that volume is wiped before its consumer sees it (for Linear
+Block volumes; see [docs/12](12-storage-modes.md)).  Until then — and
+forever, if the VG never re-allocates them — the old bytes stay on the
+physical disks.  So a Delete reclaim is not a sanitizer: before
+retiring, donating or selling the drives behind the volume group, wipe
+them outside the driver (`wipefs`/`dd` on the block devices, or a
+hardware sanitize).
 
 ## Recovering a volume pinned to a dead node (forced takeover)
 
