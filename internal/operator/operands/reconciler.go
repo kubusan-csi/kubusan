@@ -39,7 +39,9 @@ const (
 	ManagedValue = "true"
 
 	// nodeSCCName is the OpenShift SecurityContextConstraint the node
-	// driver pods need (privileged + hostPID).  KubuSAN OWNS this SCC
+	// driver pods need (privileged, hostPID and — for the lock stack,
+	// see deploy/kubernetes/manager/lockd.yaml — host network).
+	// KubuSAN OWNS this SCC
 	// (deploy/kubernetes/scc/scc.yaml rides the embedded operand set):
 	// the reconciler creates it and grants it to the node service
 	// accounts before creating the workloads — pods without it would

@@ -16,8 +16,21 @@
 #
 # The rights mirror what the node workloads actually need: privileged
 # containers (device/LVM plumbing), hostPID for the lock daemons' peer
-# checks, hostPath for the driver sockets and /dev, and no host network,
-# ports, IPC or extra capabilities.
+# checks, hostPath for the driver sockets and /dev, and host NETWORK —
+# not ports, not IPC, no extra capabilities.  The host network is
+# load-bearing for kubusan-lockd (issue #319): the DaemonSet sets
+# hostNetwork:true so the pod's network namespace IS the host's,
+# because lvmlockctl answers over an ABSTRACT socket — namespace-
+# scoped — and the supervisor's standby validation against host-
+# provided lock daemons only works from the host namespace
+# (deploy/kubernetes/manager/lockd.yaml, docs/1 adoption mode).  The
+# pod opens no TCP port (dnsPolicy Default, no Service), so the flag
+# widens no listener.  It is deliberately NOT the other way round:
+# with allowHostNetwork:false the SCC could not admit the very
+# workload it exists for, and lockd pods would fall through to the
+# built-in privileged constraint — the grant issue #318 removed for
+# good.  Membership is the boundary, not the flag: the two controller
+# service accounts are not and must never be granted (KSA-15).
 #
 # users is deliberately empty: admission works through the RBAC `use`
 # rule (ClusterRole kubusan-privileged-scc in
@@ -34,7 +47,7 @@ metadata:
 allowPrivilegedContainer: true
 allowHostDirVolumePlugin: true
 priority:
-allowHostNetwork: false
+allowHostNetwork: true
 allowHostPorts: false
 allowedCapabilities: []
 allowHostPID: true
