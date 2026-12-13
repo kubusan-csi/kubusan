@@ -1,0 +1,42 @@
+{
+  "name": "kubusan-console-plugin",
+  "version": "0.0.0-dev",
+  "private": true,
+  "description": "OpenShift Console dynamic plugin of the KubuSAN operator",
+  "license": "Apache-2.0",
+  "scripts": {
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test src/lib/*.test.ts",
+    "build": "rm -rf dist && NODE_ENV=production node -r ts-node/register ./node_modules/webpack/bin/webpack.js",
+    "verify": "npm run typecheck && npm test && npm run build"
+  },
+  "consolePlugin": {
+    "name": "kubusan",
+    "version": "0.0.0-dev",
+    "displayName": "KubuSAN Storage Setup",
+    "description": "Device-inventory-driven KubuSanStorage create form for the OpenShift Console (KubuSAN operator).",
+    "exposedModules": {
+      "deviceForm": "./components/DeviceForm"
+    },
+    "dependencies": {
+      "@console/pluginAPI": ">=4.22.0-0"
+    }
+  },
+  "devDependencies": {
+    "@openshift-console/dynamic-plugin-sdk": "4.22.0",
+    "@openshift-console/dynamic-plugin-sdk-webpack": "4.22.0",
+    "@patternfly/react-core": "6.4.3",
+    "@swc/core": "1.15.40",
+    "@types/node": "22.19.7",
+    "@types/react": "18.3.28",
+    "@types/react-dom": "18.3.7",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "swc-loader": "0.2.7",
+    "ts-node": "10.9.2",
+    "typescript": "5.9.3",
+    "webpack": "5.105.0",
+    "webpack-cli": "7.0.3"
+  }
+}

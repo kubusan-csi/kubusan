@@ -1,0 +1,5 @@
+# Build output is CHECKED IN on purpose (issue #385): the Go binary
+# embeds dist/, so the Go/PR pipeline needs no node toolchain; CI
+# rebuilds and compares.  See README.md.
+# node_modules is the only thing here that must never enter git.
+node_modules/
