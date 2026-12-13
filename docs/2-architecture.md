@@ -92,7 +92,12 @@ sequenceDiagram
 consume the volume, and activation follows its order (pinned to the
 node actually holding `Status.ActiveOnNode` while it is interested).
 Every step is idempotent; a retried stage re-reads reality instead of
-tripping over half-built state.
+tripping over half-built state.  Re-reading is verification, not a
+blanket ack: a retried stage completes the step it previously left
+pending (a mount whose resize never ran), and a retried publish only
+acknowledges an existing mount once its source is the staged device and
+its effective mode is the one the request asked for - anything else is
+reported, and a foreign mount is left untouched.
 
 ### Share: the second consumer turns on NBD
 

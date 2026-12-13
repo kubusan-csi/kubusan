@@ -32,7 +32,13 @@ func TestNodePublishVolumeFilesystemIdempotent(t *testing.T) {
 
 	t.Run("already-mounted target succeeds without stacking", func(t *testing.T) {
 		s := newTestNodeServer(t, vol)
-		fm := mount.NewFakeMounter([]mount.MountPoint{{Path: target, Device: "/staging"}})
+		// The kernel records the staged volume's DEVICE as the source of
+		// its bind (not the staging path), so a publication that matches
+		// the request shows the same device at both paths.
+		fm := mount.NewFakeMounter([]mount.MountPoint{
+			{Device: "/dev/mapper/kubusan-upper-pvc-fs-idem", Path: "/staging", Type: "ext4"},
+			{Device: "/dev/mapper/kubusan-upper-pvc-fs-idem", Path: target, Type: "ext4", Opts: []string{"rw", "bind"}},
+		})
 		s.mounter = fm
 
 		req := publishReq("pvc-fs-idem", "/staging", target, false)
@@ -43,7 +49,7 @@ func TestNodePublishVolumeFilesystemIdempotent(t *testing.T) {
 		if len(fm.GetLog()) != 0 {
 			t.Errorf("no mount may be attempted on an already-mounted target, got %v", fm.GetLog())
 		}
-		if len(fm.MountPoints) != 1 {
+		if len(fm.MountPoints) != 2 {
 			t.Errorf("mount was stacked: %v", fm.MountPoints)
 		}
 	})
