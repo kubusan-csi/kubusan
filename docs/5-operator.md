@@ -423,13 +423,21 @@ lexicographically-first fresh node that sees it; `vgcreate` needs a
 node seeing all of them) runs `pvcreate` / `vgcreate --shared
 --metadatasize <spec.metadataSize>` / `vgextend` on its own node —
 the exact command shape of docs/1 Step 2, through the driver's own
-LVM wrapper (devices file scope, lvmlockd config). Nothing mutates
+LVM wrapper (devices file scope, lvmlockd config).  The first shared
+VG of a cluster bootstraps differently (issue #370): under
+`use_lvmlockd = 1` a `pvcreate` demands the sanlock global lock that
+only the first `vgcreate --shared` starts, so the executor opens the
+never-created VG with the quickstart's `vgcreate --shared <vg>
+<first-device>` (blank-device init: it creates the PV and the global
+lock itself) and uses `pvcreate` + `vgextend` for the remaining
+devices.  Nothing mutates
 without ALL of: the opt-in, a fresh `Covered=True` (the quorum gate —
 setup on a cluster where a node cannot see the LUN would create
 exactly the half-onboarded state this exists to prevent), the
 per-device `allowExistingContent` release value when the probe found
 content, and the executor's live check of the device right before
-`pvcreate` (a PV of a foreign VG is refused by name even if the
+`pvcreate` — and, on the bootstrap path, right before the bootstrap
+`vgcreate` too (a PV of a foreign VG is refused by name even if the
 status looked clean). The `Setup` condition always states where things
 stand and why: `Completed`, `NoActionsPending`, `NoDevicesDeclared`
 (empty `spec.devices` — the documented look-first state),

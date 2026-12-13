@@ -24,7 +24,13 @@ import (
 // side computed.  The command set mirrors docs/1 Step 2 exactly:
 // the driver's own Lvm wrapper injects use_lvmlockd, the per-VG
 // --devicesfile scopes every call, and --metadatasize comes from the
-// CR.  Everything else the old Runbook required per node - the
+// CR.  The one deviation is the first-VG bootstrap (issue #370): a
+// never-created VG is opened with the quickstart's
+// `vgcreate --shared <vg> <first-device>` (blank-device init +
+// sanlock global lock start) instead of a pvcreate that could only
+// fail on that not-yet-existing global lock; everything after it
+// uses the regular pvcreate/vgextend verbs again.
+// Everything else the old Runbook required per node - the
 // devices file and the lockspace start - the existing
 // vgimportdevices/LockspaceStarter passes already do, on every node,
 // once the VG exists.
@@ -172,7 +178,7 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 			if content && !a.Force {
 				return fail(a, fmt.Errorf("device %s carries content but its spec entry lacks allowExistingContent", a.WWID))
 			}
-			args := []string{"pvcreate", "--devicesfile", vg}
+			args := []string{"pvcreate", devicesFileFlag, vg}
 			if a.Force {
 				args = append(args, "-ff", "-y")
 			}
@@ -183,6 +189,13 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 			logger.Info("storage setup: pvcreate done", "vg", vg, "wwid", a.WWID, "force", a.Force)
 
 		case storageplan.ActionVGCreate:
+			if a.Bootstrap {
+				// First-VG bootstrap (issue #370), see the method.
+				if msg := r.bootstrapVGCreate(ctx, cr, a, pathFor); msg != "" {
+					return msg
+				}
+				continue
+			}
 			var devs []string
 			for _, wwid := range declared {
 				p, err := pathFor(wwid)
@@ -192,7 +205,7 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 				devs = append(devs, p)
 			}
 			if out, err := r.lvm(slices.Concat(
-				[]string{"vgcreate", "--devicesfile", vg,
+				[]string{"vgcreate", devicesFileFlag, vg,
 					"--metadatasize", fmt.Sprintf("%dM", cr.Spec.MetadataSize),
 					"--shared", vg},
 				devs)...); err != nil && !alreadyDone(out) {
@@ -211,12 +224,77 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 			if err != nil {
 				return fail(a, err)
 			}
-			if out, err := r.lvm("vgextend", "--devicesfile", vg, vg, path); err != nil && !alreadyDone(out) {
+			if out, err := r.lvm("vgextend", devicesFileFlag, vg, vg, path); err != nil && !alreadyDone(out) {
 				return fail(a, fmt.Errorf("%s", commandLineOutput(out, err)))
 			}
 			logger.Info("storage setup: vgextend done", "vg", vg, "wwid", a.WWID)
 		}
 	}
+	return ""
+}
+
+// bootstrapVGCreate runs the first-VG bootstrap action of issue #370:
+// the documented quickstart command - vgcreate --shared against the
+// blank first declared device initializes the PV itself AND starts
+// the sanlock global lock that every pvcreate under
+// use_lvmlockd = 1 demands (the #370 lab evidence: "Global lock
+// failed: check that global lockspace is started", exit 5, forever).
+// The driver flags match the regular vgcreate exactly
+// (--devicesfile scoping, --metadatasize from the CR, --shared; the
+// Lvm wrapper injects use_lvmlockd and the device filters) - only
+// against the single bootstrap device.
+//
+// The pvcreate content gate stays in front of it: a foreign PV is
+// refused (even with allowExistingContent - the pvcreate semantics),
+// foreign content without the release value is refused, and an
+// unnoticed signature could never be wiped silently anyway -
+// vgcreate has no --wipesignatures default override in play and
+// without -y it asks "Wipe it?", which a non-interactive host run
+// (commands.RunOnHost leaves stdin closed) answers as no.  With the
+// release value the command carries -f -y, mirroring pvcreate's
+// -ff -y as far as vgcreate's flag set goes.  A spare PV label from
+// a failed earlier attempt (pvs answers no owning VG: ownVg "") is
+// adopted directly - vgcreate needs no pvcreate first - and a
+// device already belonging to the managed VG answers "already
+// exists", which alreadyDone tolerates like the regular action.
+func (r *KubuSanStorageNodeReconciler) bootstrapVGCreate(ctx context.Context, cr *v1alpha1.KubuSanStorage,
+	a storageplan.Action, pathFor func(wwid string) (string, error)) string {
+	vg := cr.Spec.VgName
+
+	path, err := pathFor(a.WWID)
+	if err != nil {
+		return fail(a, err)
+	}
+	ownVg, isPV, err := r.deviceIsPV(path)
+	if err != nil {
+		return fail(a, err)
+	}
+	if isPV && ownVg != "" && ownVg != vg {
+		return fail(a, fmt.Errorf("device %s is a PV of foreign volume group %q (refusing; detach it out-of-band or declare a different device)", a.WWID, ownVg))
+	}
+	content, err := r.deviceHasContent(path)
+	if err != nil {
+		return fail(a, err)
+	}
+	if content && !a.Force {
+		return fail(a, fmt.Errorf("device %s carries content but its spec entry lacks allowExistingContent", a.WWID))
+	}
+	args := []string{"vgcreate", devicesFileFlag, vg,
+		"--metadatasize", fmt.Sprintf("%dM", cr.Spec.MetadataSize),
+		"--shared", vg}
+	if a.Force {
+		args = append(args, "-f", "-y")
+	}
+	args = append(args, path)
+	if out, err := r.lvm(args...); err != nil && !alreadyDone(out) {
+		return fail(a, fmt.Errorf("%s", commandLineOutput(out, err)))
+	}
+	// Same devices-file follow-up as the regular vgcreate: this
+	// node's file now, the LockspaceStarter's pass every other node.
+	if out, err := r.importDevices(vg); err != nil {
+		return fail(a, fmt.Errorf("vgimportdevices: %s", commandLineOutput(out, err)))
+	}
+	log.FromContext(ctx).Info("storage setup: bootstrap vgcreate done", "vg", vg, "wwid", a.WWID, "force", a.Force)
 	return ""
 }
 

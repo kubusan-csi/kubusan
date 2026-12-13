@@ -69,14 +69,121 @@ func TestPlanVGCreateElection(t *testing.T) {
 	if got := Plan(cr, "n1", time.Now()); got != nil {
 		t.Errorf("n1 must not create (misses ww-b), got %+v", got)
 	}
+	// Nothing reports this VG anywhere, so the plan is the first-VG
+	// bootstrap of issue #370 (see TestPlanFirstVGBootstrap): the
+	// election still runs exactly like before.
 	got := Plan(cr, "n2", time.Now())
+	want := []Action{
+		{Kind: ActionVGCreate, WWID: "ww-a", Bootstrap: true},
+		{Kind: ActionPVCreate, WWID: "ww-b"},
+		{Kind: ActionVGExtend, WWID: "ww-b"},
+	}
+	if !sameActions(got, want) {
+		t.Errorf("n2 plan = %+v, want %+v", got, want)
+	}
+}
+
+// Issue #370: on a cluster that never had the shared VG, pvcreate
+// cannot lead - with use_lvmlockd = 1 it demands the sanlock global
+// lock that only vgcreate --shared starts.  The elected executor
+// must therefore bootstrap with a single-device vgcreate for the
+// FIRST declared device (pvcreate count for it: zero) and run the
+// regular pvcreate+vgextend pair for the remaining devices, in that
+// order.
+func TestPlanFirstVGBootstrap(t *testing.T) {
+	cr := crFor(dev("ww-a", true), dev("ww-b", false), dev("ww-c", true))
+	cr.Spec.EnableSetup = true
+	cr.Status.Nodes = []v1alpha1.NodeStorageState{
+		entry("alpha", []string{"ww-a", "ww-b", "ww-c"}, nil, false),
+		entry("bravo", []string{"ww-a", "ww-b", "ww-c"}, nil, false),
+	}
+	if got := Plan(cr, "bravo", time.Now()); got != nil {
+		t.Errorf("only the lexicographic first may bootstrap, got %+v", got)
+	}
+
+	got := Plan(cr, "alpha", time.Now())
+	want := []Action{
+		{Kind: ActionVGCreate, WWID: "ww-a", Force: true, Bootstrap: true},
+		{Kind: ActionPVCreate, WWID: "ww-b"},
+		{Kind: ActionVGExtend, WWID: "ww-b"},
+		{Kind: ActionPVCreate, WWID: "ww-c", Force: true},
+		{Kind: ActionVGExtend, WWID: "ww-c"},
+	}
+	if !sameActions(got, want) {
+		t.Errorf("bootstrap plan = %+v, want %+v", got, want)
+	}
+	for _, a := range got {
+		if a.Kind == ActionPVCreate && a.WWID == "ww-a" {
+			t.Errorf("the bootstrap device must never be pvcreated first: %+v", got)
+		}
+	}
+}
+
+// A leftover PV label on the first device (failed earlier attempt,
+// no owning VG: empty VgName in the host-wide scan) is NOT evidence
+// that the VG existed - the bootstrap vgcreate adopts the labeled PV
+// directly (idempotent-richtig), still with no pvcreate action.
+func TestPlanBootstrapWithSparePVLabel(t *testing.T) {
+	cr := crFor(dev("ww-a", false), dev("ww-b", false))
+	cr.Spec.EnableSetup = true
+	e := entry("n1", []string{"ww-a", "ww-b"}, nil, false)
+	e.DeviceVGs = []v1alpha1.DeviceVG{{WWID: "ww-a", VgName: ""}}
+	cr.Status.Nodes = []v1alpha1.NodeStorageState{e}
+
+	got := Plan(cr, "n1", time.Now())
+	want := []Action{
+		{Kind: ActionVGCreate, WWID: "ww-a", Bootstrap: true},
+		{Kind: ActionPVCreate, WWID: "ww-b"},
+		{Kind: ActionVGExtend, WWID: "ww-b"},
+	}
+	if !sameActions(got, want) {
+		t.Errorf("plan = %+v, want %+v", got, want)
+	}
+}
+
+// Issue #370 only describes the FIRST VG: once any fresh node sees
+// the VG, the plan is the ordinary grow path (no bootstrap, no
+// vgcreate), even while other nodes have not caught up yet.
+func TestPlanNoBootstrapOnceVGVisible(t *testing.T) {
+	cr := crFor(dev("ww-a", false), dev("ww-b", false))
+	cr.Spec.EnableSetup = true
+	cr.Status.Nodes = []v1alpha1.NodeStorageState{
+		entry("n1", []string{"ww-a", "ww-b"}, []string{"ww-a"}, true),
+		entry("n2", []string{"ww-a", "ww-b"}, nil, false),
+	}
+	got := Plan(cr, "n1", time.Now())
+	want := []Action{
+		{Kind: ActionPVCreate, WWID: "ww-b"},
+		{Kind: ActionVGExtend, WWID: "ww-b"},
+	}
+	if !sameActions(got, want) {
+		t.Errorf("plan = %+v, want %+v", got, want)
+	}
+}
+
+// A VG that exists but is hidden from the scoped lens (e.g. a stale
+// devices file) still shows up in the host-wide deviceVGs scan and
+// must keep the pre-#370 shape (the vgcreate answers "already
+// exists" and the executor repairs its devices file) - the global
+// lock exists there, so pvcreate is not wedged.
+func TestPlanNoBootstrapWhenHostPVScanKnowsVG(t *testing.T) {
+	cr := crFor(dev("ww-a", false), dev("ww-b", false))
+	cr.Spec.EnableSetup = true
+	e := entry("n1", []string{"ww-a", "ww-b"}, nil, false)
+	e.DeviceVGs = []v1alpha1.DeviceVG{
+		{WWID: "ww-a", VgName: "kubusan-vg"},
+		{WWID: "ww-x", VgName: "other-vg"},
+	}
+	cr.Status.Nodes = []v1alpha1.NodeStorageState{e}
+
+	got := Plan(cr, "n1", time.Now())
 	want := []Action{
 		{Kind: ActionPVCreate, WWID: "ww-a"},
 		{Kind: ActionPVCreate, WWID: "ww-b"},
 		{Kind: ActionVGCreate, WWID: "ww-a"},
 	}
 	if !sameActions(got, want) {
-		t.Errorf("n2 plan = %+v, want %+v", got, want)
+		t.Errorf("plan = %+v, want %+v", got, want)
 	}
 }
 

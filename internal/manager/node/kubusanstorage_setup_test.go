@@ -241,6 +241,163 @@ func TestRunSetupVGCreateAlreadyExistsTolerated(t *testing.T) {
 	}
 }
 
+// mutationCalls filters the recorded calls down to the host
+// mutations (the read-only pvs/lsblk/ls probes are noise for the
+// sequence assertions).
+func mutationCalls(calls []string) []string {
+	var seen []string
+	for _, c := range calls {
+		if strings.HasPrefix(c, "pvcreate") || strings.HasPrefix(c, "vgcreate") ||
+			strings.HasPrefix(c, "vgextend") || strings.HasPrefix(c, "importdevices") {
+			seen = append(seen, c)
+		}
+	}
+	return seen
+}
+
+// Issue #370: the bootstrap plan runs vgcreate --shared against the
+// single first device (which initializes the PV and starts the
+// sanlock global lock), and the regular pvcreate+vgextend pair for
+// the remaining ones - never a pvcreate for the bootstrap device.
+func TestRunSetupBootstrapVGCreateSequence(t *testing.T) {
+	rec := &lvmRecorder{}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped, runHost: rec.runHost,
+		importDevices: func(vg string) (commands.Output, error) {
+			rec.calls = append(rec.calls, "importdevices "+vg)
+			return commands.Output{}, nil
+		}}
+	cr := setupCR(
+		v1alpha1.StorageDevice{WWID: "6001405aaaa"},
+		v1alpha1.StorageDevice{WWID: "6001405bbbb"})
+
+	actions := []storageplan.Action{
+		{Kind: storageplan.ActionVGCreate, WWID: "6001405aaaa", Bootstrap: true},
+		{Kind: storageplan.ActionPVCreate, WWID: "6001405bbbb"},
+		{Kind: storageplan.ActionVGExtend, WWID: "6001405bbbb"},
+	}
+	if msg := r.runSetupActions(context.Background(), cr, actions); msg != "" {
+		t.Fatalf("unexpected failure: %s", msg)
+	}
+
+	want := []string{
+		"vgcreate --devicesfile kubusan-vg --metadatasize 64M --shared kubusan-vg " +
+			"/dev/disk/by-id/naa.6001405aaaa",
+		"importdevices kubusan-vg",
+		"pvcreate --devicesfile kubusan-vg /dev/disk/by-id/wwn-0x6001405BBBB",
+		"vgextend --devicesfile kubusan-vg " + "kubusan-vg /dev/disk/by-id/wwn-0x6001405BBBB",
+	}
+	seen := mutationCalls(rec.calls)
+	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
+		t.Errorf("command sequence:\n%v\nwant:\n%v", seen, want)
+	}
+	for _, c := range rec.calls {
+		if strings.HasPrefix(c, "pvcreate") && strings.Contains(c, "6001405aaaa") {
+			t.Errorf("the bootstrap device must never be pvcreated: %v", rec.calls)
+		}
+	}
+}
+
+// The content gate that led pvcreate must stay in front of the
+// bootstrap vgcreate (issue #370 acceptance): foreign content
+// without allowExistingContent is refused, and a foreign PV is
+// refused even WITH the release value - exactly the pvcreate
+// semantics.
+func TestRunSetupBootstrapContentGateRefuses(t *testing.T) {
+	rec := &lvmRecorder{}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped,
+		runHost:       rec.runHostWithContent,
+		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa"})
+
+	actions := []storageplan.Action{{Kind: storageplan.ActionVGCreate, WWID: "6001405aaaa", Bootstrap: true}}
+	msg := r.runSetupActions(context.Background(), cr, actions)
+	if !strings.Contains(msg, "allowExistingContent") {
+		t.Errorf("content without release value must refuse the bootstrap vgcreate too, got %q", msg)
+	}
+	for _, c := range rec.calls {
+		if strings.HasPrefix(c, "vgcreate") {
+			t.Errorf("must not vgcreate past the live content check: %v", rec.calls)
+		}
+	}
+}
+
+func TestRunSetupBootstrapForeignPVRefused(t *testing.T) {
+	rec := &lvmRecorder{pvsVg: "other-vg"}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped, runHost: rec.runHost,
+		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa", AllowExistingContent: true})
+
+	// allowExistingContent releases content, never a foreign PV -
+	// same as the pvcreate path (TestRunSetupForeignPVRefused).
+	actions := []storageplan.Action{{Kind: storageplan.ActionVGCreate, WWID: "6001405aaaa",
+		Force: true, Bootstrap: true}}
+	msg := r.runSetupActions(context.Background(), cr, actions)
+	if !strings.Contains(msg, "other-vg") {
+		t.Errorf("foreign PV must be refused naming the vg, got %q", msg)
+	}
+	for _, c := range rec.calls {
+		if strings.HasPrefix(c, "vgcreate") {
+			t.Errorf("must not vgcreate onto a foreign PV: %v", rec.calls)
+		}
+	}
+}
+
+// With allowExistingContent the bootstrap vgcreate carries the
+// confirm flags (mirroring pvcreate's -ff -y as far as vgcreate
+// goes: -f -y), so wiping needs no interactive prompt; blank
+// devices keep the plain quickstart command without them.
+func TestRunSetupBootstrapForceCarriesConfirmFlags(t *testing.T) {
+	rec := &lvmRecorder{}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped,
+		runHost:       rec.runHostWithContent,
+		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa", AllowExistingContent: true})
+
+	actions := []storageplan.Action{{Kind: storageplan.ActionVGCreate, WWID: "6001405aaaa",
+		Force: true, Bootstrap: true}}
+	if msg := r.runSetupActions(context.Background(), cr, actions); msg != "" {
+		t.Fatalf("released content must pass, got %q", msg)
+	}
+	for _, c := range rec.calls {
+		if strings.HasPrefix(c, "vgcreate") {
+			if !strings.Contains(c, "-f -y") {
+				t.Errorf("released vgcreate must carry the confirm flags, got %q", c)
+			}
+			return
+		}
+	}
+	t.Errorf("expected a vgcreate call, got %v", rec.calls)
+}
+
+// Randfall (issue #370): the first device carries a leftover PV
+// label from a failed earlier attempt with no owning VG (pvs
+// answers "unknown").  vgcreate adopts the labeled PV directly -
+// no pvcreate (which the old plan would have run and the spare-PV
+// check would have wedged), no refusal.
+func TestRunSetupBootstrapSparePVAdopted(t *testing.T) {
+	rec := &lvmRecorder{pvsVg: "unknown"}
+	r := &KubuSanStorageNodeReconciler{lvm: rec.lvm, lvmUnscoped: rec.lvmUnscoped, runHost: rec.runHost,
+		importDevices: func(vg string) (commands.Output, error) { return commands.Output{}, nil }}
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa"})
+
+	actions := []storageplan.Action{{Kind: storageplan.ActionVGCreate, WWID: "6001405aaaa", Bootstrap: true}}
+	if msg := r.runSetupActions(context.Background(), cr, actions); msg != "" {
+		t.Fatalf("spare PV (no owning VG) must be adopted by vgcreate, got %q", msg)
+	}
+	var sawVGCreate, sawPVCreate bool
+	for _, c := range rec.calls {
+		if strings.HasPrefix(c, "vgcreate") {
+			sawVGCreate = true
+		}
+		if strings.HasPrefix(c, "pvcreate") {
+			sawPVCreate = true
+		}
+	}
+	if !sawVGCreate || sawPVCreate {
+		t.Errorf("expected vgcreate without pvcreate, got %v", rec.calls)
+	}
+}
+
 func TestPlanGate(t *testing.T) {
 	now := time.Now()
 	cr := setupCR(v1alpha1.StorageDevice{WWID: "ww-a"})
