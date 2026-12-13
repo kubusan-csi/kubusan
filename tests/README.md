@@ -25,11 +25,12 @@ $ python3 -m unittest discover -s tests/kubevirt   # offline UT of the console h
 
 * **Modes.** `run.sh --mode Thin` (default `Thin`) picks the LV type
   through the `mode` parameter of the StorageClasses `kubusan-thin` /
-  `kubusan-linear`. **Linear runs are gated off pending issue
-  [#304](https://github.com/kubusan-csi/kubusan/issues/304):** since
-  PR #337 provisioning `mode=Linear` fails fast with
-  `FailedPrecondition`, so `run.sh --mode Linear` exits up front with
-  that reason instead of running. Each test declares support with a
+  `kubusan-linear`. **Both modes run the catalog:** since issue
+  [#304](https://github.com/kubusan-csi/kubusan/issues/304) was fixed
+  (the Linear LV lifecycle is routed through `LinearLv` requests
+  executed on the nodes), `run.sh --mode Linear` provisions against
+  `kubusan-linear` the way a Thin run does against `kubusan-thin`.
+  Each test declares support with a
   `ksan-supported-modes <modes...>` line (`Any` = mode-independent);
   an imperatively set value (`mode=thin ksan-create-…`) creates a
   volume deviating from the suite mode. Unsupported ⇒ exit code
@@ -81,14 +82,13 @@ A documented StorageClass example for xfs lives in
 ## Reading the catalog
 
 * *Modes* lists the `ksan-supported-modes` declaration — what a test
-  can run against, not current availability: while issue #304 gates
-  Linear provisioning, only Thin runs execute the catalog (`run.sh
-  --mode Linear` is refused up front). A few tests (`snapshot`,
-  `clone`, `vm-failure-controller`, `vm-snapshot-restore-block`)
-  declare `Linear Thin` but create their snapshot/clone **source** on
-  `kubusan-thin` imperatively (Linear answers `CreateSnapshot` with
-  Unimplemented, docs/12): once Linear runs are re-enabled, these
-  exercise their target/restore side there too.
+  can run against: a test declaring `Linear Thin` runs in both the
+  Thin and the Linear run (`run.sh --mode Thin` / `--mode Linear`).
+  A few tests (`snapshot`, `clone`, `vm-failure-controller`,
+  `vm-snapshot-restore-block`) declare `Linear Thin` but create their
+  snapshot/clone **source** on `kubusan-thin` imperatively — Linear
+  answers `CreateSnapshot` with Unimplemented (docs/12) — so in a
+  Linear run these exercise their target/restore side there.
 * *StorageClass(es)* names the class(es) a test actually uses;
   “xfs: yes” marks tests whose FS PVCs go through `ksan-fs-sc` and
   therefore honour `KUBUSAN_FSTYPE=xfs`.
