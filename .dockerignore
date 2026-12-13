@@ -1,0 +1,4 @@
+# The plugin's installed dependencies are never build context (the
+# plugin-assets stage runs npm ci from the lockfile); only a working
+# tree with a prior npm install can contain them.
+consoleplugin/web/node_modules

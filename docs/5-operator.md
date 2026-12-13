@@ -286,21 +286,40 @@ roles; on the OLM path the CSV carries the grants).
 
 ## Console plugin
 
-The operator ships a small OpenShift Console dynamic plugin (issue
-#356) that replaces the stock YAML create page for `KubuSanStorage`
-with a form offering the inventorised disks — the same
-`KubuSanDeviceInventory` picture docs/1 "Look first" describes — as a
-device multiselect. It exists to spare the administrator the
+The operator ships a small OpenShift Console dynamic plugin (issues
+#356, #385) that replaces the stock YAML create page for
+`KubuSanStorage` with a form offering the inventorised disks — the
+same `KubuSanDeviceInventory` picture docs/1 "Look first" describes —
+as a device multiselect. It exists to spare the administrator the
 `kubectl get kdevinv -o yaml` → type-WWIDs-into-YAML round trip; the
 YAML path stays available (a live YAML tab mirrors the form state,
-and without the plugin the stock page is untouched).
+and without the plugin the stock page is untouched). The plugin is a
+webpack Module-Federation build — the form console **4.22 and newer**
+require (its PR openshift/console#15778 removed support for
+hand-written manifests; an unbuildable manifest is fetched and
+silently discarded, which is how the first, hand-written #356 form
+never rendered). On older consoles and plain Kubernetes the stock
+YAML page is what there is; nothing else about the operator changes.
+
+**Build and versioning** (issue #383): the plugin lives in
+`consoleplugin/web/` (node ≥ 22.18, `@openshift-console/dynamic-plugin-sdk`
+4.22 line: React 18, PatternFly 6; `make console-plugin` or
+`npm ci && npm run verify` there). Its `dist/` is checked in so the Go
+build and PR tests need no node toolchain, and CI's `console-plugin`
+job rebuilds it from the pinned lockfile and fails on any diff. The
+image build does not trust the checked-in copy: the Containerfile's
+`plugin-assets` stage rebuilds the dist and stamps
+`PLUGIN_VERSION` — the tag without its `v` on release builds — into
+`plugin-manifest.json`, because the console loader caches plugin
+assets per manifest version; repo builds carry the stable
+`0.0.0-dev` stamp.
 
 **Components** (all created by the operator, none in the CSV — a
 ConsolePlugin CR has no bundle representation):
 
 | Object | What it is |
 | --- | --- |
-| `Deployment/kubusan-console-plugin` (driver namespace) | runs the operator image's `console-plugin` flavor: an HTTPS file server (`:9443`) with the plugin assets — `plugin-manifest.json` and the dynamic form module — compiled into the binary. No cluster access at all: the form talks to the API through the console proxy with the *signed-in user's* token, which is why `ServiceAccount/console-plugin` deliberately carries zero RBAC. |
+| `Deployment/kubusan-console-plugin` (driver namespace) | runs the operator image's `console-plugin` flavor: an HTTPS file server (`:9443`) with the plugin's Module-Federation asset set — `plugin-manifest.json`, the federation entry and the chunk files — compiled into the binary. No cluster access at all: the form talks to the API through the console proxy with the *signed-in user's* token (SDK hooks), which is why `ServiceAccount/console-plugin` deliberately carries zero RBAC. |
 | `Service/kubusan-console-plugin` | 443 → 9443, annotated `service.beta.openshift.io/serving-cert-secret-name` — the OpenShift service CA writes and rotates `kubusan-console-plugin-serving-cert`, which the pod mounts at `/var/serving-cert`; the flavor waits tolerantly for the files and reloads them on rotation (mtime poll, no restart). |
 | `ConsolePlugin/kubusan` (cluster-scoped) | the plugin's definition record: `backend.service` names the Service above (its **service** port 443, `basePath: /`), `i18n.loadType: Preload`. No `contentSecurityPolicy` entry is needed: the plugin serves same-origin assets only. |
 
