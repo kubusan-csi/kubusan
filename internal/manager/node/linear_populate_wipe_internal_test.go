@@ -145,6 +145,57 @@ func TestDDWorkZeroFillKeepsCountExactForSmallBlocks(t *testing.T) {
 	}
 }
 
+// The tail pass (blkdiscardWork) exports its behaviour here before the
+// wipe paths are consolidated: the exact blkdiscard argv per offset, and
+// what happens when the device has no discard support.
+
+func TestBlkdiscardWorkZeroesTailWithBlkdiscardOnly(t *testing.T) {
+	// not t.Parallel: fakeexec mutates the process environment.
+	fake := fakeexec.New(t)
+	fake.Add("blkdiscard", 0, "")
+	fake.Add("dd", 0, "")
+
+	work := &blkdiscardWork{
+		device: wipeTestTarget,
+		offset: 4 << 20, // 4 MiB safe-offset: everything below stays untouched
+	}
+	if err := work.Run(context.Background()); err != nil {
+		t.Fatalf("Run() failed: %v", err)
+	}
+
+	// Historical happy-path argv: --zeroout, --offset, device; no
+	// --length, so the zero range runs to the end of the device.
+	if got := fake.Calls("blkdiscard"); len(got) != 1 ||
+		!slices.Equal(got[0], []string{"--zeroout", "--offset", "4194304", wipeTestTarget}) {
+		t.Errorf("blkdiscard call = %q, want one [--zeroout --offset 4194304 %s]", got, wipeTestTarget)
+	}
+	// blkdiscard succeeded, so no dd zero-fill may run.
+	if got := fake.Calls("dd"); len(got) != 0 {
+		t.Errorf("dd calls = %q, want none when blkdiscard succeeds", got)
+	}
+}
+
+// Exported divergence (issue #327): unlike the pre-wipe above, the tail
+// pass has NO dd fallback - a device without discard support fails the
+// work outright, so a Linear Block volume cannot finish populating on
+// such a device even though the clone pre-wipe would succeed there.
+func TestBlkdiscardWorkHasNoFallbackWithoutDiscards(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.AddWithStderr("blkdiscard", 1, "", "not supported")
+	fake.Add("dd", 0, "")
+
+	work := &blkdiscardWork{
+		device: wipeTestTarget,
+		offset: 4 << 20,
+	}
+	if err := work.Run(context.Background()); err == nil {
+		t.Fatal("expected the exported no-fallback behaviour to fail the work")
+	}
+	if got := fake.Calls("dd"); len(got) != 0 {
+		t.Errorf("dd calls = %q, want none: the tail pass has no zero-fill fallback", got)
+	}
+}
+
 // Thin targets are unprovisioned thin LVs that read back zeros, so they
 // must NOT be wiped: preWipeBytes == 0 keeps the single sparse copy.
 func TestDDWorkWithoutPreWipeOnlyCopies(t *testing.T) {
