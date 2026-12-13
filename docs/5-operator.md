@@ -699,6 +699,34 @@ the image-based index of Step 1A is the preferred path on OpenShift.
     `kubusan` SCC (its users list covered all four service accounts,
     the two operator pods included); it is unreferenced from
     v0.21.0 on: `oc delete scc kubusan`.
+* **The OpenShift overlay's own namespace (issue #319).** Releases up
+  to v0.21.0 rebased `deploy/openshift` into the shared
+  `openshift-storage` namespace, and the docs told administrators to
+  pre-label it enforce/audit/warn=privileged. Both are gone: the
+  overlay now ships its **own** `kubusan-storage` namespace, and the
+  privileged PSA labels ride the Namespace object itself, so the
+  single apply needs no pre-labeling step. For existing installs:
+
+  * an `openshift-storage` install **runs on** — nothing new reaches
+    into it; the operand token's namespace-label grant now pins
+    `kubusan-system` and `kubusan-storage` only, and the operator has
+    no claim on `openshift-storage`'s own policy any more.
+  * convergence into the new namespace is a **deliberate new
+    install**, not an in-place rename: apply the new overlay (one
+    `kubectl apply -k deploy/openshift`, namespace included), verify
+    it the way docs/1 Step 1B verifies, then delete the old
+    namespace's resources after the teardown — the Uninstall
+    walkthrough below, read with `-n openshift-storage`. Do not run
+    the two installs against one volume group at the same time;
+    retire the old one when the new one is green.
+  * the old documentation instruction to force privileged PSA levels
+    onto `openshift-storage` is **withdrawn** — re-privileging a
+    namespace other products may share was never KubuSAN's business,
+    and its label policy is its owner's again (PSA hygiene).
+  * an installation that deliberately stays on its own namespace name
+    adds that name to the `namespaces` `resourceNames` of
+    `deploy/kubernetes/rbac/operand_bootstrap.yaml` (or the CSV) —
+    the pin covers exactly the shipped install shapes, as before.
 * **Immutable-field drift** (a DaemonSet `.spec.selector` or
   `CSIDriver.spec.attachRequired` changing across releases) cannot be
   updated in place. The reconciler logs `operand drift touches an
