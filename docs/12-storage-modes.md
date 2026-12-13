@@ -126,6 +126,9 @@ Notes per row:
     because the file-system API does not let its consumer see those
     bytes in the first place. A clone or restore into a Linear volume
     gets a full-LV pre-wipe *before* the copy, on top of the tail pass.
+    Both passes run the same zeroing primitive — `blkdiscard --zeroout`
+    with a ranged `dd` zero-fill fallback — so the guarantee holds
+    identically on devices without discard/write-zeroes support.
   - It is **not** a sanitizer. Deleting a volume frees the extents and
     stops the data being reachable; it does not scrub the physical
     medium, which keeps the old content until the volume group

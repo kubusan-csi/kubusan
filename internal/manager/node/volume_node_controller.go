@@ -800,6 +800,70 @@ type ddWork struct {
 	preWipeBytes int64
 }
 
+// zeroRange zeroes the byte range [offset, offset+length) of a device.
+// It is the single sanitization primitive shared by both Linear wipe
+// call sites - the clone/restore pre-wipe (ddWork.wipeTarget) and the
+// Block tail pass (blkdiscardWork) - so both honour the same guarantee
+// on the same devices.
+//
+// blkdiscard --zeroout is the fast path, matching each call site's
+// historical command: it guarantees zeros on readback (a bare discard
+// could leave stale bytes on a device without deterministic-read-zeroes
+// discard), and because post-discard reads return zeros, the sparse
+// copies stay both fast and safe.  --offset is passed only when
+// non-zero (the pre-wipe always starts at 0 and never passed it, and a
+// tail pass at offset 0 starts at the same byte blkdiscard defaults
+// to); no --length, because both call sites wipe a range that ends at
+// the end of the device, which is where blkdiscard stops on its own -
+// callers must pass length == deviceSize - offset to keep the dd
+// fallback exactly as wide as this implicit end.
+//
+// Devices without discard/write-zeroes support fail blkdiscard; fall
+// back to writing zeros with dd.  (Before this primitive existed, only
+// the pre-wipe fell back - the tail pass failed the work outright, so
+// the same "allocation is zeroed" guarantee silently held on one path
+// and not the other.)  The dd range must be exact: dd skips `seek`
+// output blocks before writing `count` blocks, so the block size has to
+// divide both offset and length.  LV sizes and safe-offset values are
+// multiples of the VG extent size (4 MiB by default, 512 bytes at
+// minimum), so bs=512 always divides; bs=1M is preferred when it
+// divides exactly, and count must be exact: writing past the end of a
+// block device fails the wipe.
+func zeroRange(ctx context.Context, log logr.Logger, device string, offset, length int64) error {
+	if length <= 0 {
+		return nil
+	}
+	args := []string{"blkdiscard", "--zeroout"}
+	if offset > 0 {
+		args = append(args, "--offset", strconv.FormatInt(offset, 10))
+	}
+	args = append(args, device)
+	log.Info("blkdiscard zeroing device range",
+		"device", device, "offset", offset, "length", length, "command", args)
+	_, err := commands.RunOnHostContext(ctx, args...)
+	if err == nil {
+		return nil
+	}
+	log.Info("blkdiscard failed, falling back to dd of=/dev/zero",
+		"device", device, "error", err.Error())
+
+	blockSize := int64(1024 * 1024)
+	if offset%blockSize != 0 || length%blockSize != 0 {
+		blockSize = 512
+	}
+	ddArgs := []string{"dd", "if=/dev/zero", "of=" + device,
+		"bs=" + strconv.FormatInt(blockSize, 10)}
+	if offset > 0 {
+		ddArgs = append(ddArgs, "seek="+strconv.FormatInt(offset/blockSize, 10))
+	}
+	ddArgs = append(ddArgs,
+		"count="+strconv.FormatInt(length/blockSize, 10),
+		"conv=fsync",
+	)
+	_, err = commands.RunOnHostContext(ctx, ddArgs...)
+	return err
+}
+
 // wipeTarget zeroes the whole target device before the sparse copy.
 //
 // The copy below uses conv=sparse and skips zero blocks in the SOURCE.
@@ -808,12 +872,9 @@ type ddWork struct {
 // range, which the [sourceSize, targetSize) tail wipe of
 // reconcileLinearPopulating never covers.
 //
-// blkdiscard --zeroout is the fast path, matching the flags of the tail
-// wipe: it guarantees zeros on readback (a bare discard could leave stale
-// bytes on a device without deterministic-read-zeroes discard), and
-// because post-discard reads return zeros, conv=sparse stays both fast
-// and safe.  Devices without discard/write-zeroes support fail blkdiscard;
-// fall back to writing zeros with dd.
+// The zeroing itself is the shared zeroRange primitive: blkdiscard
+// --zeroout fast path, dd zero-fill fallback for devices without
+// discard support.
 //
 // The wipe lives inside the dd work item so that a retry - workers.Run
 // re-invokes the whole work after an error or a manager restart - always
@@ -821,31 +882,7 @@ type ddWork struct {
 // lands, so a re-run can never touch bytes that were already exposed.
 func (w *ddWork) wipeTarget(ctx context.Context, log logr.Logger) error {
 	log.Info("Zeroing target LV before sparse copy", "targetPathOnHost", w.targetPathOnHost, "bytes", w.preWipeBytes)
-	_, err := commands.RunOnHostContext(ctx, "blkdiscard", "--zeroout", w.targetPathOnHost)
-	if err == nil {
-		return nil
-	}
-	log.Info("blkdiscard failed, falling back to dd of=/dev/zero",
-		"targetPathOnHost", w.targetPathOnHost, "error", err.Error())
-
-	// Fill the whole device.  LV sizes are multiples of the VG extent size
-	// (4 MiB by default), so bs=1M divides exactly; fall back to 512-byte
-	// blocks for VGs with a smaller extent size.  count must be exact:
-	// writing past the end of a block device fails the wipe.
-	blockSize := int64(1024 * 1024)
-	if w.preWipeBytes%blockSize != 0 {
-		blockSize = 512
-	}
-	_, err = commands.RunOnHostContext(
-		ctx,
-		"dd",
-		"if=/dev/zero",
-		"of="+w.targetPathOnHost,
-		"bs="+strconv.FormatInt(blockSize, 10),
-		"count="+strconv.FormatInt(w.preWipeBytes/blockSize, 10),
-		"conv=fsync",
-	)
-	return err
+	return zeroRange(ctx, log, w.targetPathOnHost, 0, w.preWipeBytes)
 }
 
 func (w *ddWork) Run(ctx context.Context) error {
@@ -937,17 +974,21 @@ func (r *VolumeNodeReconciler) reconcileThinPopulating(ctx context.Context, volu
 type blkdiscardWork struct {
 	device string
 	offset int64
+	// size is the device size in bytes; the wipe covers
+	// [offset, size).  It is only needed to keep the dd fallback of
+	// zeroRange exactly as wide as the range blkdiscard zeroes to the
+	// end of the device.
+	size int64
 }
 
+// Run zeroes the [offset, size) tail of the device.  Like the pre-wipe
+// (ddWork.wipeTarget) it rides in a work item, so a retried reconcile
+// re-zeros the same range; zeroing is idempotent, so re-running after a
+// partial pass or a manager restart is safe.  zeroRange gives this pass
+// the same dd fallback the pre-wipe always had (issue #327).
 func (w *blkdiscardWork) Run(ctx context.Context) error {
 	log := log.FromContext(ctx)
-	args := []string{"blkdiscard", "--zeroout", "--offset",
-		strconv.FormatInt(w.offset, 10), w.device}
-	log.Info("blkdiscard worker zeroing LV", "path", w.device, "command", args)
-	_, err := commands.RunOnHostContext(ctx, args...)
-	// To test long-running operations: _, err := commands.RunOnHostContext(ctx, "sleep", "30")
-	log.Info("blkdiscard worker finished", "path", w.device)
-	return err
+	return zeroRange(ctx, log, w.device, w.offset, w.size-w.offset)
 }
 
 // Returns a unique name for a blkdiscard work item
@@ -1034,6 +1075,7 @@ func (r *VolumeNodeReconciler) reconcileLinearPopulating(ctx context.Context, vo
 			work := &blkdiscardWork{
 				device: targetPathOnHost,
 				offset: offset,
+				size:   sizeBytes,
 			}
 			if err := r.workers.Run(blkdiscardWorkName(volume), volume, work); err != nil {
 				return err
