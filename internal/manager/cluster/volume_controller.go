@@ -357,6 +357,21 @@ func (r *VolumeReconciler) reconcileDeleting(ctx context.Context, blobMgr blobs.
 		return nil // wait until no longer attached
 	}
 
+	// KSA-18 (issue #306): while a population-node label exists, the
+	// teardown waits for that node's PopulationQuiesced confirmation.
+	// Releasing the clone source and removing the blob underneath a
+	// not-yet-stopped dd - or before the node deactivated its LV -
+	// strands the teardown: lvremove of an active shared-VG LV fails
+	// forever, the finalizer never releases, and the node that lost
+	// the label has no entry left into its stop path.  The node's
+	// status update drives the next reconcile, exactly like the
+	// AttachedToNodes drain above.
+	if _, labeled := volume.Labels[config.PopulationNodeLabel]; labeled &&
+		!meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionPopulationQuiesced) {
+		log.Info("reconcileDeleting waiting for the population node to confirm quiescence")
+		return nil
+	}
+
 	if err := r.deactivateDataSource(ctx, blobMgr, volume); err != nil {
 		return err
 	}
