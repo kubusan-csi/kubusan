@@ -1,6 +1,6 @@
 module kubusan.io/kubusan
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/container-storage-interface/spec v1.12.0
