@@ -21,8 +21,11 @@ images:
 namespace: kubusan-devel
 
 resources:
+  # The OpenShift overlay (issue #319) ships its own Namespace object
+  # (kubusan-storage); the namespace transformer renames it to
+  # kubusan-devel here, so deploy/namespace must NOT be listed as well:
+  # two Namespace objects collide once both are renamed.
   - ../openshift
-  - ../namespace
 
 # This configmap lets us do replacements.  It can be deleted after deployment.
 configMapGenerator:

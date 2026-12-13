@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # This kustomization deploys a stable release of KubuSAN into an
-# OpenShift cluster that already has an openshift-storage namespace
-# (for example, if you previously installed the LVMS operator).
+# OpenShift cluster.  It installs into KubuSAN's OWN namespace
+# (kubusan-storage, issue #319) — not into the shared
+# openshift-storage — and the namespace object carries the privileged
+# PSA labels itself, so a single apply needs no pre-labelling step and
+# no other product's namespace is ever re-privileged.
 
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-namespace: openshift-storage
+namespace: kubusan-storage
 
 resources:
   - ../kubernetes
+  - namespace.yaml
   # KubuSAN's own privileged SCC (issue #318): applied up front so node
   # pods are admissible from the first second; the operator creates the
   # same object on the OLM path and grants the node service accounts

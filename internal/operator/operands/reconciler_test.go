@@ -616,6 +616,116 @@ func TestSCCGrantConflictRetry(t *testing.T) {
 	}
 }
 
+// TestNodeSCCRightsPinned closes the KSA-15 (issue #319) gap the old
+// shipped spec had: the kubusan-node SCC must admit what the node
+// workloads ACTUALLY run — including the lock stack's host network —
+// while membership stays the security boundary: the shipped manifest
+// grants nobody (empty users list; admission rides the RBAC `use`
+// rule, the operator adds the node accounts at runtime), and a
+// created-from-scratch SCC holds exactly the two node principals —
+// never the controller service accounts.
+func TestNodeSCCRightsPinned(t *testing.T) {
+	objs, err := operands.Manifests()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scc, lockd *unstructured.Unstructured
+	for _, o := range objs {
+		switch {
+		case o.GetKind() == "SecurityContextConstraints" && o.GetName() == "kubusan-node":
+			scc = o
+		case o.GetKind() == "DaemonSet" && o.GetName() == "kubusan-lockd":
+			lockd = o
+		}
+	}
+	if scc == nil {
+		t.Fatal("the embedded operand set does not carry the kubusan-node SCC")
+	}
+	if lockd == nil {
+		t.Fatal("the embedded operand set does not carry the kubusan-lockd DaemonSet")
+	}
+
+	for _, pin := range []struct {
+		field string
+		want  bool
+	}{
+		{"allowPrivilegedContainer", true}, // device/LVM plumbing
+		{"allowHostPID", true},             // lock daemons' peer checks
+		{"allowHostPorts", false},
+		{"allowHostIPC", false},
+	} {
+		got, found, err := unstructured.NestedBool(scc.Object, pin.field)
+		if err != nil || !found {
+			t.Fatalf("kubusan-node %s: %v (found=%v)", pin.field, err, found)
+		}
+		if got != pin.want {
+			t.Errorf("kubusan-node %s = %v, want %v", pin.field, got, pin.want)
+		}
+	}
+
+	// The hostNetwork cross-pin: the constraint must admit the lockd
+	// pod's network shape, because a lockd failing validation falls
+	// through to the built-in privileged SCC — the grant issue #318
+	// removed for good.  lockd runs hostNetwork for the abstract-
+	// socket standby validation (deploy/kubernetes/manager/lockd.yaml,
+	// internal/lockd); if that ever changes, the SCC must change with
+	// it, so the assertion is an equality and the flag stays true as
+	// long as the lock stack needs it.
+	lockdHostNet, _, err := unstructured.NestedBool(lockd.Object,
+		"spec", "template", "spec", "hostNetwork")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowHostNet, found, err := unstructured.NestedBool(scc.Object, "allowHostNetwork")
+	if err != nil || !found {
+		t.Fatalf("kubusan-node allowHostNetwork: %v (found=%v)", err, found)
+	}
+	if allowHostNet != lockdHostNet {
+		t.Errorf("kubusan-node allowHostNetwork = %v but the lockd DaemonSet runs hostNetwork = %v: the SCC must admit exactly the lock stack's needs (issue #319)",
+			allowHostNet, lockdHostNet)
+	}
+	if !lockdHostNet {
+		t.Error("the lockd operand lost hostNetwork:true — the standby validation and docs/1 adoption mode depend on it")
+	}
+
+	// The shipped manifest grants nobody: the users list is filled at
+	// runtime (ensureNodeSCC), and the deploy/kubernetes/scc copy must
+	// not carry baked membership for anyone — controllers least of all.
+	if users, _, err := unstructured.NestedStringSlice(scc.Object, "users"); err != nil || len(users) != 0 {
+		t.Errorf("the shipped kubusan-node SCC must carry an empty users list, got %v (err %v)", users, err)
+	}
+
+	// Creation path on a fresh cluster: exactly the two node
+	// principals, nothing else.  (TestCSVServiceAccountsNotGrantedNodeSCC
+	// pins the same absence on the grant path of an existing SCC.)
+	ctx := context.Background()
+	cl := fakeBuilder(t).Build()
+	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("pass on a cluster without the operator SCC: %v", err)
+	}
+	created := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, created); err != nil {
+		t.Fatalf("the pass must create the operator's own SCC: %v", err)
+	}
+	gotUsers, _, err := unstructured.NestedStringSlice(created.Object, "users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUsers := []string{
+		"system:serviceaccount:" + testNamespace + ":node-controller-manager",
+		"system:serviceaccount:" + testNamespace + ":csi-node-plugin",
+	}
+	if len(gotUsers) != len(wantUsers) {
+		t.Fatalf("created SCC users = %v, want exactly %v", gotUsers, wantUsers)
+	}
+	for _, want := range wantUsers {
+		if !slices.Contains(gotUsers, want) {
+			t.Errorf("created SCC users missing %q (have %v)", want, gotUsers)
+		}
+	}
+}
+
 // TestNodeSCCCreatedBeforeDaemonSets covers the KSA-14 SCC ownership
 // plus the ocp4bm lesson: on a fresh OpenShift cluster the operator's
 // own kubusan-node SCC does not exist yet, so the grant step must

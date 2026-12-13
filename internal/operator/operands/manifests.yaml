@@ -467,7 +467,7 @@ subjects:
 ---
 allowHostDirVolumePlugin: true
 allowHostIPC: false
-allowHostNetwork: false
+allowHostNetwork: true
 allowHostPID: true
 allowHostPorts: false
 allowPrivilegedContainer: true

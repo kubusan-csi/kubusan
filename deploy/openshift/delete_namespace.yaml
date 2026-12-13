@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# In OpenShift, we stick KubuSAN into the pre-existing
-# openshift-storage namespace, so we don't need to create (or delete)
-# a namespace object.
+# The base ships a kubusan-system Namespace; this overlay installs
+# into kubusan-storage instead (namespace.yaml, issue #319), so the
+# base object is dropped rather than renamed.
 
 $patch: delete
 apiVersion: v1

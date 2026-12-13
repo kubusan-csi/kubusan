@@ -127,12 +127,15 @@ rules:
   # ensureNamespace reads only r.Namespace (= WATCH_NAMESPACE) — and
   # the shipped install shapes land in exactly two names:
   # kubusan-system (kustomize base and the documented OLM procedure,
-  # docs/1) and openshift-storage (the OpenShift overlay).  An
-  # installation that deliberately picks a different name must add it
-  # here; unrelated namespaces must never be reachable (KSA-14).
+  # docs/1) and kubusan-storage (the OpenShift overlay).  The overlay
+  # used to rebase into the shared openshift-storage; since issue #319
+  # it owns kubusan-storage and the operator has no claim on
+  # openshift-storage's label policy any more.  An installation that
+  # deliberately picks a different name must add it here; unrelated
+  # namespaces must never be reachable (KSA-14).
   - apiGroups: [""]
     resources: [namespaces]
-    resourceNames: [kubusan-system, openshift-storage]
+    resourceNames: [kubusan-system, kubusan-storage]
     verbs: [get, patch]
   # serviceaccounts: existence checks before creating workloads.
   - apiGroups: [""]
