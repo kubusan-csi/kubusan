@@ -12,7 +12,7 @@
 # The manifests likewise carry NO metadata.namespace (issue #328): the
 # namespace is decided at apply time.  Pass it explicitly against the
 # driver's own namespace — `kubectl -n kubusan-system apply -k .` on
-# the operator and plain-kustomize installs, `-n openshift-storage` on
+# the operator and plain-kustomize installs, `-n kubusan-storage` on
 # the deploy/openshift overlay — or set a namespace transformer in
 # your own overlay.  Applying into a namespace that does not exist
 # fails with a named NotFound - that is still the point: run the

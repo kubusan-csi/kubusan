@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The OpenShift overlay's OWN namespace (issue #319).  Up to v0.21.0
+# the overlay rebased into the shared openshift-storage namespace,
+# which asked administrators to force privileged PSA levels onto a
+# namespace other products (e.g. LVMS) may share — a broadening of
+# admission outside KubuSAN's own blast radius.  From here the overlay
+# owns its namespace and carries the privileged pod-security labels on
+# the object itself: one apply, no pre-labelling procedure, and
+# openshift-storage keeps whatever label policy is its own.
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubusan-storage
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged

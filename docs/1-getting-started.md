@@ -141,17 +141,13 @@ kubectl -n kubusan-system get pods
 The same workloads without OLM — you own and update the objects
 yourself (re-apply the same command on every release). Pick the block
 that matches your platform. On OpenShift this path installs into
-`openshift-storage` and ships KubuSAN's own privileged SCC
+KubuSAN's **own** `kubusan-storage` namespace — the overlay creates it
+pre-labelled privileged and ships KubuSAN's own privileged SCC
 (`kubusan-node` — the built-in `privileged` constraint stays
-untouched, issue #318); pre-label the namespace so the privileged
-DaemonSets do not bounce off PSA for a moment:
+untouched, issue #318); the shared `openshift-storage` namespace is no
+longer touched at all (issue #319):
 
 ```console
-kubectl create namespace openshift-storage   # skip if it already exists
-kubectl label namespace openshift-storage \
-    pod-security.kubernetes.io/enforce=privileged \
-    pod-security.kubernetes.io/audit=privileged \
-    pod-security.kubernetes.io/warn=privileged
 kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.21.0"
 ```
 
@@ -163,7 +159,7 @@ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=
 ```
 
 Verify either way — all pods Ready after about a minute (in
-`openshift-storage` for the OpenShift overlay, `kubusan-system` for
+`kubusan-storage` for the OpenShift overlay, `kubusan-system` for
 plain Kubernetes), driver registered:
 
 ```console
@@ -230,13 +226,13 @@ kubectl get pvc my-pvc   # STATUS Bound within a few seconds
 
 From a checkout of this release. The preflight belongs in the driver's
 namespace from Step 1: `kubusan-system` on the operator and plain-
-Kubernetes paths, `openshift-storage` on the OpenShift overlay. The
+Kubernetes paths, `kubusan-storage` on the OpenShift overlay. The
 grant comes **before** the apply — without it (OpenShift) every
 preflight pod creation is rejected (reasons and the QUORUM table:
 detail Step 5).
 
 ```console
-NS=kubusan-system   # OpenShift overlay path (Step 1B): openshift-storage
+NS=kubusan-system   # OpenShift overlay path (Step 1B): kubusan-storage
 oc adm policy add-scc-to-user privileged -z storage-preflight -n "$NS"   # OpenShift only
 kubectl -n "$NS" apply -k deploy/kubernetes/preflight   # edit --vg in preflight-daemonset.yaml first
 KUBUSAN_PREFLIGHT_NS="$NS" tests/preflight/preflight.sh collect   # QUORUM table; reports under ./preflight-report-<time>/
@@ -450,10 +446,10 @@ Step 2.
 
 **The driver namespace follows the path.** The operator path and the
 plain-Kubernetes kustomize install the driver into `kubusan-system`;
-the OpenShift kustomize overlay installs it into `openshift-storage`.
+the OpenShift kustomize overlay installs it into `kubusan-storage`.
 Every command from here on that addresses the driver's namespace shows
 `-n kubusan-system` — if you took the OpenShift overlay, read each one
-as `-n openshift-storage` (the shared sections repeat the reminder
+as `-n kubusan-storage` (the shared sections repeat the reminder
 where its commands live).
 
 ### Step 1A — Install with the operator (OpenShift / OLM)
@@ -746,20 +742,18 @@ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=
 
 On OpenShift there is no operator involved here, so OLM's SCC
 automation is not either — but you do not need `oc adm policy` either:
-the dedicated overlay ships its own `kubusan`
-SecurityContextConstraint with grants for the four driver service
-accounts baked in. It installs into the `openshift-storage` namespace
-(so the usual LVMS-era namespace is reused); pre-label the namespace
-privileged, because this path applies the privileged DaemonSets in the
-same `kubectl apply` and pre-labeling avoids a short admission-
-rejection window for them:
+the dedicated overlay ships its own `kubusan-node`
+SecurityContextConstraint, with membership for the two privileged
+**node** service accounts riding its RBAC `use` rule (the two
+controller pods stay restricted and are deliberately not granted), and
+it installs into KubuSAN's **own** `kubusan-storage` namespace. The
+Namespace object rides the overlay carrying its privileged PSA labels,
+so the single apply creates it pre-labelled — no pre-labeling step,
+and no shared namespace is re-privileged for it: the `openshift-storage`
+namespace (the usual LVMS-era home of storage add-ons) keeps whatever
+label policy is its own (issue #319).
 
 ```console
-kubectl create namespace openshift-storage   # skip if it already exists
-kubectl label namespace openshift-storage \
-    pod-security.kubernetes.io/enforce=privileged \
-    pod-security.kubernetes.io/audit=privileged \
-    pod-security.kubernetes.io/warn=privileged
 kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.21.0"
 ```
 
@@ -774,7 +768,7 @@ rejection window described above.)
 Verify:
 
 ```console
-kubectl -n kubusan-system get pods         # or -n openshift-storage for the OpenShift overlay
+kubectl -n kubusan-system get pods         # or -n kubusan-storage for the OpenShift overlay
 kubectl get csidriver kubusan.io
 kubectl get volumesnapshotclass kubusan.io # present once the snapshot CRDs exist; create the class by hand per "Storage classes and claims" below if you skipped the CRDs
 ```
@@ -882,7 +876,7 @@ too. No manual step, no extra systemd unit. To force an immediate pass
 everywhere anyway:
 
 ```console
-kubectl -n kubusan-system rollout restart daemonset/node-controller-manager   # -n openshift-storage on the OpenShift overlay path
+kubectl -n kubusan-system rollout restart daemonset/node-controller-manager   # -n kubusan-storage on the OpenShift overlay path
 ```
 
 If a node still does not get there, its node controller records a
@@ -935,7 +929,7 @@ the controllers discover, verify, and — only after an explicit
 opt-in — create and grow the volume group. The full field reference
 lives in docs/5 ("The KubuSanStorage resource"); this is the
 procedure. Every command below addresses the **driver's namespace** —
-`kubusan-system`, or `openshift-storage` on the OpenShift overlay path.
+`kubusan-system`, or `kubusan-storage` on the OpenShift overlay path.
 
 **1. Look first (nothing mutates).** The operator already looks
 before you create anything: it self-maintains a
@@ -963,7 +957,7 @@ apiVersion: kubusan.io/v1alpha1
 kind: KubuSanStorage
 metadata:
   name: kubusan-vg
-  namespace: kubusan-system   # the driver's namespace — openshift-storage on the OpenShift overlay path
+  namespace: kubusan-system   # the driver's namespace — kubusan-storage on the OpenShift overlay path
 spec:
   vgName: kubusan-vg
   devices: []
@@ -1157,7 +1151,7 @@ binding, no waiting pod involved):
 
 ```console
 kubectl get pvc my-pvc        # STATUS Bound within a few seconds
-kubectl get volumes.kubusan.io -n kubusan-system   # the driver's own record, one per volume; -n openshift-storage on the OpenShift overlay path
+kubectl get volumes.kubusan.io -n kubusan-system   # the driver's own record, one per volume; -n kubusan-storage on the OpenShift overlay path
 ```
 
 On one of the storage nodes, `lvs` (with the driver's `--devicesfile`
@@ -1184,7 +1178,7 @@ a brand-new VG every node but the VG's creator legitimately fails.
 
 The preflight objects land in the namespace you **name at apply
 time** — pass `-n` with the driver's own namespace: `kubusan-system`
-on the operator and plain-kustomize paths, `openshift-storage` on the
+on the operator and plain-kustomize paths, `kubusan-storage` on the
 OpenShift overlay. The manifests deliberately carry no
 `metadata.namespace` (issue #328), so without `-n` your `oc`/`kubectl`
 context would decide — `kubusan-catalog` after Step 1A, `default`,
@@ -1199,7 +1193,7 @@ kustomization) and without the grant every pod creation is rejected —
 the DaemonSet sits at `READY 0` with `FailedCreate` SCC events, and
 undoing an apply you have to redo is avoidable work. The grant targets
 the same namespace as the apply (below: `NS` — set it to
-`openshift-storage` on the OpenShift overlay path):
+`kubusan-storage` on the OpenShift overlay path):
 
 ```console
 NS=kubusan-system
@@ -1285,7 +1279,7 @@ policy does and does not close, [docs/5, Metrics](5-operator.md#metrics)
 for the metric list, the scrape wiring and the recording rules — and
 is linked, not repeated here.  As elsewhere, `<driver-namespace>` is
 your path's namespace from Step 1: `kubusan-system` or
-`openshift-storage` on the OpenShift overlay.
+`kubusan-storage` on the OpenShift overlay.
 
 **Isolation — the NBD containment policy (both paths).**
 `kubusan-nbd-restrict` ships with the base install, and the operand
@@ -1766,7 +1760,7 @@ nothing races for the device.
 Runbook (annotation prefix follows your deployment's API group, e.g.
 `volumes.kubusan.io`; the `Volume` and `ThinPoolLv` CRs live in the
 driver's namespace — the `-n kubusan-system` below becomes
-`-n openshift-storage` on the OpenShift overlay path):
+`-n kubusan-storage` on the OpenShift overlay path):
 
 1. Find the volume CR behind the PVC:
    `kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'` — that is

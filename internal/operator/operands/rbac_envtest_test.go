@@ -322,7 +322,11 @@ func TestOperandBootstrapLeastPrivilege(t *testing.T) {
 		// provisioner instead (storageclasses.go).
 		{"declared StorageClass writable", "storage.k8s.io", "storageclasses", "site-class", "", "update", true},
 		{"install namespace patchable", "", "namespaces", "kubusan-system", "", "patch", true},
-		{"overlay namespace patchable", "", "namespaces", "openshift-storage", "", "patch", true},
+		{"overlay namespace patchable", "", "namespaces", "kubusan-storage", "", "patch", true},
+		// The overlay moved out of the shared openshift-storage
+		// (issue #319): the operator must not be able to relabel it
+		// any more — that namespace's PSA policy is nobody else's.
+		{"shared openshift-storage patchable", "", "namespaces", "openshift-storage", "", "patch", false},
 		{"unrelated namespace patchable", "", "namespaces", "kube-node-lease", "", "patch", false},
 		// SCC pins (KSA-14): envtest does not serve security.openshift.io,
 		// so real requests cannot reach it — the SubjectAccessReview is

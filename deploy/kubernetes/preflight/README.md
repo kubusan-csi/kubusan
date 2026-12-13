@@ -13,12 +13,12 @@ The manifests carry no `metadata.namespace` (issue #328): the target
 namespace is decided at apply time — by `-n` below or by a namespace
 transformer in your own overlay.  The preflight belongs in the
 driver's own namespace: `kubusan-system` on the operator and plain-
-kustomize installs, `openshift-storage` on the `deploy/openshift`
+kustomize installs, `kubusan-storage` on the `deploy/openshift`
 overlay.  Applying into a namespace that does not exist fails with a
 named NotFound — run the driver install first.
 
 ```console
-NS=kubusan-system           # or openshift-storage on the deploy/openshift install
+NS=kubusan-system           # or kubusan-storage on the deploy/openshift install
 oc adm policy add-scc-to-user privileged -z storage-preflight -n "$NS"   # OpenShift only; see below
 kubectl -n "$NS" apply -k deploy/kubernetes/preflight
 tests/preflight/preflight.sh collect
