@@ -26,7 +26,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.22.0
-    createdAt: '2026-12-13T13:16:34Z'
+    createdAt: '2026-12-13T21:13:49Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -1027,58 +1027,22 @@ spec:
         - *id020
   customresourcedefinitions:
     owned:
-    - name: kubusandeviceinventories.kubusan.io
-      version: v1alpha1
-      kind: KubuSanDeviceInventory
-      displayName: Device Inventory
-      description: 'The operator''s self-maintained picture of the block devices
-        on its nodes: one well-known instance, filled before any KubuSanStorage
-        exists, listing per node the whole disks (with their cross-node device
-        ids and owning volume groups) and fleet-wide the union with seen-on/PV-on
-        node sets - the answer to ''what storage is this cluster sitting on, and
-        which LUNs are already in which pool''. Read-only, created by the operator
-        itself.'
-      specDescriptors:
-      - path: pause
-        displayName: Pause
-        description: Pause stops the node probes from refreshing their entries
-          (existing entries go stale and stay, they are not deleted). The operator
-          creates and keeps the instance itself; a human pausing it is a support
-          lever, nothing else.
-      statusDescriptors:
-      - path: devices
-        displayName: Devices
-        description: 'The fleet-wide union over the fresh node entries: one entry
-          per device id, with its owning volume group (empty while no fresh report
-          sees a PV on it) and which fresh nodes see the device at all versus
-          see its PV. The seenOnNodes count is how sharing shows up here: a LUN
-          zoned to every node lists every node, a partially zoned one reveals
-          exactly that. Computed by the cluster-controller-manager; a fact list,
-          so silent nodes shrink it rather than invalidate it.'
-      - path: nodes
-        displayName: Nodes
-        description: Per-node scans, one entry per node that runs the operator's
-          node workload. Each node-controller-manager writes only its own entry.
-      resources:
-      - &id021
-        name: cluster-controller-manager
-        version: v1
-        kind: Deployment
-      - &id022
-        name: node-controller-manager
-        version: v1
-        kind: DaemonSet
     - name: kubusanstorages.kubusan.io
       version: v1alpha1
       kind: KubuSanStorage
       displayName: Storage Setup
-      description: 'A KubuSanStorage onboards the shared volume group the driver
-        provisions from: it discovers shared block devices on every node, checks
-        that all nodes see the declared devices, and - only after an explicit
-        opt-in - creates and grows the volume group (pvcreate/vgcreate/vgextend).
-        It also carries runtime tuning overrides (thin-pool autoextend, host command
-        timeout) that the operator injects into the node workloads. Creating the
-        CR alone changes nothing on any host.'
+      description: 'A KubuSanStorage is the convenient way to set up the storage
+        the driver provisions from: the console''s Create Storage Setup button
+        opens a form that lists the cluster''s inventorised disks (the Device
+        Inventory) as checkboxes, with an allowExistingContent confirmation demanded
+        before a disk carrying recognizable data can be selected. Behind it, the
+        CR discovers shared block devices on every node, checks that all nodes
+        see the declared devices, and - only after an explicit opt-in - creates
+        and grows the shared volume group (pvcreate/vgcreate/vgextend); no host
+        is ever changed without that grant. It also carries runtime tuning overrides
+        (thin-pool autoextend, host command timeout) that the operator injects
+        into the node workloads. Creating the CR alone changes nothing on any
+        host.'
       specDescriptors:
       - path: devices
         displayName: Devices
@@ -1180,6 +1144,47 @@ spec:
         displayName: Vg
         description: Last observed facts about the managed volume group itself;
           absent until some node reports seeing it.
+      resources:
+      - &id021
+        name: cluster-controller-manager
+        version: v1
+        kind: Deployment
+      - &id022
+        name: node-controller-manager
+        version: v1
+        kind: DaemonSet
+    - name: kubusandeviceinventories.kubusan.io
+      version: v1alpha1
+      kind: KubuSanDeviceInventory
+      displayName: Device Inventory
+      description: 'The operator''s self-maintained picture of the block devices
+        on its nodes: one well-known instance, filled before any KubuSanStorage
+        exists, listing per node the whole disks (with their cross-node device
+        ids and owning volume groups) and fleet-wide the union with seen-on/PV-on
+        node sets - the answer to ''what storage is this cluster sitting on, and
+        which LUNs are already in which pool''. Read-only, created by the operator
+        itself.'
+      specDescriptors:
+      - path: pause
+        displayName: Pause
+        description: Pause stops the node probes from refreshing their entries
+          (existing entries go stale and stay, they are not deleted). The operator
+          creates and keeps the instance itself; a human pausing it is a support
+          lever, nothing else.
+      statusDescriptors:
+      - path: devices
+        displayName: Devices
+        description: 'The fleet-wide union over the fresh node entries: one entry
+          per device id, with its owning volume group (empty while no fresh report
+          sees a PV on it) and which fresh nodes see the device at all versus
+          see its PV. The seenOnNodes count is how sharing shows up here: a LUN
+          zoned to every node lists every node, a partially zoned one reveals
+          exactly that. Computed by the cluster-controller-manager; a fact list,
+          so silent nodes shrink it rather than invalidate it.'
+      - path: nodes
+        displayName: Nodes
+        description: Per-node scans, one entry per node that runs the operator's
+          node workload. Each node-controller-manager writes only its own entry.
       resources:
       - *id021
       - *id022
