@@ -186,6 +186,15 @@ const (
 	VolumeConditionAvailable           = "Available"
 	VolumeConditionAbnormal            = "Abnormal"
 
+	// VolumeConditionPopulationQuiesced is the population node's
+	// confirmation, set during deletion, that its population device
+	// work (the dd copy / blkdiscard zeroing) has stopped and the
+	// device is taken down.  The cluster teardown - releasing the
+	// population label and removing the blob - waits for this witness
+	// so it can never strand a running device work or remove an active
+	// LV (issue #306, assessment KSA-18).
+	VolumeConditionPopulationQuiesced = "PopulationQuiesced"
+
 	// VolumeConditionFailed marks a provisioning failure the manager
 	// considers terminal for the volume's current spec generation:
 	// retrying the identical request cannot succeed, so the CSI
