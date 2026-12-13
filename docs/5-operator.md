@@ -478,6 +478,11 @@ matter which client submitted them.
 
 ## Metrics
 
+The post-install acceptance run for the metrics surface — and for the
+NBD containment policy that gates the scrape — is canonical in
+[docs/1, "Acceptance: monitoring and isolation"](1-getting-started.md#acceptance-monitoring-and-isolation);
+this section is the reference behind it.
+
 The node manager exposes **per-device block I/O counters** on its
 Prometheus endpoint (issue #285): cumulative `/proc/diskstats` values,
 one row per LUN-level device, labelled `node`, `device` and `wwid` —

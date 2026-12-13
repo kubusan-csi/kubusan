@@ -26,6 +26,7 @@ Reference material follows after the steps.
 - [Step 3 — Create a StorageClass](#step-3--create-a-storageclass)
 - [Step 4 — First volume](#step-4--first-volume-1)
 - [Step 5 (optional) — Verify every node: the storage preflight](#step-5-optional--verify-every-node-the-storage-preflight)
+- [Acceptance: monitoring and isolation](#acceptance-monitoring-and-isolation)
 - [What the driver and operator set up by themselves](#what-the-driver-and-operator-set-up-by-themselves)
 - [What stays manual — the honest list](#what-stays-manual--the-honest-list)
 - [Storage classes and claims](#storage-classes-and-claims)
@@ -358,9 +359,11 @@ Containment ships by default: a NetworkPolicy restricts the port to
 host-originated traffic (the node controllers' own data path) and
 denies ordinary pods on any policy-enforcing CNI. Verify it on your
 cluster as described at the top of
-`deploy/kubernetes/csi/nbd-restrict.yaml`; if your CNI enforces
-cross-node host traffic without the host-network namespace selector,
-apply the additive `nbd-allow.yaml` companion with your node subnets.
+`deploy/kubernetes/csi/nbd-restrict.yaml` — the step-by-step run is
+[Acceptance: monitoring and isolation](#acceptance-monitoring-and-isolation)
+below; if your CNI enforces cross-node host traffic without the
+host-network namespace selector, apply the additive `nbd-allow.yaml`
+companion with your node subnets.
 
 ## Choosing an installation path
 
@@ -1269,6 +1272,78 @@ whole driver namespace along with the diagnostic — don't reintroduce
 it). The dedicated service account (rather than granting the
 namespace's `default` one) keeps the privileged grant scoped to the
 preflight pods themselves (issue #204).
+
+## Acceptance: monitoring and isolation
+
+Two results of the install deserve an explicit acceptance check
+before production traffic lands: the NBD containment policy
+(isolation) and the metrics surface (monitoring).  This section is
+the canonical step-by-step for both; the background stays where it
+lives — [SECURITY.md](../SECURITY.md) ("Known exposure") for what the
+policy does and does not close, [docs/5, Metrics](5-operator.md#metrics)
+for the metric list, the scrape wiring and the recording rules — and
+is linked, not repeated here.  As elsewhere, `<driver-namespace>` is
+your path's namespace from Step 1: `kubusan-system` or
+`openshift-storage` on the OpenShift overlay.
+
+**Isolation — the NBD containment policy (both paths).**
+`kubusan-nbd-restrict` ships with the base install, and the operand
+reconciler maintains it on operator installs.
+
+1. Confirm it exists:
+
+   ```console
+   kubectl -n <driver-namespace> get networkpolicy kubusan-nbd-restrict
+   ```
+
+2. Verify enforcement on *your* CNI with the two checks documented at
+   the top of
+   [`deploy/kubernetes/csi/nbd-restrict.yaml`](../deploy/kubernetes/csi/nbd-restrict.yaml):
+   exercise a thin volume from a second node (I/O must flow exactly as
+   before), then confirm a pod elsewhere cannot reach a manager pod's
+   port 10809 (`BLOCKED`, not `EXPOSED`).
+
+3. If your CNI enforces cross-node host traffic without the
+   host-network namespace selector, the default denies the data path —
+   apply the additive relaxation companion
+   [`deploy/kubernetes/csi/nbd-allow.yaml`](../deploy/kubernetes/csi/nbd-allow.yaml)
+   with your node subnets.  What no policy closes — unauthenticated,
+   unencrypted traffic, node-source-address traffic, non-enforcing
+   CNIs — is the honest list in SECURITY.md, "Known exposure".
+
+**Monitoring — OpenShift (both paths).** The scrape wiring is
+automatic: the operand reconciler that both paths deploy creates the
+metrics Services, the ServiceMonitor and the recording-rule
+PrometheusRule (deferring the `monitoring.coreos.com` kinds until the
+API exists), grants the `kubusan-metrics-scrape` Role to the platform
+Prometheus, and labels the driver namespace
+`openshift.io/cluster-monitoring=true` (docs/5, "Metrics").
+Acceptance is then one query in the console's Observe → Metrics
+browser — series must appear within a scrape interval after Step 4's
+first volume:
+
+```promql
+max by (node) (kubusan:node_disk_max_percent_busy)
+```
+
+If they stay empty, the containment policy may be gating the scrape
+(docs/5, "Metrics", issue #320 — same relaxation companion as above).
+
+**Monitoring — plain Kubernetes.** The monitoring API is optional
+there, so the wiring is one deliberately separate overlay:
+
+```console
+kubectl apply -k deploy/kubernetes/metrics
+```
+
+then bind *your* Prometheus service account to the
+`kubusan-metrics-scrape` Role in the driver namespace — recipe and
+recording-rule table in docs/5, "Metrics".
+
+**Console dashboard (OpenShift, optional).**
+`kubectl apply -f deploy/kubernetes/metrics/dashboard.yaml` puts the
+stock VG/iostat/LUN dashboard into Observe → Dashboards; the schema
+constraints are in docs/5, "Metrics" ("Console dashboard").
 
 ## What the driver and operator set up by themselves
 
