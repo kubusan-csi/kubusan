@@ -80,7 +80,10 @@ without that selector get the additive relaxation companion
 policy on operator installs, gated on the networking API's presence.
 The listener additionally bounds its connection count
 (`KUBUSAN_NBD_MAX_CONNECTIONS`, default 1024) so the unauthenticated
-port cannot be trivially exhausted.
+port cannot be trivially exhausted.  The post-install acceptance run
+for this policy — and for the monitoring wiring it interacts with —
+is canonical in
+[docs/1-getting-started.md](docs/1-getting-started.md#acceptance-monitoring-and-isolation).
 
 What the default does **not** close, honestly:
 

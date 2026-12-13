@@ -9,11 +9,26 @@ It changes nothing; creating PVs/VG remains the admin's Runbook job.
 
 ## Run it
 
+The manifests carry no `metadata.namespace` (issue #328): the target
+namespace is decided at apply time — by `-n` below or by a namespace
+transformer in your own overlay.  The preflight belongs in the
+driver's own namespace: `kubusan-system` on the operator and plain-
+kustomize installs, `openshift-storage` on the `deploy/openshift`
+overlay.  Applying into a namespace that does not exist fails with a
+named NotFound — run the driver install first.
+
 ```console
-oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system   # OpenShift only; see below
-kubectl apply -k deploy/kubernetes/preflight
+NS=kubusan-system           # or openshift-storage on the deploy/openshift install
+oc adm policy add-scc-to-user privileged -z storage-preflight -n "$NS"   # OpenShift only; see below
+kubectl -n "$NS" apply -k deploy/kubernetes/preflight
 tests/preflight/preflight.sh collect
 ```
+
+`preflight.sh collect` reads from `KUBUSAN_PREFLIGHT_NS` (default
+`kubusan-system`) — export the same value you applied into.  Use the
+explicit `kubectl -n` apply above rather than `preflight.sh apply`:
+the script's apply pipes plain `kubectl kustomize` output and would
+land in the current context's namespace.
 
 The `scc` grant is needed on OpenShift only: the DaemonSet runs under
 its own `storage-preflight` service account (shipped by the
@@ -30,7 +45,7 @@ A custom image works without editing the manifest:
 ```console
 kubectl kustomize deploy/kubernetes/preflight |
     sed -E 's#image: ghcr.io/kubusan-csi/kubusan:.*#image: my.registry/kubusan:tag#' |
-    kubectl apply -f -
+    kubectl -n "$NS" apply -f -
 ```
 
 The DaemonSet uses exactly the driver node pods' privileges (privileged
@@ -74,5 +89,5 @@ the `.txt` and is named in the FAIL lines.
 ## Teardown
 
 ```console
-kubectl -n kubusan-system delete daemonset/storage-preflight
+kubectl -n "$NS" delete daemonset/storage-preflight
 ```
