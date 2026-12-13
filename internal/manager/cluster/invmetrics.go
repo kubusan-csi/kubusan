@@ -4,6 +4,7 @@ package cluster
 
 import (
 	"context"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -12,6 +13,7 @@ import (
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/manager/common/storageplan"
 )
 
 // Device inventory and capacity as Prometheus gauges (issue #286):
@@ -82,7 +84,7 @@ var inventoryGauges = []struct {
 		"Fresh nodes that see a PV on this device.",
 		[]string{labelWWID, labelVG}},
 	{"inventory_node_device_size_bytes",
-		"Per-node device size in bytes as that node's own scan reported it.",
+		"Per-node device size in bytes as that node's own scan reported it; nodes whose scan is stale (older than the freshness window) export nothing.",
 		[]string{labelNode, labelWWID, labelVG}},
 	{"storage_vg_exists",
 		"1 while the managed volume group exists (seen on at least one node).",
@@ -133,7 +135,21 @@ func (m *InventoryMetrics) Collect(ch chan<- prometheus.Metric) {
 				ch <- gauge(desc("inventory_device_seen_on_nodes"), float64(len(d.SeenOnNodes)), d.WWID, d.VgName)
 				ch <- gauge(desc("inventory_device_pv_on_nodes"), float64(len(d.PvOnNodes)), d.WWID, d.VgName)
 			}
+			// Per-node series for FRESH nodes only (KSA-23): a stale
+			// node's last scan would keep exporting as if it were
+			// current truth - dashboards and the issue #285 joins
+			// cannot tell the difference.  Same window as the fleet
+			// distillation (deviceinventory_controller's
+			// inventoryReportStaleness = storageplan.FreshWindow),
+			// so the two views can never disagree about who counts.
+			// Devices of a silent node stay represented by the
+			// status.devices rows as long as any fresh node sees
+			// them.
+			now := time.Now()
 			for _, n := range cr.Status.Nodes {
+				if now.Sub(n.ObservedAt.Time) > storageplan.FreshWindow {
+					continue
+				}
 				for _, d := range n.Devices {
 					ch <- gauge(desc("inventory_node_device_size_bytes"), float64(d.SizeBytes), n.Name, d.WWID, d.VgName)
 				}
