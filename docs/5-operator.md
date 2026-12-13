@@ -578,11 +578,11 @@ controller (the fleet view already distilled onto the CRs):
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `kubusan_inventory_device_size_bytes` | `wwid,vg` | fleet view: freshest reported size |
+| `kubusan_inventory_device_size_bytes` | `wwid,vg` | fleet view: max size over fresh reporters |
 | `kubusan_inventory_device_seen_on_nodes` | `wwid,vg` | fresh nodes seeing the disk (>1 = shared) |
 | `kubusan_inventory_device_pv_on_nodes` | `wwid,vg` | fresh nodes seeing a PV on it |
-| `kubusan_inventory_node_device_size_bytes` | `node,wwid,vg` | the node's own scan |
-| `kubusan_storage_vg_exists` | `storage,vg` | managed VG seen on ≥1 node |
+| `kubusan_inventory_node_device_size_bytes` | `node,wwid,vg` | the node's own scan; stale nodes export nothing |
+| `kubusan_storage_vg_exists` | `storage,vg` | managed VG seen by ≥1 fresh node |
 | `kubusan_storage_vg_size_bytes` / `..._free_bytes` / `..._used_percent` | `storage,vg` | capacity trio from `status.vg` |
 
 `storage` names the KubuSanStorage resource. Scrape wiring: the same
