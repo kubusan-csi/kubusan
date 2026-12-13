@@ -9,18 +9,22 @@ import (
 	"strings"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/common/config"
+	"kubusan.io/kubusan/internal/manager/common/storageplan"
 	"kubusan.io/kubusan/internal/preflight"
 )
 
@@ -48,6 +52,26 @@ const (
 	// cluster controller tolerates (storageReportStaleness) at a cost
 	// of a handful of read-only LVM commands per minute and node.
 	storageProbeInterval = 60 * time.Second
+
+	// storageStatusHeartbeat is the maximum age this node tolerates
+	// for its own status.nodes entry while the probed CONTENT is
+	// unchanged: only once the stored entry is older than this does a
+	// pass re-apply it with a fresh ObservedAt (the heartbeat); in
+	// between, an unchanged pass writes NOTHING (KSA-23 - the
+	// unconditional per-pass apply made this node watch its own
+	// writes, so the nsenter probe ran at event-loop rate instead of
+	// on this cadence).
+	//
+	// The value leaves one full requeue interval of margin before the
+	// entry would leave storageplan.FreshWindow: a pass wakes AT the
+	// requeue interval at the earliest, never exactly at it, so
+	// heartbeat at FreshWindow minus storageProbeInterval keeps the
+	// entry inside the window the cluster controller filters on even
+	// with a delayed pass (measured worst case here: written at age
+	// 2*storageProbeInterval = 120 s, window 180 s).  Stable state
+	// therefore costs one status write per two probe intervals
+	// instead of one per pass.
+	storageStatusHeartbeat = storageplan.FreshWindow - storageProbeInterval
 
 	// storageProbeFieldOwner is the server-side-apply field-manager
 	// prefix for the per-node entry.  It must be per-NODE: one shared
@@ -98,8 +122,23 @@ func SetUpKubuSanStorageNodeReconciler(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(controller.Options{MaxConcurrentReconciles: config.MaxConcurrentReconciles}).
-		For(&v1alpha1.KubuSanStorage{}).
+		// Generation-gated watch (KSA-23): every status write in the
+		// game - this node's own entry apply, the other nodes' entry
+		// applies, the cluster controller's aggregation - leaves
+		// metadata.generation untouched, so none of it wakes the probe
+		// anymore; the 60s requeue carries the steady-state cadence
+		// and spec edits (vgName, devices, enableSetup) still wake it
+		// immediately instead of waiting for the next requeue.  Same
+		// pattern as the NBDExport node watch.
+		For(&v1alpha1.KubuSanStorage{}, builder.WithPredicates(storageProbeWatchPredicate())).
 		Complete(r)
+}
+
+// storageProbeWatchPredicate is the watch filter of the storage probe
+// (see SetUpKubuSanStorageNodeReconciler); split out so the test pins
+// exactly what production wires, not a copy of it.
+func storageProbeWatchPredicate() predicate.Predicate {
+	return predicate.GenerationChangedPredicate{}
 }
 
 // +kubebuilder:rbac:groups=kubusan.io,resources=kubusanstorages,verbs=get;list;watch,namespace=kubusan-system
@@ -169,6 +208,20 @@ func (r *KubuSanStorageNodeReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 
+	// KSA-23: publish only what changed.  While the probed content
+	// equals this node's stored entry the only difference an apply
+	// would make is the heartbeat timestamp - and stamping it every
+	// pass is what made this node watch its own writes (own apply ->
+	// watch event -> next probe at event-loop rate).  An unchanged
+	// entry is re-applied (timestamp-only) once it is older than
+	// storageStatusHeartbeat; until then the pass writes nothing and
+	// rides the requeue.
+	if self := selfEntry(cr.Status.Nodes, r.nodeName); self != nil &&
+		time.Since(self.ObservedAt.Time) < storageStatusHeartbeat &&
+		probeContentEqual(self, &state) {
+		return ctrl.Result{RequeueAfter: storageProbeInterval}, nil
+	}
+
 	// Server-side apply of only our own entry: the CRD declares
 	// status.nodes listType=map keyed on name, so SSA merges entries
 	// per key and the other nodes' entries stay under their own
@@ -185,6 +238,34 @@ func (r *KubuSanStorageNodeReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	return ctrl.Result{RequeueAfter: storageProbeInterval}, nil
+}
+
+// probeContentEqual compares two entries of status.nodes on the probe
+// CONTENT, ignoring the heartbeat timestamp and the nil-vs-empty
+// distinction of the JSON round trip: an empty omitempty list is
+// omitted from the apply configuration and reads back as nil, which
+// says exactly the same about the storage as the empty list the probe
+// produced.  Without this, every stored entry whose device lists are
+// empty would differ from the fresh probe forever and KSA-23 would
+// keep writing.
+func probeContentEqual(a, b *v1alpha1.NodeStorageState) bool {
+	x, y := a.DeepCopy(), b.DeepCopy()
+	for _, s := range []*v1alpha1.NodeStorageState{x, y} {
+		s.ObservedAt = metav1.Time{}
+		if len(s.DeviceWWIDs) == 0 {
+			s.DeviceWWIDs = nil
+		}
+		if len(s.DevicesWithContent) == 0 {
+			s.DevicesWithContent = nil
+		}
+		if len(s.PVWWIDs) == 0 {
+			s.PVWWIDs = nil
+		}
+		if len(s.DeviceVGs) == 0 {
+			s.DeviceVGs = nil
+		}
+	}
+	return apiequality.Semantic.DeepEqual(x, y)
 }
 
 // hostProbe runs the production probe: preflight.Check over the CR's
