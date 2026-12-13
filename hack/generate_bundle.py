@@ -103,14 +103,26 @@ CRD_DESCRIPTIONS = {
         "hand-written."
     ),
     "kubusanstorages.kubusan.io": (
-        "A KubuSanStorage onboards the shared volume group the driver "
-        "provisions from: it discovers shared block devices on every "
-        "node, checks that all nodes see the declared devices, and - "
-        "only after an explicit opt-in - creates and grows the volume "
-        "group (pvcreate/vgcreate/vgextend). It also carries runtime "
-        "tuning overrides (thin-pool autoextend, host command "
-        "timeout) that the operator injects into the node workloads. "
-        "Creating the CR alone changes nothing on any host."
+        # Leads the owned list (see OWNED_PRIORITY): this is THE entry
+        # point an administrator should reach for first.  The "Create
+        # Storage Setup" form behind it is the console plugin's device
+        # picker (issue #356, being adapted to the module-federation
+        # format Console 4.22+ requires under issue #385); the wording
+        # below describes what it does today, nothing more.
+        "A KubuSanStorage is the convenient way to set up the storage "
+        "the driver provisions from: the console's Create Storage "
+        "Setup button opens a form that lists the cluster's "
+        "inventorised disks (the Device Inventory) as checkboxes, "
+        "with an allowExistingContent confirmation demanded before a "
+        "disk carrying recognizable data can be selected. Behind it, "
+        "the CR discovers shared block devices on every node, checks "
+        "that all nodes see the declared devices, and - only after an "
+        "explicit opt-in - creates and grows the shared volume group "
+        "(pvcreate/vgcreate/vgextend); no host is ever changed "
+        "without that grant. It also carries runtime tuning overrides "
+        "(thin-pool autoextend, host command timeout) that the "
+        "operator injects into the node workloads. Creating the CR "
+        "alone changes nothing on any host."
     ),
     "kubusandeviceinventories.kubusan.io": (
         "The operator's self-maintained picture of the block devices "
@@ -142,6 +154,29 @@ CRD_RESOURCES = [
     {"name": "cluster-controller-manager", "version": "v1", "kind": "Deployment"},
     {"name": "node-controller-manager", "version": "v1", "kind": "DaemonSet"},
 ]
+
+# Owned-CRD ordering inside the CSV (the rest stays alphabetical).
+#
+# The OpenShift console renders BOTH the "Provided APIs" cards on the
+# operator tile and the operator's CR tab bar in the literal order of
+# spec.customresourcedefinitions.owned: providedAPIsForCSV in
+# openshift/console
+# frontend/packages/operator-lifecycle-manager/src/components/index.tsx
+# maps (does not sort) the owned list onto the cards, and pagesFor() in
+# clusterserviceversion.tsx maps it directly onto the tabs.  So this
+# order is user-visible placement, not bookkeeping: Storage Setup
+# (KubuSanStorage) goes first because it is the path an administrator
+# takes right after installing the operator.
+OWNED_PRIORITY = ("kubusanstorages.kubusan.io",)
+
+
+def owned_sort_key(crd):
+    name = crd["metadata"]["name"]
+    if name in OWNED_PRIORITY:
+        rank = OWNED_PRIORITY.index(name)
+    else:
+        rank = len(OWNED_PRIORITY)
+    return (rank, name)
 
 
 def humanize(key):
@@ -484,7 +519,7 @@ def clean_extra(obj):
 
 def build_csv(args, split, permissions, cluster_permissions):
     owned = []
-    for crd in sorted(split["crds"], key=lambda d: d["metadata"]["name"]):
+    for crd in sorted(split["crds"], key=owned_sort_key):
         name = crd["metadata"]["name"]
         version = next(v["name"] for v in crd["spec"]["versions"] if v.get("storage"))
         owned.append({
