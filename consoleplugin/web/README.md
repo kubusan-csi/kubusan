@@ -39,18 +39,25 @@ $ PLUGIN_VERSION=0.23.0 npm run build
 ```
 
 (Containerfile: `ARG PLUGIN_VERSION` → the node stage exports it.)
-Only `plugin-manifest.json`'s `version` field changes with it; all
-chunk names and the `buildHash` stay byte-identical, so the checked-in
-`dist/` remains reproducible.
+Only `plugin-manifest.json`'s `version` field changes with it — the
+code chunks are untouched, so `dist/` stays reproducible (the
+`[fullhash]` in the federation-entry file name depends on the build
+directory, not on `PLUGIN_VERSION`; see the CI gate script for how
+that single path-sensitive string is handled).
 
 ## What is in dist/ (checked in)
 
 `dist/` is built output **checked into git on purpose**: the Go
 binary embeds it (`consoleplugin/embed.go`), so PR CI runs the Go
 suite without any node toolchain.  The CI `console-plugin` job
-rebuilds it with `npm ci` and fails on any diff (supply-chain
-transparency); the Containerfile rebuilds it again into the image with
-the release version stamped in (see above).  Reviewers read
+rebuilds it with `npm ci` and fails on any content difference
+(supply-chain transparency); the only normalisation is webpack's
+`[fullhash]`-derived federation-entry file name, which follows the
+absolute build directory — `hack/check-console-plugin-dist.sh`
+compares that file's content with hash strings folded and validates
+the manifest's `loadScripts` self-consistency instead.  The
+Containerfile rebuilds the dist again into the image with the release
+version stamped in (see above).  Reviewers read
 `consoleplugin/web/src/` as the source of truth.
 
 ## Security model (unchanged from #356)
