@@ -111,9 +111,6 @@ func TestCreateVolumeValidation(t *testing.T) {
 		{"invalid mode", func(r *csi.CreateVolumeRequest) {
 			r.Parameters["mode"] = "Striped"
 		}, codes.InvalidArgument},
-		{"linear provisioning gated (issue #304)", func(r *csi.CreateVolumeRequest) {
-			r.Parameters["mode"] = "Linear"
-		}, codes.FailedPrecondition},
 		{"invalid wipe policy", func(r *csi.CreateVolumeRequest) {
 			r.Parameters["wipePolicy"] = "None"
 		}, codes.InvalidArgument},
@@ -182,6 +179,45 @@ func TestCreateVolumeNewVolumeWritesCorrectSpec(t *testing.T) {
 	}
 	if len(volume.Finalizers) == 0 {
 		t.Error("finalizer missing on created Volume")
+	}
+}
+
+// Linear provisioning is un-gated (issue #304): its LV lifecycle runs
+// on the nodes through LinearLv request CRs, so CreateVolume must
+// accept mode=Linear instead of answering FailedPrecondition, and the
+// created Volume CR must carry the mode.
+func TestCreateVolumeLinearAccepted(t *testing.T) {
+	fakeClient := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithStatusSubresource(&v1alpha1.Volume{}, &v1alpha1.Snapshot{}).
+		Build()
+	s := controller.NewControllerServer(&csiclient.CsiK8sClient{Client: fakeClient})
+
+	// As in TestCreateVolumeNewVolumeWritesCorrectSpec nobody
+	// reconciles the fake cluster: the call ends in the watch timeout
+	// after the CR was created.  The point is that the request gets
+	// past validation - no FailedPrecondition gate - and records
+	// mode=Linear on the spec.
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+
+	req := createReq("my-linear-volume", 100*mib)
+	req.Parameters["mode"] = "Linear"
+	_, err := s.CreateVolume(ctx, req)
+	if err == nil {
+		t.Fatal("expected watch timeout error, got success")
+	}
+	if code := status.Code(err); code == codes.FailedPrecondition {
+		t.Fatalf("Linear create is still gated: %v", err)
+	}
+
+	volume := &v1alpha1.Volume{}
+	hashedName := validate.SafeName("my-linear-volume", "pvc")
+	if err := fakeClient.Get(ctx, client.ObjectKey{Name: hashedName, Namespace: config.Namespace}, volume); err != nil {
+		t.Fatalf("Volume CR not found under safe name %q: %v", hashedName, err)
+	}
+	if volume.Spec.Mode != v1alpha1.VolumeModeLinear {
+		t.Errorf("Mode = %q, want Linear", volume.Spec.Mode)
 	}
 }
 
