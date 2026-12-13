@@ -130,6 +130,32 @@ func ExecutorForDevice(wwid string, fresh map[string]v1alpha1.NodeStorageState) 
 	return names[0]
 }
 
+// VGNeverCreated reports whether the managed VG demonstrably never
+// existed anywhere - the first-VG bootstrap case of issue #370.  The
+// verdict is evidence-based over the same signals every other plan
+// decision uses: no fresh report sees the VG (VGExists), no fresh
+// report lists a PV belonging to it (PVUnion), and no node's
+// host-wide PV scan (status.nodes[].deviceVGs, issue #270 - it runs
+// WITHOUT the devices file and names each PV's owning VG) knows the
+// name.  A VG that exists but is hidden from the scoped lens (stale
+// devices file) still shows up in deviceVGs and is therefore NOT a
+// bootstrap; a device carrying a spare PV label (a failed earlier
+// attempt, no owning VG: empty VgName) does not count as evidence
+// that the VG existed.
+func VGNeverCreated(cr *v1alpha1.KubuSanStorage, fresh map[string]v1alpha1.NodeStorageState) bool {
+	if VGExists(fresh) || len(PVUnion(fresh)) > 0 {
+		return false
+	}
+	for _, node := range fresh {
+		for _, pair := range node.DeviceVGs {
+			if pair.VgName == cr.Spec.VgName {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // VGCreateExecutor returns the node that creates the missing volume
 // group ("" when no fresh node sees every declared device, or the VG
 // exists).
@@ -163,6 +189,16 @@ type Action struct {
 	// allowExistingContent; the executor adds the pvcreate flags
 	// that confirm wiping.
 	Force bool
+	// Bootstrap marks the vgcreate that creates the very first
+	// shared VG (issue #370): with use_lvmlockd = 1 every pvcreate
+	// demands the sanlock GLOBAL lock, which only a successful
+	// vgcreate --shared starts - so the executor must NOT lead with
+	// pvcreate here.  vgcreate --shared on the (blank) device
+	// initializes the PV itself and enables the global lock,
+	// exactly like the documented quickstart command; the executor
+	// runs it against this single device with the same content gate
+	// pvcreate enforces.
+	Bootstrap bool
 }
 
 // Plan returns the actions the node "me" must run right now, given
@@ -191,6 +227,36 @@ func Plan(cr *v1alpha1.KubuSanStorage, me string, now time.Time) []Action {
 		}
 		var actions []Action
 		forceByWWID := forceSet(cr)
+		if VGNeverCreated(cr, fresh) {
+			// First-VG bootstrap (issue #370): a cluster that never
+			// had this VG cannot pvcreate its way in - with
+			// use_lvmlockd = 1 pvcreate demands the sanlock global
+			// lock ("Global lock failed: check that global lockspace
+			// is started", exit 5 in the #370 lab logs), and only a
+			// vgcreate --shared bootstraps it.  The documented
+			// quickstart proves the way through: vgcreate --shared
+			// on a blank device creates the PV itself AND starts the
+			// global lock.  So the FIRST declared device gets the
+			// bootstrap vgcreate (a leftover PV label from a failed
+			// earlier attempt is fine - vgcreate adopts it, no
+			// pvcreate); every remaining device then runs the normal
+			// pvcreate+vgextend pair with the global lock alive.
+			first := Declared(cr)[0]
+			actions = append(actions, Action{
+				Kind: ActionVGCreate, WWID: first,
+				Bootstrap: true, Force: forceByWWID[first],
+			})
+			for _, wwid := range missing {
+				if wwid == first {
+					continue
+				}
+				actions = append(actions,
+					Action{Kind: ActionPVCreate, WWID: wwid, Force: forceByWWID[wwid]},
+					Action{Kind: ActionVGExtend, WWID: wwid},
+				)
+			}
+			return actions
+		}
 		for _, dev := range cr.Spec.Devices {
 			if !pvUnion[dev.WWID] {
 				actions = append(actions, Action{
