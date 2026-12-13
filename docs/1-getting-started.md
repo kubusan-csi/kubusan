@@ -226,21 +226,25 @@ kubectl get pvc my-pvc   # STATUS Bound within a few seconds
 
 ### Step 5 — Verify every node (optional)
 
-From a checkout of this release. The grant comes **before** the apply —
-without it every preflight pod creation is rejected (reasons and the
-QUORUM table: detail Step 5).
+From a checkout of this release. The preflight belongs in the driver's
+namespace from Step 1: `kubusan-system` on the operator and plain-
+Kubernetes paths, `openshift-storage` on the OpenShift overlay. The
+grant comes **before** the apply — without it (OpenShift) every
+preflight pod creation is rejected (reasons and the QUORUM table:
+detail Step 5).
 
 ```console
-oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system
-kubectl apply -k deploy/kubernetes/preflight   # edit --vg in preflight-daemonset.yaml first
-tests/preflight/preflight.sh collect           # QUORUM table; reports under ./preflight-report-<time>/
+NS=kubusan-system   # OpenShift overlay path (Step 1B): openshift-storage
+oc adm policy add-scc-to-user privileged -z storage-preflight -n "$NS"   # OpenShift only
+kubectl -n "$NS" apply -k deploy/kubernetes/preflight   # edit --vg in preflight-daemonset.yaml first
+KUBUSAN_PREFLIGHT_NS="$NS" tests/preflight/preflight.sh collect   # QUORUM table; reports under ./preflight-report-<time>/
 ```
 
 Teardown only when done reading — objects first, revoke second:
 
 ```console
-kubectl delete -k deploy/kubernetes/preflight
-oc adm policy remove-scc-from-user privileged -z storage-preflight -n kubusan-system
+kubectl -n "$NS" delete -k deploy/kubernetes/preflight
+oc adm policy remove-scc-from-user privileged -z storage-preflight -n "$NS"
 ```
 
 ## Prerequisites
@@ -439,6 +443,14 @@ identical workloads; the difference is who owns and maintains the
 Kubernetes objects (see the table in *Choosing an installation path*
 above). When either path's verification block is green, continue with
 Step 2.
+
+**The driver namespace follows the path.** The operator path and the
+plain-Kubernetes kustomize install the driver into `kubusan-system`;
+the OpenShift kustomize overlay installs it into `openshift-storage`.
+Every command from here on that addresses the driver's namespace shows
+`-n kubusan-system` — if you took the OpenShift overlay, read each one
+as `-n openshift-storage` (the shared sections repeat the reminder
+where its commands live).
 
 ### Step 1A — Install with the operator (OpenShift / OLM)
 
@@ -866,7 +878,7 @@ too. No manual step, no extra systemd unit. To force an immediate pass
 everywhere anyway:
 
 ```console
-kubectl -n kubusan-system rollout restart daemonset/node-controller-manager
+kubectl -n kubusan-system rollout restart daemonset/node-controller-manager   # -n openshift-storage on the OpenShift overlay path
 ```
 
 If a node still does not get there, its node controller records a
@@ -918,7 +930,8 @@ The driver can run the commands above for you. A `KubuSanStorage` CR
 the controllers discover, verify, and — only after an explicit
 opt-in — create and grow the volume group. The full field reference
 lives in docs/5 ("The KubuSanStorage resource"); this is the
-procedure.
+procedure. Every command below addresses the **driver's namespace** —
+`kubusan-system`, or `openshift-storage` on the OpenShift overlay path.
 
 **1. Look first (nothing mutates).** The operator already looks
 before you create anything: it self-maintains a
@@ -946,7 +959,7 @@ apiVersion: kubusan.io/v1alpha1
 kind: KubuSanStorage
 metadata:
   name: kubusan-vg
-  namespace: kubusan-system
+  namespace: kubusan-system   # the driver's namespace — openshift-storage on the OpenShift overlay path
 spec:
   vgName: kubusan-vg
   devices: []
@@ -1140,7 +1153,7 @@ binding, no waiting pod involved):
 
 ```console
 kubectl get pvc my-pvc        # STATUS Bound within a few seconds
-kubectl get volumes.kubusan.io -n kubusan-system   # the driver's own record, one per volume
+kubectl get volumes.kubusan.io -n kubusan-system   # the driver's own record, one per volume; -n openshift-storage on the OpenShift overlay path
 ```
 
 On one of the storage nodes, `lvs` (with the driver's `--devicesfile`
@@ -1165,26 +1178,30 @@ state it inspects — the VG's LVM device file, a started lockspace — is
 maintained by the driver only for VGs that its objects reference, so on
 a brand-new VG every node but the VG's creator legitimately fails.
 
-Everything lands in **`kubusan-system`**: every preflight manifest
-carries that namespace explicitly, so where your `oc`/`kubectl`
-context happens to point — `kubusan-catalog` after Step 1A, `default`,
-anywhere — changes nothing, and `preflight.sh` reads from the same
-namespace by default (`KUBUSAN_PREFLIGHT_NS` overrides). No project
-switch needed. The namespace itself is **not created here** — it is
-the driver's own, put there by Step 1; applying the preflight against
-a cluster without that install fails with a named NotFound.
+The preflight objects land in the namespace you **name at apply
+time** — pass `-n` with the driver's own namespace: `kubusan-system`
+on the operator and plain-kustomize paths, `openshift-storage` on the
+OpenShift overlay. The manifests deliberately carry no
+`metadata.namespace` (issue #328), so without `-n` your `oc`/`kubectl`
+context would decide — `kubusan-catalog` after Step 1A, `default`,
+anywhere — which is exactly what the explicit `-n` rules out. The
+namespace itself is **not created here** — it is the driver's own, put
+there by Step 1; applying into a namespace that does not exist fails
+with a named NotFound.
 
 On OpenShift, give the admission grant **first**. The pods run under
 their own `storage-preflight` service account (shipped by the
 kustomization) and without the grant every pod creation is rejected —
 the DaemonSet sits at `READY 0` with `FailedCreate` SCC events, and
 undoing an apply you have to redo is avoidable work. The grant targets
-the same `kubusan-system`:
+the same namespace as the apply (below: `NS` — set it to
+`openshift-storage` on the OpenShift overlay path):
 
 ```console
-oc adm policy add-scc-to-user privileged -z storage-preflight -n kubusan-system
-kubectl apply -k deploy/kubernetes/preflight   # edit --vg first
-tests/preflight/preflight.sh collect
+NS=kubusan-system
+oc adm policy add-scc-to-user privileged -z storage-preflight -n "$NS"
+kubectl -n "$NS" apply -k deploy/kubernetes/preflight   # edit --vg first
+KUBUSAN_PREFLIGHT_NS="$NS" tests/preflight/preflight.sh collect
 ```
 
 `preflight.sh` waits until every node the DaemonSet plans has completed
@@ -1241,8 +1258,8 @@ carried no JSON line at all keeps its raw log in the `.txt`, produces
 no `.json`, and is named by a `FAIL:` line.
 
 When done, delete the preflight objects first
-(`kubectl delete -k deploy/kubernetes/preflight`) and remove the grant
-afterwards (same `-n kubusan-system`) with `remove-scc-from-user` —
+(`kubectl -n "$NS" delete -k deploy/kubernetes/preflight`) and remove
+the grant afterwards (same `-n "$NS"`) with `remove-scc-from-user` —
 revoking it while the DaemonSet still lives makes rescheduled pods fail
 until it is gone. That `delete -k` removes exactly the preflight's own
 ServiceAccount and DaemonSet; the namespace and everything else in it
@@ -1671,7 +1688,9 @@ Kubernetes has deleted) the pods of this volume from the dead node so
 nothing races for the device.
 
 Runbook (annotation prefix follows your deployment's API group, e.g.
-`volumes.kubusan.io`):
+`volumes.kubusan.io`; the `Volume` and `ThinPoolLv` CRs live in the
+driver's namespace — the `-n kubusan-system` below becomes
+`-n openshift-storage` on the OpenShift overlay path):
 
 1. Find the volume CR behind the PVC:
    `kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'` — that is
