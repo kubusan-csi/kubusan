@@ -191,7 +191,7 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 			// the reclaim of its Released PV - from ever completing.
 			return r.reclaimStrandedSnapshot(ctx, snapshot, "its source Volume is being deleted")
 		}
-		if !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.SnapshotConditionAvailable) {
+		if !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.VolumeConditionAvailable) {
 			return util.NewWatchPending("waiting for volume to become available")
 		}
 
