@@ -3,6 +3,117 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.22.0 — 2026-12-13
+
+### Added
+
+- **Linear provisioning is live (issue #304, PRs #363, #371).**  The
+  Linear LV lifecycle is node-routed: CreateVolume emits a LinearLv
+  request CR, the owning node executes lvcreate under a sanlock lease
+  and publishes it tagged, and the cluster controller never touches
+  LVM.  The provisioning gate came out after the lab canon on the
+  three-node OCP 4.22 SAN trio: suite `--mode Linear` 4/4 PASS, zero
+  LVM calls in the cluster-controller logs, a live lease-steal
+  failover resolving to exactly one LV, and Remove draining to empty
+  through nodes (verdicts in docs/10).
+- **Web-console device picker (issue #356, PR #358) and console
+  activation (PR #360).**  The KubuSanStorage create form offers the
+  fleet device list, and the plugin activates by appending to
+  `spec.plugins` of `consoles.operator.openshift.io/cluster` — the
+  OCP 4.22 activation path.
+- **NBD containment ships by default (issue #317, PR #362).**
+  `kubusan-nbd-restrict` is part of both install paths: the pod
+  source class is denied on TCP 10809 while host-origin traffic rides
+  OpenShift's host-network policy group, and the export server bounds
+  connections (`KUBUSAN_NBD_MAX_CONNECTIONS`, default 1024).  Lab
+  verified: pod-origin probes BLOCKED, mount-rwx / consecutive-nodes /
+  vm-live-migration PASS under the policy.  Transport TLS is tracked
+  as #374.
+- **The wizard bootstraps the first shared VG (issue #370, PR #375).**
+  When no node has ever seen the VG (VGExists, PVUnion and the
+  host-wide PV scan all negative), the first device gets
+  `vgcreate --shared` before any `pvcreate` — the sanlock global lock
+  exists before the first pvcreate needs it.  The foreign-content
+  gate stays front-loaded; a spare PV from a prior attempt is adopted.
+- **The OpenShift overlay installs into its own namespace (issue #319,
+  PR #373).**  `kubusan-storage` is created by the overlay with
+  enforce/audit/warn=privileged PSA labels; forcing labels on the
+  shared `openshift-storage` is no longer part of the procedure (the
+  instruction is withdrawn, migration note in docs/5), and patching
+  the shared namespace stays Forbidden in the least-privilege envtest.
+- **Dedicated `kubusan-node` SCC (issue #318, PR #367).**  The
+  operand bootstrap no longer escalates the built-in privileged SCC:
+  membership is exactly the two node service accounts via a namespaced
+  `use`-rule binding; `allowHostNetwork` is admitted on evidence
+  (`lvmlockctl --info` answers over an abstract socket), and tests
+  pin the controller service accounts out of it.
+
+### Fixed
+
+- **CSI continuation tokens bind to filtered, stably sorted lists
+  (issue #313, PR #364).**
+- **Semantic volume-capability equality, shared validation and an
+  fsType admission gate (issue #314, PR #365).**
+- **Terminal Failed conditions, fast-aborting waits and health-coupled
+  gRPC/Probe endpoints (issue #316, PR #366).**
+- **`KubuSanStorage` uninstall is held while volumes are in use
+  (issue #347, PR #359).**
+- **Per-path install namespaces and canonical monitoring/isolation
+  acceptance (issue #328, PR #369).**
+- **The zeroing model is pinned in the docs (issue #329, PR #368):**
+  inbound tenant protection, Block-only tail pass, no filesystem
+  sanitizer — deleted bytes persist until the VG re-allocates them —
+  plus the ROX support matrix.
+- **The snapshot controller checks the source Volume against the
+  Volume condition constant, and both Linear wipe passes share one
+  range-aware zeroing primitive with a proven dd fallback (issue #327,
+  PR #376).**
+- **The storage node controller stopped watching its own writes (issue
+  #325, PR #377):** generation-gated watch, content-gated status
+  writes with a heartbeat threshold, and per-node inventory gauges
+  exported only for fresh reporters.
+- **Inventory gauge help now states the real aggregation — maximum
+  over fresh reporters — and the KSA-28 rule cases run as an
+  executable contract over the shipped recording rules (issue #330,
+  PR #378).**
+- **Dependency: go-openapi/swag/yamlutils 0.27.1 (PR #372).**
+
+## v0.21.0 — 2026-12-12
+
+(Retroactive entry, written at the v0.22.0 cut.)
+
+### Added
+
+- **Metrics and console-dashboard story (PRs #290, #291, #294, #297,
+  #298, #303, #333–#336).**  Per-node per-device block I/O counters
+  (multipath-safe), fleet inventory and capacity gauges exported
+  leader-only (#295), and a stock-console dashboard: capacity box as
+  Total | Used | Used %, shared-LUN table, stacked VG-share band.
+- **Release acceptance gate (KSA-22, PR #344).**  Version cuts are
+  gated on the lab acceptance record (docs/10).
+
+### Fixed
+
+- **Disk time counters export seconds, not milliseconds (PR #296)** —
+  removes the 1000x %util/await inflation in the join examples.
+- **Assessment hotfixes:** CSI secrets stripped at the gRPC log
+  boundary (KSA-12, PR #332); fail fast on Linear provisioning until
+  #304 lands (KSA-01, PR #337); the NBD containment policy admits
+  Prometheus scrapes (KSA-19, PR #338); a stale pagination token no
+  longer panics the pod (KSA-10, PR #339); destructive setup is tied
+  to the current spec generation (KSA-06, PR #340); LV ownership is
+  verified before adoption (KSA-30, PR #341); idempotent CreateVolume
+  resolves the existing target before inspecting the source (KSA-08,
+  PR #343); clone/restore destinations must fit the source (KSA-09,
+  PR #345).
+- **Operational fixes:** resourceNames cannot restrict create — an
+  escalation-free scrape Role ladder (PR #292); canonical-id lsblk
+  runs on the host (PR #293); wedged old-template lockd pods stay out
+  of the rollout budget (PR #284); migration teardown no longer wedges
+  lvmlockd (PR #355); hostid rekey verification (PR #353); the
+  lockstart takeover window (PR #352); suite storage-class names
+  (PR #349).
+
 ## v0.19.0 — 2026-12-11
 
 ### Added
