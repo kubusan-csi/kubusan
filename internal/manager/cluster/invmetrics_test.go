@@ -5,6 +5,7 @@ package cluster_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,13 +38,33 @@ func TestInventoryGauges(t *testing.T) {
 			SeenOnNodes: []string{"n1"},
 		},
 	}
-	inv.Status.Nodes = []v1alpha1.DeviceInventoryNode{{
-		Name:       "n1",
-		ObservedAt: metav1.Now(),
-		Devices: []v1alpha1.InventoryDevice{
-			{WWID: "6001405aaa", SizeBytes: 100 << 30, VgName: "kubusan-vg"},
+	inv.Status.Nodes = []v1alpha1.DeviceInventoryNode{
+		{
+			Name:       "n1",
+			ObservedAt: metav1.Now(),
+			Devices: []v1alpha1.InventoryDevice{
+				{WWID: "6001405aaa", SizeBytes: 100 << 30, VgName: "kubusan-vg"},
+			},
 		},
-	}}
+		// KSA-23: n2 stopped reporting - its last scan must NOT
+		// export, it would read as current truth in dashboards and
+		// the #285 joins.  n3 reports fresh and must export, so the
+		// filter is "fresh only", not "first entry only".
+		{
+			Name:       "n2",
+			ObservedAt: metav1.NewTime(time.Now().Add(-10 * time.Minute)),
+			Devices: []v1alpha1.InventoryDevice{
+				{WWID: "6001405bbb", SizeBytes: 50 << 30},
+			},
+		},
+		{
+			Name:       "n3",
+			ObservedAt: metav1.Now(),
+			Devices: []v1alpha1.InventoryDevice{
+				{WWID: "6001405bbb", SizeBytes: 50 << 30},
+			},
+		},
+	}
 
 	used := int64(42)
 	kstorage := &v1alpha1.KubuSanStorage{}
@@ -88,6 +109,7 @@ func TestInventoryGauges(t *testing.T) {
 		"kubusan_inventory_device_seen_on_nodes||6001405bbb":                1,
 		"kubusan_inventory_device_pv_on_nodes||6001405bbb":                  0,
 		"kubusan_inventory_node_device_size_bytes|n1|kubusan-vg|6001405aaa": float64(100 << 30),
+		"kubusan_inventory_node_device_size_bytes|n3||6001405bbb":           float64(50 << 30),
 		"kubusan_storage_vg_exists|kubusan-storage|kubusan-vg":              1,
 		"kubusan_storage_vg_size_bytes|kubusan-storage|kubusan-vg":          float64(300 << 30),
 		"kubusan_storage_vg_free_bytes|kubusan-storage|kubusan-vg":          float64(174 << 30),
@@ -96,6 +118,14 @@ func TestInventoryGauges(t *testing.T) {
 	for key, value := range want {
 		if got[key] != value {
 			t.Errorf("%s = %v, want %v", key, got[key], value)
+		}
+	}
+	// KSA-23 explicit pin (the exposition size already proves nothing
+	// stale slipped in): the stale node's row is absent, its last scan
+	// exports nothing.
+	for key := range got {
+		if strings.Contains(key, "|n2|") {
+			t.Errorf("stale node n2 must export no per-node series (KSA-23): %s", key)
 		}
 	}
 	if len(got) != len(want) {
