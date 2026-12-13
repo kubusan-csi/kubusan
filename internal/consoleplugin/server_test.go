@@ -3,6 +3,7 @@
 package consoleplugin
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -18,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,10 @@ import (
 	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
+
+// semverLike accepts the versions the SDK-generated manifest carries
+// (release versions and the checked-in dev stamp 0.0.0-dev).
+var semverLike = regexp.MustCompile(`^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$`)
 
 func TestMain(m *testing.M) {
 	log.SetLogger(logr.Discard())
@@ -80,6 +86,84 @@ func writeCertPair(t *testing.T, dir string, cert tls.Certificate) {
 	}
 }
 
+// pluginManifest mirrors the fields of the SDK-generated
+// plugin-manifest.json that the console 4.22 loader depends on.
+type pluginManifest struct {
+	Name               string            `json:"name"`
+	Version            string            `json:"version"`
+	RegistrationMethod string            `json:"registrationMethod"`
+	BaseURL            string            `json:"baseURL"`
+	LoadScripts        []string          `json:"loadScripts"`
+	BuildHash          string            `json:"buildHash"`
+	Dependencies       map[string]string `json:"dependencies"`
+	Extensions         []struct {
+		Type       string `json:"type"`
+		Properties struct {
+			Model struct {
+				Group   string `json:"group"`
+				Version string `json:"version"`
+				Plural  string `json:"plural"`
+				Kind    string `json:"kind"`
+			} `json:"model"`
+			Component struct {
+				CodeRef string `json:"$codeRef"`
+			} `json:"component"`
+		} `json:"properties"`
+	} `json:"extensions"`
+}
+
+// fetchManifest GETs the manifest and decodes it, asserting the
+// media type the console bridge expects.
+func fetchManifest(t *testing.T, client *http.Client, srvURL string) pluginManifest {
+	t.Helper()
+	resp, err := client.Get(srvURL + "/plugin-manifest.json")
+	if err != nil {
+		t.Fatalf("GET /plugin-manifest.json: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("manifest status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "application/json" {
+		t.Fatalf("manifest Content-Type = %q, want application/json", got)
+	}
+	var manifest pluginManifest
+	if err := json.NewDecoder(resp.Body).Decode(&manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	return manifest
+}
+
+// assertLoadScripts fetches every loadScripts entry: this is the
+// request chain the old hand-written manifest never made it far
+// enough to issue (issue #385).
+func assertLoadScripts(t *testing.T, client *http.Client, srvURL string, scripts []string) {
+	t.Helper()
+	for _, script := range scripts {
+		scriptPath := "/" + strings.TrimPrefix(script, "/")
+		resp, err := client.Get(srvURL + scriptPath)
+		if err != nil {
+			t.Fatalf("GET %s: %v", scriptPath, err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			t.Fatalf("read %s: %v", scriptPath, readErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", scriptPath, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Content-Type"); got != "application/javascript" {
+			t.Fatalf("%s Content-Type = %q, want application/javascript", scriptPath, got)
+		}
+		// The federation container registers its chunks under the
+		// webpackChunk global; a wrong file cannot pass for it.
+		if !bytes.Contains(body, []byte("webpackChunk")) {
+			t.Fatalf("%s does not look like the webpack federation entry", scriptPath)
+		}
+	}
+}
+
 func TestServerServesManifestAndAssets(t *testing.T) {
 	handler, err := NewHandler()
 	if err != nil {
@@ -101,40 +185,30 @@ func TestServerServesManifestAndAssets(t *testing.T) {
 	})
 
 	t.Run("plugin manifest is JSON and wires the create form", func(t *testing.T) {
-		resp, err := client.Get(srv.URL + "/plugin-manifest.json")
-		if err != nil {
-			t.Fatalf("GET /plugin-manifest.json: %v", err)
+		manifest := fetchManifest(t, client, srv.URL)
+		// The console 4.22 loader discards manifests without the
+		// webpack Module-Federation fields (issue #385 — the exact
+		// failure mode of the old hand-written manifest).
+		if manifest.Name != "kubusan" {
+			t.Fatalf("manifest name = %q, want kubusan", manifest.Name)
 		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("manifest status = %d, want 200", resp.StatusCode)
+		if manifest.RegistrationMethod != "callback" {
+			t.Fatalf("registrationMethod = %q, want callback", manifest.RegistrationMethod)
 		}
-		if got := resp.Header.Get("Content-Type"); got != "application/json" {
-			t.Fatalf("manifest Content-Type = %q, want application/json", got)
+		if manifest.BaseURL == "" {
+			t.Fatal("manifest lacks baseURL")
 		}
-		var manifest struct {
-			Name           string            `json:"name"`
-			ExposedModules map[string]string `json:"exposedModules"`
-			Extensions     []struct {
-				Type       string `json:"type"`
-				Properties struct {
-					Model struct {
-						Group   string `json:"group"`
-						Version string `json:"version"`
-						Plural  string `json:"plural"`
-						Kind    string `json:"kind"`
-					} `json:"model"`
-					Component struct {
-						CodeRef string `json:"$codeRef"`
-					} `json:"component"`
-				} `json:"properties"`
-			} `json:"extensions"`
+		if len(manifest.LoadScripts) == 0 {
+			t.Fatal("manifest lacks loadScripts")
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&manifest); err != nil {
-			t.Fatalf("decode manifest: %v", err)
+		if manifest.BuildHash == "" {
+			t.Fatal("manifest lacks buildHash")
 		}
-		if manifest.ExposedModules["device-form"] != "./device-form.js" {
-			t.Fatalf("exposedModules = %v, want device-form -> ./device-form.js", manifest.ExposedModules)
+		if !semverLike.MatchString(manifest.Version) {
+			t.Fatalf("manifest version %q is not semver-like; the console loader needs it as the cache buster", manifest.Version)
+		}
+		if manifest.Dependencies["@console/pluginAPI"] == "" {
+			t.Fatal("manifest lacks the @console/pluginAPI dependency pin")
 		}
 		if len(manifest.Extensions) != 1 {
 			t.Fatalf("want exactly one extension, got %d", len(manifest.Extensions))
@@ -150,30 +224,10 @@ func TestServerServesManifestAndAssets(t *testing.T) {
 			t.Fatalf("extension model = %+v, want kubusan.io/v1alpha1 KubuSanStorage/kubusanstorages",
 				ext.Properties.Model)
 		}
-		if ext.Properties.Component.CodeRef != "device-form" {
-			t.Fatalf("$codeRef = %q, want device-form", ext.Properties.Component.CodeRef)
+		if ext.Properties.Component.CodeRef != "deviceForm" {
+			t.Fatalf("$codeRef = %q, want deviceForm", ext.Properties.Component.CodeRef)
 		}
-	})
-
-	t.Run("form module is served as javascript", func(t *testing.T) {
-		resp, err := client.Get(srv.URL + "/device-form.js")
-		if err != nil {
-			t.Fatalf("GET /device-form.js: %v", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("form status = %d, want 200", resp.StatusCode)
-		}
-		if got := resp.Header.Get("Content-Type"); got != "application/javascript" {
-			t.Fatalf("form Content-Type = %q, want application/javascript", got)
-		}
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read form body: %v", err)
-		}
-		if !strings.Contains(string(body), "System.register") {
-			t.Fatal("form body does not look like the SystemJS module")
-		}
+		assertLoadScripts(t, client, srv.URL, manifest.LoadScripts)
 	})
 
 	t.Run("index page", func(t *testing.T) {

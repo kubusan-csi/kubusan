@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package consoleplugin serves the OpenShift Console dynamic plugin
-// assets (issue #356): the plugin-manifest.json, the SystemJS form
-// module and a static index, all compiled into the operator binary.
-// The Console (not the browser directly) fetches these assets, so the
-// server needs no authentication layer; the form talks to the API
-// server through the console proxy with the signed-in user's token,
-// which is why this process holds no kubeconfig and no RBAC at all.
+// assets (issues #356, #385): the webpack Module-Federation build of
+// consoleplugin/web plus a static index, all compiled into the
+// operator binary.  The Console (not the browser directly) fetches
+// these assets, so the server needs no authentication layer; the form
+// talks to the API server through the console proxy with the
+// signed-in user's token, which is why this process holds no
+// kubeconfig and no RBAC at all.
 //
 // TLS is the OpenShift service-CA pattern: the Service carries the
 // annotation service.beta.openshift.io/serving-cert-secret-name, the
@@ -20,11 +21,10 @@ package consoleplugin
 import (
 	"context"
 	"crypto/tls"
-	"embed"
+	_ "embed" // for the //go:embed directive below
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	pluginassets "kubusan.io/kubusan/consoleplugin"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -58,37 +59,44 @@ const (
 	certPollInterval = 30 * time.Second
 )
 
-// assetFiles are the served plugin assets (assets/device-form.js is
-// the hand-written module; there is deliberately no build step — see
-// the header comment there).  Listed file by file so nothing else in
-// the directory (the node test) is compiled into the binary.
+// indexPage is the human-facing landing page of the plugin asset
+// server (the console fetches structured paths, not this).
 //
-//go:embed assets/device-form.js assets/index.html assets/plugin-manifest.json
-var assetFiles embed.FS
+//go:embed index.html
+var indexPage []byte
 
 // NewHandler returns the plugin's HTTP handler: /healthz for the
-// readiness probe and the asset file server for everything else.
+// readiness probe, the static index at / and the embedded
+// Module-Federation asset file server for everything else.
 // http.FileServer on an http.FS resolves names inside the embedded set
 // only — "../" segments are cleaned away by ServeMux and fs just
 // reports the name as missing, so path traversal cannot escape the
 // bundle (covered by TestServerServesManifestAndAssets).
 func NewHandler() (http.Handler, error) {
-	sub, err := fs.Sub(assetFiles, "assets")
+	sub, err := pluginassets.Dist()
 	if err != nil {
 		return nil, fmt.Errorf("unpacking embedded plugin assets: %w", err)
 	}
+	fileServer := contentTypeForExtension(http.FileServer(http.FS(sub)))
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	mux.Handle("/", contentTypeForExtension(http.FileServer(http.FS(sub))))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(indexPage)
+	})
 	return mux, nil
 }
 
 // contentTypeForExtension pins the media types the console loader
 // expects (a sniffed text/javascript would do too, but the console's
-// SystemJS import is strict about the type it executes).  http.ServeContent
+// script import is strict about the type it executes).  http.ServeContent
 // only sniffs when no Content-Type is set yet, so setting it here wins.
 func contentTypeForExtension(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

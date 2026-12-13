@@ -28,6 +28,40 @@ FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:45 AS target
 # See deps/Containerfile for reproducing this binary
 FROM --platform=$TARGETPLATFORM quay.io/kubusan-csi/nbd-client-i:3.26.92 AS nbd
 
+## --target plugin-assets
+# Builds the OpenShift Console dynamic plugin assets (issue #385):
+# the webpack Module-Federation project in consoleplugin/web whose
+# output the Go builder embeds.  This stage rebuilds dist/ FROM
+# SOURCE for every image build — the checked-in dist/ exists so the
+# Go tests and PR review need no node toolchain, and CI's
+# console-plugin job proves the two agree.  PLUGIN_VERSION (issue
+# #383) is stamped into plugin-manifest.json: the console loader
+# caches plugin assets per manifest version, so a release image must
+# carry the release version, not the stable 0.0.0-dev of the repo.
+# Only the manifest's version field depends on it; the contenthash-
+# named chunks stay identical.  (The federation entry name carries
+# webpack's [fullhash], which additionally depends on the build
+# directory — CI's dist gate normalises hash strings for exactly that
+# reason, see hack/check-console-plugin-dist.sh.)  Digest pin of the
+# node:22 multi-arch index (checked 2026-12-13; refresh by re-querying
+# the tag's Docker-Content-Digest).
+FROM --platform=$BUILDPLATFORM docker.io/library/node:22@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31 AS plugin-assets
+
+# Release version for the built manifest (no leading 'v'; the SDK
+# validates semver).  Plain dev builds keep package.json's 0.0.0-dev.
+ARG PLUGIN_VERSION=0.0.0-dev
+ENV PLUGIN_VERSION=$PLUGIN_VERSION
+
+WORKDIR /plugin
+
+# Cache the dependency install while package-lock.json is unchanged.
+COPY consoleplugin/web/package.json consoleplugin/web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY consoleplugin/web/ ./
+# typecheck + node:test of the pure helpers + production build
+RUN npm run verify
+
 ## --target builder
 # This target builds the kubusan binary, possibly with cross-compilation.
 # Pinned to the digest behind the :1.26 tag (re-checked 2026-12-13; same
@@ -56,6 +90,12 @@ RUN go mod verify
 COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/
+
+# The console plugin embed package plus the FRESH plugin asset build
+# (never the checked-in dist — the image proves itself from source;
+# CI separately proves the checked-in dist matches).
+COPY consoleplugin/embed.go consoleplugin/
+COPY --from=plugin-assets /plugin/dist consoleplugin/web/dist
 
 # We set GOOS and GOARCH so go cross-compiles to the correct os and arch
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH make bin/kubusan

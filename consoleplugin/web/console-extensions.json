@@ -1,0 +1,16 @@
+[
+  {
+    "type": "console.resource/create",
+    "properties": {
+      "model": {
+        "group": "kubusan.io",
+        "version": "v1alpha1",
+        "plural": "kubusanstorages",
+        "kind": "KubuSanStorage"
+      },
+      "component": {
+        "$codeRef": "deviceForm"
+      }
+    }
+  }
+]

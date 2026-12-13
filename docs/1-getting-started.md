@@ -939,14 +939,17 @@ id, size, owning volume group) and fleet-wide which nodes see each
 disk and which see its PV; partially zoned LUNs reveal themselves in
 the node counts. Nothing to create, nothing to grant, read-only.
 
-On OpenShift this inventory also drives a console form: with the
-operator installed, Operators → KubuSAN → **Create KubuSanStorage**
-lists these inventorised disks as checkboxes (size, node counts, and
-a "has LVM data" warning that demands the per-device
-`allowExistingContent` confirmation before the disk becomes
-selectable), with a YAML tab that always shows the plain resource —
-the kubectl path below stays exactly as documented either way (see
-docs/5 "Console plugin").
+On OpenShift **console 4.22 or newer** this inventory also drives a
+console form: with the operator installed, Operators → KubuSAN →
+**Create KubuSanStorage** lists these inventorised disks as
+checkboxes (size, node counts, and a "has LVM data" warning that
+demands the per-device `allowExistingContent` confirmation before the
+disk becomes selectable), with a YAML tab that always shows the plain
+resource. The form is a proper console dynamic plugin (webpack
+Module Federation — the registration form console 4.22 requires), so
+on console versions below 4.22 and on plain Kubernetes the stock YAML
+page is what you get; the kubectl path below stays exactly as
+documented either way (see docs/5 "Console plugin").
 
 Then start with an empty device list
 and let discovery report what the cluster sees:

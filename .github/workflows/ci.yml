@@ -122,6 +122,49 @@ jobs:
             exit 1
           }
 
+  # The console plugin (issue #385): consoleplugin/web/dist is
+  # checked in because the Go binary embeds it (the Go pipeline must
+  # not need node), so the checkout is only trustworthy if CI rebuilds
+  # it from source with the pinned lockfile and demands it still match
+  # (supply-chain gate, see hack/check-console-plugin-dist.sh for the
+  # one normalisation it applies).  Builds deliberately without
+  # PLUGIN_VERSION: the checked-in dist carries the stable 0.0.0-dev
+  # stamp, release images re-build with the release version (see the
+  # Containerfile's plugin-assets stage; #383).
+  console-plugin:
+    name: Console plugin build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Matches the plugin's package.json engines expectation and
+          # the Containerfile's node stage (native TypeScript type
+          # stripping for node --test needs >= 22.18).
+          node-version: 22
+          cache: npm
+          cache-dependency-path: consoleplugin/web/package-lock.json
+
+      - name: Install, typecheck, unit-test, build
+        working-directory: consoleplugin/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run verify
+
+      - name: Checked-in dist must match the build (content-normalised)
+        run: |
+          # webpack's [fullhash]-based federation-entry file name (and
+          # the manifest loadScripts/buildHash derived from it) depends
+          # on the absolute build directory, so hash strings are
+          # normalised and compared semantically; every other byte of
+          # dist must match.  Builds deliberately without
+          # PLUGIN_VERSION, so the version field needs no
+          # normalisation.
+          ./hack/check-console-plugin-dist.sh
+
   # Offline selftests for the shell/python test machinery itself: they
   # need no cluster and no build, but their bugs caused real red tests
   # lately (relay truncation, console parsing), so they get a CI gate.

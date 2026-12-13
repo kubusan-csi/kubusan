@@ -27,10 +27,20 @@ jobs:
       # Single-arch (linux/amd64) for now; multi-arch publishing is a
       # future pipeline item (make container-multiarch builds locally,
       # but nothing publishes those images yet).
+      # Issue #383: the console plugin's manifest version is the
+      # console loader's cache buster, so the image build stamps the
+      # release version (tag without the leading 'v'; the SDK
+      # validates semver) into the rebuilt plugin-manifest.json.
+      - name: Compute console plugin version
+        id: plugin-version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
       - uses: docker/build-push-action@v6
         with:
           file: Containerfile
           push: true
+          build-args:
+            PLUGIN_VERSION=${{ steps.plugin-version.outputs.version }}
           tags: |
             ghcr.io/kubusan-csi/kubusan:${{ github.ref_name }}
             ghcr.io/kubusan-csi/kubusan:latest

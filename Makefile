@@ -77,6 +77,21 @@ container-multiarch: ## Build a multi-arch KubuSAN container, for release.
 	$(CONTAINER_TOOL) manifest create --amend $(IMG)
 	$(CONTAINER_TOOL) build $(CONTAINER_PLATFORMS) --manifest $(IMG) .
 
+# The OpenShift Console plugin (issue #385): consoleplugin/web/dist is
+# built by node/webpack and checked in so the Go pipeline stays
+# node-free; the Containerfile's plugin-assets stage rebuilds it for
+# the image with the release version (PLUGIN_VERSION, issue #383).
+# Run this after changing anything under consoleplugin/web and commit
+# the result; CI's console-plugin job enforces the match
+# (make console-plugin-check reproduces the gate locally).
+.PHONY: console-plugin
+console-plugin: ## Rebuild the console plugin dist (needs node >= 22.18 and npm).
+	cd consoleplugin/web && npm ci --no-audit --no-fund && npm run verify
+
+.PHONY: console-plugin-check
+console-plugin-check: ## Verify the checked-in console plugin dist matches the build.
+	./hack/check-console-plugin-dist.sh
+
 ##@ Development
 
 .PHONY: generate
