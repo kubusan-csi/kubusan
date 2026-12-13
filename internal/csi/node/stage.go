@@ -143,14 +143,38 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	} else {
 
 		// create symlink to device for NodePublishVolume() (block volumes only)
-		err = os.Remove(req.StagingTargetPath)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, status.Errorf(codes.Internal, "failed to clear staging path %s for volume %s: %v", req.StagingTargetPath, req.VolumeId, err)
-		}
+		//
+		// Idempotent re-stage (finding KSA-04): a symlink that already
+		// points at the volume's device stays exactly where it is -
+		// remove-and-recreate opened a window in which a consumer
+		// resolving the staging path saw nothing.  A symlink pointing at
+		// a DIFFERENT device is not stale scratch but another volume's
+		// staging (or this volume's link to a device the CR no longer
+		// names) and is reported, never silently overwritten.  What gets
+		// replaced is kubelet's placeholder: the empty directory it
+		// leaves where a block volume should be staged.
+		existing, linkErr := os.Readlink(req.StagingTargetPath)
+		switch {
+		case linkErr == nil && existing == volume.Status.Path:
+			log.FromContext(ctx).Info("NodeStageVolume: staging symlink already in place; treating as staged",
+				"stagingTargetPath", req.StagingTargetPath, "volumeId", req.VolumeId)
+		case linkErr == nil:
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"staging path %s is already a symlink to %q, not to device %q of volume %s; refusing to replace it",
+				req.StagingTargetPath, existing, volume.Status.Path, req.VolumeId)
+		default:
+			err = os.Remove(req.StagingTargetPath)
+			if err != nil && !os.IsNotExist(err) {
+				return nil, status.Errorf(codes.Internal, "failed to clear staging path %s for volume %s: %v", req.StagingTargetPath, req.VolumeId, err)
+			}
 
-		err = os.Symlink(volume.Status.Path, req.StagingTargetPath)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to symlink device %s to staging path %s for volume %s: %v", volume.Status.Path, req.StagingTargetPath, req.VolumeId, err)
+			// Nothing after this symlink creation can fail, so there is
+			// no later failure a created link would have to be rolled
+			// back for; keep it that way if steps are added below.
+			err = os.Symlink(volume.Status.Path, req.StagingTargetPath)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to symlink device %s to staging path %s for volume %s: %v", volume.Status.Path, req.StagingTargetPath, req.VolumeId, err)
+			}
 		}
 	}
 
@@ -523,23 +547,40 @@ func (s *NodeServer) mountedFilesystemsUseUUID(ctx context.Context, uuid string)
 }
 
 // Mount a file system from a device and format it, if necessary.
+//
+// Mounting and resizing are separate retryable steps (finding KSA-04):
+// a retry that finds the target already mounted must still run the
+// resize, because the attempt that did the mounting may have failed
+// before or during it and left the file system smaller than its device.
+// "Already mounted" is only success once the mount is verified to carry
+// THIS volume's device - the unchecked short-circuit resized nothing
+// and, worse, acked a stale mount of some other device for this volume.
 func (s *NodeServer) formatAndMount(source string, target string, fstype string, mountFlags []string) error {
 	f := mount.NewSafeFormatAndMount(s.mounter, s.exec)
 
-	// already mounted?
-
-	if sure, err := f.IsMountPoint(target); sure && err == nil {
-		return nil
+	// already mounted?  (A probe that cannot answer reads as "not
+	// mounted", as before: FormatAndMount then has the last word.)
+	mounted := false
+	if sure, err := f.IsMountPoint(target); err == nil {
+		mounted = sure
+	}
+	if mounted {
+		if err := s.verifyStagedDevice(target, source); err != nil {
+			return err
+		}
+	} else {
+		// format, if necessary, and then mount
+		if err := f.FormatAndMountSensitive(source, target, fstype, nil, mountFlags); err != nil {
+			return status.Errorf(codes.Internal, "format and mount failed source=%s target=%s fstype=%s: %v", source, target, fstype, err)
+		}
 	}
 
-	// format, if necessary, and then mount
-
-	if err := f.FormatAndMountSensitive(source, target, fstype, nil, mountFlags); err != nil {
-		return status.Errorf(codes.Internal, "format and mount failed source=%s target=%s fstype=%s: %v", source, target, fstype, err)
-	}
-
-	// cloned volumes may be larger than the file system, so resize
-
+	// cloned volumes may be larger than the file system, so resize.  This
+	// runs on every attempt, including one that found the mount already
+	// in place: NeedResize compares device size against file system size
+	// and the grow tools themselves are a no-op on a full-size file
+	// system, so repeating the step is how a "mounted, resize failed"
+	// retry converges.
 	resizeFs := mount.NewResizeFs(s.exec)
 	needResize, err := resizeFs.NeedResize(source, target)
 	if err != nil {
@@ -551,5 +592,35 @@ func (s *NodeServer) formatAndMount(source string, target string, fstype string,
 			return status.Errorf(codes.Internal, "failed to resize source=%s target=%s fstype=%s: %v", source, target, fstype, err)
 		}
 	}
+	return nil
+}
+
+// verifyStagedDevice checks an existing mount against the device it is
+// supposed to carry before formatAndMount treats it as this volume's
+// staging.  The mount table (mount.Interface.List, the same evidence
+// IsMountPoint works from) says which device a path is mounted from;
+// anything other than the volume's own device is refused untouched -
+// formatting, resizing or handing out another volume's file system is
+// exactly what the unchecked "already mounted" return allowed.
+func (s *NodeServer) verifyStagedDevice(target string, source string) error {
+	mounts, err := s.mounter.List()
+	if err != nil {
+		return status.Errorf(codes.Internal, "failed to list mounts to verify what %s is mounted from: %v", target, err)
+	}
+
+	existing := topMount(mounts, target)
+	if existing == nil {
+		// IsMountPoint saw the mount, the table does not: it went away
+		// underneath us.  Failing is safe - the next retry sees a clean
+		// slate and mounts again.
+		return status.Errorf(codes.Internal, "%s is a mount point but does not appear in the mount table", target)
+	}
+
+	if !sameMountSource(existing.Device, source) {
+		return status.Errorf(codes.FailedPrecondition,
+			"%s is mounted from %q, which is not the volume's device %q; refusing to use the foreign mount, which is left untouched",
+			target, existing.Device, source)
+	}
+
 	return nil
 }
