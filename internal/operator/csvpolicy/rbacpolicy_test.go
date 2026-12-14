@@ -204,6 +204,22 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 			APIGroups: []string{""}, Resources: []string{"configmaps"},
 			Verbs: []string{"get"},
 		},
+		// NBD TLS key material (issue #374): create is the
+		// collection verb of the generated kubusan-nbd-tls
+		// Secret (RBAC cannot pin a name on create); the
+		// existence-check read is pinned to that one name, so
+		// no other Secret in the namespace opens up.  No
+		// update/delete: rotation is a delete-and-regenerate
+		// runbook, not operator traffic.
+		{
+			APIGroups: []string{""}, Resources: []string{"secrets"},
+			Verbs: []string{"create"},
+		},
+		{
+			APIGroups: []string{""}, Resources: []string{"secrets"},
+			ResourceNames: []string{"kubusan-nbd-tls"},
+			Verbs:         []string{"get"},
+		},
 		// Read-only access to the storage wizard CRs for
 		// the spec.tuning -> ENV injection (tuning.go,
 		// issue #131); the operand pass never writes them.

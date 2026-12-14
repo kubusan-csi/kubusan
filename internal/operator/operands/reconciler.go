@@ -295,6 +295,17 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("reading storage tuning: %w", tuningErr))
 	}
 
+	// NBD transport TLS (issue #374, docs/13-nbd-tls.md): with
+	// KUBUSAN_NBD_TLS=enabled on the operator, the cluster key material
+	// Secret is generated here and the node workload is converged onto
+	// the TLS transport.  Disabled — the shipped default — returns the
+	// objects untouched, so every other release's byte-identical path
+	// stays byte-identical.
+	objs, nbdTLSErr := r.applyNbdTLS(ctx, objs)
+	if nbdTLSErr != nil {
+		errs = append(errs, nbdTLSErr)
+	}
+
 	for _, desired := range objs {
 		kind := desired.GetKind()
 		if kind == sccKind {

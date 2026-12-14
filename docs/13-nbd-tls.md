@@ -350,3 +350,53 @@ Open unknowns for step 2 (measure before coding):
 - Exact DN/CA tooling for the operand reconciler (certtool vs Go
   `crypto/x509`) — Go generation is preferred so rotation stays a
   reconcile, no new binary in the image.
+
+## Step 2 status (implemented; this branch)
+
+The decision above is implemented behind `KUBUSAN_NBD_TLS` (default
+`disabled`; flip planned at a minor-version boundary):
+
+- **Client** (`internal/common/config` gate,
+  `commands.NBDClientConnect`): with the gate on the attach appends
+  `-x -A/-F/-K <mounted key material> -H nbd.kubusan.internal` and
+  writes the `nbdtls://` scheme as the `/sys/block/nbdX/backend`
+  indicator (API URIs keep `nbd://`; disconnects accept both spellings
+  across a flip).
+- **Server / operand** (`internal/operator/operands/nbdtls.go`): the
+  reconciler generates the CA + server + client key material with Go
+  `crypto/x509` (open unknown 4: no new binary) into the Secret
+  `kubusan-nbd-tls`, and converges the node workload toward
+  `--object tls-creds-x509` + `--object authz-list,policy=deny` with
+  the client DN allowed, wired onto `--nbd-server`; the flip itself
+  rides the drain handshake (implementation item 4).
+
+Open-unknown resolutions:
+
+1. **URI host** (measured in `nbd.StartExport`): `NBDExport.Status.URI`
+   carries the server **pod IP** (`config.PodIP`), which is dynamic per
+   pod instance and unknowable to the cluster-wide operand — so the
+   server cert carries the static DNS SAN `nbd.kubusan.internal` and
+   the client pins that name with `-H` against the dedicated cluster
+   CA.  The binding strength is unchanged: only a CA-signed key
+   completes the handshake.
+2. **Reachability under TLS**: `NBDClientReachable` needs no change —
+   TLS terminates in the userspace proxy and the kernel device keeps
+   its plaintext socketpair endpoint, so the EIO-vs-timeout
+   classification is transport-agnostic.  A handshake failure at
+   *connect* time is a clean non-zero exit (the timeout wrapper bounds
+   it; position-pinned by a test).
+3. **Priority string**: left at the shipped Fedora system policy on
+   both ends (same image ⇒ same policy; the two negotiate whatever the
+   host baseline is, TLS 1.2+).  No `-y`/`priority=` override is set —
+   measuring the negotiated floor belongs with the live verification
+   below, not before it.
+4. **CA tooling**: Go `crypto/x509` (P-256), as preferred above.
+
+**Still open before #374 closes** (the "verification canon", item 5):
+the live mount-rwx + vm-live-migration PASS over TLS on the ocp4bm
+trio, the negative proofs (`nc`/plaintext refused with
+`NBD_REP_ERR_TLS_REQD`, foreign-CA cert refused by the default-deny
+authz), the proxy-overhead measurement, the live rollout of the flip
+over the drain handshake, and expiry-driven key rotation (today the
+material is create-if-missing; rotation is a delete-and-regenerate
+runbook).

@@ -363,9 +363,12 @@ On the kustomize path the class is part of the snapshot tree
 base, or re-apply it as a superset once the CRDs exist.
 
 **NBD data port.** The cross-node NBD data port (TCP 10809 on the
-node-controller-manager pods) serves exports without TLS or
-authentication — the planned TLS/authentication work has not landed
-yet; read "Known exposure" in [SECURITY.md](../SECURITY.md).
+node-controller-manager pods) ships TLS-x509 behind the
+`KUBUSAN_NBD_TLS` feature gate, which is `disabled` by default —
+until it is enabled, exports are served without TLS or authentication
+(the decision record and enable runbook:
+[docs/13-nbd-tls.md](13-nbd-tls.md)); read "Known exposure" in
+[SECURITY.md](../SECURITY.md).
 Containment ships by default: a NetworkPolicy restricts the port to
 host-originated traffic (the node controllers' own data path) and
 denies ordinary pods on any policy-enforcing CNI. Verify it on your
@@ -1359,8 +1362,9 @@ reconciler maintains it on operator installs.
    host-network namespace selector, the default denies the data path —
    apply the additive relaxation companion
    [`deploy/kubernetes/csi/nbd-allow.yaml`](../deploy/kubernetes/csi/nbd-allow.yaml)
-   with your node subnets.  What no policy closes — unauthenticated,
-   unencrypted traffic, node-source-address traffic, non-enforcing
+   with your node subnets.  What no policy closes — plaintext,
+   unauthenticated traffic while the `KUBUSAN_NBD_TLS` gate is still
+   off, node-source-address traffic, non-enforcing
    CNIs — is the honest list in SECURITY.md, "Known exposure".
 
 **Monitoring — OpenShift (both paths).** The scrape wiring is

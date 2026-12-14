@@ -130,11 +130,13 @@ sequenceDiagram
 
 One device per (node, export URI) — connections are deduplicated, not
 re-allocated per mount. The export serves **only while ≥ 2 nodes are
-interested**, and it is unauthenticated today (TCP 10809, eight
-connections per consumer): the shipped NBD containment default
+interested**, and it is plaintext unless the `KUBUSAN_NBD_TLS` gate is
+enabled (TCP 10809, eight connections per consumer; the gate and its
+TLS-x509 wiring are the subject of
+[docs/13-nbd-tls.md](13-nbd-tls.md)): the shipped NBD containment default
 (`deploy/kubernetes/csi/nbd-restrict.yaml`, part of both install paths
 since issue #317) denies the pod source class while the data path
-stays allowed, but run in trusted clusters anyway — see the
+stays allowed, but with the gate disabled run in trusted clusters anyway — see the
 [NBD data path](#nbd-data-path) exposure note.
 
 ### Live migration: activation follows the VM
@@ -341,7 +343,10 @@ activated). All other nodes access them via NBD:
   `commands.NBDClientConnect`). The URI is stored as the client device's
   `/sys/block/nbdX/backend` identifier so a later disconnect can verify
   it still belongs to the same export (TOCTTOU-guarded in
-  `commands.NBDClientDisconnect`.
+  `commands.NBDClientDisconnect`). With the TLS gate on, that forensic
+  identifier carries the `nbdtls://` scheme — the API URIs keep their
+  `nbd://` shape, and disconnects accept both spellings across a gate
+  flip.
 
 An export exists only while it actually serves someone: when exactly
 one node is interested in a thin volume, that node activates the LV
@@ -355,11 +360,19 @@ LV without the network hop. The export appears with the second
 interested node; the exposure described below likewise only exists
 while an export is served.
 
-This data path is currently **unauthenticated**: the daemon listens on
-TCP 10809 of the node-controller-manager pod with no TLS and no auth,
-so any workload that can reach that port can read and write every
-export while it is served. Since issue #317 the reachability side is
-contained **by default**, in both install paths: the
+This data path is **unauthenticated by default**: the daemon listens
+on TCP 10809 of the node-controller-manager pod with no TLS and no
+auth, so any workload that can reach that port can read and write
+every export while it is served. TLS-x509 has shipped (issue #374)
+behind the `KUBUSAN_NBD_TLS` feature gate — while the gate is
+`disabled`, the shipped default until its minor-version flip, the
+plaintext posture above holds. Enabling it puts TLS on both ends:
+`tls-creds-x509` with a cluster-internal CA the operator generates
+(Secret `kubusan-nbd-tls`) plus a default-deny `authz-list` on the
+qemu server, and nbd-client's embedded userspace proxy on the client
+(no kernel TLS support needed); the decision record is
+[docs/13-nbd-tls.md](13-nbd-tls.md). Since issue #317 the reachability side is
+contained **by default** regardless of the gate, in both install paths: the
 `deploy/kubernetes/csi/nbd-restrict.yaml` NetworkPolicy is part of the
 base install (and an operator operand), default-denying the pod source
 class while host-originated traffic — the only legitimate source,
@@ -367,9 +380,9 @@ since node controllers run `nbd-client` in the host network namespace
 — stays allowed; `nbd-allow.yaml` is the documented relaxation
 companion, and the listener bounds its connection count
 (`KUBUSAN_NBD_MAX_CONNECTIONS`, default 1024). Containment narrows
-*who* can connect; the wire itself remains unauthenticated and
-unencrypted until the planned TLS/authentication work lands. Until
-then run KubuSAN in trusted clusters; see "Known exposure" in
+*who* can connect; until the gate is enabled it is all there is on the
+wire. With the gate disabled run KubuSAN in trusted clusters; see
+"Known exposure" in
 [SECURITY.md](../SECURITY.md).
 
 ### Activation handoff (drain handshake)
