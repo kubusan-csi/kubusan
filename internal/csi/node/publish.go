@@ -382,11 +382,19 @@ func mountIsReadOnly(mp *mount.MountPoint) bool {
 //     The NBD export protocol cannot distinguish clients, so remote
 //     consumers of an RWX volume on other nodes are out of scope
 //     (Block RWX remains the supported multi-node data path).
-//   - A node-side dm table reload (size-convergence, issue #58)
-//     re-derives the dm device's read-only state from the table, which
-//     can clear the flag until the next publish; treat RO as enforced
-//     at publish time, and treat expansion of an ROX block volume as
-//     outside the tested scope for now.
+//   - A node-side dm table reload (the size convergence of an attached
+//     volume, issue #58; the rebuild after a crash or an activation
+//     hand-off) re-derives the dm device's read-only state from the
+//     table and thereby CLEARS this flag: the kernel carries no
+//     read-only state in a table load.  The node volume controller
+//     re-applies and verifies read-only after every such reload of a
+//     volume whose access modes declare read-only
+//     (VolumeNodeReconciler.reenforceBlockReadOnly plus
+//     commands.SetBlockReadOnly, issue #300), in the same pass and
+//     before the node reports the volume attached.  What remains is the
+//     window of a consumer that already holds the device open; docs/1
+//     "Read-only mounts" states the guarantee exactly as the code gives
+//     it.
 //
 // Any failure fails the publish: kubelet must never see a writable
 // device it did not ask for.

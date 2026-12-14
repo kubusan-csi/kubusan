@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -389,9 +390,63 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	if err := dm.Resume(ctx, volume.Name, sizeBytes, device); err != nil {
 		return err
 	}
+	// KSA-05 (issue #300): the resume above reloaded both dm tables, and a
+	// table load re-derives the kernel read-only state of the device from
+	// the table -- silently clearing the BLKROSET a read-only publish had
+	// set on this node's wrapper (internal/csi/node/publish.go,
+	// enforceBlockReadOnly).  Re-apply it here, in the same reconcile and
+	// before updateStatusAttachedToNodes records this node as attached
+	// (which is exactly what CSI NodeStageVolume waits for): the size
+	// convergence of a read-only Block volume can no longer leave the
+	// device writable behind.  Coverage: this Resume is the only place an
+	// ACTIVE device's table is reloaded outside CSI publish -- dm.Suspend
+	// reloads only the lower table (the upper keeps its flag), the
+	// reality-sync teardown leaves no device to write to until the resume
+	// below, and Linear attach is a plain lvchange with no table at all.
+	// Takeover and activation hand-off both converge here.
+	if err := r.reenforceBlockReadOnly(ctx, volume); err != nil {
+		return err
+	}
 	// The consumer is live again: forget the park progression so the next
 	// transition starts waking at the minimum interval.
 	attachWake.reset(volume.Name)
+	return nil
+}
+
+// reenforceBlockReadOnly re-applies the kernel read-only flag on this node's
+// device of a read-only Block volume, after the attach flow (re)loaded that
+// device's tables (issue #300, finding KSA-05).
+//
+// The truth source for "read-only on this node" is the Volume CR: the access
+// modes come from the StorageClass declaration, and the publish side refuses
+// a mixed RW + ROX publication of one Block volume on one node, so
+// spec.ReadOnly() cannot contradict what consumers were handed out.  Block
+// gating matters the other way too: a Filesystem volume's read-only publish
+// is a bind mount, not a device flag, and setting the device read-only under
+// a live file system would be an unrequested I/O failure.
+//
+// Failure is loud and fatal for the reconcile: a read-only volume must never
+// stay writable in silence, so the error both keeps NodeStageVolume waiting
+// (status.AttachedToNodes is only updated once this returns nil) and raises
+// a ReadOnlyEnforceFailed warning event for the operator while the controller
+// retries every pass.
+func (r *VolumeNodeReconciler) reenforceBlockReadOnly(ctx context.Context, volume *v1alpha1.Volume) error {
+	if volume.Spec.Type.Block == nil || !volume.Spec.ReadOnly() {
+		return nil
+	}
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName, "volumeName", volume.Name)
+	device := dm.GetDevicePath(volume.Name)
+	if err := commands.SetBlockReadOnly(device); err != nil {
+		log.Error(err, "could not re-apply read-only to the volume's device after reloading its tables", "device", device)
+		if r.recorder != nil {
+			r.recorder.Eventf(volume, corev1.EventTypeWarning, "ReadOnlyEnforceFailed",
+				"re-enforcing read-only on %s after a device reload failed: %v; "+
+					"the volume may be writable on this node although it is published read-only; "+
+					"the node controller keeps retrying", device, err)
+		}
+		return fmt.Errorf("read-only re-enforcement failed for volume %s on device %s: %w", volume.Name, device, err)
+	}
+	log.Info("re-applied read-only after reloading the device tables", "device", device)
 	return nil
 }
 

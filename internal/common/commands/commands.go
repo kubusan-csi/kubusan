@@ -1932,6 +1932,39 @@ func BlockDeviceSize(devicePath string) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(output.Stdout)), 10, 64)
 }
 
+// SetBlockReadOnly makes a host block device genuinely read-only at the
+// kernel level (BLKROSET via blockdev --setro) and verifies the flag took
+// (BLKGETRO via --getro) before returning nil.
+//
+// It is the node-side mirror of the CSI publish-time enforcement
+// (internal/csi/node/publish.go, enforceBlockReadOnly).  The two cannot
+// share one implementation -- the CSI plugin runs blockdev through its own
+// injected exec.Interface inside its namespaces and reports gRPC status
+// errors, while controller code reaches the host through RunOnHost -- so
+// both keep their own wording and MUST keep the same semantics: set, then
+// verify, and fail when the device is still writable.
+//
+// Callers must expect to call this more than once per device lifetime: a
+// device-mapper table reload re-derives the read-only state from the table
+// and therefore CLEARS a flag set here (issue #300).  Anything that loads a
+// new table onto a live device (the node volume controller's size
+// convergence, an activation hand-off) re-enforces afterwards with this
+// function.
+func SetBlockReadOnly(devicePath string) error {
+	if output, err := RunOnHost("blockdev", "--setro", devicePath); err != nil {
+		return fmt.Errorf("could not set device %s read-only: %w. blockdev output: %s", devicePath, err, output.Combined)
+	}
+	output, err := RunOnHost("blockdev", "--getro", devicePath)
+	if err != nil {
+		return fmt.Errorf("could not verify the read-only state of device %s: %w. blockdev output: %s", devicePath, err, output.Combined)
+	}
+	reported := strings.TrimSpace(string(output.Stdout))
+	if reported != "1" {
+		return fmt.Errorf("device %s is still writable after BLKROSET (blockdev --getro reports %q)", devicePath, reported)
+	}
+	return nil
+}
+
 // LvmLvInfo describes one logical volume as reported by lvs.
 type LvmLvInfo struct {
 	Name      string

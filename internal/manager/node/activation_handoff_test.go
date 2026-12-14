@@ -78,10 +78,17 @@ func newHandoffVolume(name, exportName string, attachTo, attachedStatus []string
 	volume := &v1alpha1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
 		Spec: v1alpha1.VolumeSpec{
-			VgName:        hVg,
-			Mode:          v1alpha1.VolumeModeThin,
-			Type:          v1alpha1.VolumeType{Block: &v1alpha1.VolumeTypeBlock{}},
-			Contents:      v1alpha1.VolumeContents{ContentsType: v1alpha1.VolumeContentsTypeEmpty},
+			VgName: hVg,
+			Mode:   v1alpha1.VolumeModeThin,
+			Type:   v1alpha1.VolumeType{Block: &v1alpha1.VolumeTypeBlock{}},
+			Contents: v1alpha1.VolumeContents{
+				ContentsType: v1alpha1.VolumeContentsTypeEmpty,
+			},
+			// The block RWX this builder documents.  It is not decoration:
+			// an undeclared mode reads as read-only (VolumeSpec.ReadOnly()
+			// fails closed) and would make the node controller re-apply
+			// BLKROSET after every resume (issue #300).
+			AccessModes:   []v1alpha1.VolumeAccessMode{v1alpha1.VolumeAccessModeMultiNodeMultiWriter},
 			SizeBytes:     100 * hMib,
 			AttachToNodes: attachTo,
 		},
