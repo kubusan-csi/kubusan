@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -200,6 +201,13 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 		// lives on the Volume status; the node agents confirm, and they
 		// auto-thaw at the deadline whatever happens to us.
 		quiescing := snapshot.Spec.Quiesce && volume.Spec.Type.Filesystem != nil
+
+		// captureWindow is the request the capture runs under; the
+		// completion recheck (issue #310) re-reads it before any Available
+		// announcement.  It stays nil on the never-mounted fast path,
+		// which installs no request and therefore has no window to verify.
+		var captureWindow *v1alpha1.VolumeFreeze
+
 		if quiescing {
 			ready, err := r.reconcileQuiesce(ctx, blobMgr, snapshot, volume)
 			if err != nil {
@@ -208,6 +216,7 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 			if !ready {
 				return util.NewWatchPending("waiting for the source volume freeze")
 			}
+			captureWindow = volume.Status.Freeze
 		}
 
 		err := blobMgr.SnapshotBlob(ctx, snapshot.Name, snapshot.Spec.Binding, snapshot.Spec.SourceVolume, snapshot)
@@ -221,6 +230,20 @@ func (r *SnapshotReconciler) reconcileNotDeleting(ctx context.Context, blobMgr b
 		}
 
 		log.Info("SnapshotBlob succeeded")
+
+		if captureWindow != nil {
+			// Issue #310: the window was checked BEFORE the capture was
+			// ordered and the capture is asynchronous - by the time
+			// SnapshotBlob can report success it may have outlived the
+			// window.  Nothing may announce this capture as Available
+			// before the window's state at completion has been re-verified
+			// against the API server; a completion that arrives outside
+			// its window goes into the same withdraw path an expired
+			// window takes.
+			if err := r.verifyCaptureWindowAtCompletion(ctx, blobMgr, snapshot, volume, captureWindow); err != nil {
+				return err
+			}
+		}
 
 		condition := metav1.Condition{
 			Type:    v1alpha1.SnapshotConditionAvailable,
@@ -403,6 +426,19 @@ func (r *SnapshotReconciler) removeAbandonedCapture(ctx context.Context, blobMgr
 // again - in neither case is a post-thaw capture handed out or
 // announced.  A still-pending removal is fine:
 // the marker makes later pass(es) finish it before any new freeze.
+//
+// Issue #310 (the open half): the durable close of this gap is a
+// freeze-attempt UID plus per-attempt completion evidence reported by
+// the executing node - a creation timestamp keyed to the attempt, so a
+// completion could be proven (not merely inferred from the request's
+// state) to belong to the frozen seconds.  Both halves live in schema'd
+// status (VolumeFreeze, ThinLvStatus), so any such field is a CRD
+// schema change; an annotation stamped only by the controller and
+// matched by nobody on the node side would add writes without adding a
+// guarantee.  It was therefore left out deliberately - the window's
+// (requestedBy, requestedAt, deadline) triple is the attempt identity
+// the cluster side can verify on its own (see sameFreezeWindow and
+// verifyCaptureWindowAtCompletion).
 func (r *SnapshotReconciler) withdrawAbortedCapture(ctx context.Context, blobMgr blobs.BlobManager, snapshot *v1alpha1.Snapshot) {
 	err := r.removeAbandonedCapture(ctx, blobMgr, snapshot.Name, snapshot)
 	if err == nil {
@@ -435,6 +471,135 @@ func (r *SnapshotReconciler) withdrawForeignAbortedCapture(ctx context.Context, 
 		foreign = &v1alpha1.Snapshot{ObjectMeta: metav1.ObjectMeta{Name: foreignName, Namespace: config.Namespace}}
 	}
 	r.withdrawAbortedCapture(ctx, blobMgr, foreign)
+}
+
+// abortFreezeWindow is the single abort path of every freeze window that
+// ends without its capture being announced: the timeout, the node freeze
+// failure and the dead foreign window (reconcileQuiesce), and the
+// post-capture deadline recheck of issue #310.  It arms the volume's
+// failure ladder, fires the one honest KubusanFreezeTimeout event on the
+// source Volume, clears the request when clearRequest is set, and runs
+// withdraw - the teardown of whatever the window may have ordered into
+// the ThinPoolLv.  It always returns freezeErr: the create fails,
+// external-snapshotter retries CreateSnapshot against a fresh window,
+// and the ladder paces those retries.
+func (r *SnapshotReconciler) abortFreezeWindow(
+	ctx context.Context,
+	log logr.Logger,
+	volume *v1alpha1.Volume,
+	freezeErr error,
+	logMsg string,
+	clearRequest bool,
+	withdraw func(),
+	keyvals ...any,
+) error {
+	log.Error(freezeErr, logMsg, append([]any{"retryAfter", noteFreezeFailure(volume.Name, freezeNow()).String()}, keyvals...)...)
+	r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
+	if clearRequest {
+		if err := r.clearFreeze(ctx, volume); err != nil {
+			return err
+		}
+	}
+	withdraw()
+	return freezeErr
+}
+
+// sameFreezeWindow reports whether both describe the ONE freeze request.
+// Its identity is the owner name plus the install timestamps: a fresh
+// window for the same snapshot always carries a later requestedAt (a
+// request is re-issued only after the old window was cleared, which
+// happens at the earliest when it expires - a full window later - or
+// after its capture completed), so the triple pins down exactly which
+// attempt a capture ran under.
+//
+// Issue #310: a dedicated per-attempt UID would be the stronger
+// identity, but VolumeFreeze is a schema'd status struct - a new field
+// (and the durable per-attempt completion evidence of the executing
+// node, e.g. a creation timestamp on ThinLvStatus) is a CRD schema
+// change, and a free-floating annotation nobody on the node side keys
+// would guarantee nothing.  It was therefore left out deliberately;
+// see the note at withdrawAbortedCapture.
+func sameFreezeWindow(a, b *v1alpha1.VolumeFreeze) bool {
+	return a != nil && b != nil &&
+		a.RequestedBy == b.RequestedBy &&
+		a.RequestedAt.Equal(&b.RequestedAt) &&
+		a.Deadline.Equal(&b.Deadline)
+}
+
+// verifyCaptureWindowAtCompletion is the post-capture deadline recheck
+// (issue #310).  reconcileQuiesce checked the window BEFORE the capture
+// was ordered, and the capture is asynchronous: by the time SnapshotBlob
+// reports success, the deadline may have passed, a node may have stamped
+// a late freeze error, or a foreign pass may have cleared the expired
+// request mid-capture.  Nothing on the cluster side timestamps the thin
+// LV's creation, so the capture itself can never prove it ran inside the
+// frozen seconds; what the controller CAN verify is the state of the
+// freeze request AT COMPLETION, and it verifies it here: the snapshot
+// may be announced as Available only while the very window it was
+// captured under is still open.  A window that ended during the capture
+// means the capture MAY have landed after the nodes auto-thawed - the
+// honest answer is then the same abort path an expired window takes,
+// and a post-thaw capture is WITHDRAWN rather than handed out unproven.
+// It returns nil only when the snapshot may proceed to Available.
+func (r *SnapshotReconciler) verifyCaptureWindowAtCompletion(
+	ctx context.Context,
+	blobMgr blobs.BlobManager,
+	snapshot *v1alpha1.Snapshot,
+	volume *v1alpha1.Volume,
+	captureWindow *v1alpha1.VolumeFreeze,
+) error {
+	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
+	now := freezeNow()
+
+	// Straight from the API server when one is wired: the manager's
+	// cached client could deliver a pre-completion copy and miss the one
+	// verdict that must not arrive stale - a late node freeze error.
+	fresh := &v1alpha1.Volume{}
+	reader := client.Reader(r)
+	if r.VSReader != nil {
+		reader = r.VSReader
+	}
+	if err := reader.Get(ctx, types.NamespacedName{Name: volume.Name, Namespace: config.Namespace}, fresh); err != nil {
+		if errors.IsNotFound(err) {
+			// The source is vanishing; the next pass runs the established
+			// stranded-create reclaim, which tears the capture down with
+			// it.  Fail the create honestly in the meantime.
+			return fmt.Errorf("snapshot %s aborted: its source Volume vanished while the capture was running", snapshot.Name)
+		}
+		return err
+	}
+
+	freeze := fresh.Status.Freeze
+	if sameFreezeWindow(freeze, captureWindow) && freeze.Active(now) {
+		return nil
+	}
+
+	var why string
+	switch {
+	case freeze == nil:
+		why = "its freeze request was cleared while the capture was running"
+	case freeze.RequestedBy != snapshot.Name:
+		why = fmt.Sprintf("a foreign freeze request (%s) replaced its window while the capture was running", freeze.RequestedBy)
+	case freezeNodeErrors(freeze) != "":
+		why = "node(s) failed to freeze the file system: " + freezeNodeErrors(freeze)
+	case !sameFreezeWindow(freeze, captureWindow):
+		why = fmt.Sprintf("a fresh freeze window (requested %s) replaced the window this capture ran under (requested %s)",
+			freeze.RequestedAt.Time.Format(time.RFC3339), captureWindow.RequestedAt.Time.Format(time.RFC3339))
+	default:
+		why = fmt.Sprintf("its freeze window ended while the capture was running (deadline %s)", freeze.Deadline.Time.Format(time.RFC3339))
+	}
+	freezeErr := fmt.Errorf("snapshot %s aborted: %s;"+
+		" the capture may have landed after the nodes auto-thawed, so it is withdrawn;"+
+		" all nodes auto-thaw at that deadline, so the file systems are no longer guaranteed quiesced",
+		snapshot.Name, why)
+	// The same abort path an expired window takes - ladder, event,
+	// withdrawal.  The request is cleared only when it is still the very
+	// window this capture ran under; a foreign or fresh window is not
+	// ours to clear.
+	return r.abortFreezeWindow(ctx, log, fresh, freezeErr,
+		"quiesce: CAPTURE COMPLETED OUTSIDE ITS FREEZE WINDOW, withdrawing it",
+		sameFreezeWindow(freeze, captureWindow),
+		func() { r.withdrawAbortedCapture(ctx, blobMgr, snapshot) })
 }
 
 // reconcileQuiesce drives the freeze request for this snapshot and
@@ -476,15 +641,10 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 			// foreign capture with its draining marker.
 			freezeErr := fmt.Errorf("snapshot %s aborted: the expired freeze request of snapshot %s (deadline %s) was cleared and all nodes auto-thaw at that deadline; the volume is backing off before a fresh window",
 				snapshot.Name, freeze.RequestedBy, freeze.Deadline.Time.Format(time.RFC3339))
-			log.Error(freezeErr, "quiesce: FOREIGN FREEZE WINDOW EXPIRED, withdrawing its capture",
-				"foreignSnapshot", freeze.RequestedBy,
-				"retryAfter", noteFreezeFailure(volume.Name, now).String())
-			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
-			if err := r.clearFreeze(ctx, volume); err != nil {
-				return false, err
-			}
-			r.withdrawForeignAbortedCapture(ctx, blobMgr, freeze.RequestedBy)
-			return false, freezeErr
+			return false, r.abortFreezeWindow(ctx, log, volume, freezeErr,
+				"quiesce: FOREIGN FREEZE WINDOW EXPIRED, withdrawing its capture", true,
+				func() { r.withdrawForeignAbortedCapture(ctx, blobMgr, freeze.RequestedBy) },
+				"foreignSnapshot", freeze.RequestedBy)
 		case freeze.RequestedBy != snapshot.Name:
 			// Somebody else's live request owns the file systems: never
 			// double-freeze; wait it out (its deadline is the bound).
@@ -494,14 +654,9 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 		case freezeNodeErrors(freeze) != "":
 			freezeErr := fmt.Errorf("snapshot %s aborted: node(s) failed to freeze the file system: %s",
 				snapshot.Name, freezeNodeErrors(freeze))
-			log.Error(freezeErr, "quiesce: FREEZE FAILED, thawing",
-				"retryAfter", noteFreezeFailure(volume.Name, now).String())
-			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
-			if err := r.clearFreeze(ctx, volume); err != nil {
-				return false, err
-			}
-			r.withdrawAbortedCapture(ctx, blobMgr, snapshot)
-			return false, freezeErr
+			return false, r.abortFreezeWindow(ctx, log, volume, freezeErr,
+				"quiesce: FREEZE FAILED, thawing", true,
+				func() { r.withdrawAbortedCapture(ctx, blobMgr, snapshot) })
 		case expired:
 			// Honest reason: with every node
 			// confirmed this window died on the capture, not on the
@@ -519,14 +674,9 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 			freezeErr := fmt.Errorf("snapshot %s aborted: %s (%s);"+
 				" all nodes auto-thaw at that deadline, so the file systems are no longer guaranteed quiesced",
 				snapshot.Name, why, freeze.Deadline.Time.Format(time.RFC3339))
-			log.Error(freezeErr, "quiesce: FREEZE TIMEOUT",
-				"retryAfter", noteFreezeFailure(volume.Name, now).String())
-			r.emitEvent(volume, corev1.EventTypeWarning, "KubusanFreezeTimeout", freezeErr.Error())
-			if err := r.clearFreeze(ctx, volume); err != nil {
-				return false, err
-			}
-			r.withdrawAbortedCapture(ctx, blobMgr, snapshot)
-			return false, freezeErr
+			return false, r.abortFreezeWindow(ctx, log, volume, freezeErr,
+				"quiesce: FREEZE TIMEOUT", true,
+				func() { r.withdrawAbortedCapture(ctx, blobMgr, snapshot) })
 		case freeze.AllFrozen():
 			// Every mounting node has stopped writers on this volume's
 			// file system and the deadline has not passed: capture now.
@@ -627,6 +777,15 @@ func (r *SnapshotReconciler) reconcileQuiesce(
 // the frozen seconds are provably still running, never for a completion
 // that trickled in after the nodes' auto-thaw.  Under-claiming at the
 // deadline boundary is acceptable; over-claiming is not.
+//
+// Issue #310 moved the deadline decision that WITHDRAWS upstream, to
+// verifyCaptureWindowAtCompletion: a completion that arrives outside
+// its window never reaches this function (and never reaches Available -
+// it is withdrawn there).  What remains here is the event-honesty gate
+// for a completion that was in-window at verification and crossed the
+// deadline during the status update; withdrawing an already-published
+// Available snapshot is not on the table, so at worst the frozen claim
+// goes unclaimed here.
 func (r *SnapshotReconciler) releaseQuiesce(ctx context.Context, snapshot *v1alpha1.Snapshot, volume *v1alpha1.Volume) {
 	log := log.FromContext(ctx).WithValues("snapshot", snapshot.Name, "volume", volume.Name)
 

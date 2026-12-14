@@ -1677,10 +1677,13 @@ What quiescing guarantees — and what it does not:
 - The freeze is bounded: when the 30-second deadline passes, every
   mounting node unfreezes its mount on its own — whether or not it ever
   confirmed the freeze, and even if the controller or the API server
-  never comes back.  A capture that did not land inside the window is
-  withdrawn rather than delivered, so no snapshot is ever announced as
-  taken under freeze after the thaw.  A node that reports it cannot
-  freeze aborts the attempt at once; either way a
+  never comes back.  The capture's completion is re-verified against
+  that window: the controller publishes the snapshot only while the
+  window it captured under is provably still open, and a completion
+  that arrives past the deadline — or after the window was aborted
+  mid-capture — is withdrawn rather than delivered, so no snapshot is
+  ever announced as taken under freeze after the thaw.  A node that
+  reports it cannot freeze aborts the attempt at once; either way a
   `KubusanFreezeTimeout` event appears on the volume, and the snapshot
   is retried automatically with a fresh window (repeated failures back
   off from 10 s to a minute between attempts).  A partitioned node can
