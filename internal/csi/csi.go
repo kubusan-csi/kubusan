@@ -90,13 +90,24 @@ func sanitizeForLog(msg interface{}) interface{} {
 //
 //   - the directory: 0750 when this call creates it (MkdirAll would
 //     apply the umask), never loosened when it already exists, and a
-//     world-writable directory is refused outright — in a
+//     world-writable directory is tightened to 0750 — in a
 //     world-writable directory any local process can replace the socket
-//     file and take the driver's identity;
+//     file and take the driver's identity.  Tightening rather than
+//     refusing is what makes the controller plugin work: its socket
+//     directory is a Kubernetes emptyDir, which the kubelet always
+//     creates 0777 (issue #418).  If tightening fails or does not take
+//     effect, serving is still refused — the contract is to never END
+//     with a world-reachable control socket;
 //   - the socket itself: 0700 after Listen, i.e. the plugin's own user
 //     only.  The consumers are kubelet (root on the host, exempt from the
 //     check) and the sidecars of this very pod, which share its user.
 //
+// chmodFn is the chmod(2) entry point used to tighten a pre-existing
+// world-writable socket directory; a package var so the two refusal
+// branches (failing chmod, chmod without effect) are testable without
+// privileges.
+var chmodFn = os.Chmod
+
 // Extracted from serve so the mode contract is unit-testable.
 func listenCsiSocket(path string) (net.Listener, error) {
 	dir := filepath.Dir(path)
@@ -117,8 +128,21 @@ func listenCsiSocket(path string) (net.Listener, error) {
 		return nil, fmt.Errorf("failed to inspect socket directory %s: %v", dir, err)
 	}
 	if info.Mode().Perm()&0o002 != 0 {
-		return nil, fmt.Errorf("refusing to serve on %s: socket directory %s is world-writable (%04o)",
-			path, dir, info.Mode().Perm())
+		// Kubernetes creates mounted emptyDirs world-writable, and the
+		// controller pod's socket directory is exactly one: refuse
+		// nothing yet, tighten first (issue #418), then re-verify.
+		if err := chmodFn(dir, 0o750); err != nil {
+			return nil, fmt.Errorf("refusing to serve on %s: socket directory %s is world-writable (%04o) and could not be tightened: %v",
+				path, dir, info.Mode().Perm(), err)
+		}
+		info, err = os.Stat(dir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to inspect socket directory %s: %v", dir, err)
+		}
+		if info.Mode().Perm()&0o002 != 0 {
+			return nil, fmt.Errorf("refusing to serve on %s: socket directory %s remains world-writable after tightening (%04o)",
+				path, dir, info.Mode().Perm())
+		}
 	}
 
 	// remove any leftover socket file
