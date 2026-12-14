@@ -1855,6 +1855,41 @@ explicit `kubectl delete volume` on the CR; anything beyond that is
 operator-commanded, like the corruption risk of forcing activation
 away from a node that was never fenced (next section).
 
+The remembering had two gaps, closed with issue #308 (finding KSA-03):
+only a sweep pass that happened to look at the right moment stamped
+`pv-observed`, so a `PV` that lived and died between two sweeps left
+no trace, and the pre-delete re-check read the CR without any
+preconditions.  Today every reconcile that observes the volume's `PV`
+stamps the annotation; the sweep records the moment it first finds
+claim and `PV` gone (`kubusan.io/pv-gone-since`), warns with
+`AbandonedVolumeCrSuspected`, and reclaims only after the grace period
+counted from *that* record - never on a single look, never on
+self-contradictory evidence (`AbandonedVolumeCrAmbiguous` is
+report-only, an operator decides), and under UID and resourceVersion
+preconditions on the delete itself.  Still, belt and braces:
+
+1. **Record the handle** - the `PV`'s `spec.csi.volumeHandle`, for
+   provisioned volumes the `pvc-<uuid>` name - *before* deleting the
+   object; it is what you rebind by.
+2. **Confirm the protection** - only a `Volume` CR carrying
+   `kubusan.io/pv-observed` is exempt from the sweep forever:
+
+   ```console
+   $ kubectl -n kubusan-system get volume <handle> \
+       -o jsonpath='{.metadata.annotations.kubusan\.io/pv-observed}'
+   ```
+
+   A timestamp printed here means the kept volume has nothing to
+   fear.  An empty result means the driver never saw the volume bound:
+   a sweep may already have started its gone-since grace (check for
+   the `AbandonedVolumeCrSuspected` event on the CR).
+3. **Recreate a static CSI PV before rebinding** - take the `spec` of
+   a healthy `PV` of this driver (`driver: kubusan.io`,
+   `volumeHandle: <handle>`) and create it under the recorded handle;
+   the next observation stamps `pv-observed` and retains the CR
+   permanently - the recreate also stops a started grace period.  Bind
+   the new PVC by `spec.volumeName` only then.
+
 Neither way erases anything.  The driver's zeroing is *inbound*
 protection: when the volume group hands the freed extents to the next
 volume, that volume is wiped before its consumer sees it (for Linear
