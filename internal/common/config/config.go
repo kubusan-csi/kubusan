@@ -24,6 +24,20 @@ const (
 
 	CsiSocketPath = "/run/csi/socket"
 
+	// KubeletRootEnvVar overrides DefaultKubeletRootDir, the directory
+	// the node plugin confines every request-supplied path to (finding
+	// KSA-13, issue #302).  The CSI contract keeps all of kubelet's
+	// volume paths under this root, so shipped clusters never need the
+	// variable; it is the escape hatch for a kubelet started with a
+	// relocated --root-dir.  Read once when the node server is built —
+	// changing it takes a plugin restart.
+	KubeletRootEnvVar = "KUBUSAN_KUBELET_ROOT_DIR"
+
+	// DefaultKubeletRootDir is upstream kubelet's --root-dir and the
+	// OpenShift default as well (both keep pod volumes under it; the
+	// node plugin's own socket directory is a hostPath below it too).
+	DefaultKubeletRootDir = "/var/lib/kubelet"
+
 	// HostCmdTimeoutEnvVar overrides DefaultHostCmdTimeout, in whole
 	// seconds.  "0" disables the default host-command timeout entirely
 	// (everything becomes unbounded, the pre-timeout behavior); an unparsable
@@ -184,6 +198,52 @@ const (
 	lvmConfigTail = "backup { backup = 0 archive = 0 } " +
 		"activation { reserved_memory = 0 }"
 
+	// NbdTLSEnvVar gates TLS on the NBD data path (issue #374,
+	// docs/13-nbd-tls.md): only the exact value "enabled" turns it on,
+	// anything else (including "disabled" and unset) keeps today's
+	// plaintext behavior until the documented minor-version flip.  The
+	// variable is read on every call through NbdTLSEnabled, and lives
+	// on BOTH sides of the data path: the operator operand reconciler
+	// turns it into the qemu-storage-daemon TLS arguments (it reads
+	// its own copy of the variable), and the node manager turns it
+	// into the nbd-client proxy options at attach time.
+	NbdTLSEnvVar = "KUBUSAN_NBD_TLS"
+
+	// NbdTLSMaterialDir is the read-only Secret mount holding the
+	// cluster NBD TLS key material (operand Secret NbdTLSSecretName).
+	// NbdTLSServerDir is what qemu's tls-creds-x509 dir= property
+	// points at (ca-cert.pem, server-cert.pem, server-key.pem — the
+	// file names qemu requires); NbdTLSClientDir holds the nbd-client
+	// proxy material (ca.crt, client.crt, client.key — names we pass
+	// explicitly through -A/-F/-K).
+	NbdTLSMaterialDir = "/etc/kubusan/nbd-tls"
+	NbdTLSServerDir   = NbdTLSMaterialDir + "/server"
+	NbdTLSClientDir   = NbdTLSMaterialDir + "/client"
+
+	// NbdTLSSecretName is the operand-managed Secret carrying the
+	// cluster CA plus the server and client key pairs.  It is the
+	// Secret's NAME, not any key material (the value never enters a
+	// log or CR), so gosec's credential-name heuristic is a false
+	// positive here.
+	NbdTLSSecretName = "kubusan-nbd-tls" // #nosec G101 -- object name, not a secret value
+
+	// NbdTLSServerName is the DNS name the NBD server certificate
+	// carries and the name nbd-client verifies against with -H.  It
+	// is deliberately NOT the dialed host: NBDExport.Status.URI
+	// carries the server POD IP (StartExport builds the URI from
+	// config.PodIP), which is dynamic per pod instance and unknown to
+	// the operand reconciler that generates the cluster-wide
+	// certificate — a static name verified against the dedicated
+	// cluster CA gives the same binding (only a CA-signed key can
+	// complete the handshake).  This is step 2's decision on
+	// docs/13-nbd-tls.md open unknown 1.
+	NbdTLSServerName = "nbd.kubusan.internal"
+
+	// NbdTLSClientCommonName is the subject CN of the client
+	// certificate; the server's default-deny authz-list allows exactly
+	// this DN (docs/13-nbd-tls.md Decision).
+	NbdTLSClientCommonName = "kubusan-node"
+
 	// HostIDConfigMapName is the ConfigMap (in the driver namespace)
 	// holding the central sanlock/lvmlockd host_id assignment: one key
 	// per node name, one host_id per key.  lvm's sanlock lock manager
@@ -248,15 +308,31 @@ var (
 	// the volume comes back into use or when it reclaims the stale entry.
 	StaleAttachSinceAnnotation = Domain + "/staleAttachSince"
 
-	// PvObservedAnnotation records, on a Volume CR that the abandoned-CR
-	// sweep (issue #39) once saw a PersistentVolume for, the RFC3339 time of
-	// that observation.  Deleting the PV object is the documented way to keep
-	// a Retain-policy volume for later reuse, and afterwards the CR looks
-	// exactly like an abandoned provisioning (no PV, no PVC); the annotation
-	// is the evidence that the volume was real and makes it off-limits for
-	// reclamation.  It is written by the sweep in
-	// internal/manager/cluster/volume_gc.go and never removed.
+	// PvObservedAnnotation records, on a Volume CR that the driver once saw
+	// a PersistentVolume for, the RFC3339 time of that observation.  Deleting
+	// the PV object is the documented way to keep a Retain-policy volume for
+	// later reuse, and afterwards the CR looks exactly like an abandoned
+	// provisioning (no PV, no PVC); the annotation is the evidence that the
+	// volume was real and makes it off-limits for reclamation.  It is written
+	// by the sweep AND by every Volume reconcile that observes the PV (issue
+	// #308 - before, only a sweep pass that happened to look at the right
+	// moment stamped it) in internal/manager/cluster/volume_gc.go, and never
+	// removed.
 	PvObservedAnnotation = Domain + "/pv-observed"
+
+	// PvGoneSinceAnnotation records, on a Volume CR the abandoned-CR sweep
+	// first judged abandoned, the RFC3339 time of that judgement - when the
+	// driver first OBSERVED the PersistentVolume and the claim to be absent
+	// (issue #308).  It anchors the reclaim grace period to the disappearance
+	// instead of to the CR's creation, which is what keeps a volume whose PV
+	// lived and died between two sweeps from being condemned by a CR that is
+	// simply old, and it makes the reclaim intent durable across manager
+	// restarts.  The sweep writes it on a first sight of abandonment (and
+	// only reports that pass), refreshes it away when the volume is live
+	// again, and deletes only once it has aged past the grace period under
+	// UID/resourceVersion preconditions; an unparseable or future-dated value
+	// is treated as ambiguous evidence and stays report-only.
+	PvGoneSinceAnnotation = Domain + "/pv-gone-since"
 
 	// ForceActivateAnnotation commands a forced activation takeover on the
 	// node named as its value (issue #65): the operator ASSERTS that the
@@ -339,6 +415,17 @@ func HostCmdTimeout() time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
+// KubeletRootDir reports the kubelet root directory that every path a
+// node request supplies must stay inside (see KubeletRootEnvVar).  An
+// unset or empty variable keeps the default.
+func KubeletRootDir() string {
+	raw, present := os.LookupEnv(KubeletRootEnvVar)
+	if !present || raw == "" {
+		return DefaultKubeletRootDir
+	}
+	return raw
+}
+
 func getNamespace() (string, error) {
 	namespace, present := os.LookupEnv("WATCH_NAMESPACE")
 	if present {
@@ -361,4 +448,14 @@ func getNamespace() (string, error) {
 // precedence over the env default once passed.
 func DevLogsEnabled() bool {
 	return os.Getenv("KUBUSAN_DEV_LOGS") == "true"
+}
+
+// NbdTLSEnabled reports whether the NBD data path must use TLS-x509
+// transport (issue #374, docs/13-nbd-tls.md).  Only the exact value
+// "enabled" turns TLS on; anything else — including "disabled",
+// typos, and unset — keeps the shipped plaintext behavior, so the
+// gate can never fail open.  Read per call like HostCmdTimeout so
+// tests can flip it with t.Setenv.
+func NbdTLSEnabled() bool {
+	return os.Getenv(NbdTLSEnvVar) == "enabled"
 }

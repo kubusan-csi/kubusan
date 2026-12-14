@@ -124,6 +124,26 @@ func TestDevLogsEnabled(t *testing.T) {
 	}
 }
 
+// The NBD TLS gate (issue #374): shipped default disabled, only the
+// exact value "enabled" flips it — the gate can never fail open on a
+// typo.
+func TestNbdTLSEnabled(t *testing.T) {
+	t.Setenv(NbdTLSEnvVar, "")
+	if NbdTLSEnabled() {
+		t.Fatal("unset KUBUSAN_NBD_TLS must mean plaintext NBD")
+	}
+	for _, v := range []string{"disabled", "1", "true", "Enabled", "ENABLED", "enabled "} {
+		t.Setenv(NbdTLSEnvVar, v)
+		if NbdTLSEnabled() {
+			t.Fatalf("KUBUSAN_NBD_TLS=%q must not enable NBD TLS", v)
+		}
+	}
+	t.Setenv(NbdTLSEnvVar, "enabled")
+	if !NbdTLSEnabled() {
+		t.Fatal("KUBUSAN_NBD_TLS=enabled must enable NBD TLS")
+	}
+}
+
 func TestHostCmdTimeoutDefault(t *testing.T) {
 	t.Setenv(HostCmdTimeoutEnvVar, "sentinel") // cleanup restores the environment
 	os.Unsetenv(HostCmdTimeoutEnvVar)          //nolint:errcheck // LookupEnv must report "absent"

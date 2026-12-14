@@ -152,10 +152,21 @@ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v
 ```
 
 On plain Kubernetes one apply is all — it creates its own
-`kubusan-system` namespace:
+`kubusan-system` namespace, and as the **volume-only** base it needs
+no external-snapshotter CRDs (issue #323):
 
 ```console
 kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.22.2"
+```
+
+Snapshot and clone support on plain Kubernetes is opt-in: with the
+snapshot CRDs in place (OpenShift ships them; upstream's
+external-snapshotter installs them — commands in Step 1B), apply the
+snapshot tree instead, the same install plus the default
+`VolumeSnapshotClass` and the `csi-snapshotter` sidecar:
+
+```console
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/snapshots?ref=v0.22.1"
 ```
 
 Verify either way — all pods Ready after about a minute (in
@@ -344,14 +355,20 @@ kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/
 ```
 
 Without these CRDs the driver works fine for volumes; the default
-`VolumeSnapshotClass` simply does not exist yet — the operator defers
-it with a clear log line and creates it within a minute once the CRDs
-arrive ([docs/5-operator.md](5-operator.md)).
+`VolumeSnapshotClass` simply does not exist yet.  On the operator
+path the operator defers it with a clear log line and creates it
+within a minute once the CRDs arrive ([docs/5-operator.md](5-operator.md)).
+On the kustomize path the class is part of the snapshot tree
+(`deploy/snapshots`, Step 1B) — apply that tree instead of the plain
+base, or re-apply it as a superset once the CRDs exist.
 
 **NBD data port.** The cross-node NBD data port (TCP 10809 on the
-node-controller-manager pods) serves exports without TLS or
-authentication — the planned TLS/authentication work has not landed
-yet; read "Known exposure" in [SECURITY.md](../SECURITY.md).
+node-controller-manager pods) ships TLS-x509 behind the
+`KUBUSAN_NBD_TLS` feature gate, which is `disabled` by default —
+until it is enabled, exports are served without TLS or authentication
+(the decision record and enable runbook:
+[docs/13-nbd-tls.md](13-nbd-tls.md)); read "Known exposure" in
+[SECURITY.md](../SECURITY.md).
 Containment ships by default: a NetworkPolicy restricts the port to
 host-originated traffic (the node controllers' own data path) and
 denies ordinary pods on any policy-enforcing CNI. Verify it on your
@@ -373,7 +390,7 @@ The difference is who owns and maintains the Kubernetes objects:
 | Path | Good fit for | What you apply |
 |---|---|---|
 | **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace (create it however — no labels needed, the operator patches the privileged PSA labels itself), then OperatorGroup + Subscription — nothing else; the full procedure is [Step 1A](#step-1a--install-with-the-operator-openshift--olm) below |
-| **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (or `deploy/openshift`, which adds the OpenShift SCC); the full procedure is [Step 1B](#step-1b--install-without-an-operator-kustomize) below |
+| **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (volume-only), `deploy/snapshots` (adds the snapshot feature, issue #323) or `deploy/openshift`, which adds the OpenShift SCC and rides the snapshot feature; the full procedure is [Step 1B](#step-1b--install-without-an-operator-kustomize) below |
 
 **CAUTION: While KubuSAN is pre-1.0 (ie. a version string
   v0._minor_._patch_, beta line since v0.17.0-beta), there will be
@@ -740,6 +757,34 @@ kustomize `labels` fields, any recent one qualifies):
 kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.22.2"
 ```
 
+This is the **volume-only** base: it renders no `VolumeSnapshotClass`
+and runs no `csi-snapshotter` sidecar, so the apply succeeds even
+where the external-snapshotter CRDs are absent (issue #323).
+Volume snapshot and clone support additionally needs those CRDs — on
+plain Kubernetes install them first:
+
+```console
+kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=v8.2.0"
+kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.2.0"
+```
+
+and then take the **snapshot tree** instead of the plain base — the
+same install plus the default `VolumeSnapshotClass` and the sidecar.
+An existing volume-only install adds the feature with this very
+command: it is a superset apply that re-declares the base unchanged
+and rolls the controller Deployment out with the added sidecar.
+
+```console
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/snapshots?ref=v0.22.1"
+```
+
+One caveat while choosing: the operand reconciler runs on both paths
+and fills a missing default class on clusters that already have the
+snapshot CRDs ([docs/5-operator.md](5-operator.md)) — never the
+sidecar, though, so a class that gap-filling created stays inert
+(volume-only base, `VolumeSnapshot`s nothing binds) until the
+snapshot tree is applied.
+
 On OpenShift there is no operator involved here, so OLM's SCC
 automation is not either — but you do not need `oc adm policy` either:
 the dedicated overlay ships its own `kubusan-node`
@@ -751,7 +796,10 @@ Namespace object rides the overlay carrying its privileged PSA labels,
 so the single apply creates it pre-labelled — no pre-labeling step,
 and no shared namespace is re-privileged for it: the `openshift-storage`
 namespace (the usual LVMS-era home of storage add-ons) keeps whatever
-label policy is its own (issue #319).
+label policy is its own (issue #319).  The snapshot feature rides
+this overlay by default (issue #323): the Cluster Storage operator
+ships the `snapshot.storage.k8s.io` CRDs on OpenShift, so class and
+sidecar belong in a single-apply install there.
 
 ```console
 kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.22.2"
@@ -770,7 +818,7 @@ Verify:
 ```console
 kubectl -n kubusan-system get pods         # or -n kubusan-storage for the OpenShift overlay
 kubectl get csidriver kubusan.io
-kubectl get volumesnapshotclass kubusan.io # present once the snapshot CRDs exist; create the class by hand per "Storage classes and claims" below if you skipped the CRDs
+kubectl get volumesnapshotclass kubusan.io # present on the snapshot tree and on the OpenShift overlay (which rides it); absent on a volume-only install where the snapshot CRDs do not exist (where they do, see the reconciler caveat above)
 ```
 
 Everything the DaemonSets set up on the nodes themselves (kernel
@@ -1314,8 +1362,9 @@ reconciler maintains it on operator installs.
    host-network namespace selector, the default denies the data path —
    apply the additive relaxation companion
    [`deploy/kubernetes/csi/nbd-allow.yaml`](../deploy/kubernetes/csi/nbd-allow.yaml)
-   with your node subnets.  What no policy closes — unauthenticated,
-   unencrypted traffic, node-source-address traffic, non-enforcing
+   with your node subnets.  What no policy closes — plaintext,
+   unauthenticated traffic while the `KUBUSAN_NBD_TLS` gate is still
+   off, node-source-address traffic, non-enforcing
    CNIs — is the honest list in SECURITY.md, "Known exposure".
 
 **Monitoring — OpenShift (both paths).** The scrape wiring is
@@ -1350,7 +1399,12 @@ recording-rule table in docs/5, "Metrics".
 **Console dashboard (OpenShift, optional).**
 `kubectl apply -f deploy/kubernetes/metrics/dashboard.yaml` puts the
 stock VG/iostat/LUN dashboard into Observe → Dashboards; the schema
-constraints are in docs/5, "Metrics" ("Console dashboard").
+constraints are in docs/5, "Metrics" ("Console dashboard").  The two
+volume-group panels query the `kubusan_storage_vg_*` gauges, exported
+per KubuSanStorage resource: they stay empty until at least one
+storage onboarding exists - a volume group used purely through its
+StorageClass deliberately produces no series there, while the
+inventory panels keep listing its disks.
 
 ## What the driver and operator set up by themselves
 
@@ -1394,6 +1448,37 @@ nothing here is a host configuration task any more.
   node's id, pre-fill the ConfigMap with a `node-name: id` entry before
   that node's controller first runs; never manage the file itself (the
   controller replaces foreign content, logging what it replaced).
+  If a node reports that sanlock "still holds stale registrations"
+  (`Setup=False`, storage eligibility refused), the reserved id and
+  the on-disk lockspace registration disagree — two different
+  situations hide behind that one message, and only one of them
+  reacts to a restart. Compare the two sources first:
+
+  ```console
+  # what the lockspaces on the shared disk actually hold, per node:
+  oc -n kubusan-system exec ds/kubusan-lockd -c lockd -- lvmlockctl --info
+  oc -n kubusan-system get configmap kubusan-host-ids -o yaml
+  ```
+
+  - *Daemon still running an OLD id* (a re-key or node rename
+    happened): restart the pair on that node — delete its
+    `kubusan-lockd` pod, the supervisor re-takes the leases.
+  - *ConfigMap was re-created* (namespace torn down and reinstalled,
+    so a fresh reservation lottery dealt different numbers than the
+    registrations on the shared disk): restarting changes nothing —
+    the per-host registration is pinned on disk, and `lvmlocal.conf`'s
+    `host_id` is consulted only at first registration. The remedy is
+    to **align the ConfigMap to the on-disk ids** (`oc -n kubusan-system
+    edit configmap kubusan-host-ids`, set `node-name: <the number from
+    lvmlockctl --info>`); eligibility returns within one probe cycle.
+    That is safe and sticky by design: `reserveHostID` accepts an
+    existing valid entry instead of re-drawing, and `lvmlocal.conf` is
+    rewritten from the ConfigMap next pass (verified twice on the
+    ocp4bm lab during the v0.22.x rounds, hosts recovered within one
+    cycle).
+  - Keep the ConfigMap with the VG's metadata: deleting it while a
+    sanlock-locked VG keeps its registrations re-rolls exactly this
+    lottery.
 * **LVM options.** Every LVM command the driver runs — in its
   containers and on the host via `nsenter` — carries the shared-VG
   tuning inline via `--config` (including `use_lvmlockd = 1`). The
@@ -1561,6 +1646,21 @@ node are not supported.  Enforcement is per consuming node on that
 node's device - remote NBD consumers of an RWX volume are unaffected
 (out of scope).
 
+The flag belongs to the device, not to its device-mapper table, so
+reloading a table resets it - and the driver reloads tables to converge
+an attached volume's size and to rebuild a device after a crash or an
+activation hand-off.  The node controller therefore re-applies and
+verifies read-only after every such reload of a volume whose access
+modes declare read-only (issue #300), in the same pass that reloaded
+the tables and before the node reports the volume attached - which is
+what kubelet's staging waits for.  The one window the kernel cannot
+close belongs to a consumer that already holds the device open: writes
+it issues between the reload and the re-enforcement are accepted.  If
+re-enforcement fails, the node raises a `ReadOnlyEnforceFailed` warning
+event on the Volume and retries every pass rather than reporting the
+volume attached, so a read-only volume that is not actually read-only is
+always visible, never silently writable.
+
 ## Snapshots of Filesystem volumes
 
 A `VolumeSnapshot` of a Filesystem-mode thin volume is captured at the
@@ -1626,10 +1726,13 @@ What quiescing guarantees — and what it does not:
 - The freeze is bounded: when the 30-second deadline passes, every
   mounting node unfreezes its mount on its own — whether or not it ever
   confirmed the freeze, and even if the controller or the API server
-  never comes back.  A capture that did not land inside the window is
-  withdrawn rather than delivered, so no snapshot is ever announced as
-  taken under freeze after the thaw.  A node that reports it cannot
-  freeze aborts the attempt at once; either way a
+  never comes back.  The capture's completion is re-verified against
+  that window: the controller publishes the snapshot only while the
+  window it captured under is provably still open, and a completion
+  that arrives past the deadline — or after the window was aborted
+  mid-capture — is withdrawn rather than delivered, so no snapshot is
+  ever announced as taken under freeze after the thaw.  A node that
+  reports it cannot freeze aborts the attempt at once; either way a
   `KubusanFreezeTimeout` event appears on the volume, and the snapshot
   is retried automatically with a fresh window (repeated failures back
   off from 10 s to a minute between attempts).  A partitioned node can
@@ -1690,6 +1793,14 @@ invalid value is logged at startup and the default is kept.
 | `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `node-controller-manager` | `true`/`1`/`yes`/`on` turns in-driver auto-extension off (for hosts where `dmeventd` runs the LVM policy itself). |
 | `KUBUSAN_HOST_CMD_TIMEOUT` | `300` (whole seconds) | all workloads running LVM commands | Hard bound on every host command — one hung `lvs` must not wedge a volume's reconciles forever. `0` removes the bound; commands that legitimately run for hours (large `dd` clone population, `blkdiscard`) are exempt. |
 | `KUBUSAN_DEV_LOGS` | unset | all workloads | `true` selects development-mode logging (stack traces on warnings); intended for debugging, not for production. |
+| `KUBUSAN_KUBELET_ROOT_DIR` | `/var/lib/kubelet` | `csi-node-plugin` | The kubelet root that every path a node request carries — staging and publish targets, the stats volume path, the staging path of an expansion — must stay inside. Shipped clusters never need it: kubelet keeps its volume paths under this root on Kubernetes and OpenShift alike. Set it only for a kubelet started with a relocated `--root-dir`; a rejected request names the root, so a typo is visible in the kubelet log. |
+
+The node plugin checks every request path against that root before it
+mounts, unmounts or removes anything, and it serves its gRPC interface
+on a socket created 0700 inside a 0750 directory — only the plugin's own
+user and (as root) kubelet can drive it, so a process that reaches the
+path cannot issue mounts through the privileged plugin
+([issue #302](https://github.com/kubusan-csi/kubusan/issues/302)).
 
 Auto-extension is a safety valve, not a capacity mechanism: without
 snapshots a pool can never outrun its volumes, and the realistic
@@ -1743,6 +1854,41 @@ ways for a volume to lose its data: a Delete-policy reclaim, or an
 explicit `kubectl delete volume` on the CR; anything beyond that is
 operator-commanded, like the corruption risk of forcing activation
 away from a node that was never fenced (next section).
+
+The remembering had two gaps, closed with issue #308 (finding KSA-03):
+only a sweep pass that happened to look at the right moment stamped
+`pv-observed`, so a `PV` that lived and died between two sweeps left
+no trace, and the pre-delete re-check read the CR without any
+preconditions.  Today every reconcile that observes the volume's `PV`
+stamps the annotation; the sweep records the moment it first finds
+claim and `PV` gone (`kubusan.io/pv-gone-since`), warns with
+`AbandonedVolumeCrSuspected`, and reclaims only after the grace period
+counted from *that* record - never on a single look, never on
+self-contradictory evidence (`AbandonedVolumeCrAmbiguous` is
+report-only, an operator decides), and under UID and resourceVersion
+preconditions on the delete itself.  Still, belt and braces:
+
+1. **Record the handle** - the `PV`'s `spec.csi.volumeHandle`, for
+   provisioned volumes the `pvc-<uuid>` name - *before* deleting the
+   object; it is what you rebind by.
+2. **Confirm the protection** - only a `Volume` CR carrying
+   `kubusan.io/pv-observed` is exempt from the sweep forever:
+
+   ```console
+   $ kubectl -n kubusan-system get volume <handle> \
+       -o jsonpath='{.metadata.annotations.kubusan\.io/pv-observed}'
+   ```
+
+   A timestamp printed here means the kept volume has nothing to
+   fear.  An empty result means the driver never saw the volume bound:
+   a sweep may already have started its gone-since grace (check for
+   the `AbandonedVolumeCrSuspected` event on the CR).
+3. **Recreate a static CSI PV before rebinding** - take the `spec` of
+   a healthy `PV` of this driver (`driver: kubusan.io`,
+   `volumeHandle: <handle>`) and create it under the recorded handle;
+   the next observation stamps `pv-observed` and retains the CR
+   permanently - the recreate also stops a started grace period.  Bind
+   the new PVC by `spec.volumeName` only then.
 
 Neither way erases anything.  The driver's zeroing is *inbound*
 protection: when the volume group hands the freed extents to the next

@@ -40,6 +40,9 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	if req.TargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify target path")
 	}
+	if err := s.validatePath(req.TargetPath, "target path"); err != nil {
+		return nil, err
+	}
 
 	// The CSI spec requires staging_target_path on NodePublishVolume,
 	// and it is the one piece of evidence tying the request to the
@@ -48,6 +51,12 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	// has always demanded the same field.
 	if req.StagingTargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify staging target path")
+	}
+	// Confining it too (finding KSA-13, issue #302): it is the bind
+	// SOURCE, so an unconfined path here would publish arbitrary host
+	// directories into a pod.
+	if err := s.validatePath(req.StagingTargetPath, "staging target path"); err != nil {
+		return nil, err
 	}
 
 	if req.VolumeCapability == nil {
@@ -373,11 +382,19 @@ func mountIsReadOnly(mp *mount.MountPoint) bool {
 //     The NBD export protocol cannot distinguish clients, so remote
 //     consumers of an RWX volume on other nodes are out of scope
 //     (Block RWX remains the supported multi-node data path).
-//   - A node-side dm table reload (size-convergence, issue #58)
-//     re-derives the dm device's read-only state from the table, which
-//     can clear the flag until the next publish; treat RO as enforced
-//     at publish time, and treat expansion of an ROX block volume as
-//     outside the tested scope for now.
+//   - A node-side dm table reload (the size convergence of an attached
+//     volume, issue #58; the rebuild after a crash or an activation
+//     hand-off) re-derives the dm device's read-only state from the
+//     table and thereby CLEARS this flag: the kernel carries no
+//     read-only state in a table load.  The node volume controller
+//     re-applies and verifies read-only after every such reload of a
+//     volume whose access modes declare read-only
+//     (VolumeNodeReconciler.reenforceBlockReadOnly plus
+//     commands.SetBlockReadOnly, issue #300), in the same pass and
+//     before the node reports the volume attached.  What remains is the
+//     window of a consumer that already holds the device open; docs/1
+//     "Read-only mounts" states the guarantee exactly as the code gives
+//     it.
 //
 // Any failure fails the publish: kubelet must never see a writable
 // device it did not ask for.
@@ -414,10 +431,27 @@ func (s *NodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	if req.TargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify target path")
 	}
+	if err := s.validatePath(req.TargetPath, "target path"); err != nil {
+		return nil, err
+	}
 
 	// Proceed with unmounting
 
+	// A probe error is not evidence that nothing is mounted (finding
+	// KSA-13, issue #302).  Swallowing it used to fall through to the
+	// block-volume branch below, which answers the teardown by removing
+	// the target path: an UNKNOWN state was thereby resolved to "no
+	// mount, nothing to do" - and kubelet, told success, forgot about a
+	// path whose mount state nobody had actually established.  Teardown
+	// now fails closed, exactly like the publish-side probe: kubelet
+	// retries, and the next attempt sees real state.  A genuinely
+	// missing path still reads as fs.ErrNotExist and takes the
+	// already-gone path, so the idempotent teardown of a vanished target
+	// is unaffected.
 	isMountPoint, err := s.mounter.IsMountPoint(req.TargetPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, status.Errorf(codes.Internal, "failed to determine whether %s is a mount point for volume %s: %v", req.TargetPath, req.VolumeId, err)
+	}
 	if err == nil && isMountPoint {
 		// remove bind mount created by NodePublishVolume for a Filesystem volume
 

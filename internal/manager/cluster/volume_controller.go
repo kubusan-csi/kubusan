@@ -593,6 +593,17 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			// let the resulting delete event drive the normal teardown.
 			return ctrl.Result{}, nil
 		}
+		// Issue #308 (KSA-03): the durable "a PV was observed" evidence must
+		// not depend on a throttled sweep pass happening to look at the right
+		// moment - every reconcile that sees the volume's PersistentVolume
+		// stamps it.
+		if stamped := observePersistentVolumeForReconcile(ctx, r.ClusterClient, r.Recorder, volume, gcNow(), log); stamped {
+			// The stamp wrote to the CR; continue from a fresh copy so the
+			// flow below never races its own write.
+			if err := r.Get(ctx, req.NamespacedName, volume); err != nil {
+				return ctrl.Result{}, client.IgnoreNotFound(err)
+			}
+		}
 	}
 
 	blobMgr, err := r.newBlobManager(volume)

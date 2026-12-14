@@ -43,7 +43,7 @@ echo "==> server: deploying driver manifests"
 # Minimal repo slice for kustomize + the storage-class template.
 (cd "${repo_root}" && tar czf - deploy tests/t-data) |
 	lab3_ssh server 'rm -rf ~/kubusan-min && mkdir ~/kubusan-min && tar xzf - -C ~/kubusan-min'
-lab3_ssh server "cd ~/kubusan-min && k3s kubectl kustomize deploy/kubernetes > /tmp/deploy.yaml &&
+lab3_ssh server "cd ~/kubusan-min && k3s kubectl kustomize deploy/snapshots > /tmp/deploy.yaml &&
 	sed -E -i 's#^([[:space:]]*image:[[:space:]]*)[^[:space:]]*kubusan[^[:space:]]*#\1${image}#' /tmp/deploy.yaml &&
 	grep -q 'image: ${image}' /tmp/deploy.yaml &&
 	kubectl apply -f /tmp/deploy.yaml &&

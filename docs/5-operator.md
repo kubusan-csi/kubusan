@@ -24,13 +24,14 @@ history.
 | `bundle/manifests/` | Generated CSV `kubusan-operator.v0.22.2` + the 5 owned CRDs. Never hand-edit. |
 | `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubusan-csi`, channel `stable`). |
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
-| `config/operator/kustomization.yaml` | Rendering input: renders the `deploy/kubernetes` base unchanged; the image pin lives in the base and the bundle's operand ref comes via `--image`/`BUNDLE_IMAGE` (see Image references). |
+| `config/operator/kustomization.yaml` | Rendering input: renders `deploy/kubernetes` through `deploy/snapshots` — the volume-only base plus the snapshot feature (class and sidecar, issue #323) — unchanged; the image pin lives in the base and the bundle's operand ref comes via `--image`/`BUNDLE_IMAGE` (see Image references). |
 | `hack/generate-bundle.sh`, `hack/generate_bundle.py` | The generator (needs `kubectl`'s kustomize and `python3` + PyYAML). |
 | `internal/operator/operands/` | Operand reconciler + the manifests it embeds (`manifests.yaml`, generated; see "What the operator creates for you"). |
 | `deploy/operator/extras/` | The same object set as plain YAML — reference and uninstall aid; the operator applies it itself, admins apply nothing (see its README). |
 | Makefile | `bundle`, `bundle-build`, `bundle-validate`, `operator-sdk` targets. |
 
-Regenerate after any change to `deploy/kubernetes/**`, and commit the
+Regenerate after any change to `deploy/kubernetes/**`,
+`deploy/snapshots/**` or `config/operator/**`, and commit the
 result:
 
 ```console
@@ -140,7 +141,9 @@ The semantics:
 * **Level-triggered, not one-shot.** The pass runs at startup, then
   every 60 s, and 10 s after a failed pass. A deleted operand, a
   late-installed snapshot CRD, or a manual repair converges without
-  restarting anything.
+  restarting anything. Because the pass is that frequent, it only
+  writes what actually differs — see "Writes only where something
+  differs" below.
 * **Order is deliberate** (acceptance-run lessons from the reference
   OpenShift test cluster): PSA labels → the `kubusan-node` SCC
   (created if absent, node accounts granted) → PriorityClass →
@@ -160,6 +163,22 @@ The semantics:
 | none | fresh OLM install | operator creates it, stamped with the marker; later operator versions update it |
 | marked `kubusan.io/managed=true` | earlier operator version | updated toward the embedded spec of the running release; admin-added labels/annotations survive, the spec is the generated truth |
 | present, unmarked | kustomize install, or a manual `kubectl apply` of `deploy/operator/extras/` | left untouched — the installer stays owner; the operator only fills what is missing. This survives operator upgrades: an unmarked workload keeps running its own spec (including an old operand image) while marked siblings move to the new release. Delete the object to hand it over (it is recreated, marked, within one pass, at the embedded version of the running release — verified live on the v0.17.1 → v0.17.2 upgrade) |
+
+* **Writes only where something differs** (issue #326). A pass compares
+  the object it would send with the one that is stored and skips the
+  write when the stored object already carries everything the operand
+  declares: a converged cluster costs reads only, not a full write plus
+  admission chain per operand per minute. Drift of any **declared**
+  field — an edited image or command, a removed label, a changed
+  parameter, a list someone grew or shrank — still converges within one
+  pass, exactly as before. What the comparison deliberately does not
+  treat as drift: the API server's own defaulting (a Service's
+  `ipFamilies`, a DaemonSet's `updateStrategy`, a declared class's
+  `reclaimPolicy`) and fields added to an object the operator owns.
+  Neither can be told apart from generated content locally, and both
+  survive a write anyway; **deleting the object is the rewrite path**
+  (see the table above — it is recreated from the embedded manifest
+  within one pass, pristine).
 
 The CSV's own pods — the operator and the CSI controller plugin — carry
 no privileged container, no host PID namespace and no hostPath
@@ -265,16 +284,41 @@ Semantics — exactly the adoption matrix above, per declared class:
   already run keeps its owner; delete it once to hand it over.
 * **never deleted.** Removing a key (or the ConfigMap) stops future
   reconciliation; it does not delete live classes — deleting classes
-  stays explicit administrator work.
-* **bad entries fail loudly**: an entry that is not a canonical
-  `storage.k8s.io/v1` `StorageClass`, lacks `metadata.name`, does not
-  parse, or declares a provisioner other than the driver's own
-  `kubusan.io` makes the pass report the offending key and retry in
-  10 s, until the ConfigMap is fixed.  The provisioner pin (issue #318)
-  is the counterpart of the deliberately name-free `storageclasses`
-  grant: administrators choose class **names** (so names cannot be
-  pinned), and the parser is what keeps the operator from ever writing
-  classes for foreign drivers.
+  stays explicit administrator work. That is not laziness, it is the
+  only safe reading: a StorageClass is what every PersistentVolumeClaim
+  that named it refers to (`spec.storageClassName` on the claim, and
+  the provisioner recorded on each PV it made), so an operator that
+  deleted a class because a key vanished would be unprovisioning
+  storage behind running workloads — and the operator cannot even tell
+  whether a class it no longer declares is still referenced, since
+  PVCs live in every namespace while its own grants are deliberately
+  narrow. So: a class that disappears from the ConfigMap becomes
+  ordinary administrator-owned state, exactly like an unmarked object
+  in the adoption matrix. Bring the key back and the operator adopts
+  it again (create-or-merge, never delete). Deleting a class is an
+  administrator decision with the PVCs in front of them, and the pass
+  reports nothing about it, because nothing happened.
+* **bad entries fail loudly, one entry at a time**: an entry that is not
+  a canonical `storage.k8s.io/v1` `StorageClass`, lacks `metadata.name`,
+  does not parse, or declares a provisioner other than the driver's own
+  `kubusan.io` makes the pass report the offending key and retry in 10 s,
+  until the ConfigMap is fixed. One bad key no longer holds the others
+  back (issue #326): every entry is parsed and validated on its own, the
+  valid classes converge, and the rejected ones are listed by key in the
+  pass result. The provisioner pin (issue #318) is the counterpart of
+  the deliberately name-free `storageclasses` grant: administrators
+  choose class **names** (so names cannot be pinned), and the parser is
+  what keeps the operator from ever writing classes for foreign drivers.
+* **duplicate names are ambiguous, so none of them is applied** (issue
+  #326). Two keys declaring the same `metadata.name` used to be resolved
+  by sorted-key order: the alphabetically last entry won and the other
+  was ignored silently. Sorted order is deterministic but it is nobody's
+  intent, and picking a winner — first or last — keeps half of the
+  ConfigMap hidden. The operator therefore refuses to choose: the pass
+  reports one error naming every key involved and applies none of the
+  entries with that name, while the rest of the ConfigMap converges as
+  usual. Fixing it is a one-line edit (drop a key, or rename one class),
+  and the class lands on the next pass.
 
 An absent ConfigMap means no behavior change at all: installs that
 manage classes by hand keep the old contract. The reconciler only
@@ -610,7 +654,10 @@ controller (the fleet view already distilled onto the CRs):
 | `kubusan_storage_vg_exists` | `storage,vg` | managed VG seen by ≥1 fresh node |
 | `kubusan_storage_vg_size_bytes` / `..._free_bytes` / `..._used_percent` | `storage,vg` | capacity trio from `status.vg` |
 
-`storage` names the KubuSanStorage resource. Scrape wiring: the same
+`storage` names the KubuSanStorage resource - which is why the
+gauges appear only once a storage onboarding exists: an unmanaged
+volume group (storage-class-only operation) deliberately produces no
+`storage_vg_*` series. Scrape wiring: the same
 overlay adds the cluster Service + a `kubusan-cluster` ServiceMonitor
 (the `kubusan-metrics-scrape` Role already covers the namespace).
 A device table joining load and inventory, straight from the metrics

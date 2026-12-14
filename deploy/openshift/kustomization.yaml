@@ -13,7 +13,11 @@ kind: Kustomization
 namespace: kubusan-storage
 
 resources:
-  - ../kubernetes
+  - ../snapshots
+  # The snapshot feature rides the OpenShift overlay by default: the
+  # Cluster Storage operator ships the external-snapshotter CRDs on
+  # every OpenShift cluster (issue #323 moved them out of the plain
+  # base, which must stay applyable without those CRDs).
   - namespace.yaml
   # KubuSAN's own privileged SCC (issue #318): applied up front so node
   # pods are admissible from the first second; the operator creates the

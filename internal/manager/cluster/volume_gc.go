@@ -51,14 +51,27 @@ import (
 //   - no PV uses the CR as its CSI volumeHandle, and no PV is bound to the
 //     annotated claim either (the latter covers a PVC recreated under the same
 //     name with a different volume);
-//   - the sweep never saw a PV for the CR, i.e. it carries no
+//   - the driver never saw a PV for the CR, i.e. it carries no
 //     kubusan.io/pv-observed annotation (issue #39 follow-up): a
 //     Retain-policy volume whose PV object was deleted - the documented way
 //     to keep the asset for later reuse - must not be mistaken for leaked
 //     provisioning storage.  See stampPvObserved; a CR that was never bound
-//     keeps the reclaim behavior above.
+//     keeps the reclaim behavior above.  Issue #308 (KSA-03) widened the
+//     stamping trigger: EVERY Volume reconcile that observes a matching PV
+//     records the annotation, not just a sweep pass that happens to look at
+//     the right moment (see observePersistentVolumeForReconcile).
 //   - it is older than volumeCrGcGracePeriod: a provisioning that is still
 //     between CreateVolume and PV create must not be raced;
+//   - the durable evidence sequence of issue #308 (KSA-03) has run its
+//     course: an earlier pass recorded the absence in the
+//     kubusan.io/pv-gone-since annotation and that record is itself older
+//     than volumeCrGcGracePeriod.  The first pass that finds everything gone
+//     only records and reports (event AbandonedVolumeCrSuspected) - the
+//     grace period runs from the moment the absence was first observed, not
+//     from the CR's creation, because creation says nothing about a PV that
+//     lived and died unseen.  A record that contradicts itself (unparseable
+//     or future-dated) is ambiguous evidence: report-only, never a delete,
+//     until an operator decides.
 //   - nothing is staged or attached to it, and it is not already being
 //     deleted.
 //
@@ -66,9 +79,11 @@ import (
 // runs at most once per volumeCrGcInterval, and is best effort: failures are
 // logged, never propagated into volume reconciliation.  As in the orphan
 // sweep, absence of the claim and of the PV is re-checked immediately before
-// the delete, and an uncertainty aborts the reclaim.  The scan itself is cheap
-// (one Volume list, one PV list, one PVC get per candidate) and touches no
-// LVM.
+// the delete, and an uncertainty aborts the reclaim; the delete additionally
+// carries UID and resourceVersion preconditions (issue #308) - the CR must
+// still be exactly the object this pass judged, or nothing is deleted.  The
+// scan itself is cheap (one Volume list, one PV list, one PVC get per
+// candidate) and touches no LVM.
 
 // volumeCrGcGracePeriod is how long a Volume CR must have existed before it
 // can be considered abandoned.
@@ -151,6 +166,76 @@ func decideAbandonedVolumeCr(in abandonedInput) (bool, string) {
 	return true, ""
 }
 
+// reclaimVerdict is what the durable-evidence stage (issue #308, KSA-03)
+// makes of an abandoned candidate.  Deleting on the strength of the single
+// pass that happens to see claim and PV gone is the KSA-03 bug: a Retain
+// asset whose PV lived and died between two sweeps looks exactly like the
+// leaked provisioning of issue #39.  The decision therefore rests on a
+// record of the absence that survives manager restarts and has aged past
+// the grace period - the driver's durable reclaim intent, report-only until
+// it has.
+type reclaimVerdict int
+
+const (
+	// reclaimProceed: the CR carries a durable, sane absence record older
+	// than the grace period; the delete may run under preconditions.
+	reclaimProceed reclaimVerdict = iota
+	// reclaimRecord: first pass that sees the CR abandoned.  Write the
+	// record and report; do not delete on this pass.
+	reclaimRecord
+	// reclaimWait: the recorded absence has not aged past the grace period.
+	reclaimWait
+	// reclaimAmbiguous: the durable record contradicts itself (unparseable
+	// or future-dated - a broken clock or an edit), so no grace period
+	// anchored on it can be vouched for.  Report-only until an operator
+	// decides.
+	reclaimAmbiguous
+)
+
+// goneEvidenceInput is the pure decision input of the durable-evidence
+// stage, taken from the CR's annotations at scan time.
+type goneEvidenceInput struct {
+	Raw         string    // config.PvGoneSinceAnnotation value; "" when absent
+	Parsed      time.Time // parsed Raw; zero when unparseable
+	Unparseable bool
+	Now         time.Time
+	GracePeriod time.Duration
+}
+
+// decideGoneEvidence is the pure durable-evidence predicate.
+func decideGoneEvidence(in goneEvidenceInput) (reclaimVerdict, string) {
+	switch {
+	case in.Raw == "":
+		return reclaimRecord, "PersistentVolume absence not durably recorded yet"
+	case in.Unparseable:
+		return reclaimAmbiguous, "unparseable " + config.PvGoneSinceAnnotation + " annotation"
+	case in.Parsed.After(in.Now):
+		return reclaimAmbiguous, config.PvGoneSinceAnnotation + " names a time in the future"
+	case in.Now.Sub(in.Parsed) <= in.GracePeriod:
+		return reclaimWait, fmt.Sprintf("PersistentVolume first seen absent less than the %s grace period ago", in.GracePeriod)
+	}
+	return reclaimProceed, ""
+}
+
+// parseGoneEvidence reads the durable absence record off a Volume CR's
+// annotations.
+func parseGoneEvidence(annotations map[string]string, now time.Time) goneEvidenceInput {
+	in := goneEvidenceInput{
+		Raw:         annotations[config.PvGoneSinceAnnotation],
+		Now:         now,
+		GracePeriod: volumeCrGcGracePeriod,
+	}
+	if in.Raw != "" {
+		parsed, err := time.Parse(time.RFC3339, in.Raw)
+		if err != nil {
+			in.Unparseable = true
+		} else {
+			in.Parsed = parsed.UTC()
+		}
+	}
+	return in
+}
+
 // parseClaimRef extracts the claiming PVC ("namespace/name") from a Volume CR,
 // returning "" when the annotation is absent or malformed (which makes the CR
 // off-limits for reclamation).
@@ -179,6 +264,8 @@ func parseClaimRef(annotations map[string]string) string {
 // Only a missing annotation is written, conflicts are tolerated (the next pass
 // retries; while a PV exists nothing can delete the CR), and a failure here
 // costs the durability of the evidence, never the CR of this pass.
+// It reports whether the annotation was written, so a caller that continues to
+// work from a pre-stamp copy of the CR (the Volume reconcile) can refresh it.
 func stampPvObserved(
 	ctx context.Context,
 	c client.Client,
@@ -186,16 +273,16 @@ func stampPvObserved(
 	name string,
 	now time.Time,
 	log logr.Logger,
-) {
+) bool {
 	fresh := &v1alpha1.Volume{}
 	key := client.ObjectKey{Namespace: config.Namespace, Name: name}
 	if err := c.Get(ctx, key, fresh); err != nil {
 		log.Error(client.IgnoreNotFound(err), "abandoned CR sweep: could not read the Volume CR to record the PersistentVolume observation",
 			"volume", name)
-		return
+		return false
 	}
 	if fresh.Annotations[config.PvObservedAnnotation] != "" {
-		return // already retained
+		return false // already retained
 	}
 	if fresh.Annotations == nil {
 		fresh.Annotations = map[string]string{}
@@ -204,7 +291,7 @@ func stampPvObserved(
 	if err := c.Update(ctx, fresh); err != nil {
 		log.Error(err, "abandoned CR sweep: recording the PersistentVolume observation failed; retrying next pass",
 			"volume", name)
-		return
+		return false
 	}
 
 	log.Error(fmt.Errorf("Volume CR %s is bound to a PersistentVolume now; it will be kept even after that PersistentVolume and its claim are deleted", name),
@@ -216,6 +303,151 @@ func stampPvObserved(
 				"its logical volumes are kept as well. Delete the Volume CR to release the storage",
 			name)
 	}
+	return true
+}
+
+// observePersistentVolumeForReconcile is the issue #308 (KSA-03) widening of
+// the stamping trigger: a PV that lives and dies between two throttled sweeps
+// used to leave no trace, and the CR then looked exactly like the leaked
+// provisioning of issue #39 - the reclamation deleted a Retain asset whose
+// only crime was having a short-lived PV.  So EVERY Volume reconcile that can
+// see the volume's PV records the observation, whatever triggered it; the
+// window in which a PV can go unobserved shrinks to "no reconcile at all ran
+// while the PV existed", which the sweep closes again the moment the PV
+// outlives the gap.
+//
+// The lookup is deliberately cheap: only CRs the reclamation could ever judge
+// (provisioner-shaped name plus claimRef annotation, issue #39) without the
+// durable evidence yet cost a Get, and external-provisioner names the PV after
+// the volumeHandle it sends, so the PV of a provisioned volume IS this CR's
+// name.  A hand-written PV that carries the handle under a different name is
+// invisible here and remains the sweep's full-list job (docs/1 "Keeping a
+// Retain volume" tells operators to recreate it under the recorded handle).
+// It reports whether the stamp was written, so the reconcile can refresh its
+// copy of the CR before continuing to work on it.
+func observePersistentVolumeForReconcile(
+	ctx context.Context,
+	c client.Client,
+	recorder record.EventRecorder,
+	volume *v1alpha1.Volume,
+	now time.Time,
+	log logr.Logger,
+) bool {
+	if c == nil ||
+		!provisionedVolumeCrName.MatchString(volume.Name) ||
+		parseClaimRef(volume.Annotations) == "" ||
+		volume.Annotations[config.PvObservedAnnotation] != "" {
+		return false
+	}
+	pv := &corev1.PersistentVolume{}
+	if err := c.Get(ctx, client.ObjectKey{Name: volume.Name}, pv); err != nil {
+		if !errors.IsNotFound(err) {
+			log.Error(err, "volume reconcile: could not look for the volume's PersistentVolume",
+				"volume", volume.Name)
+		}
+		return false
+	}
+	if pv.Spec.CSI == nil || pv.Spec.CSI.VolumeHandle != volume.Name {
+		return false // a foreign PV under this name proves nothing
+	}
+	return stampPvObserved(ctx, c, recorder, volume.Name, now, log)
+}
+
+// stampPvGoneSince records the RFC3339 time this pass FIRST observed the
+// CR's PersistentVolume and claim to be absent (issue #308, KSA-03).  The
+// pass that stamps never deletes: from here the grace period runs from the
+// record instead of from the CR's creation, and the record is the driver's
+// durable reclaim intent across manager restarts.  The Warning event gives
+// the operator the documented off-ramp (recreate the PV under the recorded
+// handle) before any delete can happen.  Like stampPvObserved only a
+// missing record is written and conflicts are tolerated - the next pass
+// retries.
+func stampPvGoneSince(
+	ctx context.Context,
+	c client.Client,
+	recorder record.EventRecorder,
+	name, claim string,
+	now time.Time,
+	log logr.Logger,
+) {
+	fresh := &v1alpha1.Volume{}
+	key := client.ObjectKey{Namespace: config.Namespace, Name: name}
+	if err := c.Get(ctx, key, fresh); err != nil {
+		log.Error(client.IgnoreNotFound(err), "abandoned CR sweep: could not read the Volume CR to record the first absence observation",
+			"volume", name)
+		return
+	}
+	if fresh.Annotations[config.PvGoneSinceAnnotation] != "" {
+		return // a concurrent pass recorded it
+	}
+	if fresh.Annotations == nil {
+		fresh.Annotations = map[string]string{}
+	}
+	fresh.Annotations[config.PvGoneSinceAnnotation] = now.Format(time.RFC3339)
+	if err := c.Update(ctx, fresh); err != nil {
+		log.Error(err, "abandoned CR sweep: recording the first absence observation failed; retrying next pass",
+			"volume", name)
+		return
+	}
+
+	log.Error(fmt.Errorf("Volume CR %s looks abandoned: claim %s and its PersistentVolume are both gone (first observed %s); it will not be reclaimed before %s after that unless its PersistentVolume or claim reappear",
+		name, claim, now.Format(time.RFC3339), volumeCrGcGracePeriod),
+		"abandoned CR sweep: abandoning Volume CR recorded; report-only this pass", "claim", claim)
+	if recorder != nil {
+		recorder.Eventf(fresh, corev1.EventTypeWarning, "AbandonedVolumeCrSuspected",
+			"Volume CR %s has neither its claim %s nor a PersistentVolume; the driver recorded %s as the time it first saw the volume abandoned and will not reclaim it before that time plus %s. "+
+				"If the volume's PersistentVolume was deleted to keep the data (Retain policy, docs/1 \"Keeping a Retain volume\"), recreate that PersistentVolume under the recorded volume handle now - that stops the reclamation permanently",
+			name, claim, now.Format(time.RFC3339), volumeCrGcGracePeriod)
+	}
+}
+
+// reportAmbiguousGoneEvidence handles a candidate whose durable record
+// contradicts itself: with timestamps that cannot be trusted, no grace
+// period anchored on them can be vouched for, so the sweep keeps its hands
+// off and says so loudly - report-only until an operator decides (remove
+// the annotation to restart the record from scratch, or recreate the PV to
+// keep the volume).
+func reportAmbiguousGoneEvidence(
+	recorder record.EventRecorder,
+	volume *v1alpha1.Volume,
+	claim, why string,
+	log logr.Logger,
+) {
+	log.Error(fmt.Errorf("Volume CR %s looks abandoned but its %s evidence is unusable: %s",
+		volume.Name, config.PvGoneSinceAnnotation, why),
+		"abandoned CR sweep: ambiguous evidence; report-only", "claim", claim)
+	if recorder != nil {
+		recorder.Eventf(volume, corev1.EventTypeWarning, "AbandonedVolumeCrAmbiguous",
+			"Volume CR %s looks abandoned (claim %s and its PersistentVolume are gone), but its %s evidence is unusable: %s. "+
+				"The sweep will not delete it; remove the annotation to record the absence from scratch, or recreate the PersistentVolume under the recorded volume handle to keep the volume (docs/1 \"Keeping a Retain volume\")",
+			volume.Name, claim, config.PvGoneSinceAnnotation, why)
+	}
+}
+
+// clearPvGoneSince removes a stale absence record from a Volume CR whose
+// evidence says the volume is live again (a PV uses it, it was retained by
+// observation, or its claim came back): the record asserted a continuous
+// absence, and keeping a false one would shorten a future reclaim window.
+// Like the stamping, a failure only costs this pass - the next retries.
+func clearPvGoneSince(ctx context.Context, c client.Client, name string, log logr.Logger) {
+	fresh := &v1alpha1.Volume{}
+	key := client.ObjectKey{Namespace: config.Namespace, Name: name}
+	if err := c.Get(ctx, key, fresh); err != nil {
+		log.Error(client.IgnoreNotFound(err), "abandoned CR sweep: could not read the Volume CR to clear its stale absence record",
+			"volume", name)
+		return
+	}
+	if _, present := fresh.Annotations[config.PvGoneSinceAnnotation]; !present {
+		return
+	}
+	delete(fresh.Annotations, config.PvGoneSinceAnnotation)
+	if err := c.Update(ctx, fresh); err != nil {
+		log.Error(err, "abandoned CR sweep: clearing the stale absence record failed; retrying next pass",
+			"volume", name)
+		return
+	}
+	log.Info("abandoned CR sweep: cleared the stale PersistentVolume-absent record of a live Volume CR",
+		"volume", name)
 }
 
 // pvIndex is the cluster-side evidence a sweep needs from the PV objects:
@@ -329,10 +561,42 @@ func scanAbandonedVolumeCrs(ctx context.Context, c client.Client, recorder recor
 			}
 			mayDelete, why = decideAbandonedVolumeCr(in)
 		}
+
+		// Issue #308: a durable absence record is only meaningful while the
+		// volume actually looks abandoned.  The moment the evidence says it
+		// is bound or claimed again the record is stale, and a later absence
+		// must start its grace from scratch.
+		if volume.Annotations[config.PvGoneSinceAnnotation] != "" &&
+			(in.PvObserved || in.PvForHandle || in.ClaimExists) {
+			clearPvGoneSince(ctx, c, volume.Name, log)
+		}
+
 		if !mayDelete {
 			log.V(2).Info("abandoned CR sweep: keeping Volume CR",
 				"volume", volume.Name, "why", why)
 			continue
+		}
+
+		// Issue #308 (KSA-03): deletion must rest on a durable record, not
+		// on the single pass that happens to see everything gone.  The first
+		// pass that finds the CR abandoned only records WHEN the absence was
+		// first observed - loudly, and report-only - and the grace period
+		// runs from that record, not from the CR's creation, which says
+		// nothing about a PV that lived and died unseen.  Evidence that
+		// contradicts itself never deletes; an operator decides.
+		switch verdict, evidenceWhy := decideGoneEvidence(parseGoneEvidence(volume.Annotations, now)); verdict {
+		case reclaimRecord:
+			stampPvGoneSince(ctx, c, recorder, volume.Name, claim, now, log)
+			continue
+		case reclaimAmbiguous:
+			reportAmbiguousGoneEvidence(recorder, volume, claim, evidenceWhy, log)
+			continue
+		case reclaimWait:
+			log.V(2).Info("abandoned CR sweep: waiting out the gone-since grace period",
+				"volume", volume.Name, "why", evidenceWhy)
+			continue
+		case reclaimProceed:
+			// aged durable intent: fall through to the pre-conditioned delete
 		}
 
 		if reclaimAbandonedVolumeCr(ctx, c, recorder, log, volume, claim) {
@@ -342,8 +606,16 @@ func scanAbandonedVolumeCrs(ctx context.Context, c client.Client, recorder recor
 	return reclaimed
 }
 
-// reclaimAbandonedVolumeCr deletes one abandoned CR after re-checking, right
-// before the delete, that nothing appeared that would make it live again.
+// reclaimAbandonedVolumeCr deletes one abandoned CR whose durable absence
+// record has aged past the grace period.  The delete is the last act of the
+// issue #308 sequence and carries preconditions at every step: a fresh read
+// of the CR that must still be exactly what this pass judged (same UID, same
+// resourceVersion - anything that wrote in between, an observation stamp or a
+// rebind attempt, defers the verdict to the next pass), a re-check that no
+// claim or PersistentVolume appeared, and UID plus resourceVersion
+// preconditions on the delete itself, so a write landing between the last
+// read and the delete aborts it with a conflict instead of being silently
+// overwritten.
 func reclaimAbandonedVolumeCr(
 	ctx context.Context,
 	c client.Client,
@@ -352,6 +624,28 @@ func reclaimAbandonedVolumeCr(
 	volume *v1alpha1.Volume,
 	claim string,
 ) bool {
+	fresh := &v1alpha1.Volume{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(volume), fresh); err != nil {
+		log.Error(client.IgnoreNotFound(err), "abandoned CR sweep: could not re-read the Volume CR before deletion; leaving the CR in place",
+			"volume", volume.Name, "claim", claim)
+		return false
+	}
+	if fresh.UID != volume.UID || fresh.ResourceVersion != volume.ResourceVersion {
+		// Something wrote the CR since this pass listed it.  Healthy CRs are
+		// written to constantly, so an aborted reclaim stays silent (see the
+		// re-check tests) and the next pass re-judges from the changed CR.
+		log.Info("abandoned CR sweep: the Volume CR changed since the scan; leaving the CR in place",
+			"volume", volume.Name, "claim", claim)
+		return false
+	}
+	if fresh.DeletionTimestamp != nil ||
+		fresh.Annotations[config.PvObservedAnnotation] != "" ||
+		len(fresh.Spec.AttachToNodes) > 0 ||
+		len(fresh.Status.AttachedToNodes) > 0 {
+		log.Info("abandoned CR sweep: the Volume CR became live since the scan; leaving the CR in place",
+			"volume", volume.Name, "claim", claim)
+		return false
+	}
 	if exists, err := pvcExists(ctx, c, claim); err != nil {
 		log.Error(err, "abandoned CR sweep: could not re-check the claiming PVC; leaving the CR in place",
 			"volume", volume.Name, "claim", claim)
@@ -374,10 +668,17 @@ func reclaimAbandonedVolumeCr(
 		return false
 	}
 
-	if err := c.Delete(ctx, volume); err != nil && !errors.IsNotFound(err) {
-		log.Error(err, "abandoned CR sweep: deleting the Volume CR failed",
-			"volume", volume.Name, "claim", claim)
-		return false
+	// The evidence is as fresh as it gets here; the preconditions close the
+	// window between this read and the delete itself.
+	uid, rv := fresh.UID, fresh.ResourceVersion
+	if err := c.Delete(ctx, fresh, &client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil {
+		if !errors.IsNotFound(err) {
+			// Includes the Conflict of a write that landed after the read:
+			// the next pass re-judges from the changed CR.
+			log.Error(err, "abandoned CR sweep: deleting the Volume CR failed",
+				"volume", volume.Name, "claim", claim)
+			return false
+		}
 	}
 
 	log.Error(fmt.Errorf("Volume CR %s (created %s, claim %s) had no PersistentVolume and no PersistentVolumeClaim",

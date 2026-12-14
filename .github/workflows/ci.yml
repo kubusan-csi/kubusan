@@ -35,11 +35,11 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # push-event diffs need history to reach the previous HEAD
           fetch-depth: 0
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
           # `!` exclusions only exclude under quantifier `every`: the
@@ -78,9 +78,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           # Honors go.mod (currently go 1.26.12, the patched 1.26.x per
           # GO-2026-7051/GO-2026-7052); the toolchain also feeds the
@@ -92,7 +92,7 @@ jobs:
       # Cache the Makefile-local tools (controller-gen, golangci-lint) and
       # the envtest kubebuilder assets under ./bin.
       - name: Cache local tools
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: bin
           key: ${{ runner.os }}-tools-${{ hashFiles('Makefile') }}
@@ -102,6 +102,24 @@ jobs:
           make generate
           git diff --exit-code || {
             echo '::error::generated files are out of date; run "make generate" and commit'
+            exit 1
+          }
+
+      # Vendor-content gate (issue #322): the image build does `COPY
+      # vendor` and used to run `go mod verify`, which hashes only the
+      # module *cache* — empty in a vendored build, so it passed
+      # vacuously over whatever bytes vendor/ actually contains.  The
+      # real invariant is that vendor/ equals a clean resolution of
+      # go.mod/go.sum: re-vendor and demand a zero diff (go mod vendor
+      # re-downloads through the proxies and re-checks go.sum while
+      # doing so, so a tampered module or a hand-edited vendor tree
+      # fails here instead of at release time in the Containerfile).
+      - name: Vendor directory matches go.mod/go.sum
+        run: |
+          set -o errexit -o pipefail
+          go mod vendor
+          git diff --exit-code -- vendor || {
+            echo '::error::vendor/ is out of sync with go.mod/go.sum; run "go mod vendor" and commit'
             exit 1
           }
 
@@ -137,9 +155,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           # Matches the plugin's package.json engines expectation and
           # the Containerfile's node stage (native TypeScript type
@@ -176,7 +194,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Guest-console output parsing unit tests (stdlib only;
       # guest_console.py itself imports pexpect lazily for the
@@ -205,6 +223,12 @@ jobs:
       - name: Preflight quorum unit tests
         run: bash tests/preflight/quorum_test.sh
 
+      # Deploy readiness-gate unit tests against a fake-kubectl stub
+      # (issue #397: crash-looping managers and unestablished CRDs must
+      # not pass the gate as ready).
+      - name: Readiness gate unit tests
+        run: bash tests/deployers/readiness_test.sh
+
   # The suite tree (tests/t) is bash sourced by tests/run.sh; lint it
   # with shellcheck at --severity=warning.  That is the level the
   # existing files (vm-*.sh pattern) were already clean at, and this
@@ -224,7 +248,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install shellcheck
         run: |
@@ -250,7 +274,7 @@ jobs:
       # together with regenerated bundle commits).
       KUBECTL_VERSION: v1.36.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install generator dependencies
         run: |
@@ -259,6 +283,17 @@ jobs:
           sudo apt-get install -y python3-yaml
           curl -fsSL -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          # Verify against the published per-binary checksum (issue #322):
+          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
+          # binary; feed it to sha256sum --check (exact single-file check,
+          # fails loudly on any mismatch).
+          expected=$(curl -fsSL \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
+            | tr -d '[:space:]')
+          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
+            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
+            exit 1
+          }
           sudo install -m 0755 kubectl /usr/local/bin/kubectl
 
       - name: Regenerate and check for drift
@@ -297,9 +332,9 @@ jobs:
     env:
       KUBECTL_VERSION: v1.36.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           # release.sh runs `make generate` (controller-gen via go install).
           go-version-file: go.mod
@@ -312,6 +347,17 @@ jobs:
           sudo apt-get install -y python3-yaml
           curl -fsSL -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          # Verify against the published per-binary checksum (issue #322):
+          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
+          # binary; feed it to sha256sum --check (exact single-file check,
+          # fails loudly on any mismatch).
+          expected=$(curl -fsSL \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
+            | tr -d '[:space:]')
+          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
+            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
+            exit 1
+          }
           sudo install -m 0755 kubectl /usr/local/bin/kubectl
           rm kubectl   # the dry run insists on a clean worktree
 
@@ -339,7 +385,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Validation only; publishing happens in release.yml on v* tags
       # (ghcr.io, linux/amd64 only for now).
@@ -363,7 +409,7 @@ jobs:
       # separate cleanup).
       KUBECTL_VERSION: v1.36.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install kubectl and PyYAML
         run: |
@@ -372,6 +418,17 @@ jobs:
           sudo apt-get install -y python3-yaml
           curl -fsSL -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          # Verify against the published per-binary checksum (issue #322):
+          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
+          # binary; feed it to sha256sum --check (exact single-file check,
+          # fails loudly on any mismatch).
+          expected=$(curl -fsSL \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
+            | tr -d '[:space:]')
+          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
+            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
+            exit 1
+          }
           sudo install -m 0755 kubectl /usr/local/bin/kubectl
 
       - name: Kustomize the hand-maintained overlays
@@ -383,6 +440,12 @@ jobs:
             echo "OK ${dir}"
             echo "::endgroup::"
           done
+
+      # Offline install-tree render test (issue #323): volume-only
+      # base vs. the snapshot-capable trees; client-only, rides the
+      # pinned kubectl installed above.
+      - name: Install-tree render test
+        run: bash tests/deployers/render_test.sh
 
       # deploy/kubernetes/examples/ is a plain manifest directory (no
       # kustomization.yaml), so it gets the cluster-free equivalent of
@@ -410,7 +473,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Full history so the base..head range below resolves.
           fetch-depth: 0

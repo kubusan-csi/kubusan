@@ -80,6 +80,15 @@ Notes per row:
   and shared multi-node *Filesystem* volumes do not exist yet (see
   [docs/1, "Read-only mounts"](1-getting-started.md#read-only-mounts)
   and the support matrix there).
+  The kernel flag belongs to the device, not to its device-mapper
+  table, so a table reload — the size convergence of an attached
+  volume, the rebuild after a crash or an activation hand-off —
+  clears it: since issue #300 the node controller re-applies and
+  verifies read-only after every such reload of a volume declared
+  read-only, and raises a `ReadOnlyEnforceFailed` warning instead of
+  reporting the volume attached when that fails.  The one window the
+  kernel cannot close belongs to a consumer that already holds the
+  device open.
 - **RWX** — multi-node works for `Block` volumes in both modes; any
   multi-node `Filesystem` claim is rejected already at `CreateVolume`.
   Thin RWX means the pool is active on exactly one owner node and
@@ -104,8 +113,9 @@ Notes per row:
   and auto-extended (probe every 30 s, grow at 95 % usage; see the
   Tuning section in docs/1).
 - **Performance characteristics** — Thin: full-speed local I/O on the
-  node that owns the pool; remote nodes pay an NBD hop (unauthenticated
-  TCP today — see [SECURITY.md](../SECURITY.md) and
+  node that owns the pool; remote nodes pay an NBD hop (plaintext TCP
+  unless the `KUBUSAN_NBD_TLS` gate is enabled — see
+  [SECURITY.md](../SECURITY.md) and
   [docs/2](2-architecture.md#nbd-data-path)); copy-on-write onto the
   shared pool adds occasional write amplification. Linear: native LVM
   activation everywhere and no thin metadata in the I/O path; the

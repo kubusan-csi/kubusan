@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package csi
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Finding KSA-13 (issue #302): the plugin's gRPC socket is a control
+// interface for a privileged driver, and a unix socket inherits its mode
+// from the umask of whatever created it.  listenCsiSocket pins both the
+// socket and the directory it lives in.
+
+// t.TempDir() names are far too long for a unix socket (the kernel
+// allows 107 bytes), so these tests use short temporary directories.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ksa13")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func socketPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(shortTempDir(t), "socket")
+}
+
+func TestListenCsiSocketModes(t *testing.T) {
+	t.Run("a created directory is 0750 and the socket is owner-only", func(t *testing.T) {
+		// The leaf directory does not exist yet, the way the hostPath of
+		// a first plugin start does not: MkdirAll must land it at 0750
+		// whatever the umask is.
+		dir := filepath.Join(shortTempDir(t), "plugins", "kubusan-node")
+		path := filepath.Join(dir, "socket")
+		l, err := listenCsiSocket(path)
+		if err != nil {
+			t.Fatalf("listenCsiSocket: %v", err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Errorf("socket mode = %04o, want 0700", got)
+		}
+		created, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := created.Mode().Perm(); got != 0o750 {
+			t.Errorf("socket directory mode = %04o, want 0750 (umask must not widen it)", got)
+		}
+	})
+
+	t.Run("an existing directory is not loosened", func(t *testing.T) {
+		// MkdirTemp (shortTempDir) creates 0700: tighter than the 0750
+		// this package asks for when it creates a directory itself.
+		dir := shortTempDir(t)
+		l, err := listenCsiSocket(filepath.Join(dir, "socket"))
+		if err != nil {
+			t.Fatalf("listenCsiSocket: %v", err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Errorf("socket directory mode = %04o, want the tighter 0700 to be kept", got)
+		}
+	})
+
+	t.Run("a world-writable directory is refused", func(t *testing.T) {
+		dir := shortTempDir(t)
+		if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // G302: this case hands out a world-writable directory on purpose - the refusal is what is under test
+			t.Fatal(err)
+		}
+		l, err := listenCsiSocket(filepath.Join(dir, "socket"))
+		if err == nil {
+			_ = l.Close()
+			t.Fatal("a world-writable socket directory must refuse to serve")
+		}
+		if !strings.Contains(err.Error(), "world-writable") {
+			t.Errorf("error = %v, want it to name the world-writable directory", err)
+		}
+	})
+
+	t.Run("a stale socket file is replaced", func(t *testing.T) {
+		path := socketPath(t)
+		if err := os.WriteFile(path, []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l, err := listenCsiSocket(path)
+		if err != nil {
+			t.Fatalf("listenCsiSocket over a leftover file: %v", err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Errorf("replaced socket mode = %04o, want 0700", got)
+		}
+	})
+}

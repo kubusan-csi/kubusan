@@ -46,7 +46,11 @@ func Startup() {
 		dev, _ := strings.CutPrefix(path, "/sys/block/")
 		dev, _ = strings.CutSuffix(dev, "/backend")
 		uri, err := commands.NBDClientBackend(dev)
-		if err == nil && strings.HasPrefix(uri, "nbd://") {
+		if err == nil && (strings.HasPrefix(uri, "nbd://") || strings.HasPrefix(uri, "nbdtls://")) {
+			// Normalize the TLS-indicating spelling back onto the
+			// canonical URI (issue #374): the connection map is keyed by
+			// NBDExport.Status.URI, which never carries the indicator.
+			uri = commands.NBDCanonicalURI(uri)
 			log.Info("Inheriting device", "device", "/dev/"+dev, "uri", uri)
 			clients.m[uri] = dev
 		}
@@ -143,7 +147,10 @@ func CheckClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExpor
 	// against is re-validated under the mutex inside DisconnectClient's
 	// disconnectLocked.
 	uri, err := commands.NBDClientBackend(dev)
-	if err != nil || uri != export.Status.URI || ExportDegraded(export) || ExportDraining(export) {
+	if err != nil || !commands.NBDBackendMatches(export.Status.URI, uri) || ExportDegraded(export) || ExportDraining(export) {
+		// A backend carrying the other scheme spelling (post/preflip)
+		// is still our connection (issue #374); only a different host
+		// or export demands disconnection.
 		return true, true
 	}
 	// Issue #86: the sysfs identity of an nbd device survives a dead

@@ -582,6 +582,60 @@ func TestNBDClientConnect(t *testing.T) {
 	})
 }
 
+// KUBUSAN_NBD_TLS=enabled (issue #374): the attach gains the embedded-
+// proxy TLS options (docs/13-nbd-tls.md b, flag set measured from the
+// pinned binary) and the backend identifier carries the TLS-indicating
+// scheme; the timeout wrapper keeps its exact position.
+func TestNBDClientConnectWithTLS(t *testing.T) {
+	fake := fakeexec.New(t)
+	t.Setenv(config.NbdTLSEnvVar, "enabled")
+
+	fake.Add("nbd-client", 0, "Connected /dev/nbd7\n")
+	device, err := commands.NBDClientConnect("nbd://10.42.0.7/export1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if device != "nbd7" {
+		t.Errorf("NBDClientConnect() = %q, want %q", device, "nbd7")
+	}
+	calls := fake.Calls("nbd-client")
+	if len(calls) != 1 {
+		t.Fatalf("recorded %d nbd-client calls, want 1", len(calls))
+	}
+	want := []string{
+		"--identifier", "nbdtls://10.42.0.7/export1",
+		"--connections", "8",
+		"--name", "export1",
+		"-x",
+		"-A", "/etc/kubusan/nbd-tls/client/ca.crt",
+		"-F", "/etc/kubusan/nbd-tls/client/client.crt",
+		"-K", "/etc/kubusan/nbd-tls/client/client.key",
+		"-H", "nbd.kubusan.internal",
+		"10.42.0.7",
+	}
+	if strings.Join(calls[0], " ") != strings.Join(want, " ") {
+		t.Errorf("nbd-client args = %v, want %v", calls[0], want)
+	}
+}
+
+// A TLS handshake failure (a foreign or revoked key, a plaintext-only
+// listener, an expired cert) is a plain command failure: it must
+// surface as an error to the attach flow — never a hang — with the
+// nbd-client diagnostic preserved for the caller.  The timeout wrapper
+// (open unknown 2: proxy-death/hang semantics) stays in place over the
+// TLS connect exactly as over a plaintext one.
+func TestNBDClientConnectTLSTransportFailure(t *testing.T) {
+	fake := fakeexec.New(t)
+	t.Setenv(config.NbdTLSEnvVar, "enabled")
+
+	fake.AddWithStderr("nbd-client", 1, "",
+		"Error making handshake to server: A TLS packet with unexpected length was received.\n")
+	if _, err := commands.NBDClientConnect("nbd://10.42.0.7/export1"); err == nil {
+		t.Fatal("TLS handshake failure must be reported as an error")
+	}
+	assertTimeoutWrapper(t, fake, "300", "nbd-client")
+}
+
 func TestNBDClientBackendAndDisconnect(t *testing.T) {
 	fake := fakeexec.New(t)
 
@@ -631,6 +685,37 @@ func TestNBDClientBackendAndDisconnect(t *testing.T) {
 			t.Error("nbd-client must not be invoked after backend read error")
 		}
 	})
+}
+
+// The TLS indicator on the backend identifier (issue #374): a device
+// attached over TLS carries nbdtls://, one attached before the gate
+// flip carries nbd://; both belong to the same nbd:// export URI, so
+// disconnect must act on either spelling — and on neither when the
+// host or export differs.
+func TestNBDClientDisconnectBackendSchemes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		backend    string
+		wantAction bool
+	}{
+		{"plain device", "nbd://server.example/export1", true},
+		{"tls device", "nbdtls://server.example/export1", true},
+		{"different export", "nbdtls://server.example/export2", false},
+		{"different host", "nbdtls://10.42.0.9/export1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := fakeexec.New(t)
+			fake.Add("cat", 0, tc.backend+"\n")
+			fake.Add("nbd-client", 0, "")
+			if err := commands.NBDClientDisconnect("nbd://server.example/export1", "nbd7"); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			calls := fake.Calls("nbd-client")
+			if got := len(calls) > 0; got != tc.wantAction {
+				t.Errorf("disconnect invoked = %t, want %t (calls %v)", got, tc.wantAction, calls)
+			}
+		})
+	}
 }
 
 // The lab3 incident (T2 matrix): with DM_DISABLE_UDEV=1, libdevmapper

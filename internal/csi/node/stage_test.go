@@ -80,6 +80,12 @@ func newTestNodeServer(t *testing.T, objects ...client.Object) *NodeServer {
 		client:  &csiclient.CsiK8sClient{Client: fake},
 		mounter: mount.NewFakeMounter(nil),
 		exec:    nil, // not needed for block staging / unmount tests
+		// Tests place their fake staging and publish paths under
+		// t.TempDir(), not under a kubelet root, so the confinement of
+		// finding KSA-13 is opened up here; path_confine_test.go covers
+		// it against a real root (and "/" is the widest root there is:
+		// absolute paths and ".." elements are still rejected).
+		kubeletRoot: "/",
 	}
 }
 

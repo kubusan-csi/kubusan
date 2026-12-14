@@ -295,6 +295,17 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("reading storage tuning: %w", tuningErr))
 	}
 
+	// NBD transport TLS (issue #374, docs/13-nbd-tls.md): with
+	// KUBUSAN_NBD_TLS=enabled on the operator, the cluster key material
+	// Secret is generated here and the node workload is converged onto
+	// the TLS transport.  Disabled — the shipped default — returns the
+	// objects untouched, so every other release's byte-identical path
+	// stays byte-identical.
+	objs, nbdTLSErr := r.applyNbdTLS(ctx, objs)
+	if nbdTLSErr != nil {
+		errs = append(errs, nbdTLSErr)
+	}
+
 	for _, desired := range objs {
 		kind := desired.GetKind()
 		if kind == sccKind {
@@ -913,7 +924,8 @@ func findSCC(objs []*unstructured.Unstructured) *unstructured.Unstructured {
 // apply creates or updates one operand with CreateOrUpdate semantics:
 // missing → create (with the ManagedLabel marker); present with marker →
 // update toward the embedded spec; present without marker → leave to its
-// owner (adoption matrix).
+// owner (adoption matrix).  A marked operand that already carries the
+// desired content is not written at all (issue #326, see equality.go).
 func (r *Reconciler) apply(ctx context.Context, desired *unstructured.Unstructured) error {
 	logger := log.FromContext(ctx).WithName("operand-reconciler").WithValues(
 		"operand", desired.GetKind()+"/"+desired.GetName())
@@ -963,6 +975,16 @@ func (r *Reconciler) apply(ctx context.Context, desired *unstructured.Unstructur
 	updated.SetResourceVersion(existing.GetResourceVersion())
 	updated.SetLabels(merge(existing.GetLabels(), target.GetLabels()))
 	updated.SetAnnotations(merge(existing.GetAnnotations(), target.GetAnnotations()))
+	if operandUpToDate(existing, updated) {
+		// Nothing this pass owns differs from what is stored: skip the
+		// write (issue #326).  The no-op still costs a full write plus
+		// the admission chain behind it, once per operand per pass —
+		// on a cluster whose webhooks count writes, that was most of
+		// this reconciler's API traffic.  See equality.go for what
+		// "differs" means and what it deliberately does not cover.
+		logger.V(1).Info("operand already current; no write needed")
+		return nil
+	}
 	if err := r.Client.Update(ctx, updated); err != nil {
 		if apierrors.IsInvalid(err) {
 			// Immutable field (e.g. CSIDriver.spec.attachRequired,

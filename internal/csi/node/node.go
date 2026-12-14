@@ -12,6 +12,7 @@ import (
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/common/quiesce"
 	csiclient "kubusan.io/kubusan/internal/csi/common/client"
+	"kubusan.io/kubusan/internal/csi/common/validate"
 )
 
 type NodeServer struct {
@@ -23,14 +24,41 @@ type NodeServer struct {
 	// each time an instance is required.
 	mounter mount.Interface
 	exec    exec.Interface
+
+	// kubeletRoot is the directory every path a node request supplies
+	// must stay inside (finding KSA-13, issue #302); see
+	// config.KubeletRootDir for the knob.
+	kubeletRoot string
 }
 
 func NewNodeServer(client *csiclient.CsiK8sClient) *NodeServer {
 	return &NodeServer{
-		client:  client,
-		mounter: mount.New(""),
-		exec:    exec.New(),
+		client:      client,
+		mounter:     mount.New(""),
+		exec:        exec.New(),
+		kubeletRoot: config.KubeletRootDir(),
 	}
+}
+
+// validatePath confines one request-supplied path to the kubelet root
+// (finding KSA-13, issue #302).  Every path a node request carries is
+// acted on with the host's mount namespace and root privileges, so an
+// unconfined path is a mount, unmount or delete anywhere on the node.
+// field names the request field in the InvalidArgument the caller gets
+// back; kubelet logs it verbatim, which is what makes a misconfigured
+// KUBUSAN_KUBELET_ROOT_DIR diagnosable.
+func (s *NodeServer) validatePath(p, field string) error {
+	return validate.Path(p, s.kubeletRoot, field)
+}
+
+// validateOptionalPath confines a path field the CSI spec makes
+// optional — an absent one is simply not confined, and the RPC decides
+// what its absence means.
+func (s *NodeServer) validateOptionalPath(p, field string) error {
+	if p == "" {
+		return nil
+	}
+	return s.validatePath(p, field)
 }
 
 // preUnmountThaw is the freeze-leak guard every unmount site runs first

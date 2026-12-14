@@ -182,10 +182,68 @@ __external_storage_class_manifest() {
 }
 export -f __external_storage_class_manifest
 
+# Usage: __external_ensure_crd <crd_file> <crd_name> [<establish_timeout>]
+# Create one KubuSAN CRD when missing (idempotent -- an existing CRD is
+# never re-applied, see the create-only rationale in __external_install)
+# and wait until it reports Established=True. The wait is bounded
+# polling instead of 'kubectl wait --for=condition' like everywhere in
+# this suite (some clusters' http2 watches glitch). A CRD carrying a
+# metadata.deletionTimestamp is stuck terminating (finalizers) and can
+# neither be established nor re-created, so it is reported loudly
+# instead of timing out with a misleading message. Regression #397: a
+# teardown deleted the CRDs, the re-install raced the CRD creation and
+# the operand overlay was applied against a not-yet-served LinearLv
+# type -- the crash-looping manager then passed the readiness gate.
+__external_ensure_crd() {
+    local crd_file="$1" crd_name="$2"
+    local establish_timeout="${3:-120}"
+    local i state deletion established
+
+    deletion="$( kubectl get crd "${crd_name}" --ignore-not-found \
+        --output 'jsonpath={.metadata.deletionTimestamp}' 2>/dev/null || true )"
+    if [[ -n "${deletion}" ]]; then
+        __log_red "CRD %s is stuck terminating (metadata.deletionTimestamp '%s'); delete it for good or clear its finalizers before re-deploying." \
+            "${crd_name}" "${deletion}"
+        return 1
+    fi
+
+    if ! kubectl get crd "${crd_name}" >/dev/null 2>&1; then
+        __log_cyan "Creating missing CRD %s..." "${crd_name}"
+        kubectl apply -f "${crd_file}"
+    fi
+
+    # One query answers both states: "<deletionTimestamp>|<Established>".
+    # The deletion timestamp wins over Established -- a terminating CRD
+    # is about to disappear with its custom resources whatever its last
+    # reported condition says.
+    for (( i = 0; i < establish_timeout; ++i )); do
+        state="$( kubectl get crd "${crd_name}" --ignore-not-found \
+            --output 'jsonpath={.metadata.deletionTimestamp}{"|"}{range .status.conditions[?(@.type=="Established")]}{.status}{end}' 2>/dev/null || true )"
+        deletion="${state%%|*}"
+        if [[ -n "${deletion}" ]]; then
+            __log_red "CRD %s became stuck terminating while waiting (metadata.deletionTimestamp '%s')." \
+                "${crd_name}" "${deletion}"
+            return 1
+        fi
+        established="${state#*|}"
+        [[ "${established}" = True ]] && return 0
+        sleep 1
+    done
+
+    __log_red "CRD %s did not reach Established=True within %ds; current conditions:" \
+        "${crd_name}" "${establish_timeout}"
+    kubectl get crd "${crd_name}" --ignore-not-found \
+        --output 'jsonpath={.status.conditions}' 2>/dev/null || true
+    printf '\n'
+    return 1
+}
+export -f __external_ensure_crd
+
 # Usage: __external_install
 # Install the external-snapshotter (CRDs + snapshot-controller), the
-# KubuSAN driver (deploy/kubernetes, image overridable via --image or
-# --registry) and the StorageClass for ${mode} on the external cluster.
+# KubuSAN driver (deploy/snapshots — the snapshot-capable install
+# tree, issue #323; image overridable via --image or --registry) and
+# the StorageClass for ${mode} on the external cluster.
 # Idempotent: everything is applied, so re-running is safe.
 __external_install() {
     local image
@@ -248,15 +306,16 @@ __external_install() {
     # mode restore failed with "cannot create filesystem volume from a
     # block device source"). Upgrading CRDs of an existing install is
     # the operator's job -- like the VolumeSnapshot CRDs above, the
-    # live schema wins.
+    # live schema wins.  Each CRD is additionally waited for until it
+    # reports Established=True before the operand overlay goes out
+    # (regression #397: after a teardown had deleted the CRDs, the
+    # overlay raced the just-created LinearLv type and the crash-looping
+    # cluster-controller-manager passed as ready).
     local crd_file crd_name
     for crd_file in "${repo_root}"/deploy/kubernetes/crd/kubusan.io_*.yaml; do
         crd_name="$( basename "${crd_file%.yaml}" )"
         crd_name="${crd_name#kubusan.io_}.kubusan.io"
-        if ! kubectl get crd "${crd_name}" >/dev/null 2>&1; then
-            __log_cyan "Creating missing CRD %s..." "${crd_name}"
-            kubectl apply -f "${crd_file}"
-        fi
+        __external_ensure_crd "${crd_file}" "${crd_name}" || return 1
     done
 
     __log_cyan "Deploying KubuSAN driver (image '%s')..." "${image}"
@@ -269,8 +328,11 @@ __external_install() {
     # deploy/kubernetes/kustomization.yaml rewrites 'image: kubusan' to the
     # upstream quay.io image; replace that reference with the requested
     # one. CRD documents are filtered out of the stream: they were dealt
-    # with just above, create-only (see the comment there).
-    kubectl kustomize "${repo_root}/deploy/kubernetes" |
+    # with just above, create-only (see the comment there).  The suite
+    # renders deploy/snapshots, not the volume-only base: the suite
+    # canon has KUBUSAN_FEATURE_FS_SNAPSHOTS=1 (the CRDs it needs are
+    # installed above).
+    kubectl kustomize "${repo_root}/deploy/snapshots" |
         sed "s#^\([[:space:]]*image:[[:space:]]*\)[^[:space:]]*kubusan[^[:space:]]*#\1${image}#" |
         awk 'BEGIN { RS = "\n---\n"; ORS = "\n---\n" }
              $0 !~ /(^|\n)kind: CustomResourceDefinition\n/ { print }' |
@@ -304,8 +366,11 @@ __external_install() {
     # Poll the workload status numbers instead of using kubectl wait:
     # during a re-deploy `wait pod --all` fails on the pods the rollout
     # deletes underneath it, and some clusters (OpenShift) do not
-    # populate the DaemonSet Ready condition at all.
-    if ! ksan-poll 5 60 '
+    # populate the DaemonSet Ready condition at all.  The gate is crash-
+    # loop aware (ksan-poll-manager-stable): a manager container that
+    # restarts while we wait fails it instead of flapping through Ready
+    # (regression #397).
+    if ! ksan-poll-manager-stable 5 60 '
         ready=true  nds=0  ndep=0
         for ds in $(kubectl get --namespace kubusan-system daemonset --output=name); do
             read -r desired curready <<< "$(kubectl get --namespace kubusan-system "$ds" --output=jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")"
@@ -319,7 +384,7 @@ __external_install() {
         done
         $ready && [[ $nds -gt 0 && $ndep -gt 0 ]]
     '; then
-        __log_red "KubuSAN workloads not ready after timeout; current state:"
+        __log_red "KubuSAN workloads not ready (crash loops are reported above); current state:"
         kubectl get pods --namespace kubusan-system --output wide || true
         return 1
     fi

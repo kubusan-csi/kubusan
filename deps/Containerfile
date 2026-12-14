@@ -19,7 +19,10 @@ ARG TARGETPLATFORM
 # podman build --all-platforms --manifest $IMG --target kubusan-tools -f deps/Containerfile .
 # podman manifest push $IMG
 
-FROM --platform=$TARGETPLATFORM quay.io/projectquay/golang:1.24 AS go-builder
+# Digest pins of the build inputs (quay API manifest_digest, checked
+# 2026-12-14; same pinning rationale as the main Containerfile, issue
+# #322).  Refresh by re-querying the tag's manifest_digest.
+FROM --platform=$TARGETPLATFORM quay.io/projectquay/golang:1.24@sha256:98a7bc8b98981d302ea79146715a0695a4fcf39ad6f0ba2931758d3884fa8209 AS go-builder
 
 WORKDIR /kubusan
 COPY Makefile ./
@@ -41,7 +44,11 @@ ENTRYPOINT [ "/bin/false" ]
 # podman build --all-platforms --manifest $IMG --target nbd-client-i -f deps/Containerfile .
 # podman manifest push $IMG
 
-FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:40 AS c-builder
+# Fedora 45 (issue #322): this stage built the shipped nbd-client on
+# Fedora 40, which reached EOL — compiler/toolchain and builddep inputs
+# there receive no updates and no security fixes anymore.  Match the
+# main Containerfile's Fedora and pin the digest as there.
+FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:45@sha256:39f697f9b73c464b15200cc4bdd541440724a4c7b9b4322df337a9d6e6f51f91 AS c-builder
 
 RUN dnf update -y && dnf -y install --nodocs --noplugins 'dnf-command(builddep)' \
   git autoconf-archive automake libtool flex \

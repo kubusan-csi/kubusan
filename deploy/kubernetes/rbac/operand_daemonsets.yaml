@@ -46,6 +46,23 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [get]
+  # secrets (issue #374): the kubusan-nbd-tls key material the operand
+  # reconciler generates while KUBUSAN_NBD_TLS is enabled
+  # (internal/operator/operands/nbdtls.go).  Same collection-verb split
+  # as the csidrivers/priorityclasses in operand_bootstrap.yaml:
+  # create cannot be resourceName-pinned (the authorizer sees no object
+  # name on a collection request), while the existence-check read IS
+  # pinned to the one name the code uses, so no other Secret in this
+  # namespace becomes readable.  NOT update: the reconciler never
+  # rewrites existing key material (rotation is the documented
+  # delete-and-regenerate runbook); NOT delete.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [kubusan-nbd-tls]
+    verbs: [get]
   # kubusanstorages: read the storage wizard's spec.tuning section to
   # inject the KUBUSAN_* runtime knobs onto the node workload
   # (tuning.go, issue #131).  Read-only: the operand pass never
