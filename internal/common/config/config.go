@@ -320,6 +320,20 @@ var (
 	// removed.
 	PvObservedAnnotation = Domain + "/pv-observed"
 
+	// PvGoneSinceAnnotation records, on a Volume CR the abandoned-CR sweep
+	// first judged abandoned, the RFC3339 time of that judgement - when the
+	// driver first OBSERVED the PersistentVolume and the claim to be absent
+	// (issue #308).  It anchors the reclaim grace period to the disappearance
+	// instead of to the CR's creation, which is what keeps a volume whose PV
+	// lived and died between two sweeps from being condemned by a CR that is
+	// simply old, and it makes the reclaim intent durable across manager
+	// restarts.  The sweep writes it on a first sight of abandonment (and
+	// only reports that pass), refreshes it away when the volume is live
+	// again, and deletes only once it has aged past the grace period under
+	// UID/resourceVersion preconditions; an unparseable or future-dated value
+	// is treated as ambiguous evidence and stays report-only.
+	PvGoneSinceAnnotation = Domain + "/pv-gone-since"
+
 	// ForceActivateAnnotation commands a forced activation takeover on the
 	// node named as its value (issue #65): the operator ASSERTS that the
 	// node currently holding the volume's LVM activation is powered off /
