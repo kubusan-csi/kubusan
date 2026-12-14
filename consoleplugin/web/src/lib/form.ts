@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Pure form-state helpers for the KubuSAN console plugin form (issues
-// #356, #385): what the submitted devices are, the exact YAML the
-// form state describes, and the CRD-mirroring validation.  Exported
+// #356, #385): what the submitted devices are and the CRD-mirroring
+// validation.  Exported
 // separately from the component so `node:test` can run them without
 // React, webpack or the console SDK present.  The behaviour is a 1:1
 // port of the retired hand-written SystemJS module
@@ -53,7 +53,7 @@ export interface DeviceSelection {
   allow: boolean;
 }
 
-// The whole form state (YAML tab and validation input).
+// The whole form state (validation input).
 export interface FormState {
   name: string;
   namespace: string;
@@ -85,39 +85,6 @@ export function devicesFrom(
     }
   });
   return devices;
-}
-
-// formToYaml renders the document the form state describes - the
-// YAML tab's degrade path to the stock editor (issue #356: "the form
-// must degrade to the stock YAML editor").
-export function formToYaml(state: FormState): string {
-  const lines: string[] = [];
-  lines.push("apiVersion: " + STORAGE.group + "/" + STORAGE.version);
-  lines.push("kind: " + STORAGE.kind);
-  lines.push("metadata:");
-  lines.push("  name: " + (state.name || DEFAULT_CR_NAME));
-  lines.push("  namespace: " + (state.namespace || DEFAULT_NAMESPACE));
-  lines.push("spec:");
-  lines.push("  vgName: " + (state.vgName || "<volume-group-name>"));
-  if (state.metadataSize) {
-    lines.push("  metadataSize: " + state.metadataSize);
-  }
-  if (state.enableSetup) {
-    lines.push("  enableSetup: true");
-  }
-  const devices = state.devices || [];
-  if (!devices.length) {
-    lines.push("  devices: []");
-  } else {
-    lines.push("  devices:");
-    devices.forEach((d) => {
-      lines.push("    - wwid: " + d.wwid);
-      if (d.allowExistingContent) {
-        lines.push("      allowExistingContent: true");
-      }
-    });
-  }
-  return lines.join("\n") + "\n";
 }
 
 // validateForm returns human-readable problems, empty when the state

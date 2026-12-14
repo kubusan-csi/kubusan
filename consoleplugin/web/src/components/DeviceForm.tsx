@@ -14,6 +14,13 @@
 // selection away again.  The pure state helpers live in ../lib/form.ts
 // and ../lib/inventory.ts (node:test covered).
 //
+// The inherited Form/YAML tab pair was dropped after the v0.22.1 GA
+// click-through: inside the console's create page the inactive
+// TabContent rendered BELOW the form (the live YAML document showed
+// up under the Create button) while its own tab showed nothing - a
+// confusing no-op.  The stock console paths (list-page YAML,
+// kubectl) already cover apply-by-document.
+//
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
 // holds no kubeconfig and no RBAC), and the document is created with
@@ -30,10 +37,6 @@ import {
   HelperText,
   HelperTextItem,
   Label,
-  Tab,
-  TabContent,
-  Tabs,
-  TextArea,
   TextInput,
 } from "@patternfly/react-core";
 import {
@@ -53,7 +56,6 @@ import {
   INVENTORY,
   STORAGE,
   devicesFrom,
-  formToYaml,
   specFrom,
   validateForm,
   type DeviceSelection,
@@ -124,7 +126,6 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   const [submitError, setSubmitError] = useState("");
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
   const [busy, setBusy] = useState(false);
-  const [activeTab, setActiveTab] = useState("form");
 
   const rows = entriesToRows(inventory && inventory.status ? inventory.status.devices : []);
   const devices = devicesFrom(selections, manualDevices);
@@ -379,52 +380,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     </Form>
   );
 
-  const yamlTab = (
-    <div>
-      <p>
-        The document the form describes, live. Apply it with kubectl or
-        paste it into the stock YAML editor - the YAML path always stays
-        available.
-      </p>
-      <TextArea
-        aria-label="KubuSanStorage YAML"
-        readOnlyVariant="default"
-        readOnly
-        spellCheck={false}
-        rows={20}
-        value={formToYaml(state)}
-      />
-    </div>
-  );
-
-  return (
-    <div className="co-create-page">
-      <Tabs
-        activeKey={activeTab}
-        onSelect={(_event, eventKey) => setActiveTab(String(eventKey))}
-        aria-label="KubuSanStorage create modes"
-      >
-        <Tab eventKey="form" title="Form" tabContentId="kubusan-create-form-tab" />
-        <Tab eventKey="yaml" title="YAML" tabContentId="kubusan-create-yaml-tab" />
-      </Tabs>
-      <TabContent
-        id="kubusan-create-form-tab"
-        eventKey="form"
-        activeKey={activeTab}
-        aria-label="Form"
-      >
-        {formTab}
-      </TabContent>
-      <TabContent
-        id="kubusan-create-yaml-tab"
-        eventKey="yaml"
-        activeKey={activeTab}
-        aria-label="YAML"
-      >
-        {yamlTab}
-      </TabContent>
-    </div>
-  );
+  return <div className="co-create-page">{formTab}</div>;
 };
 
 export default KubuSanStorageCreateForm;
