@@ -198,6 +198,52 @@ const (
 	lvmConfigTail = "backup { backup = 0 archive = 0 } " +
 		"activation { reserved_memory = 0 }"
 
+	// NbdTLSEnvVar gates TLS on the NBD data path (issue #374,
+	// docs/13-nbd-tls.md): only the exact value "enabled" turns it on,
+	// anything else (including "disabled" and unset) keeps today's
+	// plaintext behavior until the documented minor-version flip.  The
+	// variable is read on every call through NbdTLSEnabled, and lives
+	// on BOTH sides of the data path: the operator operand reconciler
+	// turns it into the qemu-storage-daemon TLS arguments (it reads
+	// its own copy of the variable), and the node manager turns it
+	// into the nbd-client proxy options at attach time.
+	NbdTLSEnvVar = "KUBUSAN_NBD_TLS"
+
+	// NbdTLSMaterialDir is the read-only Secret mount holding the
+	// cluster NBD TLS key material (operand Secret NbdTLSSecretName).
+	// NbdTLSServerDir is what qemu's tls-creds-x509 dir= property
+	// points at (ca-cert.pem, server-cert.pem, server-key.pem — the
+	// file names qemu requires); NbdTLSClientDir holds the nbd-client
+	// proxy material (ca.crt, client.crt, client.key — names we pass
+	// explicitly through -A/-F/-K).
+	NbdTLSMaterialDir = "/etc/kubusan/nbd-tls"
+	NbdTLSServerDir   = NbdTLSMaterialDir + "/server"
+	NbdTLSClientDir   = NbdTLSMaterialDir + "/client"
+
+	// NbdTLSSecretName is the operand-managed Secret carrying the
+	// cluster CA plus the server and client key pairs.  It is the
+	// Secret's NAME, not any key material (the value never enters a
+	// log or CR), so gosec's credential-name heuristic is a false
+	// positive here.
+	NbdTLSSecretName = "kubusan-nbd-tls" // #nosec G101 -- object name, not a secret value
+
+	// NbdTLSServerName is the DNS name the NBD server certificate
+	// carries and the name nbd-client verifies against with -H.  It
+	// is deliberately NOT the dialed host: NBDExport.Status.URI
+	// carries the server POD IP (StartExport builds the URI from
+	// config.PodIP), which is dynamic per pod instance and unknown to
+	// the operand reconciler that generates the cluster-wide
+	// certificate — a static name verified against the dedicated
+	// cluster CA gives the same binding (only a CA-signed key can
+	// complete the handshake).  This is step 2's decision on
+	// docs/13-nbd-tls.md open unknown 1.
+	NbdTLSServerName = "nbd.kubusan.internal"
+
+	// NbdTLSClientCommonName is the subject CN of the client
+	// certificate; the server's default-deny authz-list allows exactly
+	// this DN (docs/13-nbd-tls.md Decision).
+	NbdTLSClientCommonName = "kubusan-node"
+
 	// HostIDConfigMapName is the ConfigMap (in the driver namespace)
 	// holding the central sanlock/lvmlockd host_id assignment: one key
 	// per node name, one host_id per key.  lvm's sanlock lock manager
@@ -386,4 +432,14 @@ func getNamespace() (string, error) {
 // precedence over the env default once passed.
 func DevLogsEnabled() bool {
 	return os.Getenv("KUBUSAN_DEV_LOGS") == "true"
+}
+
+// NbdTLSEnabled reports whether the NBD data path must use TLS-x509
+// transport (issue #374, docs/13-nbd-tls.md).  Only the exact value
+// "enabled" turns TLS on; anything else — including "disabled",
+// typos, and unset — keeps the shipped plaintext behavior, so the
+// gate can never fail open.  Read per call like HostCmdTimeout so
+// tests can flip it with t.Setenv.
+func NbdTLSEnabled() bool {
+	return os.Getenv(NbdTLSEnvVar) == "enabled"
 }

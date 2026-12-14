@@ -2067,8 +2067,54 @@ var (
 	nbdClientConnectedPattern = regexp.MustCompile(`Connected /dev/(\S*)`)
 )
 
+// The two spellings of an NBD backend identifier: "nbd://" is what
+// NBDExport.Status.URI carries (StartExport builds it from the pod IP),
+// "nbdtls://" is the TLS indicator written into
+// /sys/block/nbdX/backend when the attach went over the TLS proxy
+// (issue #374, docs/13-nbd-tls.md).  The URI keeps its nbd:// shape
+// everywhere else; only the kernel-side forensic identifier changes
+// scheme, so forensics can tell a TLS connection from a plaintext one
+// while every comparison in this tree goes through the scheme-aware
+// helpers below.
+const (
+	nbdScheme    = "nbd://"
+	nbdTLSScheme = "nbdtls://"
+)
+
+// backendIdentifier returns what NBDClientConnect writes as the
+// device's --identifier for uri: the TLS-indicating scheme when the
+// gate is on, uri verbatim otherwise.
+func backendIdentifier(uri string) string {
+	if config.NbdTLSEnabled() {
+		if rest, ok := strings.CutPrefix(uri, nbdScheme); ok {
+			return nbdTLSScheme + rest
+		}
+	}
+	return uri
+}
+
+// NBDCanonicalURI normalizes a /sys/block/nbdX/backend identifier to
+// the canonical nbd:// URI as stored in NBDExport.Status.URI, mapping
+// the TLS-indicating scheme back onto the plain one.  Identifiers
+// without a recognized scheme are returned unchanged.
+func NBDCanonicalURI(backend string) string {
+	if rest, ok := strings.CutPrefix(backend, nbdTLSScheme); ok {
+		return nbdScheme + rest
+	}
+	return backend
+}
+
+// NBDBackendMatches reports whether the backend identifier of a device
+// refers to the given export URI.  Both scheme spellings count as the
+// same connection: a device attached before the gate flip carries
+// "nbd://" and must still disconnect cleanly after it, and vice versa.
+func NBDBackendMatches(uri, backend string) bool {
+	return NBDCanonicalURI(uri) == NBDCanonicalURI(backend)
+}
+
 // Connect to the NBD server at uri, and return the nbdX device that was
-// allocated. For safety, /sys/block/nbdX/backend will contain uri.
+// allocated. For safety, /sys/block/nbdX/backend will contain uri — with
+// the TLS-indicating scheme while KUBUSAN_NBD_TLS is enabled.
 func NBDClientConnect(uri string) (string, error) {
 	// nbd-client doesn't take URIs, so we have to break up the input
 	matches := nbdClientURIPattern.FindStringSubmatch(uri)
@@ -2076,8 +2122,32 @@ func NBDClientConnect(uri string) (string, error) {
 		return "", k8serror.NewBadRequest("could not parse NBD URI")
 	}
 
-	output, err := nbdClient("--identifier", uri, "--connections", "8", "--name", matches[2], matches[1])
+	args := []string{"--identifier", backendIdentifier(uri), "--connections", "8", "--name", matches[2]}
+	if config.NbdTLSEnabled() {
+		// nbd-client implements TLS as an embedded userspace proxy
+		// (kernel untouched): no kernel support is needed, and the
+		// proxy forks per connection.  The exact flag set is from the
+		// pinned binary's --help, measured in docs/13-nbd-tls.md b.
+		// -H is mandatory: without it nbd-client verifies against the
+		// dialed host (the server pod IP), while the server
+		// certificate carries the cluster DNS name (config
+		// constants; open unknown 1 decision).  Passing -A explicitly
+		// is what makes the handshake verify the peer at all —
+		// nbd-client treats a missing CA as insecure.
+		args = append(args,
+			"-x",
+			"-A", path.Join(config.NbdTLSClientDir, "ca.crt"),
+			"-F", path.Join(config.NbdTLSClientDir, "client.crt"),
+			"-K", path.Join(config.NbdTLSClientDir, "client.key"),
+			"-H", config.NbdTLSServerName)
+	}
+
+	output, err := nbdClient(append(args, matches[1])...)
 	if err != nil {
+		// Under the gate a TLS handshake failure lands here: nbd-client
+		// exits non-zero with the gnutls error on stderr, the timeout
+		// wrapper bounds a hung handshake exactly like any other connect
+		// failure, and the caller sees a clean error (never a hang).
 		return "", err
 	}
 
@@ -2104,13 +2174,16 @@ func NBDClientBackend(device string) (string, error) {
 
 // Disconnect the NBD client device, if it is still associated with the
 // given backend uri (if the device is already disconnected or is associated
-// with a different uri, this command is a safe no-op).
+// with a different uri, this command is a safe no-op).  The association
+// test accepts both backend scheme spellings (see NBDBackendMatches), so a
+// device attached before a KUBUSAN_NBD_TLS flip is still disconnectable
+// after it.
 func NBDClientDisconnect(uri, device string) error {
 	// By itself, this function has a TOCTTOU race. But as long as
 	// the caller uses a mutex around this function, we know that
 	// no other kubusan thread can win the race between our
 	// backend check and the actual disconnect call.
-	if backend, err := NBDClientBackend(device); err != nil || backend != uri {
+	if backend, err := NBDClientBackend(device); err != nil || !NBDBackendMatches(uri, backend) {
 		return err
 	}
 	// TODO: Once the kernel and nbd-client support it, we should pass
