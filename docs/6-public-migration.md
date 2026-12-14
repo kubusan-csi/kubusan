@@ -245,3 +245,72 @@ PR template at submission time — it has moved before).
 * P6: automate tag → images → bundle → PR in the Release workflow
   (`docs/3-development.md` gets the pipeline notes).
 * Optional FBC catalog image (docs/5-operator.md item 4) for CI.
+
+## Release supply chain and attestations (issue #322, state 2026-12-14)
+
+Honest per-artifact map of what publication proves, what it does not,
+and who builds what.  The chain hardened in #322: all third-party
+Actions in `ci.yml`/`release.yml` are pinned to full commit SHAs, the
+CI kubectl downloads verify against `dl.k8s.io`'s published
+`kubectl.sha256`, the image's own inputs (Fedora base, node, golang,
+the nbd-client helper) are digest-pinned, the security-relevant runtime
+RPM set is pinned to exact `name-version-release`, and `vendor/` is
+gated against a clean `go mod vendor` resolution in CI.
+
+| Artifact | Built by | Attested? |
+|---|---|---|
+| `ghcr.io/kubusan-csi/kubusan` | `release.yml` on `v*` tags (buildx) | **yes** — SLSA provenance `mode=max` + SBOM as OCI attachments |
+| `quay.io/kubusan-csi/nbd-client-i` | **manual** (`deps/Containerfile` header runbook) | no |
+| `quay.io/kubusan-csi/kubusan-tools` | **manual** (same runbook) | no |
+| `quay.io/kubusan-csi/kubusan-operator-bundle` | **manual** (`release.sh` regenerates `bundle/`; Step 3 pushes) | no |
+
+**The image attestation.**  Every release workflow run attaches build
+provenance and an SBOM next to the pushed manifest (signed keyless via
+the runner OIDC identity).  Verify from outside:
+
+```console
+cosign verify-attestation --type slsaprovenance1 \
+    ghcr.io/kubusan-csi/kubusan:vX.Y.Z \
+    --certificate-identity 'https://github.com/kubusan-csi/kubusan/.github/workflows/release.yml@refs/tags/vX.Y.Z' \
+    --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
+```
+
+The SBOM (`--type cyclonedx`/`spdx` in the same referrer set) covers
+what buildx saw: the built Go module graph (identical to `vendor/` by
+CI's re-vendor gate) and the pinned RPM layer.
+
+**The manual artifacts — documented, deliberately not automated.**
+The NBD helper and kubusan-tools are cut rarely, by hand, from
+`deps/Containerfile`; the nbd source there is pinned to an upstream
+commit SHA, the build inputs are now digest-pinned and the nbd-client
+build moved to Fedora 45 (the previous Fedora 40 base was EOL).  Their
+consumer — the main Containerfile — references the helper by digest,
+so a re-push of a helper tag cannot move a release image.  Bundle
+publication (Step 3) is likewise the manual `release.sh` + `podman
+push` runbook.  We deliberately skip adding SBOM/attestation
+automation (e.g. a syft + cosign pipeline) for these three today: the
+bundle is a scratch image of static manifests whose integrity the
+Step 3 anti-stale gate and the OperatorHub pipeline's own
+bundle-validation re-check already police, and the helper images are
+reproducible from this repo's pinned Containerfile — an unsigned,
+self-issued attestation from the maintainer's build machine would add
+ceremony without adding a verifiable third-party claim.  If the
+project later wants attestations for the bundle too, the natural home
+is the P6 automation (Step 5) that turns tag → images → bundle → PR
+into a workflow run: buildx/cosign in CI gives them the same keyless
+identity chain the release image has, for free.
+
+**Residual risks, accepted:**
+
+* `dnf update` in the image build still floats the *transitive* RPM set
+  under the eight pinned NVRA (`nbd`, `qemu-img`, `util-linux-core`,
+  `e2fsprogs`, `xfsprogs`, `lvm2`, `lvm2-lockd`, `sanlock`).  Full
+  NEVRA pinning of every transitive package would break the build on
+  each Fedora errata refresh for no proportionate gain; instead a pin
+  going stale fails the build loudly and forces a reviewed re-pin.
+* Manual cuts of helper/bundle images happen on the maintainer's
+  machine — the mitigations are reproducibility (pinned sources and
+  digests in `deps/Containerfile`) and the post-push verification
+  gates (Step 3), not attestation.
+* `sbom: true` publishes buildkit's build-time SBOM; it describes the
+  build inputs, not an independent scan of the final filesystem.

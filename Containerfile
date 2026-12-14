@@ -21,12 +21,18 @@ ARG TARGETPLATFORM
 # e2fsprogs, xfsprogs - were verified in the Fedora 45 archives via
 # packages.fedoraproject.org: nbd-3.27.1, qemu-img-11.1.2,
 # util-linux-core-2.42.4, e2fsprogs-1.47.4, xfsprogs-7.1.1.
-FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:45 AS target
+# reason.  Digest pin of the tag (quay API manifest_digest, checked
+# 2026-12-14): floating runtime RPMs below are pinned separately by
+# NEVRA; the base layers themselves must not float either.
+FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:45@sha256:39f697f9b73c464b15200cc4bdd541440724a4c7b9b4322df337a9d6e6f51f91 AS target
 
 ## --target nbd
 # Latest release of nbd 3.26 lacks patches we need for 'nbd-client -i'
-# See deps/Containerfile for reproducing this binary
-FROM --platform=$TARGETPLATFORM quay.io/kubusan-csi/nbd-client-i:3.26.92 AS nbd
+# See deps/Containerfile for reproducing this binary.  Digest pin of
+# the :3.26.92 tag (quay API Docker-Content-Digest, checked 2026-12-14):
+# this binary runs with host-privileged access to NBD devices, so the
+# consumed helper must not float on a re-pushed tag.
+FROM --platform=$TARGETPLATFORM quay.io/kubusan-csi/nbd-client-i@sha256:758c7b9c8abab5fa5408d743e253c7ff524f3d23ca34d5418fb39e01f8a9d7a6 AS nbd
 
 ## --target plugin-assets
 # Builds the OpenShift Console dynamic plugin assets (issue #385):
@@ -82,7 +88,12 @@ WORKDIR /kubusan
 # Cache the vendoring up front, as that seldom changes.
 COPY go.mod go.sum Makefile ./
 COPY vendor vendor/
-RUN go mod verify
+# (No 'go mod verify' here — issue #322: that command checks hashes of
+# the module CACHE, which a `COPY vendor` build never populates, so it
+# passed vacuously.  The real invariant — vendor/ equals the clean
+# go.mod/go.sum resolution — is enforced in CI (ci.yml: 'go mod vendor'
+# + git diff, which additionally re-validates go.sum against the
+# proxies while re-resolving).)
 
 # Copy only source files, not generated binaries, since binaries built
 # in the host environment may not work in the container environment.
@@ -115,9 +126,31 @@ FROM target
 # provides /usr/sbin/sanlock.  Installing lvm2 here does NOT make the image
 # read the host's /etc/lvm - see the note in
 # deploy/kubernetes/manager/node.yaml.
+#
+# Issue #322 (supply chain): the security-relevant set - everything the
+# privileged driver executes (NBD client transport, qemu-storage-daemon
+# via qemu-img, the LVM/lockd stack, the mkfs/blkid tools) - is pinned to
+# the exact name-version-release in the Fedora 45 archives (repoquery in
+# the digest-pinned base, 2026-12-14; note qemu-img already moved to
+# 11.1.3 since the 2026-12-02 comment above).  dnf must resolve these
+# specs or the build fails: that is deliberate - when Fedora ships a
+# newer build for one of them the repo drops nothing, but once the pin
+# no longer matches a candidate the build stops and a maintainer bumps
+# the pin consciously (reviewing the changelog), instead of silently
+# baking whatever dnf picked.  Residual risk, accepted: `dnf update`
+# still floats the transitive/base dependency set (documented in
+# docs/6-public-migration.md); full NEVRA pinning of every transitive
+# RPM would break on every errata refresh for no proportionate gain.
 RUN dnf update -y && dnf install --nodocs --noplugins -qy \
-    nbd qemu-img util-linux-core e2fsprogs xfsprogs \
-    lvm2 lvm2-lockd sanlock && dnf clean all
+    nbd-3.27.1-2.fc45 \
+    qemu-img-11.1.3-1.fc45 \
+    util-linux-core-2.42.4-1.fc45 \
+    e2fsprogs-1.47.4-2.fc45 \
+    xfsprogs-7.1.1-1.fc45.1 \
+    lvm2-2.03.43-2.fc45 \
+    lvm2-lockd-2.03.43-2.fc45 \
+    sanlock-5.1.1-1.fc45 \
+    && dnf clean all
 
 WORKDIR /kubusan
 
