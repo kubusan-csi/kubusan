@@ -173,6 +173,64 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.22.1 (2026-12-14, image v0.22.1-rc1)
+
+**Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh
+--use external ... suite` (pod suite + all `tests/t/vm-*.sh`, incl.
+`vm-migration-trio-integrity` and `vm-migration-zero-eio`; CNV on the
+masters, shared-LUN VG `test-vg1`, `KUBUSAN_FEATURE_FS_SNAPSHOTS=1`),
+against image `ghcr.io/kubusan-csi/kubusan:v0.22.1-rc1` cut from the
+release-pinned tree. **33 PASS / 0 FAIL / 6 SKIP (39)** — zero driver
+failures, no re-runs needed. The six SKIPs are the documented
+external-deployer coverage gaps (5× feature `test-image`: csi-sanity,
+migrate, mount-rwx, nbdexport, rwx-handoff; 1× feature `second-vg`:
+two-sc). No `LvmKillSuspectedWedge` events and no `suspected-P_global`
+log entries across the whole run. The tested tree carries everything
+merged after v0.22.0: the publish identity/mode verification (#299,
+PR #380), the population quiescence and expansion-completion fixes
+(#306/#305, PR #384 — deletion, resize and snapshot paths exercised by
+this suite), and the advisory baseline (#331, PR #381).
+
+Run log: `~/tmp/kubusan/vmrun-v0.22.1-rc1/suite.log` ·
+JUnit: `~/tmp/kubusan/vmrun-v0.22.1-rc1/artifacts/junit.xml` ·
+Diagnostics: `~/tmp/kubusan/vmrun-v0.22.1-rc1/artifacts/kubusan-suite-diagnostics.tar.gz`
+
+| test | verdict |
+|---|---|
+| autoextend | PASS (142 s) |
+| clone | PASS (63 s) |
+| consecutive-nodes / consecutive-nodes-rwx | PASS (49 s / 40 s) |
+| csi-sanity | SKIP (test-image) |
+| fs-consecutive-nodes | PASS (43 s) |
+| fs-fsgroup | PASS (30 s) |
+| fs-mount-rwo | PASS (82 s) |
+| fs-resize-offline | PASS (30 s) |
+| fs-resize-rwo | PASS (102 s) |
+| migrate | SKIP (test-image) |
+| mount-rwo | PASS (81 s) |
+| mount-rwx | SKIP (test-image) |
+| nbd-pod-restart | PASS (74 s) |
+| nbdexport | SKIP (test-image) |
+| resize-offline / resize-rwo / resize-rwx | PASS (37 s / 25 s / 52 s) |
+| rwx-handoff | SKIP (test-image) |
+| snapshot / snapshot-cross-node / snapshot-fs | PASS (78 s / 61 s / 46 s) |
+| storage-quota | PASS (16 s) |
+| storage-reuse | PASS (45 s) |
+| thinpoollv | PASS (25 s) |
+| two-sc | SKIP (second-vg) |
+| vm-block | PASS (185 s) |
+| vm-boot-reattach | PASS (187 s) |
+| vm-clone | PASS (221 s) |
+| vm-clone-meta-extend | PASS (230 s) |
+| vm-failure-consumer-flap | PASS (343 s) |
+| vm-failure-controller | PASS (234 s) |
+| vm-failure-node-agent | PASS (231 s) |
+| vm-hotplug | PASS (142 s) |
+| vm-live-migration | PASS (144 s) |
+| vm-migration-trio-integrity | PASS (645 s) |
+| vm-migration-zero-eio | PASS (225 s) |
+| vm-snapshot-restore / vm-snapshot-restore-block | PASS (223 s / 232 s) |
+
 ## Latest full acceptance — v0.21.0 (2026-12-12, image v0.21.0-rc3)
 
 **Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh ...
