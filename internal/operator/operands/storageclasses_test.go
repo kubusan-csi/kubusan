@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -261,5 +262,155 @@ func TestDeclaredStorageClassesRejectBadEntries(t *testing.T) {
 				t.Errorf("error must name the ConfigMap and key, got: %v", err)
 			}
 		})
+	}
+}
+
+// Two keys declaring the same class used to be resolved by sorted-key
+// order: the alphabetically last entry won and the other declaration was
+// ignored without a word (issue #326). Determinism is not intent, so an
+// ambiguous name is not applied at all — and the error names every key
+// involved, so the administrator knows which two entries to reconcile.
+func TestDeclaredStorageClassesDuplicateNames(t *testing.T) {
+	ctx := context.Background()
+	cl := fakeBuilder(t, declConfigMap(map[string]string{
+		"01-first":  scDecl("kubusan-csi", "vg-one"),
+		"02-second": scDecl("kubusan-csi", "vg-two"),
+		"03-unique": scDecl("extra-class", "vg-three"),
+	})).Build()
+	r := &operands.Reconciler{
+		Client: cl, APIPresence: sccStub(), Namespace: testNamespace,
+		Manifests: []*unstructured.Unstructured{},
+	}
+	err := r.Reconcile(ctx)
+	if err == nil {
+		t.Fatal("duplicate declaration accepted")
+	}
+	for _, want := range []string{"kubusan-storageclasses", `"01-first"`, `"02-second"`, "kubusan-csi"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error must name %s, got: %v", want, err)
+		}
+	}
+	// Neither of the two ambiguous declarations was applied: guessing
+	// one of them is exactly the silent half-loss this feature closes.
+	sc := &unstructured.Unstructured{}
+	sc.SetGroupVersionKind(storagev1.SchemeGroupVersion.WithKind("StorageClass"))
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-csi"}, sc); !apierrors.IsNotFound(err) {
+		t.Errorf("ambiguous class was applied (%v): %v", err, sc.Object)
+	}
+	// The unambiguous declaration converged regardless.
+	other := getStorageClass(t, cl, "extra-class")
+	params, _, _ := unstructured.NestedStringMap(other.Object, "parameters")
+	if params["lvmVolumeGroup"] != "vg-three" {
+		t.Errorf("valid entry lost next to a duplicate: %v", params)
+	}
+
+	// Resolving the clash converges the class on the next pass.
+	resolved := &corev1.ConfigMap{}
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: testNamespace,
+		Name: operands.StorageClassConfigMapName}, resolved); err != nil {
+		t.Fatal(err)
+	}
+	delete(resolved.Data, "02-second")
+	if err := cl.Update(ctx, resolved); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("pass after resolving the clash: %v", err)
+	}
+	fixed := getStorageClass(t, cl, "kubusan-csi")
+	params, _, _ = unstructured.NestedStringMap(fixed.Object, "parameters")
+	if params["lvmVolumeGroup"] != "vg-one" {
+		t.Errorf("class not applied after the clash was resolved: %v", params)
+	}
+}
+
+// One bad key used to abort the whole declaration set: a typo in one
+// class silently held every other declared class back — including the
+// restore-on-upgrade this feature exists for, because the pass returned
+// before applying anything (issue #326). Errors are per entry now: the
+// offending key is reported, the rest converges.
+func TestDeclaredStorageClassesBadEntryDoesNotAbortRest(t *testing.T) {
+	for name, bad := range map[string]string{
+		"broken yaml":    "\t-not: yaml\n",
+		"foreign driver": "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: aws\nprovisioner: ebs.csi.aws.com\n",
+		"wrong kind":     "apiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n  name: x\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			cl := fakeBuilder(t, declConfigMap(map[string]string{
+				"00-bad": bad,
+				"01":     scDecl("kubusan-csi", "kubusan-vg"),
+				"02":     scDecl("extra-class", "other-vg"),
+			})).Build()
+			r := &operands.Reconciler{
+				Client: cl, APIPresence: sccStub(), Namespace: testNamespace,
+				Manifests: []*unstructured.Unstructured{},
+			}
+			err := r.Reconcile(ctx)
+			if err == nil {
+				t.Fatal("bad declaration accepted")
+			}
+			if !strings.Contains(err.Error(), `"00-bad"`) {
+				t.Errorf("error must name the offending key, got: %v", err)
+			}
+			// Both valid classes converged despite it.
+			for class, vg := range map[string]string{"kubusan-csi": "kubusan-vg", "extra-class": "other-vg"} {
+				sc := getStorageClass(t, cl, class)
+				params, _, _ := unstructured.NestedStringMap(sc.Object, "parameters")
+				if params["lvmVolumeGroup"] != vg {
+					t.Errorf("%s: lvmVolumeGroup = %q, want %q", class, params["lvmVolumeGroup"], vg)
+				}
+				if sc.GetLabels()[operands.ManagedLabel] != operands.ManagedValue {
+					t.Errorf("%s: missing the managed marker", class)
+				}
+			}
+		})
+	}
+}
+
+// A declared class that already matches its declaration is not written
+// again (issue #326 applies to the administrator-declared classes
+// exactly as it does to the embedded set — they converge on the same
+// code path).
+func TestDeclaredStorageClassesNoOpSecondPass(t *testing.T) {
+	ctx := context.Background()
+	cl, _, updates := writeCounter(fakeBuilder(t, declConfigMap(map[string]string{
+		"kubusan-csi": scDecl("kubusan-csi", "kubusan-vg"),
+	})).Build())
+	r := &operands.Reconciler{
+		Client: cl, APIPresence: sccStub(), Namespace: testNamespace,
+		Manifests: []*unstructured.Unstructured{},
+	}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+	clear(updates)
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if len(updates) != 0 {
+		t.Errorf("converged class rewritten: %v", updates)
+	}
+
+	// And drift still moves it back within one pass.
+	sc := getStorageClass(t, cl, "kubusan-csi")
+	if err := unstructured.SetNestedStringMap(sc.Object,
+		map[string]string{"lvmVolumeGroup": "admins-choice"}, "parameters"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Update(ctx, sc); err != nil {
+		t.Fatal(err)
+	}
+	clear(updates)
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("pass after drift: %v", err)
+	}
+	if updates["StorageClass/kubusan-csi"] != 1 {
+		t.Errorf("drifted class rewritten %d times, want 1", updates["StorageClass/kubusan-csi"])
+	}
+	back := getStorageClass(t, cl, "kubusan-csi")
+	params, _, _ := unstructured.NestedStringMap(back.Object, "parameters")
+	if params["lvmVolumeGroup"] != "kubusan-vg" {
+		t.Errorf("drift not reverted: %v", params)
 	}
 }
