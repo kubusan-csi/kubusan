@@ -537,7 +537,11 @@ EOF
         fi
 
         __log_cyan "Waiting for KubuSAN pods to be healthy..."
-        if ksan-poll 1 240 '[[ -z "$(kubectl get --namespace kubusan-system pod --field-selector status.phase!=Running --no-headers --ignore-not-found)" ]]'; then
+        # Crash-loop-aware (issue #397): a pod stuck restarting has
+        # phase Running and would pass a plain phase check, so
+        # ksan-poll-manager-stable fails the gate as soon as a manager
+        # container restarts during the wait.
+        if ksan-poll-manager-stable 1 240 '[[ -z "$(kubectl get --namespace kubusan-system pod --field-selector status.phase!=Running --no-headers --ignore-not-found)" ]]'; then
             :
         else
             __log_red "KubuSAN pods not healthy!"

@@ -134,6 +134,92 @@ ksan-poll() {
 }
 export -f ksan-poll
 
+# Usage: ksan-manager-restart-counts
+# Prints one "<pod> <restartCount>" line per container named "manager"
+# in kubusan-system (the cluster- and node-controller-manager pods;
+# lockd and the CSI sidecars are not managers). Pods without container
+# statuses (yet) yield no line. Cheap one-shot jsonpath query; a failing
+# API call is the caller's problem (use it with '|| true' in poll loops).
+ksan-manager-restart-counts() {
+    kubectl get --namespace kubusan-system pod --no-headers --ignore-not-found \
+        --output 'jsonpath={range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[?(@.name=="manager")].restartCount}{"\n"}{end}' |
+        awk '$2 != ""'
+}
+export -f ksan-manager-restart-counts
+
+# Usage: __ksan-manager-restarts-stable <baseline>
+# Compares the current ksan-manager-restart-counts snapshot against
+# <baseline> (a snapshot taken when the readiness wait started). Returns
+# 0 while every tracked container's restartCount is unchanged; prints
+# one red line per manager container whose count grew and returns 1.
+# Containers that disappeared with their pod (rollout) and snapshots the
+# API could not serve are skipped, never counted as growth.
+__ksan-manager-restarts-stable() {
+    local __current __pod __before __after __grew=0
+    __current="$( ksan-manager-restart-counts || true )"
+    while read -r __pod __before; do
+        [[ -n "${__pod:-}" ]] || continue
+        [[ "${__before}" =~ ^[0-9]+$ ]] || continue
+        __after="$( awk -v want="${__pod}" '$1 == want { print $2; exit }' <<<"${__current}" )"
+        [[ "${__after}" =~ ^[0-9]+$ ]] || continue
+        if (( __after > __before )); then
+            __log_red "Manager container in pod '%s' restarted while waiting (%s -> %s): crash loop, not ready!" \
+                "${__pod}" "${__before}" "${__after}"
+            __grew=1
+        fi
+    done <<<"$1"
+    return "${__grew}"
+}
+export -f __ksan-manager-restarts-stable
+
+# Usage: ksan-poll-manager-stable <retry_delay> <max_tries> <command>
+# ksan-poll for the deployment readiness gates with a crash-loop guard:
+# runs <command> until it succeeds, but fails immediately (not just on
+# timeout) when some manager container's restartCount grows beyond its
+# value at the start of the wait. Rationale (issue #397): a pod in
+# CrashLoopBackOff has phase Running and can also flap through Ready
+# between crashes, so phase/replica checks alone let a crash-looping
+# cluster-controller-manager pass as ready -- the restartCount delta is
+# the signal. Exit codes: 0 ready; 1 crash loop (already reported in
+# red); 2 timed out. Re-deploys that legitimately restart the managers
+# do so before the gate starts, hence the baseline comparison instead
+# of demanding zero.
+ksan-poll-manager-stable() {
+    (
+        set -o errexit -o pipefail -o nounset +o xtrace
+
+        local __delay="$1" __tries="$2"
+        shift 2
+        local __command="$*"
+
+        # An API glitch at this point yields an empty baseline and
+        # disables the guard for this gate run; the plain polling below
+        # still works, matching ksan-poll's glitch tolerance.
+        local __baseline __i
+        __baseline="$( ksan-manager-restart-counts || true )"
+
+        for (( __i = 1; __tries == 0 || __i <= __tries; ++__i )); do
+            if [[ -n "${__baseline}" ]] &&
+                    ! __ksan-manager-restarts-stable "${__baseline}"; then
+                exit 1
+            fi
+            if eval "${__command}"; then
+                # The moment of passing counts: restarts that grew
+                # during this very iteration still invalidate "ready".
+                if [[ -n "${__baseline}" ]] &&
+                        ! __ksan-manager-restarts-stable "${__baseline}"; then
+                    exit 1
+                fi
+                exit 0
+            fi
+            sleep "${__delay}"
+        done
+
+        exit 2
+    )
+}
+export -f ksan-poll-manager-stable
+
 # Usage: ksan-pod-is-running [-n=<pod_namespace>] <pod_name>
 ksan-pod-is-running() {
     [[ "$( kubectl get pod "$@" -o=jsonpath='{.status.phase}' )" = Running ]]
