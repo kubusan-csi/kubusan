@@ -30,6 +30,12 @@ func (s *NodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	if req.VolumePath == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume Path not provided")
 	}
+	// Finding KSA-13, issue #302: the path is probed straight from the
+	// request; confining it keeps a caller from using this RPC to
+	// confirm the existence of arbitrary host paths.
+	if err := s.validatePath(req.VolumePath, "volume path"); err != nil {
+		return nil, err
+	}
 
 	if _, err := os.Stat(req.VolumePath); err != nil {
 		if os.IsNotExist(err) {

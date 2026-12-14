@@ -4,11 +4,14 @@ package csi
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -36,6 +39,15 @@ func RunControllerPlugin() error {
 
 func RunNodePlugin() error {
 	return serve(false, func(server *grpc.Server, client *csiclient.CsiK8sClient) {
+		// A relocated kubelet root is the one supported reason request
+		// paths would otherwise be rejected (finding KSA-13, issue #302);
+		// say what the plugin is confining itself to, so a typo in the
+		// knob is diagnosable from the pod log instead of a thousand
+		// InvalidArgument teardown retries.
+		if root := config.KubeletRootDir(); root != config.DefaultKubeletRootDir {
+			log.FromContext(context.Background()).Info("confining node request paths to a non-default kubelet root",
+				"kubeletRoot", root, "env", config.KubeletRootEnvVar)
+		}
 		csi.RegisterIdentityServer(server, &identity.IdentityServer{Health: client})
 		csi.RegisterNodeServer(server, node.NewNodeServer(client))
 	})
@@ -65,6 +77,67 @@ func sanitizeForLog(msg interface{}) interface{} {
 	return clone
 }
 
+// listenCsiSocket creates the unix-domain listener the gRPC server
+// serves on, with the permissions a plugin's control interface needs
+// (finding KSA-13, issue #302).
+//
+// A fresh unix socket is created 0777 & ~umask, so the mode of the
+// socket that answers kubelet depended on whatever umask the container
+// happened to run with; at umask 0000 every process on the node that can
+// reach the path could drive the driver — mount, unmount and delete
+// through a privileged plugin.  Both halves of the path are therefore
+// set explicitly:
+//
+//   - the directory: 0750 when this call creates it (MkdirAll would
+//     apply the umask), never loosened when it already exists, and a
+//     world-writable directory is refused outright — in a
+//     world-writable directory any local process can replace the socket
+//     file and take the driver's identity;
+//   - the socket itself: 0700 after Listen, i.e. the plugin's own user
+//     only.  The consumers are kubelet (root on the host, exempt from the
+//     check) and the sidecars of this very pod, which share its user.
+//
+// Extracted from serve so the mode contract is unit-testable.
+func listenCsiSocket(path string) (net.Listener, error) {
+	dir := filepath.Dir(path)
+
+	info, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return nil, fmt.Errorf("failed to create socket directory %s: %v", dir, err)
+		}
+		// MkdirAll masks the requested mode with the umask; the socket
+		// directory is ours, so insist on it.
+		if err := os.Chmod(dir, 0o750); err != nil { //nolint:gosec // G302: a directory must be traversable; 0750 is the tightest mode that still lets this pod's own containers reach the socket
+			return nil, fmt.Errorf("failed to set mode of socket directory %s: %v", dir, err)
+		}
+		info, err = os.Stat(dir)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect socket directory %s: %v", dir, err)
+	}
+	if info.Mode().Perm()&0o002 != 0 {
+		return nil, fmt.Errorf("refusing to serve on %s: socket directory %s is world-writable (%04o)",
+			path, dir, info.Mode().Perm())
+	}
+
+	// remove any leftover socket file
+	err = os.Remove(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("failed to remove stale socket %s: %v", path, err)
+	}
+
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to listen: %v", err)
+	}
+	if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec // G302: a unix socket needs its execute bit to be connectable; 0700 is owner-only, which is the point
+		_ = listener.Close()
+		return nil, fmt.Errorf("failed to restrict socket %s: %v", path, err)
+	}
+	return listener, nil
+}
+
 func serve(cluster bool, register func(*grpc.Server, *csiclient.CsiK8sClient)) error {
 	// Set up structured logging
 
@@ -85,18 +158,11 @@ func serve(cluster bool, register func(*grpc.Server, *csiclient.CsiK8sClient)) e
 		return err
 	}
 
-	// remove any leftover socket file
-
-	err = os.Remove(config.CsiSocketPath)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-
 	// create gRPC server
 
-	listener, err := net.Listen("unix", config.CsiSocketPath)
+	listener, err := listenCsiSocket(config.CsiSocketPath)
 	if err != nil {
-		return fmt.Errorf("failed to listen: %v", err)
+		return err
 	}
 
 	loggingInterceptor := func(

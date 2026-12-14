@@ -40,6 +40,9 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	if req.TargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify target path")
 	}
+	if err := s.validatePath(req.TargetPath, "target path"); err != nil {
+		return nil, err
+	}
 
 	// The CSI spec requires staging_target_path on NodePublishVolume,
 	// and it is the one piece of evidence tying the request to the
@@ -48,6 +51,12 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	// has always demanded the same field.
 	if req.StagingTargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify staging target path")
+	}
+	// Confining it too (finding KSA-13, issue #302): it is the bind
+	// SOURCE, so an unconfined path here would publish arbitrary host
+	// directories into a pod.
+	if err := s.validatePath(req.StagingTargetPath, "staging target path"); err != nil {
+		return nil, err
 	}
 
 	if req.VolumeCapability == nil {
@@ -414,10 +423,27 @@ func (s *NodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpub
 	if req.TargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify target path")
 	}
+	if err := s.validatePath(req.TargetPath, "target path"); err != nil {
+		return nil, err
+	}
 
 	// Proceed with unmounting
 
+	// A probe error is not evidence that nothing is mounted (finding
+	// KSA-13, issue #302).  Swallowing it used to fall through to the
+	// block-volume branch below, which answers the teardown by removing
+	// the target path: an UNKNOWN state was thereby resolved to "no
+	// mount, nothing to do" - and kubelet, told success, forgot about a
+	// path whose mount state nobody had actually established.  Teardown
+	// now fails closed, exactly like the publish-side probe: kubelet
+	// retries, and the next attempt sees real state.  A genuinely
+	// missing path still reads as fs.ErrNotExist and takes the
+	// already-gone path, so the idempotent teardown of a vanished target
+	// is unaffected.
 	isMountPoint, err := s.mounter.IsMountPoint(req.TargetPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, status.Errorf(codes.Internal, "failed to determine whether %s is a mount point for volume %s: %v", req.TargetPath, req.VolumeId, err)
+	}
 	if err == nil && isMountPoint {
 		// remove bind mount created by NodePublishVolume for a Filesystem volume
 

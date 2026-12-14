@@ -24,6 +24,20 @@ const (
 
 	CsiSocketPath = "/run/csi/socket"
 
+	// KubeletRootEnvVar overrides DefaultKubeletRootDir, the directory
+	// the node plugin confines every request-supplied path to (finding
+	// KSA-13, issue #302).  The CSI contract keeps all of kubelet's
+	// volume paths under this root, so shipped clusters never need the
+	// variable; it is the escape hatch for a kubelet started with a
+	// relocated --root-dir.  Read once when the node server is built —
+	// changing it takes a plugin restart.
+	KubeletRootEnvVar = "KUBUSAN_KUBELET_ROOT_DIR"
+
+	// DefaultKubeletRootDir is upstream kubelet's --root-dir and the
+	// OpenShift default as well (both keep pod volumes under it; the
+	// node plugin's own socket directory is a hostPath below it too).
+	DefaultKubeletRootDir = "/var/lib/kubelet"
+
 	// HostCmdTimeoutEnvVar overrides DefaultHostCmdTimeout, in whole
 	// seconds.  "0" disables the default host-command timeout entirely
 	// (everything becomes unbounded, the pre-timeout behavior); an unparsable
@@ -337,6 +351,17 @@ func HostCmdTimeout() time.Duration {
 		return DefaultHostCmdTimeout
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+// KubeletRootDir reports the kubelet root directory that every path a
+// node request supplies must stay inside (see KubeletRootEnvVar).  An
+// unset or empty variable keeps the default.
+func KubeletRootDir() string {
+	raw, present := os.LookupEnv(KubeletRootEnvVar)
+	if !present || raw == "" {
+		return DefaultKubeletRootDir
+	}
+	return raw
 }
 
 func getNamespace() (string, error) {

@@ -3,6 +3,12 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Node request paths are confined to the kubelet root, and unpublish fails closed (issue #302, finding KSA-13).**  Every path a node RPC receives — staging and publish targets, the stats volume path, the staging path of an expansion — is now required to be absolute, free of `..` elements and inside the kubelet root before the privileged plugin mounts, unmounts, removes or grows anything.  Confinement follows symlinks (a path that reaches outside through one is refused) and compares whole path elements (the sibling `/var/lib/kubelet-evil` of `/var/lib/kubelet` is refused), and it holds for the kubelet-root variants of Kubernetes and OpenShift; a relocated kubelet data directory is configured with `KUBUSAN_KUBELET_ROOT_DIR`.  `NodeUnpublishVolume` no longer swallows an `IsMountPoint` probe error and acknowledges teardown of a state it never established — it reports `Internal` and leaves the target untouched, so kubelet retries.  The plugin's gRPC socket is finally created 0700 inside a 0750 directory (a world-writable socket directory is refused at startup) instead of inheriting the container's umask.
+
 ## v0.22.1 — 2026-12-14
 
 Patch release on top of v0.22.0: two correctness fixes on the CSI and
