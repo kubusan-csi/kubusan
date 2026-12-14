@@ -51,12 +51,15 @@ import (
 //   - no PV uses the CR as its CSI volumeHandle, and no PV is bound to the
 //     annotated claim either (the latter covers a PVC recreated under the same
 //     name with a different volume);
-//   - the sweep never saw a PV for the CR, i.e. it carries no
+//   - the driver never saw a PV for the CR, i.e. it carries no
 //     kubusan.io/pv-observed annotation (issue #39 follow-up): a
 //     Retain-policy volume whose PV object was deleted - the documented way
 //     to keep the asset for later reuse - must not be mistaken for leaked
 //     provisioning storage.  See stampPvObserved; a CR that was never bound
-//     keeps the reclaim behavior above.
+//     keeps the reclaim behavior above.  Issue #308 (KSA-03) widened the
+//     stamping trigger: EVERY Volume reconcile that observes a matching PV
+//     records the annotation, not just a sweep pass that happens to look at
+//     the right moment (see observePersistentVolumeForReconcile).
 //   - it is older than volumeCrGcGracePeriod: a provisioning that is still
 //     between CreateVolume and PV create must not be raced;
 //   - nothing is staged or attached to it, and it is not already being
@@ -179,6 +182,8 @@ func parseClaimRef(annotations map[string]string) string {
 // Only a missing annotation is written, conflicts are tolerated (the next pass
 // retries; while a PV exists nothing can delete the CR), and a failure here
 // costs the durability of the evidence, never the CR of this pass.
+// It reports whether the annotation was written, so a caller that continues to
+// work from a pre-stamp copy of the CR (the Volume reconcile) can refresh it.
 func stampPvObserved(
 	ctx context.Context,
 	c client.Client,
@@ -186,16 +191,16 @@ func stampPvObserved(
 	name string,
 	now time.Time,
 	log logr.Logger,
-) {
+) bool {
 	fresh := &v1alpha1.Volume{}
 	key := client.ObjectKey{Namespace: config.Namespace, Name: name}
 	if err := c.Get(ctx, key, fresh); err != nil {
 		log.Error(client.IgnoreNotFound(err), "abandoned CR sweep: could not read the Volume CR to record the PersistentVolume observation",
 			"volume", name)
-		return
+		return false
 	}
 	if fresh.Annotations[config.PvObservedAnnotation] != "" {
-		return // already retained
+		return false // already retained
 	}
 	if fresh.Annotations == nil {
 		fresh.Annotations = map[string]string{}
@@ -204,7 +209,7 @@ func stampPvObserved(
 	if err := c.Update(ctx, fresh); err != nil {
 		log.Error(err, "abandoned CR sweep: recording the PersistentVolume observation failed; retrying next pass",
 			"volume", name)
-		return
+		return false
 	}
 
 	log.Error(fmt.Errorf("Volume CR %s is bound to a PersistentVolume now; it will be kept even after that PersistentVolume and its claim are deleted", name),
@@ -216,6 +221,54 @@ func stampPvObserved(
 				"its logical volumes are kept as well. Delete the Volume CR to release the storage",
 			name)
 	}
+	return true
+}
+
+// observePersistentVolumeForReconcile is the issue #308 (KSA-03) widening of
+// the stamping trigger: a PV that lives and dies between two throttled sweeps
+// used to leave no trace, and the CR then looked exactly like the leaked
+// provisioning of issue #39 - the reclamation deleted a Retain asset whose
+// only crime was having a short-lived PV.  So EVERY Volume reconcile that can
+// see the volume's PV records the observation, whatever triggered it; the
+// window in which a PV can go unobserved shrinks to "no reconcile at all ran
+// while the PV existed", which the sweep closes again the moment the PV
+// outlives the gap.
+//
+// The lookup is deliberately cheap: only CRs the reclamation could ever judge
+// (provisioner-shaped name plus claimRef annotation, issue #39) without the
+// durable evidence yet cost a Get, and external-provisioner names the PV after
+// the volumeHandle it sends, so the PV of a provisioned volume IS this CR's
+// name.  A hand-written PV that carries the handle under a different name is
+// invisible here and remains the sweep's full-list job (docs/1 "Keeping a
+// Retain volume" tells operators to recreate it under the recorded handle).
+// It reports whether the stamp was written, so the reconcile can refresh its
+// copy of the CR before continuing to work on it.
+func observePersistentVolumeForReconcile(
+	ctx context.Context,
+	c client.Client,
+	recorder record.EventRecorder,
+	volume *v1alpha1.Volume,
+	now time.Time,
+	log logr.Logger,
+) bool {
+	if c == nil ||
+		!provisionedVolumeCrName.MatchString(volume.Name) ||
+		parseClaimRef(volume.Annotations) == "" ||
+		volume.Annotations[config.PvObservedAnnotation] != "" {
+		return false
+	}
+	pv := &corev1.PersistentVolume{}
+	if err := c.Get(ctx, client.ObjectKey{Name: volume.Name}, pv); err != nil {
+		if !errors.IsNotFound(err) {
+			log.Error(err, "volume reconcile: could not look for the volume's PersistentVolume",
+				"volume", volume.Name)
+		}
+		return false
+	}
+	if pv.Spec.CSI == nil || pv.Spec.CSI.VolumeHandle != volume.Name {
+		return false // a foreign PV under this name proves nothing
+	}
+	return stampPvObserved(ctx, c, recorder, volume.Name, now, log)
 }
 
 // pvIndex is the cluster-side evidence a sweep needs from the PV objects:

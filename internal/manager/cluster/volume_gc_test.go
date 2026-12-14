@@ -715,6 +715,108 @@ func TestScanAbandonedVolumeCrs(t *testing.T) {
 	}
 }
 
+// --- reconcile-time stamping (issue #308, KSA-03) -------------------------
+
+// TestVolumeReconcileStampsPvObservation closes the KSA-03 trigger on the
+// observation side: a reconcile that sees the volume's PersistentVolume stamps
+// the durable evidence itself, with the sweep throttled away.  A PV that lives
+// and dies between two sweeps therefore only goes unrecorded if no reconcile
+// at all ran while it existed - and even that survives the sweep, which is
+// pinned by TestScanAbandonedVolumeCrsGoneSinceAnchorsGrace.
+func TestVolumeReconcileStampsPvObservation(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+	// Throttle the sweep away: within this test only the reconcile's own
+	// observation may write the annotation.
+	lastVolumeCrGcScan.Store(gcScanKey, gcTestNow)
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+		leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
+			v.CreationTimestamp = metav1.Time{Time: gcTestNow}
+		}),
+		boundPv(gcTestVolume, gcTestVolume, "default", "smoke-thin"),
+	).Build()
+	rec := record.NewFakeRecorder(16)
+	r := &VolumeReconciler{Client: c, Scheme: config.Scheme, ClusterClient: c, Recorder: rec}
+
+	reconcile := func() {
+		t.Helper()
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{
+			Name: gcTestVolume, Namespace: config.Namespace}}); err != nil {
+			t.Fatalf("reconcile with the volume's PersistentVolume present = %v, want nil", err)
+		}
+	}
+
+	reconcile()
+	if stamp := getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservedAnnotation]; stamp != gcTestNow.Format(time.RFC3339) {
+		t.Errorf("Volume annotation = %q, want %q", stamp, gcTestNow.Format(time.RFC3339))
+	}
+	if got := countEvents(drainer(t, rec), "RetainedByPvObservation"); got != 1 {
+		t.Errorf("got %d RetainedByPvObservation events, want 1", got)
+	}
+
+	// Idempotent: the annotation already exists, so a second reconcile must
+	// neither write again nor event again.
+	reconcile()
+	if got := countEvents(drainer(t, rec), "RetainedByPvObservation"); got != 0 {
+		t.Errorf("second reconcile re-stamped: %d events", got)
+	}
+}
+
+// The reconcile-time lookup is scoped to CRs the reclamation could ever judge:
+// a foreign-shaped name or a missing claimRef must not cost a PV Get, and a PV
+// under a foreign name must not retain anything.
+func TestVolumeReconcileStampsPvObservationScope(t *testing.T) {
+	tests := []struct {
+		name       string
+		volumeName string
+		pvName     string // "" = no PV object at all
+		wantStamp  bool
+	}{
+		{
+			name:       "provisioned name with its pv: stamped",
+			volumeName: gcTestVolume,
+			pvName:     gcTestVolume,
+			wantStamp:  true,
+		},
+		{
+			// The reconcile looks the PV up under the CR's name (the handle);
+			// a hand-written PV carrying the handle under another name is
+			// invisible here - the sweep's full list remains its stamping
+			// trigger.
+			name:       "pv under a foreign name is not stamped",
+			volumeName: gcTestVolume,
+			pvName:     "static-retain-pv",
+			wantStamp:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			freezeGcClock(t, gcTestNow)
+			lastVolumeCrGcScan.Store(gcScanKey, gcTestNow)
+
+			objects := []client.Object{leakedCr(tc.volumeName, func(v *v1alpha1.Volume) {
+				v.CreationTimestamp = metav1.Time{Time: gcTestNow}
+			})}
+			if tc.pvName != "" {
+				objects = append(objects, boundPv(tc.pvName, tc.volumeName, "default", "smoke-thin"))
+			}
+			c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(objects...).Build()
+			rec := record.NewFakeRecorder(16)
+			r := &VolumeReconciler{Client: c, Scheme: config.Scheme, ClusterClient: c, Recorder: rec}
+
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{
+				Name: tc.volumeName, Namespace: config.Namespace}}); err != nil {
+				t.Fatalf("reconcile = %v, want nil", err)
+			}
+			stamp := getGcVolume(t, c, tc.volumeName).Annotations[config.PvObservedAnnotation]
+			if (stamp != "") != tc.wantStamp {
+				t.Errorf("stamp = %q, wantStamp = %v", stamp, tc.wantStamp)
+			}
+		})
+	}
+}
+
 // --- retention by PersistentVolume observation (issue #39 follow-up) -------
 
 func getGcVolume(t *testing.T, c client.Client, name string) *v1alpha1.Volume {
