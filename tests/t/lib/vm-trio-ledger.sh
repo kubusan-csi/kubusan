@@ -210,19 +210,35 @@ _ksan_st_proofs() {
     _ksan_st_report "round0-written[${tag}]" ok "token=${token} r0=${r0:0:16}..." || return 1
 
     # The launch redirect only truncates inside the forked child, so the
-    # stale previous-round log (which contains w6!) must be removed first:
+    # stale previous-round log (which contains w7!) must be removed first:
     # otherwise the poll below can exit before the writer even started
     # and touch the guard file into its very first iteration check.
     rm -f "${KSAN_ST_WORK}/writer.log"
     ${sh} -c "$( ksan-trio-writer-cmd "${ledger}" "${KSAN_ST_WORK}/wmode" "${KSAN_ST_WORK}/rmode" "${KSAN_ST_WORK}/w.stop" "${r0}" "${hc}" "${KSAN_ST_WORK}/dd.err" "0.1" )" > "${KSAN_ST_WORK}/writer.log" 2>&1 &
     wpid=$!
+    # Poll for w7, NOT w6 (issue #414): the guard-file handshake stops the
+    # writer on its NEXT iteration check, and the writer sleeps only 0.1 s
+    # between records while this poller ticks every ~0.25 s — a tick that
+    # lands inside the sleep window right after the waited-for record stops
+    # the writer at exactly that seq.  Every negative proof below injects
+    # into a slot and then scrubs the range 0..seq, so the waited-for
+    # record must be the DEEPEST injected slot (7 = replay-slot7): waiting
+    # for w6 made replay-slot7 a scheduler-phase lottery.  Both CI failures
+    # of 2026-12-14 (run 49355130676, attempts 2 and 3) logged exactly
+    # "happy-scrub-ok ... 6 chained records" immediately before "replay-
+    # slot7 FAIL — scrubber passed the corrupted ledger": slot 7 held the
+    # replay but sat outside the scrubbed range, so the scrubber was right
+    # to pass and the harness was wrong.  Replaying into a slot beyond the
+    # append point is correct-by-design territory the scrubber never
+    # claims, so demanding seq >= 7 keeps the proof honest instead of
+    # accidentally testing the gap past the end.
     local n=0
-    while (( n < 80 )) && ! grep -q '^w6 ok' "${KSAN_ST_WORK}/writer.log" 2> /dev/null; do sleep 0.25; : $(( n++ )); done
+    while (( n < 80 )) && ! grep -q '^w7 ok' "${KSAN_ST_WORK}/writer.log" 2> /dev/null; do sleep 0.25; : $(( n++ )); done
     touch "${KSAN_ST_WORK}/w.stop"
     wait "${wpid}" 2> /dev/null || true
     seq="$( grep '^w[0-9]' "${KSAN_ST_WORK}/writer.log" | tail -n 1 | cut -d' ' -f1 )"
     seq=${seq#w}
-    if grep -q '^w6 ok' "${KSAN_ST_WORK}/writer.log" && [[ "${seq}" =~ ^[0-9]+$ ]] && (( seq >= 6 )) &&
+    if grep -q '^w7 ok' "${KSAN_ST_WORK}/writer.log" && [[ "${seq}" =~ ^[0-9]+$ ]] && (( seq >= 7 )) &&
         ! grep -q ' ERR ' "${KSAN_ST_WORK}/writer.log" &&
         _ksan_st_scrub "${sh}" "${ledger}" "${seq}" "${r0}" "${token}" "${hc}" &&
         grep -q "SCRUB seq=${seq} OK" "${KSAN_ST_WORK}/scrub.out"; then
@@ -239,10 +255,17 @@ _ksan_st_proofs() {
 
     # inject <label> <expect-seq> <dd args...>: restore the clean copy,
     # corrupt one slot, demand "SCRUB FAIL seq=<expect>" at exactly that
-    # record.
+    # record.  The scrub verifies 0..seq, so the injected slot must be
+    # inside that range; the guard below makes the #414 assumption explicit
+    # — a future injection targeting a slot past the writer's stop point
+    # must fail LOUD here, never silently "pass" the corrupted ledger.
     inject() {
         local label=$1 expect=$2
         shift 2
+        if (( expect > seq )); then
+            _ksan_st_report "${label}[${tag}]" fail "writer stopped at seq=${seq}, injection targets slot ${expect} outside the scrubbed range" || return 1
+            return 1
+        fi
         cp "${ledger}.good" "${ledger}"
         dd "$@" 2> /dev/null
         # flush restore+corruption: on a stack whose direct reads miss
