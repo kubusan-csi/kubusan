@@ -1394,6 +1394,37 @@ nothing here is a host configuration task any more.
   node's id, pre-fill the ConfigMap with a `node-name: id` entry before
   that node's controller first runs; never manage the file itself (the
   controller replaces foreign content, logging what it replaced).
+  If a node reports that sanlock "still holds stale registrations"
+  (`Setup=False`, storage eligibility refused), the reserved id and
+  the on-disk lockspace registration disagree — two different
+  situations hide behind that one message, and only one of them
+  reacts to a restart. Compare the two sources first:
+
+  ```console
+  # what the lockspaces on the shared disk actually hold, per node:
+  oc -n kubusan-system exec ds/kubusan-lockd -c lockd -- lvmlockctl --info
+  oc -n kubusan-system get configmap kubusan-host-ids -o yaml
+  ```
+
+  - *Daemon still running an OLD id* (a re-key or node rename
+    happened): restart the pair on that node — delete its
+    `kubusan-lockd` pod, the supervisor re-takes the leases.
+  - *ConfigMap was re-created* (namespace torn down and reinstalled,
+    so a fresh reservation lottery dealt different numbers than the
+    registrations on the shared disk): restarting changes nothing —
+    the per-host registration is pinned on disk, and `lvmlocal.conf`'s
+    `host_id` is consulted only at first registration. The remedy is
+    to **align the ConfigMap to the on-disk ids** (`oc -n kubusan-system
+    edit configmap kubusan-host-ids`, set `node-name: <the number from
+    lvmlockctl --info>`); eligibility returns within one probe cycle.
+    That is safe and sticky by design: `reserveHostID` accepts an
+    existing valid entry instead of re-drawing, and `lvmlocal.conf` is
+    rewritten from the ConfigMap next pass (verified twice on the
+    ocp4bm lab during the v0.22.x rounds, hosts recovered within one
+    cycle).
+  - Keep the ConfigMap with the VG's metadata: deleting it while a
+    sanlock-locked VG keeps its registrations re-rolls exactly this
+    lottery.
 * **LVM options.** Every LVM command the driver runs — in its
   containers and on the host via `nsenter` — carries the shared-VG
   tuning inline via `--config` (including `use_lvmlockd = 1`). The
