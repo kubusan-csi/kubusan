@@ -50,8 +50,6 @@ import {
   Checkbox,
   Form,
   FormGroup,
-  HelperText,
-  HelperTextItem,
   Label,
   TextInput,
 } from "@patternfly/react-core";
@@ -94,14 +92,17 @@ const STORAGE_MODEL: K8sModel = {
   namespaced: true,
 };
 
-// Core v1 StorageClass model for the optional class creation
-// (cluster-scoped, like the console's own StorageModel).
+// StorageClass model for the optional class creation (cluster-scoped
+// in the storage.k8s.io group - omitting apiGroup makes the console
+// proxy build a core /api/ path and the create 404s; user-reported
+// after the v0.22.2-rc1 test).
 const SC_MODEL: K8sModel = {
   abbr: "SC",
   kind: "StorageClass",
   label: "StorageClass",
   labelPlural: "StorageClasses",
   plural: "storageclasses",
+  apiGroup: "storage.k8s.io",
   apiVersion: "v1",
   namespaced: false,
 };
@@ -292,12 +293,10 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           placeholder="kubusan-vg"
           onChange={(_e, value) => setVgName(value)}
         />
-        <HelperText>
-          <HelperTextItem variant="indeterminate">
-            Must match the lvmVolumeGroup parameter of the StorageClasses
-            that will use it (docs/1).
-          </HelperTextItem>
-        </HelperText>
+        <p>
+          Must match the lvmVolumeGroup parameter of the StorageClasses
+          that will use it (docs/1).
+        </p>
       </FormGroup>
       <FormGroup label="LVM metadata area size, MiB (optional)">
         <TextInput
@@ -316,13 +315,11 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         isChecked={enableSetup}
         onChange={(_e, checked) => setEnableSetup(checked)}
       />
-      <HelperText>
-        <HelperTextItem variant="indeterminate">
-          Until this is set the operator stays strictly read-only; turning
-          it on allows pvcreate/vgcreate/vgextend on the devices listed
-          below.
-        </HelperTextItem>
-      </HelperText>
+      <p>
+        Until this is set the operator stays strictly read-only; turning
+        it on allows pvcreate/vgcreate/vgextend on the devices listed
+        below.
+      </p>
       {vgName && !vgExists ? (
         <>
           <Checkbox
@@ -331,37 +328,30 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             isChecked={createClasses}
             onChange={(_e, checked) => setCreateClasses(checked)}
           />
-          <HelperText>
-            <HelperTextItem variant="indeterminate">
-              A StorageClass serves exactly one volume group (docs/1),
-              so a fresh volume group gets its own pair; the Thin pool
-              creates itself on first use. VolumeSnapshotClasses span
-              the whole driver and stay untouched. Class creation runs
-              with the signed-in user's permission
-              (storageclasses.create).
-            </HelperTextItem>
-          </HelperText>
+          <p>
+            A StorageClass serves exactly one volume group (docs/1), so
+            a fresh volume group gets its own pair; the Thin pool
+            creates itself on first use. VolumeSnapshotClasses span the
+            whole driver and stay untouched. Class creation runs with
+            the signed-in user's permission (storageclasses.create).
+          </p>
         </>
       ) : null}
       {vgExists ? (
-        <HelperText>
-          <HelperTextItem variant="indeterminate">
-            Volume group {vgName} already exists — this onboarding
-            extends it; the StorageClasses serving it stay as they are,
-            so no new classes are offered.
-          </HelperTextItem>
-        </HelperText>
+        <p>
+          Volume group {vgName} already exists — this onboarding extends
+          it; the StorageClasses serving it stay as they are, so no new
+          classes are offered.
+        </p>
       ) : null}
 
       <h3>Devices</h3>
-      <HelperText>
-        <HelperTextItem variant="indeterminate">
-          Disks that already belong to a volume group are not listed —
-          remove the volume group first, or adopt an existing one with
-          the documented kubectl flow (docs/1). The inventory fills
-          about a minute after the node pods start.
-        </HelperTextItem>
-      </HelperText>
+      <p>
+        Disks that already belong to a volume group are not listed;
+        remove the volume group first, or adopt an existing one with
+        the documented kubectl flow (docs/1). The inventory fills about
+        a minute after the node pods start.
+      </p>
       {!loaded && !loadError ? (
         <p>Loading the device inventory…</p>
       ) : null}
