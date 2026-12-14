@@ -105,6 +105,24 @@ jobs:
             exit 1
           }
 
+      # Vendor-content gate (issue #322): the image build does `COPY
+      # vendor` and used to run `go mod verify`, which hashes only the
+      # module *cache* — empty in a vendored build, so it passed
+      # vacuously over whatever bytes vendor/ actually contains.  The
+      # real invariant is that vendor/ equals a clean resolution of
+      # go.mod/go.sum: re-vendor and demand a zero diff (go mod vendor
+      # re-downloads through the proxies and re-checks go.sum while
+      # doing so, so a tampered module or a hand-edited vendor tree
+      # fails here instead of at release time in the Containerfile).
+      - name: Vendor directory matches go.mod/go.sum
+        run: |
+          set -o errexit -o pipefail
+          go mod vendor
+          git diff --exit-code -- vendor || {
+            echo '::error::vendor/ is out of sync with go.mod/go.sum; run "go mod vendor" and commit'
+            exit 1
+          }
+
       # Runs the full unit suite with coverage; `make lint` (vet included)
       # runs as a prerequisite of the same target chain.
       - name: Unit tests with coverage
