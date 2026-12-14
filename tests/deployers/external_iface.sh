@@ -241,8 +241,9 @@ export -f __external_ensure_crd
 
 # Usage: __external_install
 # Install the external-snapshotter (CRDs + snapshot-controller), the
-# KubuSAN driver (deploy/kubernetes, image overridable via --image or
-# --registry) and the StorageClass for ${mode} on the external cluster.
+# KubuSAN driver (deploy/snapshots — the snapshot-capable install
+# tree, issue #323; image overridable via --image or --registry) and
+# the StorageClass for ${mode} on the external cluster.
 # Idempotent: everything is applied, so re-running is safe.
 __external_install() {
     local image
@@ -327,8 +328,11 @@ __external_install() {
     # deploy/kubernetes/kustomization.yaml rewrites 'image: kubusan' to the
     # upstream quay.io image; replace that reference with the requested
     # one. CRD documents are filtered out of the stream: they were dealt
-    # with just above, create-only (see the comment there).
-    kubectl kustomize "${repo_root}/deploy/kubernetes" |
+    # with just above, create-only (see the comment there).  The suite
+    # renders deploy/snapshots, not the volume-only base: the suite
+    # canon has KUBUSAN_FEATURE_FS_SNAPSHOTS=1 (the CRDs it needs are
+    # installed above).
+    kubectl kustomize "${repo_root}/deploy/snapshots" |
         sed "s#^\([[:space:]]*image:[[:space:]]*\)[^[:space:]]*kubusan[^[:space:]]*#\1${image}#" |
         awk 'BEGIN { RS = "\n---\n"; ORS = "\n---\n" }
              $0 !~ /(^|\n)kind: CustomResourceDefinition\n/ { print }' |

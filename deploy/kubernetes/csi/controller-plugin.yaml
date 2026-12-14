@@ -121,35 +121,12 @@ spec:
             requests:
               cpu: 10m
               memory: 64Mi
-        - name: csi-snapshotter
-          image: registry.k8s.io/sig-storage/csi-snapshotter:v6.3.3
-          args:
-            - --extra-create-metadata  # to get VS/VSC info in CreateSnapshot()
-            - --leader-election
-            - --http-endpoint=:8082
-          ports:
-            - containerPort: 8082
-              protocol: TCP
-          livenessProbe:
-            failureThreshold: 1
-            httpGet:
-              path: /healthz/leader-election
-              port: 8082
-            initialDelaySeconds: 10
-            timeoutSeconds: 10
-            periodSeconds: 20
-          volumeMounts:
-            - name: socket-dir
-              mountPath: /run/csi
-          # TODO(user): Configure the resources accordingly based on the project requirements.
-          # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
-          resources:
-            limits:
-              cpu: 500m
-              memory: 128Mi
-            requests:
-              cpu: 10m
-              memory: 64Mi
+        # No csi-snapshotter sidecar here: snapshot support is opt-in
+        # (issue #323).  The deploy/snapshots tree (also what
+        # config/operator renders for the OLM operand set) adds it
+        # back at this spot when the external-snapshotter CRDs are
+        # present; a volume-only base pod must not run a sidecar
+        # whose APIs may not exist.
         - name: liveness-probe
           image: registry.k8s.io/sig-storage/livenessprobe:v2.14.0
           volumeMounts:
