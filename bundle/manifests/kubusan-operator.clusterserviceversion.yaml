@@ -427,6 +427,20 @@ spec:
           verbs:
           - get
         - apiGroups:
+          - ''
+          resources:
+          - secrets
+          verbs:
+          - create
+        - apiGroups:
+          - ''
+          resourceNames:
+          - kubusan-nbd-tls
+          resources:
+          - secrets
+          verbs:
+          - get
+        - apiGroups:
           - kubusan.io
           resources:
           - kubusanstorages
