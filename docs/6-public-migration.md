@@ -225,10 +225,15 @@ PR template at submission time — it has moved before).
    `categories: Storage`, capability/feature bars honest
    (`basic install`), description already carries the privileged
    node-agent rationale (docs/5-operator.md item 5).
-4. `OWNERS_ALIASES` PR in the same repository adding
-   `kubusan-csi-approvers`/`-reviewers` with the maintainer GitHub
-   handles; CSV `maintainers`/`support` use
-   `kubusan-csi@kubusan.io` (already the generator default).
+4. `operators/kubusan-csi/ci.yaml` with `reviewers:` listing the
+   maintainer GitHub handles (the upstream repo has no `OWNERS`/
+   `OWNERS_ALIASES` files — checked on `main` 2026-12-14; the
+   `reviewers` list is what gates the pipeline's `authorized-changes`
+   auto-merge, and a PR author listed there self-authorizes; the
+   first submission still gets a maintainer look). The list may be
+   created in the same PR as the first version. CSV
+   `maintainers`/`support` use `kubusan-csi@kubusan.io` (already the
+   generator default).
 5. Expect the pipeline to re-run bundle-validation and scorecard;
    budget 1–2 days of review-comment iterations.  Answer on the
    maintainer email promptly — stale maintainers get PRs closed.
