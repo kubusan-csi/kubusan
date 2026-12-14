@@ -28,6 +28,31 @@ export const STORAGE = {
 export const DEFAULT_NAMESPACE = "kubusan-system";
 export const DEFAULT_CR_NAME = "kubusan-storage";
 
+// The CSI driver name all created StorageClasses carry.
+export const CSI_DRIVER = "kubusan.io";
+
+// storageClassDocs builds the two StorageClasses a fresh volume group
+// needs: Linear and Thin volumes, both expandable.  One StorageClass
+// serves exactly one volume group (the driver reads a single
+// lvmVolumeGroup parameter, internal/csi/controller/volume.go, and
+// pins it immutable per volume), and a Thin pool self-creates on
+// first use (docs/12), so both are safe to create up front.  Volume-
+// snapshot classes are driver-wide, never per VG - the form does not
+// touch them.  Names derive from the (DNS-validated) resource name.
+export function storageClassDocs(
+  crName: string,
+  vgName: string
+): Array<{ [key: string]: unknown }> {
+  return ["Linear", "Thin"].map((mode) => ({
+    apiVersion: "storage.k8s.io/v1",
+    kind: "StorageClass",
+    metadata: { name: crName + "-" + mode.toLowerCase() },
+    provisioner: CSI_DRIVER,
+    parameters: { lvmVolumeGroup: vgName, mode: mode },
+    allowVolumeExpansion: true,
+  }));
+}
+
 // CRD validation patterns mirrored from the Go types so the form
 // refuses what the API server would refuse anyway.
 export const WWID_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._:-]*$/;

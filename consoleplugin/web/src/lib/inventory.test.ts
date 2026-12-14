@@ -14,6 +14,7 @@ import {
   entriesToRows,
   formatSize,
   hasLvmData,
+  vgNamesIn,
 } from "./inventory.ts";
 
 test("formatSize renders binary units", () => {
@@ -62,4 +63,17 @@ test("entriesToRows sorts by wwid, flags disks with LVM data, excludes VG member
 
 test("entriesToRows accepts an absent inventory", () => {
   assert.deepEqual(entriesToRows(undefined), []);
+});
+
+test("vgNamesIn lists reported volume groups sorted and deduplicated", () => {
+  assert.deepEqual(
+    vgNamesIn([
+      { wwid: "a", vgName: "test-vg1" },
+      { wwid: "b", vgName: "other-vg" },
+      { wwid: "c", vgName: "test-vg1" },
+      { wwid: "d" },
+    ]),
+    ["other-vg", "test-vg1"]
+  );
+  assert.deepEqual(vgNamesIn(undefined), []);
 });

@@ -67,6 +67,21 @@ export function hasLvmData(entry: DeviceInventoryEntry): boolean {
   return (entry.pvOnNodes || []).length > 0 || !!entry.vgName;
 }
 
+// vgNamesIn lists the volume group names the inventory reports
+// (sorted, deduplicated) - what lets the form tell "new volume group"
+// from "extend this existing one".
+export function vgNamesIn(
+  entries: DeviceInventoryEntry[] | undefined
+): string[] {
+  const names = new Set<string>();
+  (entries || []).forEach((entry) => {
+    if (entry.vgName) {
+      names.add(entry.vgName);
+    }
+  });
+  return Array.from(names).sort();
+}
+
 // entriesToRows turns status.devices into deterministic form rows
 // (sorted by wwid: the inventory's set order is not).  Disks the
 // inventory reports as members of an existing volume group are

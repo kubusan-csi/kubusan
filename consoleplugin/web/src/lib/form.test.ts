@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import {
   devicesFrom,
   specFrom,
+  storageClassDocs,
   validateForm,
   type FormState,
 } from "./form.ts";
@@ -25,6 +26,28 @@ test("devicesFrom collects selected inventories, keeping the content flag", () =
   assert.deepEqual(devices, [
     { wwid: "wwid-1", allowExistingContent: false },
     { wwid: "wwid-3", allowExistingContent: true },
+  ]);
+});
+
+test("storageClassDocs builds the two expandable classes for a fresh VG", () => {
+  const docs = storageClassDocs("kubusan-storage", "kubusan-vg");
+  assert.deepEqual(docs, [
+    {
+      apiVersion: "storage.k8s.io/v1",
+      kind: "StorageClass",
+      metadata: { name: "kubusan-storage-linear" },
+      provisioner: "kubusan.io",
+      parameters: { lvmVolumeGroup: "kubusan-vg", mode: "Linear" },
+      allowVolumeExpansion: true,
+    },
+    {
+      apiVersion: "storage.k8s.io/v1",
+      kind: "StorageClass",
+      metadata: { name: "kubusan-storage-thin" },
+      provisioner: "kubusan.io",
+      parameters: { lvmVolumeGroup: "kubusan-vg", mode: "Thin" },
+      allowVolumeExpansion: true,
+    },
   ]);
 });
 

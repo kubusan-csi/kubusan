@@ -29,6 +29,14 @@
 // refuses it anyway).  Adopting an existing volume group stays the
 // documented kubectl flow (docs/1).
 //
+// GA click-through follow-up 3: a fresh volume group gets its two
+// StorageClasses (<name>-linear, <name>-thin) created with the
+// resource (one StorageClass serves exactly one VG and is immutable;
+// the Thin pool self-creates on first use, docs/12), offered as an
+// on-by-default checkbox that disappears for an existing VG (extend
+// flow - the serving classes stay untouched).  VolumeSnapshotClasses
+// span the driver, never per VG, so the form never touches them.
+//
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
 // holds no kubeconfig and no RBAC), and the document is created with
@@ -56,6 +64,7 @@ import {
 
 import {
   entriesToRows,
+  vgNamesIn,
   type DeviceInventoryEntry,
 } from "../lib/inventory.ts";
 import {
@@ -65,6 +74,7 @@ import {
   STORAGE,
   devicesFrom,
   specFrom,
+  storageClassDocs,
   validateForm,
   type DeviceSelection,
   type FormState,
@@ -82,6 +92,18 @@ const STORAGE_MODEL: K8sModel = {
   apiGroup: STORAGE.group,
   apiVersion: STORAGE.version,
   namespaced: true,
+};
+
+// Core v1 StorageClass model for the optional class creation
+// (cluster-scoped, like the console's own StorageModel).
+const SC_MODEL: K8sModel = {
+  abbr: "SC",
+  kind: "StorageClass",
+  label: "StorageClass",
+  labelPlural: "StorageClasses",
+  plural: "storageclasses",
+  apiVersion: "v1",
+  namespaced: false,
 };
 
 // Minimal device inventory view: only status.devices is read.
@@ -128,9 +150,17 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   >({});
   const [submitError, setSubmitError] = useState("");
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
+  const [createdClasses, setCreatedClasses] = useState(false);
+  const [classError, setClassError] = useState("");
+  const [createClasses, setCreateClasses] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const rows = entriesToRows(inventory && inventory.status ? inventory.status.devices : []);
+  const deviceEntries =
+    inventory && inventory.status ? inventory.status.devices : [];
+  const rows = entriesToRows(deviceEntries);
+  // Volume groups the inventory knows - a typed name that matches one
+  // means "extend this existing VG" (no classes to create).
+  const vgExists = !!vgName && vgNamesIn(deviceEntries).indexOf(vgName) >= 0;
   const devices = devicesFrom(selections);
   const state: FormState = {
     name: crName,
@@ -169,6 +199,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     }
     setSubmitError("");
     setBusy(true);
+    const withClasses = createClasses && !vgExists;
     k8sCreate<K8sResourceCommon>({
       model: STORAGE_MODEL,
       data: {
@@ -179,13 +210,24 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
       } as K8sResourceCommon,
     }).then(
       (obj) => {
-        setBusy(false);
-        setCreated(obj);
-        // The console create page navigates back when a callback is
-        // supplied; the success panel keeps working without one.
-        if (props && typeof props.callback === "function") {
-          props.callback(obj);
+        if (!withClasses) {
+          finish(obj, false, "");
+          return;
         }
+        // The CR exists by now; class failures must never hide that.
+        Promise.all(
+          storageClassDocs(state.name, state.vgName).map((doc) =>
+            k8sCreate<K8sResourceCommon>({ model: SC_MODEL, data: doc as K8sResourceCommon })
+          )
+        ).then(
+          () => finish(obj, true, ""),
+          (err: unknown) => {
+            const e = err as { message?: string; response?: unknown };
+            const detail =
+              (e && e.message) || (e && e.response !== undefined && String(e.response));
+            finish(obj, false, detail || String(err));
+          }
+        );
       },
       (err: unknown) => {
         setBusy(false);
@@ -197,15 +239,35 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     );
   }
 
+  function finish(obj: K8sResourceCommon, classes: boolean, err: string) {
+    setBusy(false);
+    setCreatedClasses(classes);
+    setClassError(err);
+    setCreated(obj);
+    // The console create page navigates back when a callback is
+    // supplied; only after the class creations so the page does not
+    // disappear mid-chain.
+    if (props && typeof props.callback === "function") {
+      props.callback(obj);
+    }
+  }
+
   if (created) {
+    const scNames = state.name + "-linear and " + state.name + "-thin";
     return (
       <div className="co-create-page">
         <Alert variant="success" isInline title="KubuSanStorage created">
           {`KubuSanStorage ${state.name} created in ${namespace}. `}
+          {createdClasses ? `StorageClasses ${scNames} created. ` : ""}
           <a href={`/k8s/ns/${namespace}/${STORAGE.plural}`}>
             View all KubuSanStorage resources
           </a>
         </Alert>
+        {classError ? (
+          <Alert variant="warning" isInline title="StorageClass creation failed" style={{ marginTop: "16px" }}>
+            {`The KubuSanStorage exists, but a StorageClass could not be created (${classError}) — the signed-in user needs storageclasses.create; alternatively apply the classes from docs/1 with kubectl.`}
+          </Alert>
+        ) : null}
       </div>
     );
   }
@@ -261,6 +323,35 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           below.
         </HelperTextItem>
       </HelperText>
+      {vgName && !vgExists ? (
+        <>
+          <Checkbox
+            id="kubusan-create-classes"
+            label={`Create the StorageClasses ${crName}-linear and ${crName}-thin for this volume group`}
+            isChecked={createClasses}
+            onChange={(_e, checked) => setCreateClasses(checked)}
+          />
+          <HelperText>
+            <HelperTextItem variant="indeterminate">
+              A StorageClass serves exactly one volume group (docs/1),
+              so a fresh volume group gets its own pair; the Thin pool
+              creates itself on first use. VolumeSnapshotClasses span
+              the whole driver and stay untouched. Class creation runs
+              with the signed-in user's permission
+              (storageclasses.create).
+            </HelperTextItem>
+          </HelperText>
+        </>
+      ) : null}
+      {vgExists ? (
+        <HelperText>
+          <HelperTextItem variant="indeterminate">
+            Volume group {vgName} already exists — this onboarding
+            extends it; the StorageClasses serving it stay as they are,
+            so no new classes are offered.
+          </HelperTextItem>
+        </HelperText>
+      ) : null}
 
       <h3>Devices</h3>
       <HelperText>
