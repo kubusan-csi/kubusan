@@ -16,19 +16,15 @@ import {
   type FormState,
 } from "./form.ts";
 
-test("devicesFrom merges selections and manual ids, keeping the content flag", () => {
-  const devices = devicesFrom(
-    {
-      "wwid-1": { selected: true, allow: false },
-      "wwid-2": { selected: false, allow: true },
-      "wwid-3": { selected: true, allow: true },
-    },
-    [{ wwid: "manual-9", allow: false }]
-  );
+test("devicesFrom collects selected inventories, keeping the content flag", () => {
+  const devices = devicesFrom({
+    "wwid-1": { selected: true, allow: false },
+    "wwid-2": { selected: false, allow: true },
+    "wwid-3": { selected: true, allow: true },
+  });
   assert.deepEqual(devices, [
     { wwid: "wwid-1", allowExistingContent: false },
     { wwid: "wwid-3", allowExistingContent: true },
-    { wwid: "manual-9", allowExistingContent: false },
   ]);
 });
 

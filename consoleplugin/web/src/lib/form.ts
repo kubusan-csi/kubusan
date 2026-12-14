@@ -41,12 +41,6 @@ export interface SubmittedDevice {
   allowExistingContent: boolean;
 }
 
-// A manually added device id the inventory does not know (yet).
-export interface ManualDevice {
-  wwid: string;
-  allow: boolean;
-}
-
 // One inventory selection: picked? content confirmation armed?
 export interface DeviceSelection {
   selected: boolean;
@@ -63,12 +57,10 @@ export interface FormState {
   devices: SubmittedDevice[];
 }
 
-// devicesFrom collects the submitted spec.devices entries from
-// inventory selections ({wwid -> {selected, allow}}) plus manually
-// added ids.
+// devicesFrom collects the submitted spec.devices entries from the
+// inventory selections ({wwid -> {selected, allow}}).
 export function devicesFrom(
-  selections: Record<string, DeviceSelection>,
-  manual: ManualDevice[] | undefined
+  selections: Record<string, DeviceSelection>
 ): SubmittedDevice[] {
   const devices: SubmittedDevice[] = [];
   Object.keys(selections || {})
@@ -79,11 +71,6 @@ export function devicesFrom(
         devices.push({ wwid: wwid, allowExistingContent: !!s.allow });
       }
     });
-  (manual || []).forEach((m) => {
-    if (m && m.wwid) {
-      devices.push({ wwid: m.wwid, allowExistingContent: !!m.allow });
-    }
-  });
   return devices;
 }
 

@@ -6,20 +6,28 @@
 //
 // This is the webpack Module-Federation port of the retired
 // hand-written SystemJS module
-// (internal/consoleplugin/assets/device-form.js); the behaviour is a
-// deliberate 1:1 copy, down to the wording of every label and the
-// content-confirmation rule of StorageDevice: a disk with detectable
-// data only becomes selectable once its own "allow overwriting
-// existing data" box is ticked, and un-ticking it takes the
-// selection away again.  The pure state helpers live in ../lib/form.ts
-// and ../lib/inventory.ts (node:test covered).
+// (internal/consoleplugin/assets/device-form.js); the behaviour
+// started as a deliberate 1:1 copy, down to the wording of every
+// label and the content-confirmation rule of StorageDevice: a disk
+// with detectable data only becomes selectable once its own "allow
+// overwriting existing data" box is ticked, and un-ticking it takes
+// the selection away again.  The pure state helpers live in
+// ../lib/form.ts and ../lib/inventory.ts (node:test covered).
 //
-// The inherited Form/YAML tab pair was dropped after the v0.22.1 GA
-// click-through: inside the console's create page the inactive
+// GA click-through follow-up 1 (v0.22.1): the inherited Form/YAML tab
+// pair was dropped - inside the console's create page the inactive
 // TabContent rendered BELOW the form (the live YAML document showed
-// up under the Create button) while its own tab showed nothing - a
+// up under the Create button) while its own tab showed nothing, a
 // confusing no-op.  The stock console paths (list-page YAML,
 // kubectl) already cover apply-by-document.
+//
+// GA click-through follow-up 2: the manual "add device id" entry is
+// gone (the inventory fills within a minute; a hand-typed id skipped
+// all data detection), and disks the inventory reports as members of
+// an existing volume group are not offered at all - "overwrite" on a
+// running storage's member must not even be clickable (the executor
+// refuses it anyway).  Adopting an existing volume group stays the
+// documented kubectl flow (docs/1).
 //
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
@@ -60,7 +68,6 @@ import {
   validateForm,
   type DeviceSelection,
   type FormState,
-  type ManualDevice,
 } from "../lib/form.ts";
 
 // The inventory watch: the well-known KubuSanDeviceInventory
@@ -119,16 +126,12 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   const [selections, setSelections] = useState<
     Record<string, DeviceSelection>
   >({});
-  // manual devices the inventory does not know (yet): [{wwid, allow}]
-  const [manualDevices, setManualDevices] = useState<ManualDevice[]>([]);
-  const [manualInput, setManualInput] = useState("");
-  const [manualAllow, setManualAllow] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
   const [busy, setBusy] = useState(false);
 
   const rows = entriesToRows(inventory && inventory.status ? inventory.status.devices : []);
-  const devices = devicesFrom(selections, manualDevices);
+  const devices = devicesFrom(selections);
   const state: FormState = {
     name: crName,
     namespace,
@@ -155,25 +158,6 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
       // unconfirmed device must never ride along.
       return next;
     });
-  }
-
-  function addManualDevice() {
-    const wwid = manualInput.trim();
-    if (!wwid) {
-      return;
-    }
-    setManualDevices((prev) => {
-      if (prev.some((m) => m.wwid === wwid)) {
-        return prev;
-      }
-      return prev.concat([{ wwid, allow: manualAllow }]);
-    });
-    setManualInput("");
-    setManualAllow(false);
-  }
-
-  function removeManualDevice(wwid: string) {
-    setManualDevices((prev) => prev.filter((m) => m.wwid !== wwid));
   }
 
   function onSubmit(event: React.FormEvent) {
@@ -279,12 +263,20 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
       </HelperText>
 
       <h3>Devices</h3>
+      <HelperText>
+        <HelperTextItem variant="indeterminate">
+          Disks that already belong to a volume group are not listed —
+          remove the volume group first, or adopt an existing one with
+          the documented kubectl flow (docs/1). The inventory fills
+          about a minute after the node pods start.
+        </HelperTextItem>
+      </HelperText>
       {!loaded && !loadError ? (
         <p>Loading the device inventory…</p>
       ) : null}
       {loadError ? (
         <Alert variant="danger" isInline title="Could not read the device inventory">
-          {`${String(loadError)} — you can still add device ids by hand below.`}
+          {`${String(loadError)} — reload this page once the inventory (kubectl -n ${namespace} get kdevinv) answers.`}
         </Alert>
       ) : null}
       {inventoryMissing ? (
@@ -292,8 +284,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           No inventorised devices reported yet. The operator builds the
           KubuSanDeviceInventory (&lsquo;kubectl -n {namespace} get
           kdevinv&rsquo;) by itself within a minute of the node pods
-          starting; devices appear here as it fills. Device ids can also
-          be typed by hand below.
+          starting; devices appear here as it fills.
         </p>
       ) : null}
       <div>
@@ -313,9 +304,6 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
                 <>
                   {" "}
                   <Label color="yellow">has LVM data</Label>
-                  {row.vgName ? (
-                    <span> {row.vgName}</span>
-                  ) : null}
                   <div style={{ marginLeft: "24px" }}>
                     <Checkbox
                       id={`kubusan-device-${row.wwid}-allow`}
@@ -330,45 +318,6 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           );
         })}
       </div>
-      <div>
-        {manualDevices.map((m) => (
-          <div key={`manual-${m.wwid}`}>
-            <Checkbox
-              id={`kubusan-manual-device-${m.wwid}`}
-              label={m.wwid}
-              isChecked
-              onChange={() => removeManualDevice(m.wwid)}
-            />{" "}
-            {m.allow ? <Label color="green">content allowed</Label> : null}{" "}
-            <Button
-              variant="link"
-              isInline
-              onClick={() => removeManualDevice(m.wwid)}
-            >
-              remove
-            </Button>
-          </div>
-        ))}
-      </div>
-      <FormGroup label="add device id">
-        <TextInput
-          aria-label="add device id"
-          value={manualInput}
-          placeholder="36001405f2a…"
-          onChange={(_e, value) => setManualInput(value)}
-        />{" "}
-        <Button variant="control" onClick={addManualDevice}>
-          Add
-        </Button>
-        <div>
-          <Checkbox
-            id="kubusan-manual-allow"
-            label="allow overwriting existing data (required for disks with content)"
-            isChecked={manualAllow}
-            onChange={(_e, checked) => setManualAllow(checked)}
-          />
-        </div>
-      </FormGroup>
       {submitError ? (
         <Alert variant="danger" isInline title="The form has problems">
           {submitError}
