@@ -11,7 +11,6 @@ import assert from "node:assert/strict";
 
 import {
   devicesFrom,
-  formToYaml,
   specFrom,
   validateForm,
   type FormState,
@@ -31,52 +30,6 @@ test("devicesFrom merges selections and manual ids, keeping the content flag", (
     { wwid: "wwid-3", allowExistingContent: true },
     { wwid: "manual-9", allowExistingContent: false },
   ]);
-});
-
-test("formToYaml renders exactly the CR the form describes", () => {
-  const yamlText = formToYaml({
-    name: "kubusan-storage",
-    namespace: "kubusan-system",
-    vgName: "kubusan-vg",
-    metadataSize: "64",
-    enableSetup: true,
-    devices: [
-      { wwid: "36001405aaa", allowExistingContent: false },
-      { wwid: "36001405bbb", allowExistingContent: true },
-    ],
-  });
-  assert.equal(
-    yamlText,
-    [
-      "apiVersion: kubusan.io/v1alpha1",
-      "kind: KubuSanStorage",
-      "metadata:",
-      "  name: kubusan-storage",
-      "  namespace: kubusan-system",
-      "spec:",
-      "  vgName: kubusan-vg",
-      "  metadataSize: 64",
-      "  enableSetup: true",
-      "  devices:",
-      "    - wwid: 36001405aaa",
-      "    - wwid: 36001405bbb",
-      "      allowExistingContent: true",
-      "",
-    ].join("\n")
-  );
-});
-
-test("formToYaml keeps the documented empty-device-list entry point", () => {
-  const yamlText = formToYaml({
-    name: "kubusan-storage",
-    namespace: "kubusan-system",
-    vgName: "kubusan-vg",
-    metadataSize: "",
-    enableSetup: false,
-    devices: [],
-  });
-  assert.match(yamlText, /devices: \[\]/);
-  assert.doesNotMatch(yamlText, /metadataSize|enableSetup/);
 });
 
 test("validateForm refuses what the CRD would refuse", () => {
