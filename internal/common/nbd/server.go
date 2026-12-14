@@ -7,18 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-
-	"github.com/digitalocean/go-qemu/qmp"
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
@@ -42,26 +40,12 @@ const (
 )
 
 // A QEMU Monitor Protocol (QMP) connection to a qemu-storage-daemon instance
-// that is running an NBD server.
+// that is running an NBD server.  The monitor is a qmpRunner (in
+// production a boundedMonitor, see qmp_bounded.go), so every command
+// this lifecycle sends carries a deadline derived from the caller's
+// context and a wedged daemon can no longer block the flow.
 type qemuStorageDaemonMonitor struct {
-	monitor qmp.Monitor
-}
-
-// Connect to the monitor of the companion q-s-d container.  A variable
-// so tests can inject a fake monitor; production code always dials the
-// socket (connectQmp below).
-func newQemuStorageDaemonMonitor() (*qemuStorageDaemonMonitor, error) {
-	monitor, err := qmp.NewSocketMonitor("unix", QmpSockPath, 100*time.Millisecond)
-	if err != nil {
-		return nil, err
-	}
-
-	err = monitor.Connect()
-	if err != nil {
-		return nil, err
-	}
-
-	return &qemuStorageDaemonMonitor{monitor: monitor}, nil
+	monitor qmpRunner
 }
 
 // Closes the monitor connection and frees resources.
@@ -84,7 +68,7 @@ func (q *qemuStorageDaemonMonitor) runGuarded(ctx context.Context, cmd string, i
 	log := log.FromContext(ctx)
 
 	log.Info("sending QMP to q-s-d", "command", cmd)
-	_, err = q.monitor.Run([]byte(cmd))
+	_, err = q.monitor.Run(ctx, []byte(cmd))
 	if err != nil {
 		if !strings.Contains(err.Error(), idempotencyGuard) {
 			log.Info("q-s-d returned failure", "error", err.Error())
@@ -118,8 +102,22 @@ func (q *qemuStorageDaemonMonitor) BlockdevAdd(ctx context.Context, nodeName str
 `, jsonify(nodeName), jsonify(devicePathOnHost))
 
 	guardHit, err := q.runGuarded(ctx, cmd, duplicateNodeGuard)
-	if err != nil || !guardHit {
+	if err != nil {
+		if isQmpStalled(err) {
+			// Issue #321: the command was cut off at its
+			// deadline, so it MAY still have landed in
+			// q-s-d -- a wedged reply is not a refused
+			// command.  Query the backend through a fresh
+			// connection before concluding anything, so a
+			// landed add is adopted instead of being
+			// double-applied and a lost one is reported
+			// with the original failure attached.
+			return q.verifyBlockdevLanded(ctx, nodeName, devicePathOnHost, err)
+		}
 		return err
+	}
+	if !guardHit {
+		return nil
 	}
 
 	// The duplicate guard fired, so a node with this name is
@@ -151,6 +149,33 @@ func (q *qemuStorageDaemonMonitor) BlockdevAdd(ctx context.Context, nodeName str
 	return nil
 }
 
+// verifyBlockdevLanded resolves an ambiguous blockdev-add (issue #321):
+// a command cut off at its deadline may have landed in q-s-d before
+// the monitor was closed, so the backend is asked -- through the
+// wrapper's automatic reconnect -- before the failure is reported.
+// The node being present AND pointing at exactly the intended file
+// proves the lost add was our own and counts as success; anything
+// else keeps the original failure (so a later reconcile replays it
+// safely through the duplicate guard), with the verification result
+// joined in for the full story.
+func (q *qemuStorageDaemonMonitor) verifyBlockdevLanded(ctx context.Context, nodeName, devicePathOnHost string, ambiguous error) error {
+	nodes, err := q.QueryNamedBlockNodes(ctx)
+	if err != nil {
+		return errors.Join(ambiguous, fmt.Errorf("blockdev-add ended ambiguously and its backend state could not be verified: %w", err))
+	}
+	filename, present := nodes[nodeName]
+	switch {
+	case !present:
+		return errors.Join(ambiguous, fmt.Errorf("blockdev-add ended ambiguously and query-named-block-nodes does not list node %q; the command is treated as failed and a later replay is safe", nodeName))
+	case filename != devicePathOnHost:
+		return fmt.Errorf("blockdev-add ended ambiguously: the live node %q points at %q, not the intended %q; refusing to export a stale device over it", nodeName, filename, devicePathOnHost)
+	}
+	// The live node is exactly what the lost blockdev-add was
+	// supposed to create: our own idempotent landing, not a
+	// stranger's node.
+	return nil
+}
+
 func (q *qemuStorageDaemonMonitor) BlockdevDel(ctx context.Context, nodeName string) error {
 	cmd := fmt.Sprintf(`
 {
@@ -175,7 +200,31 @@ func (q *qemuStorageDaemonMonitor) BlockExportAdd(ctx context.Context, id string
 }
 `, jsonify(id), jsonify(nodeName), jsonify(export))
 
-	return q.run(ctx, cmd, " is already in use")
+	err := q.run(ctx, cmd, " is already in use")
+	if err == nil {
+		return nil
+	}
+	if !isQmpStalled(err) {
+		return err
+	}
+
+	// Issue #321: same ambiguity as blockdev-add -- the export may
+	// well have been created before the monitor was cut off.  Ask
+	// query-block-exports (on a fresh connection) whether our exact
+	// export id is live on our node before reporting failure, so a
+	// landed export-add is never double-applied by a blind replay.
+	exports, queryErr := q.QueryBlockExports(ctx)
+	if queryErr != nil {
+		return errors.Join(err, fmt.Errorf("block-export-add ended ambiguously and its backend state could not be verified: %w", queryErr))
+	}
+	for _, e := range exports {
+		if e.Id == id && e.NodeName == nodeName && !e.ShuttingDown {
+			// The lost command landed exactly as intended:
+			// idempotent success, do not re-add.
+			return nil
+		}
+	}
+	return errors.Join(err, fmt.Errorf("block-export-add ended ambiguously and query-block-exports does not list export id %q on node %q; the command is treated as failed and a later replay is safe", id, nodeName))
 }
 
 func (q *qemuStorageDaemonMonitor) BlockExportDel(ctx context.Context, id string) error {
@@ -204,7 +253,7 @@ func (q *qemuStorageDaemonMonitor) QueryBlockExports(ctx context.Context) ([]blo
 	log := log.FromContext(ctx)
 	cmd := `{"execute": "query-block-exports"}`
 	log.Info("sending QMP to q-s-d", "command", cmd)
-	raw, err := q.monitor.Run([]byte(cmd))
+	raw, err := q.monitor.Run(ctx, []byte(cmd))
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +308,7 @@ func (q *qemuStorageDaemonMonitor) QueryNamedBlockNodes(ctx context.Context) (ma
 	log := log.FromContext(ctx)
 	cmd := `{"execute": "query-named-block-nodes"}`
 	log.Info("sending QMP to q-s-d", "command", cmd)
-	raw, err := q.monitor.Run([]byte(cmd))
+	raw, err := q.monitor.Run(ctx, []byte(cmd))
 	if err != nil {
 		return nil, err
 	}
@@ -355,17 +404,23 @@ func syncBlockdevState(ctx context.Context, q stateQuerier) error {
 	return nil
 }
 
-// connectQmp dials the companion daemon; a variable so tests can
-// inject a fake q-s-d for the export lifecycle.
-var connectQmp = func() (*qemuStorageDaemonMonitor, error) {
-	return newQemuStorageDaemonMonitor()
+// connectQmp dials the companion daemon under a per-connection
+// deadline budget taken from ctx (see boundedMonitor and
+// boundedHandshake); a variable so tests can inject a fake q-s-d for
+// the export lifecycle.
+var connectQmp = func(ctx context.Context) (*qemuStorageDaemonMonitor, error) {
+	b := &boundedMonitor{dial: socketDialer(QmpSockPath)}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, err
+	}
+	return &qemuStorageDaemonMonitor{monitor: b}, nil
 }
 
 // Rebuild the export map from the companion daemon's current state.
 // Called at manager startup (Startup in client.go), where "startup"
 // and "reconnect" are the same event while q-s-d shares the pod.
 func syncServerState(ctx context.Context) error {
-	qsd, err := connectQmp()
+	qsd, err := connectQmp(ctx)
 	if err != nil {
 		return err
 	}
@@ -375,7 +430,7 @@ func syncServerState(ctx context.Context) error {
 
 // Returns success only once the server is serving the export.
 func StartExport(ctx context.Context, export string, devicePathOnHost string) (string, error) {
-	qsd, err := connectQmp()
+	qsd, err := connectQmp(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -421,7 +476,7 @@ func StartExport(ctx context.Context, export string, devicePathOnHost string) (s
 
 // Check that export is still being served.
 func CheckExportHealth(ctx context.Context, export string) error {
-	qsd, err := connectQmp()
+	qsd, err := connectQmp(ctx)
 	if err != nil {
 		return err
 	}
@@ -444,7 +499,7 @@ func CheckExportHealth(ctx context.Context, export string) error {
 
 // Stop serving the given export.
 func StopExport(ctx context.Context, export string) error {
-	qsd, err := connectQmp()
+	qsd, err := connectQmp(ctx)
 	if err != nil {
 		return err
 	}
@@ -526,7 +581,7 @@ func StopServer(ctx context.Context) <-chan struct{} {
 
 	go func() {
 		<-shutdownChannel
-		qsd, err := connectQmp()
+		qsd, err := connectQmp(ctx)
 		if err != nil {
 			log.Error(err, "qemu-storage-daemon shutdown connection failed")
 			return
@@ -535,7 +590,7 @@ func StopServer(ctx context.Context) <-chan struct{} {
 
 		cmd := `{"execute": "quit"}`
 		log.Info("sending QMP to q-s-d", "command", cmd)
-		if _, err = qsd.monitor.Run([]byte(cmd)); err != nil {
+		if _, err = qsd.monitor.Run(ctx, []byte(cmd)); err != nil {
 			// This error is likely but harmless, since the monitor
 			// may have closed before it got a chance to respond.
 			log.Info("ignoring QMP error", "error", err)
