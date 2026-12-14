@@ -1597,6 +1597,21 @@ node are not supported.  Enforcement is per consuming node on that
 node's device - remote NBD consumers of an RWX volume are unaffected
 (out of scope).
 
+The flag belongs to the device, not to its device-mapper table, so
+reloading a table resets it - and the driver reloads tables to converge
+an attached volume's size and to rebuild a device after a crash or an
+activation hand-off.  The node controller therefore re-applies and
+verifies read-only after every such reload of a volume whose access
+modes declare read-only (issue #300), in the same pass that reloaded
+the tables and before the node reports the volume attached - which is
+what kubelet's staging waits for.  The one window the kernel cannot
+close belongs to a consumer that already holds the device open: writes
+it issues between the reload and the re-enforcement are accepted.  If
+re-enforcement fails, the node raises a `ReadOnlyEnforceFailed` warning
+event on the Volume and retries every pass rather than reporting the
+volume attached, so a read-only volume that is not actually read-only is
+always visible, never silently writable.
+
 ## Snapshots of Filesystem volumes
 
 A `VolumeSnapshot` of a Filesystem-mode thin volume is captured at the
