@@ -292,8 +292,9 @@ The operator ships a small OpenShift Console dynamic plugin (issues
 same `KubuSanDeviceInventory` picture docs/1 "Look first" describes —
 as a device multiselect. It exists to spare the administrator the
 `kubectl get kdevinv -o yaml` → type-WWIDs-into-YAML round trip; the
-YAML path stays available (a live YAML tab mirrors the form state,
-and without the plugin the stock page is untouched). The plugin is a
+YAML path stays available (the console's stock YAML create page for
+the resource and `kubectl apply` are untouched by the plugin). The
+plugin is a
 webpack Module-Federation build — the form console **4.22 and newer**
 require (its PR openshift/console#15778 removed support for
 hand-written manifests; an unbuildable manifest is fetched and

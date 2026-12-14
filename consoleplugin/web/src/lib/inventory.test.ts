@@ -45,17 +45,19 @@ test("hasLvmData flags PV presence and owning VGs", () => {
   assert.equal(hasLvmData({ wwid: "x", vgName: "foreign-vg" }), true);
 });
 
-test("entriesToRows sorts by wwid and flags disks with LVM data", () => {
+test("entriesToRows sorts by wwid, flags disks with LVM data, excludes VG members", () => {
   const rows = entriesToRows([
     { wwid: "wwid-b", sizeBytes: 1024 },
     { wwid: "wwid-a", sizeBytes: 2048, seenOnNodes: ["n1"], pvOnNodes: ["n1"] },
     { wwid: "wwid-c", vgName: "foreign-vg" },
   ]);
-  assert.deepEqual(rows.map((r) => r.wwid), ["wwid-a", "wwid-b", "wwid-c"]);
+  assert.deepEqual(
+    rows.map((r) => r.wwid),
+    ["wwid-a", "wwid-b"],
+    "a member of an existing volume group is never offered"
+  );
   assert.equal(rows[0].hasData, true, "pvOnNodes marks the disk as holding data");
   assert.equal(rows[1].hasData, false, "a bare disk carries no data");
-  assert.equal(rows[2].hasData, true, "a reporting owning VG marks the disk");
-  assert.equal(rows[2].vgName, "foreign-vg");
 });
 
 test("entriesToRows accepts an absent inventory", () => {

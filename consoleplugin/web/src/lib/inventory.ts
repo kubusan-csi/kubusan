@@ -18,11 +18,11 @@ export interface DeviceInventoryEntry {
 }
 
 // One rendered device row (deterministic order, content flag folded
-// in from the inventory signals).
+// in from the inventory signals).  Rows only ever describe disks that
+// belong to no volume group - entriesToRows filters members out.
 export interface DeviceRow {
   wwid: string;
   label: string;
-  vgName: string;
   hasData: boolean;
 }
 
@@ -68,11 +68,17 @@ export function hasLvmData(entry: DeviceInventoryEntry): boolean {
 }
 
 // entriesToRows turns status.devices into deterministic form rows
-// (sorted by wwid: the inventory's set order is not).
+// (sorted by wwid: the inventory's set order is not).  Disks the
+// inventory reports as members of an existing volume group are
+// EXCLUDED: the create form creates fresh volume groups, and offering
+// a foreign VG's member for "overwrite" invites destroying a running
+// storage (the executor refuses it anyway).  Adopting an existing VG
+// is the documented kubectl path (docs/1).
 export function entriesToRows(
   entries: DeviceInventoryEntry[] | undefined
 ): DeviceRow[] {
   return (entries || [])
+    .filter((entry) => !entry.vgName)
     .slice()
     .sort((a, b) => {
       if (a.wwid === b.wwid) {
@@ -83,7 +89,6 @@ export function entriesToRows(
     .map((entry) => ({
       wwid: entry.wwid,
       label: deviceLabel(entry),
-      vgName: entry.vgName || "",
       hasData: hasLvmData(entry),
     }));
 }
