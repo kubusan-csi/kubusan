@@ -947,7 +947,13 @@ per-device `allowExistingContent` confirmation before the disk
 becomes selectable).  Disks that already belong to a volume group are
 not listed — the form creates fresh volume groups; onboarding an
 existing one (keeping its data, see the storage-onboarding section
-below) is the kubectl path documented here.  The form is a proper
+below) is the kubectl path documented here.  For a **new** volume
+group the form also creates the two StorageClasses it needs
+(`<resource-name>-linear` and `<resource-name>-thin`, both expandable;
+un-tickable) — one StorageClass serves exactly one volume group and
+cannot be edited later, and the Thin pool self-creates on first use.
+VolumeSnapshotClasses are driver-wide (`kubusan.io`), so they work
+for every volume group without per-VG creation.  The form is a proper
 console dynamic plugin (webpack Module Federation — the registration
 form console 4.22 requires), so on console versions below 4.22 and on
 plain Kubernetes the stock YAML page is what you get; the kubectl

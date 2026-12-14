@@ -301,6 +301,11 @@ hand-written manifests; an unbuildable manifest is fetched and
 silently discarded, which is how the first, hand-written #356 form
 never rendered). On older consoles and plain Kubernetes the stock
 YAML page is what there is; nothing else about the operator changes.
+For a new volume group the form additionally creates the pair of
+StorageClasses serving it (`<resource-name>-linear` and
+`<resource-name>-thin`), as an on-by-default checkbox — creating
+these cluster-scoped objects runs under the signed-in user's own
+permissions (`storageclasses.create`).
 
 **Build and versioning** (issue #383): the plugin lives in
 `consoleplugin/web/` (node ≥ 22.18, `@openshift-console/dynamic-plugin-sdk`
