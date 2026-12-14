@@ -85,7 +85,7 @@ change the source and re-run the generator in the same commit:
 | Generated file(s) | Source | Generator |
 |---|---|---|
 | `deploy/kubernetes/crd/`, `deploy/kubernetes/rbac/role.yaml` | API types and `+kubebuilder:rbac` markers | `make generate` |
-| `bundle/`, `deploy/operator/extras/`, `internal/operator/operands/manifests.yaml` | kustomize manifests under `deploy/kubernetes/` and `config/operator/` | `make bundle` |
+| `bundle/`, `deploy/operator/extras/`, `internal/operator/operands/manifests.yaml` | kustomize manifests under `deploy/kubernetes/`, `deploy/snapshots/` and `config/operator/` | `make bundle` |
 | `img/kubu-icon.png`, `img/kubu-social-preview.png` | `img/kubu.svg` (the single artwork source) | re-render the SVG (see *Artwork* below) |
 
 ## Writing tests

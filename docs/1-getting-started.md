@@ -152,10 +152,21 @@ kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v
 ```
 
 On plain Kubernetes one apply is all — it creates its own
-`kubusan-system` namespace:
+`kubusan-system` namespace, and as the **volume-only** base it needs
+no external-snapshotter CRDs (issue #323):
 
 ```console
 kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.22.1"
+```
+
+Snapshot and clone support on plain Kubernetes is opt-in: with the
+snapshot CRDs in place (OpenShift ships them; upstream's
+external-snapshotter installs them — commands in Step 1B), apply the
+snapshot tree instead, the same install plus the default
+`VolumeSnapshotClass` and the `csi-snapshotter` sidecar:
+
+```console
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/snapshots?ref=v0.22.1"
 ```
 
 Verify either way — all pods Ready after about a minute (in
@@ -344,9 +355,12 @@ kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/
 ```
 
 Without these CRDs the driver works fine for volumes; the default
-`VolumeSnapshotClass` simply does not exist yet — the operator defers
-it with a clear log line and creates it within a minute once the CRDs
-arrive ([docs/5-operator.md](5-operator.md)).
+`VolumeSnapshotClass` simply does not exist yet.  On the operator
+path the operator defers it with a clear log line and creates it
+within a minute once the CRDs arrive ([docs/5-operator.md](5-operator.md)).
+On the kustomize path the class is part of the snapshot tree
+(`deploy/snapshots`, Step 1B) — apply that tree instead of the plain
+base, or re-apply it as a superset once the CRDs exist.
 
 **NBD data port.** The cross-node NBD data port (TCP 10809 on the
 node-controller-manager pods) serves exports without TLS or
@@ -373,7 +387,7 @@ The difference is who owns and maintains the Kubernetes objects:
 | Path | Good fit for | What you apply |
 |---|---|---|
 | **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace (create it however — no labels needed, the operator patches the privileged PSA labels itself), then OperatorGroup + Subscription — nothing else; the full procedure is [Step 1A](#step-1a--install-with-the-operator-openshift--olm) below |
-| **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (or `deploy/openshift`, which adds the OpenShift SCC); the full procedure is [Step 1B](#step-1b--install-without-an-operator-kustomize) below |
+| **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (volume-only), `deploy/snapshots` (adds the snapshot feature, issue #323) or `deploy/openshift`, which adds the OpenShift SCC and rides the snapshot feature; the full procedure is [Step 1B](#step-1b--install-without-an-operator-kustomize) below |
 
 **CAUTION: While KubuSAN is pre-1.0 (ie. a version string
   v0._minor_._patch_, beta line since v0.17.0-beta), there will be
@@ -740,6 +754,34 @@ kustomize `labels` fields, any recent one qualifies):
 kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.22.1"
 ```
 
+This is the **volume-only** base: it renders no `VolumeSnapshotClass`
+and runs no `csi-snapshotter` sidecar, so the apply succeeds even
+where the external-snapshotter CRDs are absent (issue #323).
+Volume snapshot and clone support additionally needs those CRDs — on
+plain Kubernetes install them first:
+
+```console
+kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=v8.2.0"
+kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.2.0"
+```
+
+and then take the **snapshot tree** instead of the plain base — the
+same install plus the default `VolumeSnapshotClass` and the sidecar.
+An existing volume-only install adds the feature with this very
+command: it is a superset apply that re-declares the base unchanged
+and rolls the controller Deployment out with the added sidecar.
+
+```console
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/snapshots?ref=v0.22.1"
+```
+
+One caveat while choosing: the operand reconciler runs on both paths
+and fills a missing default class on clusters that already have the
+snapshot CRDs ([docs/5-operator.md](5-operator.md)) — never the
+sidecar, though, so a class that gap-filling created stays inert
+(volume-only base, `VolumeSnapshot`s nothing binds) until the
+snapshot tree is applied.
+
 On OpenShift there is no operator involved here, so OLM's SCC
 automation is not either — but you do not need `oc adm policy` either:
 the dedicated overlay ships its own `kubusan-node`
@@ -751,7 +793,10 @@ Namespace object rides the overlay carrying its privileged PSA labels,
 so the single apply creates it pre-labelled — no pre-labeling step,
 and no shared namespace is re-privileged for it: the `openshift-storage`
 namespace (the usual LVMS-era home of storage add-ons) keeps whatever
-label policy is its own (issue #319).
+label policy is its own (issue #319).  The snapshot feature rides
+this overlay by default (issue #323): the Cluster Storage operator
+ships the `snapshot.storage.k8s.io` CRDs on OpenShift, so class and
+sidecar belong in a single-apply install there.
 
 ```console
 kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.22.1"
@@ -770,7 +815,7 @@ Verify:
 ```console
 kubectl -n kubusan-system get pods         # or -n kubusan-storage for the OpenShift overlay
 kubectl get csidriver kubusan.io
-kubectl get volumesnapshotclass kubusan.io # present once the snapshot CRDs exist; create the class by hand per "Storage classes and claims" below if you skipped the CRDs
+kubectl get volumesnapshotclass kubusan.io # present on the snapshot tree and on the OpenShift overlay (which rides it); absent on a volume-only install where the snapshot CRDs do not exist (where they do, see the reconciler caveat above)
 ```
 
 Everything the DaemonSets set up on the nodes themselves (kernel

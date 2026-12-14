@@ -441,6 +441,12 @@ jobs:
             echo "::endgroup::"
           done
 
+      # Offline install-tree render test (issue #323): volume-only
+      # base vs. the snapshot-capable trees; client-only, rides the
+      # pinned kubectl installed above.
+      - name: Install-tree render test
+        run: bash tests/deployers/render_test.sh
+
       # deploy/kubernetes/examples/ is a plain manifest directory (no
       # kustomization.yaml), so it gets the cluster-free equivalent of
       # apply --dry-run=client: strict YAML parsing.

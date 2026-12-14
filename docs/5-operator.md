@@ -24,13 +24,14 @@ history.
 | `bundle/manifests/` | Generated CSV `kubusan-operator.v0.22.1` + the 5 owned CRDs. Never hand-edit. |
 | `bundle/metadata/annotations.yaml` | Generated package/channel metadata (`kubusan-csi`, channel `stable`). |
 | `bundle.Dockerfile` | Bundle image (`scratch` + `manifests/` + `metadata/` + `operators.operatorframework.io.bundle.*` labels). |
-| `config/operator/kustomization.yaml` | Rendering input: renders the `deploy/kubernetes` base unchanged; the image pin lives in the base and the bundle's operand ref comes via `--image`/`BUNDLE_IMAGE` (see Image references). |
+| `config/operator/kustomization.yaml` | Rendering input: renders `deploy/kubernetes` through `deploy/snapshots` — the volume-only base plus the snapshot feature (class and sidecar, issue #323) — unchanged; the image pin lives in the base and the bundle's operand ref comes via `--image`/`BUNDLE_IMAGE` (see Image references). |
 | `hack/generate-bundle.sh`, `hack/generate_bundle.py` | The generator (needs `kubectl`'s kustomize and `python3` + PyYAML). |
 | `internal/operator/operands/` | Operand reconciler + the manifests it embeds (`manifests.yaml`, generated; see "What the operator creates for you"). |
 | `deploy/operator/extras/` | The same object set as plain YAML — reference and uninstall aid; the operator applies it itself, admins apply nothing (see its README). |
 | Makefile | `bundle`, `bundle-build`, `bundle-validate`, `operator-sdk` targets. |
 
-Regenerate after any change to `deploy/kubernetes/**`, and commit the
+Regenerate after any change to `deploy/kubernetes/**`,
+`deploy/snapshots/**` or `config/operator/**`, and commit the
 result:
 
 ```console
