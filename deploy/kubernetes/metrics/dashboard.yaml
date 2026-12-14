@@ -72,6 +72,7 @@ data:
               "id": 1,
               "type": "table",
               "title": "Volume group capacity",
+              "description": "Requires KubuSanStorage resources - the kubusan_storage_vg_* gauges describe volume groups onboarded by this driver; a VG used without one deliberately produces nothing here (the inventory panels still list its disks).",
               "span": 6,
               "styles": [
                 { "pattern": "Value #A", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Total" },
@@ -104,6 +105,7 @@ data:
               "id": 13,
               "type": "graph",
               "title": "Volume group fill (free vs used, over time)",
+              "description": "Managed volume groups only - a series appears once a KubuSanStorage resource exists for the group.",
               "span": 12,
               "stack": true,
               "nullPointMode": "null as zero",

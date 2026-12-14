@@ -610,7 +610,10 @@ controller (the fleet view already distilled onto the CRs):
 | `kubusan_storage_vg_exists` | `storage,vg` | managed VG seen by ≥1 fresh node |
 | `kubusan_storage_vg_size_bytes` / `..._free_bytes` / `..._used_percent` | `storage,vg` | capacity trio from `status.vg` |
 
-`storage` names the KubuSanStorage resource. Scrape wiring: the same
+`storage` names the KubuSanStorage resource - which is why the
+gauges appear only once a storage onboarding exists: an unmanaged
+volume group (storage-class-only operation) deliberately produces no
+`storage_vg_*` series. Scrape wiring: the same
 overlay adds the cluster Service + a `kubusan-cluster` ServiceMonitor
 (the `kubusan-metrics-scrape` Role already covers the namespace).
 A device table joining load and inventory, straight from the metrics
