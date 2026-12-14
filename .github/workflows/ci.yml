@@ -265,6 +265,17 @@ jobs:
           sudo apt-get install -y python3-yaml
           curl -fsSL -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          # Verify against the published per-binary checksum (issue #322):
+          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
+          # binary; feed it to sha256sum --check (exact single-file check,
+          # fails loudly on any mismatch).
+          expected=$(curl -fsSL \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
+            | tr -d '[:space:]')
+          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
+            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
+            exit 1
+          }
           sudo install -m 0755 kubectl /usr/local/bin/kubectl
 
       - name: Regenerate and check for drift
@@ -318,6 +329,17 @@ jobs:
           sudo apt-get install -y python3-yaml
           curl -fsSL -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          # Verify against the published per-binary checksum (issue #322):
+          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
+          # binary; feed it to sha256sum --check (exact single-file check,
+          # fails loudly on any mismatch).
+          expected=$(curl -fsSL \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
+            | tr -d '[:space:]')
+          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
+            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
+            exit 1
+          }
           sudo install -m 0755 kubectl /usr/local/bin/kubectl
           rm kubectl   # the dry run insists on a clean worktree
 
@@ -378,6 +400,17 @@ jobs:
           sudo apt-get install -y python3-yaml
           curl -fsSL -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          # Verify against the published per-binary checksum (issue #322):
+          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
+          # binary; feed it to sha256sum --check (exact single-file check,
+          # fails loudly on any mismatch).
+          expected=$(curl -fsSL \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
+            | tr -d '[:space:]')
+          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
+            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
+            exit 1
+          }
           sudo install -m 0755 kubectl /usr/local/bin/kubectl
 
       - name: Kustomize the hand-maintained overlays
