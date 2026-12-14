@@ -3,6 +3,7 @@
 package csi
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,8 @@ import (
 // interface for a privileged driver, and a unix socket inherits its mode
 // from the umask of whatever created it.  listenCsiSocket pins both the
 // socket and the directory it lives in.
+
+var errTestChmod = errors.New("chmod denied")
 
 // t.TempDir() names are far too long for a unix socket (the kernel
 // allows 107 bytes), so these tests use short temporary directories.
@@ -79,18 +82,73 @@ func TestListenCsiSocketModes(t *testing.T) {
 		}
 	})
 
-	t.Run("a world-writable directory is refused", func(t *testing.T) {
+	t.Run("a world-writable directory is tightened, not refused", func(t *testing.T) {
+		// The controller pod's /run/csi: a Kubernetes emptyDir, always
+		// 0777 (issue #418).  The guard's contract is to never END with
+		// a world-reachable socket, so the tightening must take effect
+		// and serving proceed.
 		dir := shortTempDir(t)
-		if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // G302: this case hands out a world-writable directory on purpose - the refusal is what is under test
+		if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // G302: this case recreates the emptyDir's world-writable mode on purpose
 			t.Fatal(err)
 		}
+		path := filepath.Join(dir, "socket")
+		l, err := listenCsiSocket(path)
+		if err != nil {
+			t.Fatalf("a world-writable socket directory must be tightened and served, got %v", err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o750 {
+			t.Errorf("socket directory mode after tightening = %04o, want 0750", got)
+		}
+		sock, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sock.Mode().Perm(); got != 0o700 {
+			t.Errorf("socket mode = %04o, want 0700", got)
+		}
+	})
+
+	t.Run("a failing chmod refuses to serve", func(t *testing.T) {
+		dir := shortTempDir(t)
+		if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // G302: world-writable start state is the point of this case
+			t.Fatal(err)
+		}
+		orig := chmodFn
+		chmodFn = func(string, os.FileMode) error { return errTestChmod }
+		t.Cleanup(func() { chmodFn = orig })
+
 		l, err := listenCsiSocket(filepath.Join(dir, "socket"))
 		if err == nil {
 			_ = l.Close()
-			t.Fatal("a world-writable socket directory must refuse to serve")
+			t.Fatal("a chmod that fails must refuse to serve")
 		}
 		if !strings.Contains(err.Error(), "world-writable") {
 			t.Errorf("error = %v, want it to name the world-writable directory", err)
+		}
+	})
+
+	t.Run("an ineffective chmod refuses to serve", func(t *testing.T) {
+		dir := shortTempDir(t)
+		if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // G302: world-writable start state is the point of this case
+			t.Fatal(err)
+		}
+		orig := chmodFn
+		chmodFn = func(string, os.FileMode) error { return nil } // "succeeds" without changing anything
+		t.Cleanup(func() { chmodFn = orig })
+
+		l, err := listenCsiSocket(filepath.Join(dir, "socket"))
+		if err == nil {
+			_ = l.Close()
+			t.Fatal("a chmod without effect must refuse to serve")
+		}
+		if !strings.Contains(err.Error(), "remains world-writable") {
+			t.Errorf("error = %v, want it to name the remaining world-writable mode", err)
 		}
 	})
 
