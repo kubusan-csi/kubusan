@@ -74,6 +74,21 @@ func claimPvc(namespace, name string) *corev1.PersistentVolumeClaim {
 	}
 }
 
+// abandonedCr is the leaked fixture of issue #39 (under gcTestVolume) as a
+// LATER sweep pass sees it (issue #308): an earlier pass already recorded
+// the durable absence, aged past the gone grace, so this pass may delete
+// under preconditions.  The mutate runs last and can overwrite the record
+// (wait/ambiguous cases).
+func abandonedCr(mutate func(*v1alpha1.Volume)) *v1alpha1.Volume {
+	return leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
+		v.Annotations[config.PvGoneSinceAnnotation] =
+			gcTestNow.Add(-volumeCrGcGracePeriod - time.Minute).Format(time.RFC3339)
+		if mutate != nil {
+			mutate(v)
+		}
+	})
+}
+
 func boundPv(name, volumeHandle, claimNamespace, claimName string) *corev1.PersistentVolume {
 	return &corev1.PersistentVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -277,7 +292,7 @@ func TestScanAbandonedVolumeCrsRechecksRace(t *testing.T) {
 
 		var pvcGets int
 		c := crfake.NewClientBuilder().WithScheme(config.Scheme).
-			WithObjects(leakedCr(gcTestVolume, nil)).
+			WithObjects(abandonedCr(nil)).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
 					obj client.Object, opts ...client.GetOption) error {
@@ -312,7 +327,7 @@ func TestScanAbandonedVolumeCrsRechecksRace(t *testing.T) {
 
 		var pvLists int
 		c := crfake.NewClientBuilder().WithScheme(config.Scheme).
-			WithObjects(leakedCr(gcTestVolume, nil)).
+			WithObjects(abandonedCr(nil)).
 			WithInterceptorFuncs(interceptor.Funcs{
 				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList,
 					opts ...client.ListOption) error {
@@ -366,7 +381,7 @@ func TestScanAbandonedVolumeCrsLeavesOtherCrsAlone(t *testing.T) {
 	})
 
 	c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-		leakedCr(leaked, nil),
+		abandonedCr(nil),
 		stillBound, claimPvc("app", "data"),
 		justCreated,
 		leakedCr(manual, nil),
@@ -454,7 +469,7 @@ func TestVolumeReconcilerSweepsAbandonedCr(t *testing.T) {
 	freezeGcClock(t, gcTestNow)
 
 	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
-		WithObjects(leakedCr(gcTestVolume, nil)).Build()
+		WithObjects(abandonedCr(nil)).Build()
 	rec := record.NewFakeRecorder(16)
 	r := &VolumeReconciler{Client: c, Scheme: config.Scheme, ClusterClient: c, Recorder: rec}
 
@@ -486,7 +501,7 @@ func TestVolumeReconcilerSweepParksCrWithFinalizer(t *testing.T) {
 	freezeGcClock(t, gcTestNow)
 
 	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
-		WithObjects(leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
+		WithObjects(abandonedCr(func(v *v1alpha1.Volume) {
 			v.Finalizers = []string{config.Finalizer}
 		})).Build()
 	rec := record.NewFakeRecorder(16)
@@ -538,21 +553,85 @@ func TestVolumeReconcilerSweepKeepsYoungCr(t *testing.T) {
 
 func TestScanAbandonedVolumeCrs(t *testing.T) {
 	tests := []struct {
-		name         string
-		objects      []client.Object
-		volumeName   string
-		wantDeleted  bool
-		wantedEvents int
-		interceptors *interceptor.Funcs
+		name          string
+		objects       []client.Object
+		volumeName    string
+		wantDeleted   bool
+		wantEvents    map[string]int // event reason -> count
+		wantGoneSince string         // "", "recorded", "cleared", or the exact raw value
+		interceptors  *interceptor.Funcs
 	}{
 		{
-			// The issue #39 fixture: the claim is gone and no PV ever used
-			// the volume, so the CR (and with it the LVs it pins) goes.
-			name:         "leaked cr is reclaimed",
-			objects:      []client.Object{leakedCr(gcTestVolume, nil)},
-			volumeName:   gcTestVolume,
-			wantDeleted:  true,
-			wantedEvents: 1,
+			// The issue #39 fixture as a later pass sees it: the claim is
+			// gone, no PV ever used the volume, and the durable absence
+			// record of issue #308 has aged out, so the CR (and with it the
+			// LVs it pins) goes.
+			name:          "leaked cr with an aged gone-since record is reclaimed",
+			objects:       []client.Object{abandonedCr(nil)},
+			volumeName:    gcTestVolume,
+			wantDeleted:   true,
+			wantEvents:    map[string]int{"ReclaimedAbandonedVolumeCr": 1},
+			wantGoneSince: gcTestNow.Add(-volumeCrGcGracePeriod - time.Minute).Format(time.RFC3339),
+		},
+		{
+			// The KSA-03 acceptance test: the state a sweep sees after a PV
+			// lived and died within one sweep gap.  A single look must never
+			// delete - this pass records the absence and only reports.
+			name:          "never-observed leak survives its first sweep (report-only)",
+			objects:       []client.Object{leakedCr(gcTestVolume, nil)},
+			volumeName:    gcTestVolume,
+			wantGoneSince: "recorded",
+			wantEvents:    map[string]int{"AbandonedVolumeCrSuspected": 1},
+		},
+		{
+			// Inside the grace: the record says the absence started 5 min
+			// ago, so nothing may be deleted on this pass.
+			name: "absence recorded 5 minutes ago is kept",
+			objects: []client.Object{abandonedCr(func(v *v1alpha1.Volume) {
+				v.Annotations[config.PvGoneSinceAnnotation] = gcTestNow.Add(-5 * time.Minute).Format(time.RFC3339)
+			})},
+			volumeName:    gcTestVolume,
+			wantGoneSince: gcTestNow.Add(-5 * time.Minute).Format(time.RFC3339),
+		},
+		{
+			name: "an unparseable gone-since record is report-only",
+			objects: []client.Object{abandonedCr(func(v *v1alpha1.Volume) {
+				v.Annotations[config.PvGoneSinceAnnotation] = "yesterday"
+			})},
+			volumeName:    gcTestVolume,
+			wantGoneSince: "yesterday", // untouched: an ambiguous report edits nothing
+			wantEvents:    map[string]int{"AbandonedVolumeCrAmbiguous": 1},
+		},
+		{
+			name: "a future-dated gone-since record is report-only",
+			objects: []client.Object{abandonedCr(func(v *v1alpha1.Volume) {
+				v.Annotations[config.PvGoneSinceAnnotation] = gcTestNow.Add(time.Hour).Format(time.RFC3339)
+			})},
+			volumeName:    gcTestVolume,
+			wantGoneSince: gcTestNow.Add(time.Hour).Format(time.RFC3339),
+			wantEvents:    map[string]int{"AbandonedVolumeCrAmbiguous": 1},
+		},
+		{
+			// The record asserted a continuous absence; a PV proves that
+			// false, so it must go (together with any reclaim intent) while
+			// the observation retains the CR.
+			name: "a live pv clears the stale gone-since record",
+			objects: []client.Object{
+				abandonedCr(nil),
+				boundPv(gcTestVolume, gcTestVolume, "default", "smoke-thin"),
+			},
+			volumeName:    gcTestVolume,
+			wantGoneSince: "cleared",
+			wantEvents:    map[string]int{"RetainedByPvObservation": 1},
+		},
+		{
+			name: "a reappearing claim clears the stale gone-since record",
+			objects: []client.Object{
+				abandonedCr(nil),
+				claimPvc("default", "smoke-thin"),
+			},
+			volumeName:    gcTestVolume,
+			wantGoneSince: "cleared",
 		},
 		{
 			// Deleting the PV object is how an operator keeps a
@@ -699,17 +778,138 @@ func TestScanAbandonedVolumeCrs(t *testing.T) {
 			}
 
 			events := drainer(t, rec)
-			var reclaimEvents int
-			for _, event := range events {
-				if strings.Contains(event, "ReclaimedAbandonedVolumeCr") {
-					reclaimEvents++
-					if !strings.Contains(event, tc.volumeName) || !strings.Contains(event, gcTestClaim) {
-						t.Errorf("event does not name the volume and its claim: %s", event)
-					}
+			for reason, want := range tc.wantEvents {
+				if got := countEvents(events, reason); got != want {
+					t.Errorf("got %d %s events, want %d: %v", got, reason, want, events)
 				}
 			}
-			if reclaimEvents != tc.wantedEvents {
-				t.Errorf("got %d reclaim events, want %d: %v", reclaimEvents, tc.wantedEvents, events)
+			for _, event := range events {
+				if strings.Contains(event, "ReclaimedAbandonedVolumeCr") &&
+					(!strings.Contains(event, tc.volumeName) || !strings.Contains(event, gcTestClaim)) {
+					t.Errorf("reclaim event does not name the volume and its claim: %s", event)
+				}
+			}
+
+			if deleted {
+				return // the annotations of a deleted CR prove nothing
+			}
+			stamp := getGcVolume(t, c, tc.volumeName).Annotations[config.PvGoneSinceAnnotation]
+			switch tc.wantGoneSince {
+			case "":
+			case "recorded":
+				if stamp == "" {
+					t.Error("the first pass that saw the CR abandoned did not record the absence")
+				}
+			case "cleared":
+				if stamp != "" {
+					t.Errorf("a stale gone-since record survived: %q", stamp)
+				}
+			default:
+				if stamp != tc.wantGoneSince {
+					t.Errorf("gone-since annotation = %q, want %q", stamp, tc.wantGoneSince)
+				}
+			}
+		})
+	}
+}
+
+// --- reconcile-time stamping (issue #308, KSA-03) -------------------------
+
+// TestVolumeReconcileStampsPvObservation closes the KSA-03 trigger on the
+// observation side: a reconcile that sees the volume's PersistentVolume stamps
+// the durable evidence itself, with the sweep throttled away.  A PV that lives
+// and dies between two sweeps therefore only goes unrecorded if no reconcile
+// at all ran while it existed - and even that survives the sweep, which is
+// pinned by TestScanAbandonedVolumeCrsGoneSinceAnchorsGrace.
+func TestVolumeReconcileStampsPvObservation(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+	// Throttle the sweep away: within this test only the reconcile's own
+	// observation may write the annotation.
+	lastVolumeCrGcScan.Store(gcScanKey, gcTestNow)
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+		leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
+			v.CreationTimestamp = metav1.Time{Time: gcTestNow}
+		}),
+		boundPv(gcTestVolume, gcTestVolume, "default", "smoke-thin"),
+	).Build()
+	rec := record.NewFakeRecorder(16)
+	r := &VolumeReconciler{Client: c, Scheme: config.Scheme, ClusterClient: c, Recorder: rec}
+
+	reconcile := func() {
+		t.Helper()
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{
+			Name: gcTestVolume, Namespace: config.Namespace}}); err != nil {
+			t.Fatalf("reconcile with the volume's PersistentVolume present = %v, want nil", err)
+		}
+	}
+
+	reconcile()
+	if stamp := getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservedAnnotation]; stamp != gcTestNow.Format(time.RFC3339) {
+		t.Errorf("Volume annotation = %q, want %q", stamp, gcTestNow.Format(time.RFC3339))
+	}
+	if got := countEvents(drainer(t, rec), "RetainedByPvObservation"); got != 1 {
+		t.Errorf("got %d RetainedByPvObservation events, want 1", got)
+	}
+
+	// Idempotent: the annotation already exists, so a second reconcile must
+	// neither write again nor event again.
+	reconcile()
+	if got := countEvents(drainer(t, rec), "RetainedByPvObservation"); got != 0 {
+		t.Errorf("second reconcile re-stamped: %d events", got)
+	}
+}
+
+// The reconcile-time lookup is scoped to CRs the reclamation could ever judge:
+// a foreign-shaped name or a missing claimRef must not cost a PV Get, and a PV
+// under a foreign name must not retain anything.
+func TestVolumeReconcileStampsPvObservationScope(t *testing.T) {
+	tests := []struct {
+		name       string
+		volumeName string
+		pvName     string // "" = no PV object at all
+		wantStamp  bool
+	}{
+		{
+			name:       "provisioned name with its pv: stamped",
+			volumeName: gcTestVolume,
+			pvName:     gcTestVolume,
+			wantStamp:  true,
+		},
+		{
+			// The reconcile looks the PV up under the CR's name (the handle);
+			// a hand-written PV carrying the handle under another name is
+			// invisible here - the sweep's full list remains its stamping
+			// trigger.
+			name:       "pv under a foreign name is not stamped",
+			volumeName: gcTestVolume,
+			pvName:     "static-retain-pv",
+			wantStamp:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			freezeGcClock(t, gcTestNow)
+			lastVolumeCrGcScan.Store(gcScanKey, gcTestNow)
+
+			objects := []client.Object{leakedCr(tc.volumeName, func(v *v1alpha1.Volume) {
+				v.CreationTimestamp = metav1.Time{Time: gcTestNow}
+			})}
+			if tc.pvName != "" {
+				objects = append(objects, boundPv(tc.pvName, tc.volumeName, "default", "smoke-thin"))
+			}
+			c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(objects...).Build()
+			rec := record.NewFakeRecorder(16)
+			r := &VolumeReconciler{Client: c, Scheme: config.Scheme, ClusterClient: c, Recorder: rec}
+
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{
+				Name: tc.volumeName, Namespace: config.Namespace}}); err != nil {
+				t.Fatalf("reconcile = %v, want nil", err)
+			}
+			stamp := getGcVolume(t, c, tc.volumeName).Annotations[config.PvObservedAnnotation]
+			if (stamp != "") != tc.wantStamp {
+				t.Errorf("stamp = %q, wantStamp = %v", stamp, tc.wantStamp)
 			}
 		})
 	}
@@ -828,9 +1028,21 @@ func TestScanAbandonedVolumeCrsRetainsBoundThenDeletedCr(t *testing.T) {
 }
 
 // A Volume that was never bound keeps the reclaim behavior of issue #39: the
-// claim-evidence exemption must not turn into amnesia about real leaks.
+// claim-evidence exemption must not turn into amnesia about real leaks.  The
+// sequence is the durable one of issue #308: the first pass that finds the
+// CR abandoned records the absence and only reports, and a later pass -
+// after the record has aged past the grace period - reclaims it.
 func TestScanAbandonedVolumeCrsStillReclaimsNeverBoundCr(t *testing.T) {
-	freezeGcClock(t, gcTestNow)
+	oldClock := gcNow
+	setClock := func(ts time.Time) {
+		gcNow = func() time.Time { return ts }
+		lastVolumeCrGcScan.Delete(gcScanKey)
+	}
+	setClock(gcTestNow)
+	t.Cleanup(func() {
+		gcNow = oldClock
+		lastVolumeCrGcScan.Delete(gcScanKey)
+	})
 	ctx := context.Background()
 
 	const other = "pvc-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -847,13 +1059,244 @@ func TestScanAbandonedVolumeCrsStillReclaimsNeverBoundCr(t *testing.T) {
 	if stamp := getGcVolume(t, c, other).Annotations[config.PvObservedAnnotation]; stamp != "" {
 		t.Fatalf("a never-bound Volume was retained by a claim match: %q", stamp)
 	}
+	if stamp := getGcVolume(t, c, other).Annotations[config.PvGoneSinceAnnotation]; stamp != "" {
+		t.Fatalf("a CR whose claim is served by another PV was recorded as abandoned: %q", stamp)
+	}
 	if err := c.Delete(ctx, boundPv("pvc-11111111-2222-3333-4444-555555555555",
 		"pvc-11111111-2222-3333-4444-555555555555", "default", "smoke-thin")); err != nil {
 		t.Fatal(err)
 	}
 
-	reclaimed := scanAbandonedVolumeCrs(ctx, c, rec)
-	if !reclaimed[other] {
-		t.Error("the never-bound leaked Volume was not reclaimed")
+	// Pass 2: everything is gone now, but a single look never deletes -
+	// the absence is recorded and reported (issue #308).
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Errorf("the pass that first saw the leak reclaimed %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "AbandonedVolumeCrSuspected"); got != 1 {
+		t.Fatalf("got %d Suspected events, want 1", got)
+	}
+
+	// Pass 3, still inside the gone grace: kept.
+	setClock(gcTestNow.Add(volumeCrGcGracePeriod - time.Minute))
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Errorf("the leak was reclaimed inside the gone grace: %v", reclaimed)
+	}
+	if events := drainer(t, rec); len(events) != 0 {
+		t.Errorf("the waiting pass emitted events: %v", events)
+	}
+
+	// Past the grace anchored on the record: the never-bound leak is
+	// reclaimed exactly like before issue #308.
+	setClock(gcTestNow.Add(volumeCrGcGracePeriod + time.Minute))
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); !reclaimed[other] {
+		t.Errorf("the never-bound leaked Volume was not reclaimed: %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "ReclaimedAbandonedVolumeCr"); got != 1 {
+		t.Errorf("got %d reclaim events, want 1", got)
+	}
+}
+
+// --- durable gone-since anchor and delete preconditions (issue #308) -------
+
+func TestDecideGoneEvidence(t *testing.T) {
+	base := func(mutate func(*goneEvidenceInput)) goneEvidenceInput {
+		in := goneEvidenceInput{
+			Raw:         gcTestNow.Add(-time.Hour).Format(time.RFC3339),
+			Parsed:      gcTestNow.Add(-time.Hour),
+			Now:         gcTestNow,
+			GracePeriod: 15 * time.Minute,
+		}
+		if mutate != nil {
+			mutate(&in)
+		}
+		return in
+	}
+
+	tests := []struct {
+		name    string
+		in      goneEvidenceInput
+		want    reclaimVerdict
+		whyHint string
+	}{
+		{
+			name:    "no record yet: record the absence, do not delete",
+			in:      base(func(in *goneEvidenceInput) { in.Raw = "" }),
+			want:    reclaimRecord,
+			whyHint: "not durably recorded",
+		},
+		{
+			name: "aged record: proceed",
+			in:   base(nil),
+			want: reclaimProceed,
+		},
+		{
+			name: "record younger than the grace period: wait",
+			in: base(func(in *goneEvidenceInput) {
+				in.Parsed = gcTestNow.Add(-time.Minute)
+				in.Raw = in.Parsed.Format(time.RFC3339)
+			}),
+			want:    reclaimWait,
+			whyHint: "grace period",
+		},
+		{
+			name: "unparseable record: ambiguous",
+			in: base(func(in *goneEvidenceInput) {
+				in.Raw = "not-a-timestamp"
+				in.Parsed = time.Time{}
+				in.Unparseable = true
+			}),
+			want:    reclaimAmbiguous,
+			whyHint: "unparseable",
+		},
+		{
+			name: "future-dated record: ambiguous",
+			in: base(func(in *goneEvidenceInput) {
+				in.Parsed = gcTestNow.Add(time.Hour)
+				in.Raw = in.Parsed.Format(time.RFC3339)
+			}),
+			want:    reclaimAmbiguous,
+			whyHint: "future",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, why := decideGoneEvidence(tc.in)
+			if got != tc.want {
+				t.Errorf("decideGoneEvidence() = %v (%q), want %v", got, why, tc.want)
+			}
+			if tc.want == reclaimProceed && why != "" {
+				t.Errorf("a proceed verdict must not carry a reason, got %q", why)
+			}
+			if tc.whyHint != "" && !strings.Contains(why, tc.whyHint) {
+				t.Errorf("verdict reason %q does not mention %q", why, tc.whyHint)
+			}
+		})
+	}
+}
+
+// TestScanAbandonedVolumeCrsGoneSinceAnchorsGrace is the KSA-03 scenario end
+// to end: the CR is an hour old - far beyond the creation-time grace that
+// condemned Retain assets before the fix - but the absence was only first
+// observed now, so the sweep records and reports, waits out the grace
+// measured from THAT anchor, and only then deletes.
+func TestScanAbandonedVolumeCrsGoneSinceAnchorsGrace(t *testing.T) {
+	oldClock := gcNow
+	setClock := func(ts time.Time) {
+		gcNow = func() time.Time { return ts }
+		lastVolumeCrGcScan.Delete(gcScanKey)
+	}
+	setClock(gcTestNow)
+	t.Cleanup(func() {
+		gcNow = oldClock
+		lastVolumeCrGcScan.Delete(gcScanKey)
+	})
+	ctx := context.Background()
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
+		WithObjects(leakedCr(gcTestVolume, nil)).Build() // created an hour ago
+	rec := record.NewFakeRecorder(16)
+
+	// Pass 1 (PV gone for good just now, from the driver's point of view):
+	// report-only, the CR survives although it is an hour old.
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Fatalf("the pass that first saw the CR abandoned reclaimed %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "AbandonedVolumeCrSuspected"); got != 1 {
+		t.Errorf("got %d Suspected events, want 1", got)
+	}
+
+	// Inside the grace anchored on the record: kept, silently.
+	setClock(gcTestNow.Add(volumeCrGcGracePeriod - time.Minute))
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Errorf("reclaimed inside the gone-since grace: %v", reclaimed)
+	}
+	if events := drainer(t, rec); len(events) != 0 {
+		t.Errorf("the waiting pass emitted events: %v", events)
+	}
+
+	// Past the anchor: the delete runs.
+	setClock(gcTestNow.Add(volumeCrGcGracePeriod + time.Minute))
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); !reclaimed[gcTestVolume] {
+		t.Errorf("the aged abandoned CR was not reclaimed: %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "ReclaimedAbandonedVolumeCr"); got != 1 {
+		t.Errorf("got %d reclaim events, want 1", got)
+	}
+}
+
+// TestScanAbandonedVolumeCrsDeleteAbortsOnChangedCr covers the pre-delete
+// preconditions of issue #308: the fresh read must still find the exact CR
+// this pass judged.  A write between the scan list and the delete - whatever
+// it was - defers the verdict to the next pass.
+func TestScanAbandonedVolumeCrsDeleteAbortsOnChangedCr(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
+		WithObjects(abandonedCr(nil)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+				obj client.Object, opts ...client.GetOption) error {
+				if err := cl.Get(ctx, key, obj, opts...); err != nil {
+					return err
+				}
+				if v, ok := obj.(*v1alpha1.Volume); ok && key.Name == gcTestVolume {
+					v.SetResourceVersion("999999") // pretend anything wrote the CR
+				}
+				return nil
+			},
+		}).Build()
+
+	rec := record.NewFakeRecorder(16)
+	if reclaimed := scanAbandonedVolumeCrs(context.Background(), c, rec); len(reclaimed) != 0 {
+		t.Errorf("a CR that changed since the scan was reclaimed: %v", reclaimed)
+	}
+	if !exists(c, leakedCr(gcTestVolume, nil)) {
+		t.Error("Volume CR was deleted although its resourceVersion changed")
+	}
+	if events := drainer(t, rec); len(events) != 0 {
+		t.Errorf("no event may be recorded for an aborted reclaim, got %v", events)
+	}
+}
+
+// TestScanAbandonedVolumeCrsDeleteAbortsOnPreconditionConflict covers the
+// last window: a write that lands AFTER the verified pre-delete read.  The
+// delete itself carries UID and resourceVersion preconditions, so the API
+// server answers Conflict and the CR stays.
+func TestScanAbandonedVolumeCrsDeleteAbortsOnPreconditionConflict(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+
+	var pvcGets int
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
+		WithObjects(abandonedCr(nil)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+				obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					pvcGets++
+					if pvcGets == 2 {
+						// The very last check before the delete: behind the
+						// sweep's back, something writes the Volume CR.
+						victim := &v1alpha1.Volume{}
+						if err := cl.Get(ctx, client.ObjectKey{
+							Namespace: config.Namespace, Name: gcTestVolume}, victim); err == nil {
+							victim.Annotations["someone"] = "touched this CR"
+							_ = cl.Update(ctx, victim)
+						}
+					}
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	rec := record.NewFakeRecorder(16)
+	if reclaimed := scanAbandonedVolumeCrs(context.Background(), c, rec); len(reclaimed) != 0 {
+		t.Errorf("a CR written to during the pre-delete window was reclaimed: %v", reclaimed)
+	}
+	if !exists(c, leakedCr(gcTestVolume, nil)) {
+		t.Error("Volume CR was deleted although a write landed after the pre-delete read")
+	}
+	if events := drainer(t, rec); len(events) != 0 {
+		t.Errorf("no event may be recorded for an aborted reclaim, got %v", events)
 	}
 }
