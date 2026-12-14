@@ -3,6 +3,18 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.22.2 — 2026-12-14
+
+Follow-up release to the v0.22.1 GA click-through: the console form and
+the operator's entry text now tell the guided storage story end to end.
+
+### Changed
+
+- **The create form lost its no-op YAML tab (PR #391).**  Inside the console's create page the inactive tab content rendered below the form (a live YAML document under the Create button) while the tab itself showed nothing; the stock console YAML page and kubectl remain the document paths.
+- **The form lists only unclaimed disks (PR #393).**  The manual "add device id" entry is gone (a hand-typed id skipped all data detection), and disks the inventory reports as members of an existing volume group are no longer offered at all — "overwrite" on a running storage's member must not even be clickable.  Adopting an existing volume group (data kept) stays the documented kubectl flow.
+- **A fresh volume group gets its StorageClasses with the resource (PR #394).**  The form creates `<name>-linear` and `<name>-thin` (both expandable, Thin pool self-created on first use) unless unticked — one StorageClass serves exactly one volume group and is immutable, so there is nothing to "extend"; the option disappears when the typed volume group already exists.  VolumeSnapshotClasses bind to the driver, not to a volume group, and are untouched.
+- **The operator entry text walks the guided path (PR #395).**  The CSV longDescription replaces "you only need to add your own StorageClasses" with the real flow: Storage Setup → Create KubuSanStorage → inventorised disks → volume group + class pair.
+
 ## v0.22.1 — 2026-12-14
 
 Patch release on top of v0.22.0: two correctness fixes on the CSI and
