@@ -1,7 +1,7 @@
 # Documentation
 
 Numbered in reading order. The current guides (1, 2, 3, 5, 10, 12)
-describe the released driver; the dated records (4, 6, 7, 8, 9, 11)
+describe the released driver; the dated records (4, 6, 7, 8, 9, 11, 13)
 capture investigations and the release runbook at the time they were
 written — kept for their evidence, not as living documentation.
 
@@ -26,6 +26,7 @@ written — kept for their evidence, not as living documentation.
 | [8-stale-nbd0-connection-lifecycle.md](8-stale-nbd0-connection-lifecycle.md) | Issue #86: a stale `nbd0` connection to a gone export wedged reattachment — symptom, root cause, fix, live validation. |
 | [9-orphaned-snapshot-create-wedge.md](9-orphaned-snapshot-create-wedge.md) | Issue #93: an orphaned `Snapshot` CR stuck in creation blocked deletion of its origin volume — reproduction, root cause, fix, validation. |
 | [11-xfs-clone-duplicate-uuid.md](11-xfs-clone-duplicate-uuid.md) | PR #99: why XFS clone UUID regeneration silently never fired on the bare-metal lab, and what fixed it. |
+| [13-nbd-tls.md](13-nbd-tls.md) | Issue #374 step 1: the NBD transport-security capability matrix — measured qemu/kernel/nbd-client TLS capabilities with sources, the x509-over-userspace-proxy decision, and the implementation outline. |
 
 ## See also
 
