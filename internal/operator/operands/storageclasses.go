@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -60,6 +62,33 @@ const (
 // StorageClass names (administrators declare them), but a stolen
 // operand token still cannot make this operator write StorageClasses
 // for foreign drivers — every declaration is rejected before apply().
+//
+// Error handling is PER ENTRY (issue #326).  A single bad key used to
+// abort the whole set: one typo in one class silently held every other
+// declared class back — including the restore-on-upgrade the feature
+// exists for, because the pass returned before applying anything.  Now
+// every key is parsed and validated on its own; the errors of the
+// rejected entries are joined and returned ALONGSIDE the valid objects,
+// which the caller applies.  Loud is preserved (the joined error names
+// each offending key, Reconcile reports it and retries in 10 s), the
+// blast radius is not.
+//
+// Duplicate names (issue #326): two keys declaring the same
+// metadata.name used to be resolved by the sorted-key walk, so the
+// alphabetically last entry won and the other declaration was ignored
+// without a word.  Sorted order is deterministic but nobody's intent:
+// whichever of the two the operator picked, the administrator learned
+// nothing about the other half of their ConfigMap.  Neither "last wins"
+// nor "first wins" is defensible, so an ambiguous name is not applied
+// at all: every key involved is named in one error and NO entry with
+// that name is applied, until the administrator resolves the clash.
+// Everything else in the ConfigMap still converges — the same
+// per-entry rule as a malformed entry, and the same "bad declarations
+// fail loudly, they never guess" contract as the provisioner pin.
+//
+// Returns the objects to apply (in sorted key order, so the pass is
+// reproducible) and the joined per-entry errors, either of which may be
+// empty.
 func (r *Reconciler) declaredStorageClasses(ctx context.Context) ([]*unstructured.Unstructured, error) {
 	cm := &unstructured.Unstructured{}
 	cm.SetGroupVersionKind(configMapGVK())
@@ -86,39 +115,91 @@ func (r *Reconciler) declaredStorageClasses(ctx context.Context) ([]*unstructure
 	}
 	sort.Strings(keys)
 
-	var objs []*unstructured.Unstructured
+	// First pass: parse and validate each entry on its own, remembering
+	// which keys declare which name so the second pass can judge
+	// ambiguity without a second parse.
+	var errs []error
+	parsed := make(map[string]*unstructured.Unstructured, len(data))
+	byName := make(map[string][]string, len(data))
 	for _, key := range keys {
-		obj := &unstructured.Unstructured{}
-		if err := yaml.Unmarshal([]byte(data[key]), obj); err != nil {
-			return nil, fmt.Errorf("%s key %q: not valid YAML/JSON: %w",
-				StorageClassConfigMapName, key, err)
-		}
-		if obj.GetKind() != storageClassKind {
-			return nil, fmt.Errorf("%s key %q declares %q; only %s objects are accepted",
-				StorageClassConfigMapName, key, obj.GetKind(), storageClassKind)
-		}
-		if obj.GetName() == "" {
-			return nil, fmt.Errorf("%s key %q: the StorageClass declares no metadata.name",
-				StorageClassConfigMapName, key)
-		}
-		if obj.GetAPIVersion() != storageClassAPIVersion {
-			return nil, fmt.Errorf("%s key %q: apiVersion %q is not the canonical %s",
-				StorageClassConfigMapName, key, obj.GetAPIVersion(), storageClassAPIVersion)
-		}
-		provisioner, found, err := unstructured.NestedString(obj.Object, "provisioner")
+		obj, err := parseDeclaredStorageClass(key, data[key])
 		if err != nil {
-			return nil, fmt.Errorf("%s key %q: reading provisioner: %w",
-				StorageClassConfigMapName, key, err)
+			errs = append(errs, err)
+			continue
 		}
-		if !found || provisioner != config.Domain {
-			return nil, fmt.Errorf("%s key %q declares provisioner %q; only KubuSAN's own driver %q is accepted",
-				StorageClassConfigMapName, key, provisioner, config.Domain)
+		name := obj.GetName()
+		parsed[key] = obj
+		byName[name] = append(byName[name], key)
+	}
+
+	// Second pass, again in sorted key order: apply what is declared
+	// exactly once, and report every ambiguous name once (at its first
+	// key), naming all keys involved.
+	objs := make([]*unstructured.Unstructured, 0, len(parsed))
+	for _, key := range keys {
+		obj, ok := parsed[key]
+		if !ok {
+			continue
 		}
-		// Cluster-scoped regardless of what the declaration says.
-		obj.SetNamespace("")
+		declaredBy := byName[obj.GetName()]
+		if len(declaredBy) > 1 {
+			if declaredBy[0] == key {
+				errs = append(errs, duplicateClassError(obj.GetName(), declaredBy))
+			}
+			continue
+		}
 		objs = append(objs, obj)
 	}
-	return objs, nil
+	return objs, errors.Join(errs...)
+}
+
+// duplicateClassError is the per-entry report for a StorageClass name
+// declared by more than one key; it names every key involved so the
+// administrator knows which entries to reconcile, and says what the
+// operator did about it (apply none of them).
+func duplicateClassError(name string, keys []string) error {
+	quoted := make([]string, 0, len(keys))
+	for _, key := range keys {
+		quoted = append(quoted, strconv.Quote(key))
+	}
+	return fmt.Errorf("%s keys %s all declare the StorageClass %q; the declaration is ambiguous, so none of them is applied — keep one of them (or give them distinct metadata.name values)",
+		StorageClassConfigMapName, strings.Join(quoted, ", "), name)
+}
+
+// parseDeclaredStorageClass validates one ConfigMap entry: it must parse
+// as a canonical (storage.k8s.io/v1) StorageClass with a metadata.name
+// and the driver's own provisioner.  Errors name the key — a rejected
+// entry is reported as that key's problem, never as a mystery.
+func parseDeclaredStorageClass(key, manifest string) (*unstructured.Unstructured, error) {
+	obj := &unstructured.Unstructured{}
+	if err := yaml.Unmarshal([]byte(manifest), obj); err != nil {
+		return nil, fmt.Errorf("%s key %q: not valid YAML/JSON: %w",
+			StorageClassConfigMapName, key, err)
+	}
+	if obj.GetKind() != storageClassKind {
+		return nil, fmt.Errorf("%s key %q declares %q; only %s objects are accepted",
+			StorageClassConfigMapName, key, obj.GetKind(), storageClassKind)
+	}
+	if obj.GetName() == "" {
+		return nil, fmt.Errorf("%s key %q: the StorageClass declares no metadata.name",
+			StorageClassConfigMapName, key)
+	}
+	if obj.GetAPIVersion() != storageClassAPIVersion {
+		return nil, fmt.Errorf("%s key %q: apiVersion %q is not the canonical %s",
+			StorageClassConfigMapName, key, obj.GetAPIVersion(), storageClassAPIVersion)
+	}
+	provisioner, found, err := unstructured.NestedString(obj.Object, "provisioner")
+	if err != nil {
+		return nil, fmt.Errorf("%s key %q: reading provisioner: %w",
+			StorageClassConfigMapName, key, err)
+	}
+	if !found || provisioner != config.Domain {
+		return nil, fmt.Errorf("%s key %q declares provisioner %q; only KubuSAN's own driver %q is accepted",
+			StorageClassConfigMapName, key, provisioner, config.Domain)
+	}
+	// Cluster-scoped regardless of what the declaration says.
+	obj.SetNamespace("")
+	return obj, nil
 }
 
 // ensureDeclaredStorageClasses applies the administrator's declared
@@ -127,18 +208,22 @@ func (r *Reconciler) declaredStorageClasses(ctx context.Context) ([]*unstructure
 // without marker → leave to its owner.  It runs after the embedded
 // operand loop, so the CSIDriver the classes reference exists before
 // a provisioner first consults them.
+//
+// Rejected declarations (malformed, ambiguous) never hold the valid
+// ones back (issue #326): their per-entry errors are reported with the
+// result of the apply run, after everything applicable has converged.
 func (r *Reconciler) ensureDeclaredStorageClasses(ctx context.Context) error {
 	objs, err := r.declaredStorageClasses(ctx)
-	if err != nil {
-		return err
-	}
 	if len(objs) == 0 {
-		return nil
+		return err
 	}
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
 	logger.V(1).Info("reconciling administrator-declared storage classes",
 		"count", len(objs), "configMap", StorageClassConfigMapName)
 	var errs []error
+	if err != nil {
+		errs = append(errs, err)
+	}
 	for _, obj := range objs {
 		if err := r.apply(ctx, obj); err != nil {
 			errs = append(errs, fmt.Errorf("StorageClass %q: %w", obj.GetName(), err))
