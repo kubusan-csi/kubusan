@@ -257,11 +257,13 @@ Kubernetes-managed volumes using LVM.
 
 * the shared block device (SAN LUN) presented to every node that will
   serve storage
-* one shared LVM volume group created from it (`vgcreate --shared`)
-  after the driver is deployed — no host `lvmlockd`/`sanlock`
-  installation, no kernel-module or per-node LVM-identity handwork:
-  since v0.17 the driver containers run the lock stack and prepare
-  the hosts themselves
+* the volume group built from it is created *after* deploying: the
+  operator's Storage Setup form (console) or a `KubuSanStorage`
+  resource (kubectl) onboards the devices themselves, and the
+  one-command manual path (`vgcreate --shared`) stays documented —
+  no host `lvmlockd`/`sanlock` installation, no kernel-module or
+  per-node LVM-identity handwork: since v0.17 the driver containers
+  run the lock stack and prepare the hosts themselves
 * the external-snapshotter CRDs installed for snapshot support
 
 **After installing this operator** nothing else is required for the
@@ -270,9 +272,18 @@ the CSIDriver object, the default VolumeSnapshotClass (once the
 external-snapshotter CRDs exist), the aggregated `view` role and — on
 OpenShift — its own privileged SCC (`kubusan-node`) with the node
 service accounts granted; the built-in `privileged` SCC stays
-untouched. You only need to add your own
-StorageClasses; they encode site choices (volume group names, resize
-behavior).
+untouched.
+
+**To get usable StorageClasses** on OpenShift console 4.22 and newer,
+open this operator's **Storage Setup** tab → **Create KubuSanStorage**:
+the form lists the disks your LUNs expose (live device inventory),
+creates the volume group you name from the selected disks — raw ones,
+behind an explicit authorisation — and provisions the two
+StorageClasses that serve it (`<name>-linear`, `<name>-thin`, both
+expandable); the Thin pool appears on first use by itself. On plain
+Kubernetes or older consoles the same happens through the documented
+`KubuSanStorage` resource, plus StorageClasses you write by hand when
+you want different names or settings.
 """
 
 ALM_EXAMPLES = [
