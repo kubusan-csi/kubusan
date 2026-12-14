@@ -1350,7 +1350,12 @@ recording-rule table in docs/5, "Metrics".
 **Console dashboard (OpenShift, optional).**
 `kubectl apply -f deploy/kubernetes/metrics/dashboard.yaml` puts the
 stock VG/iostat/LUN dashboard into Observe → Dashboards; the schema
-constraints are in docs/5, "Metrics" ("Console dashboard").
+constraints are in docs/5, "Metrics" ("Console dashboard").  The two
+volume-group panels query the `kubusan_storage_vg_*` gauges, exported
+per KubuSanStorage resource: they stay empty until at least one
+storage onboarding exists - a volume group used purely through its
+StorageClass deliberately produces no series there, while the
+inventory panels keep listing its disks.
 
 ## What the driver and operator set up by themselves
 
