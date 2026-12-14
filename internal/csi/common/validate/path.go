@@ -10,6 +10,25 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// driverDevicePrefix is the device-mapper namespace the driver itself
+// creates — /dev/mapper/kubusan-upper-* and /dev/mapper/kubusan-lower-*
+// (internal/common/dm).  A request path that reaches outside the kubelet
+// root through a symlink is accepted exactly when it lands under this
+// prefix: the raw-block staging symlink names the dm wrapper deliberately
+// (issue #411), and no other landing is excused.  A package variable so
+// tests can fake the namespace without a real dm device; production
+// never reassigns it.
+var driverDevicePrefix = "/dev/mapper/kubusan-"
+
+// SetDriverDevicePrefixForTest replaces the driver device namespace that
+// Path's raw-block landing exception accepts and returns the restore
+// function.  Test seam only (see driverDevicePrefix).
+func SetDriverDevicePrefixForTest(prefix string) (restore func()) {
+	old := driverDevicePrefix
+	driverDevicePrefix = prefix
+	return func() { driverDevicePrefix = old }
+}
+
 // Path validates a file-system path handed to the driver by a CSI
 // request against the kubelet root directory (finding KSA-13, issue
 // #302).  `field` names the request field in the error message.
@@ -47,6 +66,21 @@ import (
 // root that is itself a symlink (/var/lib/kubelet -> /mnt/kubelet) is
 // confined by its resolved form as well, which is what makes a request
 // written through either spelling work while an escape still fails.
+//
+// One landing outside the root is legitimate: RAW BLOCK volumes.  The
+// driver stages a block volume by symlinking the staging path onto its
+// own device-mapper wrapper (NodeStageVolume does
+// os.Symlink(volume.Status.Path, stagingTargetPath), and publish chains
+// a symlink through it), so the kubelet-shaped request path — staging
+// dir under the root, device symlink inside it — resolves to
+// /dev/mapper/kubusan-upper-<volume>, outside the root BY DESIGN (the
+// supported shape, issue #411).  A containment failure that came
+// through a symlink is therefore accepted when the RESOLVED path lies
+// under the driver's dm namespace (driverDevicePrefix).  The exception
+// is name-scoped to the prefix the driver itself creates: an escape to
+// any other target, /dev included, stays refused.  A dangling symlink
+// keeps the ordinary rule — its not-yet-existing tail is judged
+// verbatim, so it is accepted under the root like any missing leaf.
 func Path(p, root, field string) error {
 	if p == "" {
 		return status.Errorf(codes.InvalidArgument, "%s cannot be empty", field)
@@ -83,6 +117,12 @@ func Path(p, root, field string) error {
 		return nil
 	}
 	if resolved != clean {
+		// The failure came through a symlink.  Raw-block volumes
+		// legitimately land on the driver's own dm wrapper (see the
+		// Path doc); anything else that resolves out is an escape.
+		if driverDevicePrefix != "" && strings.HasPrefix(resolved, driverDevicePrefix) {
+			return nil
+		}
 		return status.Errorf(codes.InvalidArgument,
 			"%s %q leads outside the kubelet root %s through a symbolic link", field, p, root)
 	}
