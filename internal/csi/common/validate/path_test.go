@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package validate
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// Finding KSA-13 (issue #302): every path a CSI request supplies is
+// acted on by the privileged node plugin, so Path must refuse anything
+// that leaves the kubelet root — including the two shapes that hide from
+// a naive check: a ".." element behind a prefix that looks legitimate,
+// and a sibling whose name merely starts with the root's name.
+
+const testRoot = "/var/lib/kubelet"
+
+func TestPathAcceptsKubeletPaths(t *testing.T) {
+	tests := []struct {
+		name string
+		root string
+		path string
+	}{
+		{"staging globalmount", testRoot, "/var/lib/kubelet/plugins/kubernetes.io/csi/driver/volumes/0a1b2c3d/globalmount"},
+		{"pod mount target", testRoot, "/var/lib/kubelet/pods/6f1e2d3c-0b0a-4567-89ab-cdef01234567/volumes/kubernetes.io~csi/pvc-1/mount"},
+		{"pod volumeDevices symlink target", testRoot, "/var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/publish/pvc-1/6f1e2d3c"},
+		{"openshift node plugin path", testRoot, "/var/lib/kubelet/plugins/kubusan-node/socket"},
+		{"custom root", "/srv/kubelet", "/srv/kubelet/pods/uid/volumes/kubernetes.io~csi/pvc-1/mount"},
+		{"root with trailing slash", testRoot + "/", "/var/lib/kubelet/pods/uid/mount"},
+		{"path with redundant separators", testRoot, "/var/lib/kubelet//pods/uid/./mount"},
+		{"tail that does not exist yet", testRoot, "/var/lib/kubelet/pods/uid/volumes/kubernetes.io~csi/pvc-nothing/mount"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := Path(tc.path, tc.root, "target path"); err != nil {
+				t.Errorf("Path(%q, %q) = %v, want nil", tc.path, tc.root, err)
+			}
+		})
+	}
+}
+
+func TestPathRejectsEscapes(t *testing.T) {
+	tests := []struct {
+		name     string
+		root     string
+		path     string
+		wantCode codes.Code
+		wantMsg  string // substring; names the field
+	}{
+		{"empty", testRoot, "", 0, "cannot be empty"},
+		{"relative", testRoot, "pods/uid/mount", 0, "absolute path"},
+		{"dot-relative", testRoot, "./pods/uid/mount", 0, "absolute path"},
+		{"traversal from the root", testRoot, "/var/lib/kubelet/../../etc/shadow", 0, "parent-directory element"},
+		{"leading traversal", testRoot, "../../etc/shadow", 0, "absolute path"},
+		{"embedded traversal", testRoot, "/etc/passwd/../../var/lib/kubelet/x", 0, "parent-directory element"},
+		{"parent link then traversal", testRoot, "/var/lib/kubelet/pods/../../etc/shadow", 0, "parent-directory element"},
+		// The boundary case: string-prefix confinement would accept
+		// this, path-element confinement does not.
+		{"sibling with the root as name prefix", testRoot, "/var/lib/kubelet-evil/pvc-1/mount", 0, "kubelet root"},
+		{"root itself", testRoot, testRoot, 0, "kubelet root"},
+		{"outside", testRoot, "/etc/shadow", 0, "kubelet root"},
+		{"filesystem root", testRoot, "/", 0, "kubelet root"},
+		{"host root under a custom root", "/srv/kubelet", "/etc", 0, "kubelet root"},
+		{"empty root rejects everything", "", testRoot + "/pods/uid/mount", codes.Internal, "no kubelet root"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.wantCode
+			if want == 0 {
+				want = codes.InvalidArgument
+			}
+			err := Path(tc.path, tc.root, "target path")
+			if err == nil {
+				t.Fatalf("Path(%q, %q) = nil, want rejection", tc.path, tc.root)
+			}
+			if got := status.Code(err); got != want {
+				t.Errorf("code = %v, want %v (%v)", got, want, err)
+			}
+			if want == codes.InvalidArgument && !strings.Contains(err.Error(), "target path") {
+				t.Errorf("error must name the request field: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Errorf("error = %v, want it to mention %q", err, tc.wantMsg)
+			}
+		})
+	}
+}
+
+// A symlink anywhere along the path may not lead out of the root; a
+// path whose last elements simply do not exist yet is still fine.
+func TestPathSymlinkConfinement(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	link := filepath.Join(root, "pods")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	inner := filepath.Join(root, "plugins")
+	if err := os.MkdirAll(inner, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	innerLink := filepath.Join(inner, "kubusan-node")
+	if err := os.Symlink(filepath.Join(root, "real-node"), innerLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "real-node"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{"through an escaping symlink", filepath.Join(link, "uid", "volumes", "kubernetes.io~csi", "pvc-1", "mount"), true},
+		{"at the escaping symlink itself", link, true},
+		{"through a symlink that stays inside", filepath.Join(innerLink, "socket"), false},
+		{"plain path inside the root", filepath.Join(inner, "kubernetes.io", "pvc-1", "globalmount"), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Path(tc.path, root, "staging target path")
+			if tc.wantErr && err == nil {
+				t.Fatalf("Path(%q) = nil, want rejection", tc.path)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Path(%q) = %v, want nil", tc.path, err)
+			}
+			if tc.wantErr && !strings.Contains(err.Error(), "symbolic link") {
+				t.Errorf("error = %v, want it to name the symbolic link", err)
+			}
+		})
+	}
+}
+
+// A root that is itself a symlink is a legitimate installation (an
+// admin moved the kubelet data directory); either spelling of a path
+// under it is valid, and neither may escape the resolved root.
+func TestPathSymlinkedRoot(t *testing.T) {
+	realRoot := t.TempDir()
+	parent := t.TempDir()
+	link := filepath.Join(parent, "kubelet")
+	if err := os.Symlink(realRoot, link); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, root := range []string{link, realRoot} {
+		inside := filepath.Join(link, "pods", "uid", "mount")
+		if err := Path(inside, root, "target path"); err != nil {
+			t.Errorf("Path(%q, %q) with root %q = %v, want nil", inside, root, root, err)
+		}
+		resolvedInside := filepath.Join(realRoot, "pods", "uid", "mount")
+		if err := Path(resolvedInside, root, "target path"); err != nil {
+			t.Errorf("Path(%q, %q) with root %q = %v, want nil", resolvedInside, root, root, err)
+		}
+	}
+
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := Path(elsewhere, link, "target path"); err == nil {
+		t.Errorf("Path(%q, %q) = nil, want rejection", elsewhere, link)
+	}
+}

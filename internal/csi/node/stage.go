@@ -41,6 +41,11 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if req.StagingTargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify staging target path")
 	}
+	// Finding KSA-13, issue #302: this path becomes a mount target with
+	// the host's mount namespace, so it must stay inside the kubelet root.
+	if err := s.validatePath(req.StagingTargetPath, "staging target path"); err != nil {
+		return nil, err
+	}
 
 	if err := validate.ValidateVolumeCapability(req.VolumeCapability); err != nil {
 		return nil, err
@@ -302,6 +307,11 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 
 	if req.StagingTargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "must specify staging target path")
+	}
+	// Finding KSA-13, issue #302: teardown unmounts and removes this
+	// path, so an unconfined one is an unconfined destructive operation.
+	if err := s.validatePath(req.StagingTargetPath, "staging target path"); err != nil {
+		return nil, err
 	}
 
 	// unmount file system, if necessary

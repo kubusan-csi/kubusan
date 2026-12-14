@@ -84,7 +84,12 @@ func (s *NodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVo
 	// The staging target path is optional (CSI): kubelet omits it
 	// when the volume was published and expand is invoked through
 	// the published path.  Nothing below strictly needs it — ext
-	// grows on the device, xfs falls back to the device form.
+	// grows on the device, xfs falls back to the device form.  When it
+	// IS present it must stay inside the kubelet root (finding KSA-13,
+	// issue #302): xfs_growfs is pointed at it below.
+	if err := s.validateOptionalPath(req.StagingTargetPath, "staging target path"); err != nil {
+		return nil, err
+	}
 
 	// The volume capability is optional (CSI): kubelet omits it when
 	// the expansion arrives through a path it already published.

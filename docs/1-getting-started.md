@@ -1726,6 +1726,14 @@ invalid value is logged at startup and the default is kept.
 | `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `node-controller-manager` | `true`/`1`/`yes`/`on` turns in-driver auto-extension off (for hosts where `dmeventd` runs the LVM policy itself). |
 | `KUBUSAN_HOST_CMD_TIMEOUT` | `300` (whole seconds) | all workloads running LVM commands | Hard bound on every host command — one hung `lvs` must not wedge a volume's reconciles forever. `0` removes the bound; commands that legitimately run for hours (large `dd` clone population, `blkdiscard`) are exempt. |
 | `KUBUSAN_DEV_LOGS` | unset | all workloads | `true` selects development-mode logging (stack traces on warnings); intended for debugging, not for production. |
+| `KUBUSAN_KUBELET_ROOT_DIR` | `/var/lib/kubelet` | `csi-node-plugin` | The kubelet root that every path a node request carries — staging and publish targets, the stats volume path, the staging path of an expansion — must stay inside. Shipped clusters never need it: kubelet keeps its volume paths under this root on Kubernetes and OpenShift alike. Set it only for a kubelet started with a relocated `--root-dir`; a rejected request names the root, so a typo is visible in the kubelet log. |
+
+The node plugin checks every request path against that root before it
+mounts, unmounts or removes anything, and it serves its gRPC interface
+on a socket created 0700 inside a 0750 directory — only the plugin's own
+user and (as root) kubelet can drive it, so a process that reaches the
+path cannot issue mounts through the privileged plugin
+([issue #302](https://github.com/kubusan-csi/kubusan/issues/302)).
 
 Auto-extension is a safety valve, not a capacity mechanism: without
 snapshots a pool can never outrun its volumes, and the realistic
