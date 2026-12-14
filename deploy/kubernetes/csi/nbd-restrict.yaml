@@ -98,9 +98,11 @@
 #   * Pod traffic that reaches the port with a NODE source address -
 #     e.g. SNATed through a Service or a hostNetwork pod - is
 #     indistinguishable from the data path and stays allowed.
-#   * The traffic itself remains unauthenticated and unencrypted;
-#     containment narrows WHO can connect, not WHAT travels.  An
-#     authenticated, encrypted transport is the planned follow-up.
+#   * The traffic itself remains unauthenticated and unencrypted while
+#     the KUBUSAN_NBD_TLS gate is disabled (the shipped default);
+#     containment narrows WHO can connect, not WHAT travels.  The
+#     TLS-x509 transport has shipped behind that gate (issue #374,
+#     docs/13-nbd-tls.md) — enable it to protect the wire itself.
 #   * CNIs without NetworkPolicy enforcement change nothing (nothing
 #     breaks, nothing is restricted).  Filter on the hosts instead:
 #     per-node nftables in the forward chain dropping TCP 10809

@@ -113,8 +113,9 @@ Notes per row:
   and auto-extended (probe every 30 s, grow at 95 % usage; see the
   Tuning section in docs/1).
 - **Performance characteristics** — Thin: full-speed local I/O on the
-  node that owns the pool; remote nodes pay an NBD hop (unauthenticated
-  TCP today — see [SECURITY.md](../SECURITY.md) and
+  node that owns the pool; remote nodes pay an NBD hop (plaintext TCP
+  unless the `KUBUSAN_NBD_TLS` gate is enabled — see
+  [SECURITY.md](../SECURITY.md) and
   [docs/2](2-architecture.md#nbd-data-path)); copy-on-write onto the
   shared pool adds occasional write amplification. Linear: native LVM
   activation everywhere and no thin metadata in the I/O path; the

@@ -44,22 +44,41 @@ the docs:
   with the provided RBAC manifests.
 - [docs/5-operator.md](docs/5-operator.md) — the OLM operator path.
 
-## Known exposure: unauthenticated NBD inside the cluster network
+## Known exposure: the NBD data path and its TLS gate
 
-Until the planned TLS/authentication work lands, the KubuSAN NBD
-data path is **unauthenticated**: the `qemu-storage-daemon` sidecar of
-each `node-controller-manager` pod serves NBD exports on TCP port
-**10809**, bound to all interfaces of the pod network, without TLS and
-without authentication.  Anything that can route to a
-`node-controller-manager` pod IP on that port can enumerate the
-exports and, for every volume currently exported (RWX consumers,
-KubeVirt live migration), **read and write its raw bytes** — other
-tenants' data — and additionally attack the NBD server itself (a QEMU
-parser bug means node-adjacent code execution in a privileged
+The KubuSAN NBD data path speaks TLS-x509 since issue #374 — behind
+the **`KUBUSAN_NBD_TLS` feature gate, shipped `disabled`** and staying
+the default until the documented minor-version flip.  Until the gate
+is enabled, the posture below is in force verbatim: the
+`qemu-storage-daemon` sidecar of each `node-controller-manager` pod
+serves NBD exports on TCP port **10809**, bound to all interfaces of
+the pod network, without TLS and without authentication.  Anything
+that can route to a `node-controller-manager` pod IP on that port can
+enumerate the exports and, for every volume currently exported (RWX
+consumers, KubeVirt live migration), **read and write its raw bytes**
+— other tenants' data — and additionally attack the NBD server itself
+(a QEMU parser bug means node-adjacent code execution in a privileged
 sidecar).  This is a cluster-internal data confidentiality and
 integrity exposure, not a privilege escalation: the driver already
 runs privileged on every node, so anyone who can place arbitrary pods
 in the cluster effectively owns its storage either way.
+
+With `KUBUSAN_NBD_TLS=enabled` (set on the operator; it generates the
+cluster CA and key material as the Secret `kubusan-nbd-tls` and wires
+both ends — decision record [docs/13-nbd-tls.md](docs/13-nbd-tls.md)),
+none of that survives the wire: the NBD server rejects every plaintext
+option (`NBD_REP_ERR_TLS_REQD`), admits only clients presenting a
+certificate from the cluster CA through a default-deny `authz-list`
+(`CN=kubusan-node`), and the client verifies the server certificate
+against the same CA; the TLS endpoint on the client is nbd-client's
+embedded userspace proxy, so no kernel support is required.  What the
+enabled gate does **not** buy, honestly: per-export authorization
+(qemu gates *connections*, not exports — an accepted cluster client
+can name any served export; docs/13 section c states the deviation
+and its residual risk), and a flip that preserves running attachments
+(re-enabling restarts qemu-storage-daemon, so the cutover rides the
+documented drain handshake like a version upgrade; the rollout proof
+is open work tracked on #374).
 
 Trust-model boundary as of issue #317 (KSA-02): **containment ships by
 default; pod placement is no longer the whole boundary.**  Both
@@ -79,23 +98,24 @@ without that selector get the additive relaxation companion
 (node subnets as ipBlocks), and the operand reconciler maintains the
 policy on operator installs, gated on the networking API's presence.
 The listener additionally bounds its connection count
-(`KUBUSAN_NBD_MAX_CONNECTIONS`, default 1024) so the unauthenticated
-port cannot be trivially exhausted.  The post-install acceptance run
+(`KUBUSAN_NBD_MAX_CONNECTIONS`, default 1024) so the port cannot be
+trivially exhausted.  The post-install acceptance run
 for this policy — and for the monitoring wiring it interacts with —
 is canonical in
 [docs/1-getting-started.md](docs/1-getting-started.md#acceptance-monitoring-and-isolation).
 
-What the default does **not** close, honestly:
+What the default (gate **disabled**) does **not** close:
 
 - **Nothing travels authenticated or encrypted on the wire.**  The
   policy narrows *who* can connect; it does not verify or protect the
-  bytes.  An authenticated, encrypted transport (with a migration
-  that preserves in-flight I/O) is the planned follow-up work item
-  tracked from this section — until it lands, any allowed source
-  (every node) reads and writes every export.
+  bytes.  The encrypted transport has shipped but is opt-in until the
+  gate flip named at the top of this section — until then, any allowed
+  source (every node) reads and writes every export.
 - **Traffic that reaches the port with a node source address** —
   SNATed through a Service, or from a `hostNetwork` pod — is
-  indistinguishable from the data path and stays allowed.
+  indistinguishable from the data path and stays allowed.  (With the
+  gate enabled such traffic additionally needs the cluster client
+  certificate, so this hole closes as a side effect.)
 - **CNIs without NetworkPolicy enforcement** apply nothing; filter on
   the hosts instead — per-node nftables rules dropping TCP 10809
   toward the pod network unless the source is a node address,
