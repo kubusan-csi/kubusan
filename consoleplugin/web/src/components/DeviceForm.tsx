@@ -37,6 +37,11 @@
 // flow - the serving classes stay untouched).  VolumeSnapshotClasses
 // span the driver, never per VG, so the form never touches them.
 //
+// GA click-through follow-up 4: enableSetup arrives ticked (the form
+// exists for the guided create; un-ticking keeps the declaration
+// read-only) and the lvmVolumeGroup cross-reference line is gone as
+// redundancy - the StorageClass pairing is this form's own job.
+//
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
 // holds no kubeconfig and no RBAC), and the document is created with
@@ -144,7 +149,10 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   const [crName, setCrName] = useState(DEFAULT_CR_NAME);
   const [vgName, setVgName] = useState("");
   const [metadataSize, setMetadataSize] = useState("");
-  const [enableSetup, setEnableSetup] = useState(false);
+  // Onboarding authorisation defaults ON: the form's whole purpose is
+  // the guided create (un-ticking keeps the resource read-only, and
+  // nothing mutates without declared devices either way).
+  const [enableSetup, setEnableSetup] = useState(true);
   // selections: { wwID -> { selected, allow } }
   const [selections, setSelections] = useState<
     Record<string, DeviceSelection>
@@ -293,10 +301,6 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           placeholder="kubusan-vg"
           onChange={(_e, value) => setVgName(value)}
         />
-        <p>
-          Must match the lvmVolumeGroup parameter of the StorageClasses
-          that will use it (docs/1).
-        </p>
       </FormGroup>
       <FormGroup label="LVM metadata area size, MiB (optional)">
         <TextInput
@@ -316,9 +320,9 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         onChange={(_e, checked) => setEnableSetup(checked)}
       />
       <p>
-        Until this is set the operator stays strictly read-only; turning
-        it on allows pvcreate/vgcreate/vgextend on the devices listed
-        below.
+        While ticked (the default) the operator may run
+        pvcreate/vgcreate/vgextend on the devices listed below; untick
+        to create a strictly read-only declaration.
       </p>
       {vgName && !vgExists ? (
         <>
