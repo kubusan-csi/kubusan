@@ -3,6 +3,24 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.22.1 — 2026-12-14
+
+Patch release on top of v0.22.0: two correctness fixes on the CSI and
+Linear-population paths, the 2026-12 advisory baseline, and the web
+console form rebuilt for the Module-Federation contract OCP 4.22
+requires.
+
+### Fixed
+
+- **Node publish verifies identity and mode before acking (issue #299, PR #380).**  `NodePublishVolume` now confirms the mount actually carries the requested volume and the requested read-only mode before reporting success, and staging retries converge instead of accumulating duplicate mounts.
+- **Deleting a Linear volume no longer wedges; expansion no longer acks too early (issues #306, #305, PR #384).**  Deletion first quiesces population device work: the node cancels the background copy/zeroing (worker keys now carry the volume UID, so a recreated name can never adopt the old worker) and takes the LV down before the cluster releases the population label or removes the LV — the permanent `lvremove`-fails-on-active-LV wedge from the 2026-12 assessment is gone, and manager restarts converge.  Linear expansion additionally waits for the tail zeroing to complete before `ControllerExpandVolume` returns success.
+- **Advisory baseline (issue #331, PR #381).**  `golang.org/x/net` raised to v0.64.0 and the Go baseline to 1.26.12, clearing the KSA-31 finding.
+
+### Changed
+
+- **The console device form is a Module-Federation plugin (issues #385, #383, PR #387).**  OpenShift 4.22 removed the last support for non-MFE plugin manifests; the hand-written form of v0.22.0 was therefore never loadable by the console.  The form (inventory-driven device checkboxes, the `allowExistingContent` gate, the YAML tab) is rebuilt with the console plugin SDK (React 18/PF6) on the official 4.22 toolchain; the assets are rebuilt from source in the image build, reproducibility is a CI gate, and the release version is stamped into the plugin manifest (the console's cache key).  Requires OCP console ≥ 4.22.
+- **Operator page: Storage Setup first (PR #386).**  The console renders the provided-API cards and the CR tabs in the CSV's owned order; KubuSanStorage now leads, and its description presents the convenient setup path (the device form) alongside the opt-in guarantees.
+
 ## v0.22.0 — 2026-12-13
 
 ### Added
