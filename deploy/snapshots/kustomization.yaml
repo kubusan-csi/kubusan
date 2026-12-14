@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Snapshot feature for KubuSAN (issue #323): the default
+# VolumeSnapshotClass plus the csi-snapshotter sidecar, on top of the
+# volume-only base.
+#
+# The VolumeSnapshotClass is deliberately NOT part of the base
+# (neither csi/ nor deploy/kubernetes/kustomization.yaml): it
+# requires the external-snapshotter CRDs (snapshot.storage.k8s.io),
+# which plain Kubernetes does not ship, and `kubectl apply -k
+# deploy/kubernetes` must succeed without them.  The CRDs are present
+# on OpenShift (Cluster Storage operator) and installable upstream;
+# see docs/1-getting-started.md, Step 1B.  The sidecar moved with the
+# class so the volume-only controller pod runs no container whose
+# APIs may not exist (and no crash-less stream of failed watches
+# through its log).
+#
+# This is a complete install tree like deploy/openshift: install WITH
+# snapshot support instead of deploy/kubernetes:
+#
+#     kubectl apply -k deploy/snapshots
+#
+# (NOT in addition to it — it contains the base.  It lives next to,
+# not inside, deploy/kubernetes because kustomize refuses a build that
+# includes its own ancestor directory.)  Users of the plain base add
+# the feature with the same command once the CRDs exist: it is a
+# superset apply that re-declares the base unchanged and rolls the
+# controller Deployment out with the added sidecar.  On the OLM path
+# these same objects ride the render (config/operator lists this
+# directory), where the operand reconciler already defers the
+# VolumeSnapshotClass until the CRDs arrive (docs/5-operator.md).
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../kubernetes
+  - volume_snapshot_class.yaml
+
+patches:
+  # Put the csi-snapshotter sidecar back into the controller plugin
+  # at the very list index it held before the split, so renders of
+  # the full set (config/operator, deploy/openshift) match the
+  # pre-overlay bytes.
+  - target:
+      kind: Deployment
+      name: csi-controller-plugin
+    path: csi-snapshotter-sidecar.yaml
+
+replacements:
+  # The base's `labels` transformer only reaches objects inside the
+  # base build, so the class would render unlabeled; copy the
+  # release-pinned version label off a base object (the CSIDriver,
+  # which every render carries) instead of repeating the version
+  # string here — release.sh only bumps
+  # deploy/kubernetes/kustomization.yaml.
+  - source:
+      kind: CSIDriver
+      name: kubusan.io
+      fieldPath: metadata.labels.app\.kubernetes\.io/version
+    targets:
+      - select:
+          kind: VolumeSnapshotClass
+          name: kubusan.io
+        fieldPaths:
+          - metadata.labels.app\.kubernetes\.io/version
+        options:
+          create: true
