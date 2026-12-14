@@ -5,12 +5,9 @@ package nbd
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/digitalocean/go-qemu/qmp"
 )
 
 // The duplicate-guard hardening pins.  Today q-s-d is restarted in lockstep
@@ -63,16 +60,11 @@ type fakeQmp struct {
 	queryBlockReqs int      // query-block requests seen; a real q-s-d answers []
 }
 
-var _ qmp.Monitor = (*fakeQmp)(nil)
+var _ qmpRunner = (*fakeQmp)(nil)
 
-func (f *fakeQmp) Connect() error    { return nil }
 func (f *fakeQmp) Disconnect() error { return nil }
 
-func (f *fakeQmp) Events(context.Context) (<-chan qmp.Event, error) {
-	return nil, errors.New("fake QMP does not stream events")
-}
-
-func (f *fakeQmp) Run(cmd []byte) ([]byte, error) {
+func (f *fakeQmp) Run(_ context.Context, cmd []byte) ([]byte, error) {
 	s := string(cmd)
 	switch {
 	case strings.Contains(s, "query-block-exports"):
@@ -145,7 +137,7 @@ func joinExports(exports []blockExportInfo) string {
 func useFakeQmp(t *testing.T, f *fakeQmp) {
 	t.Helper()
 	old := connectQmp
-	connectQmp = func() (*qemuStorageDaemonMonitor, error) {
+	connectQmp = func(context.Context) (*qemuStorageDaemonMonitor, error) {
 		return &qemuStorageDaemonMonitor{monitor: f}, nil
 	}
 	t.Cleanup(func() { connectQmp = old })
@@ -402,9 +394,7 @@ func TestQueryNamedBlockNodesRealShape(t *testing.T) {
 // replyOnce answers every command with one canned reply.
 type replyOnce struct{ reply string }
 
-func (r replyOnce) Connect() error    { return nil }
 func (r replyOnce) Disconnect() error { return nil }
-func (r replyOnce) Events(context.Context) (<-chan qmp.Event, error) {
-	return nil, errors.New("no events")
+func (r replyOnce) Run(context.Context, []byte) ([]byte, error) {
+	return []byte(r.reply), nil
 }
-func (r replyOnce) Run([]byte) ([]byte, error) { return []byte(r.reply), nil }
