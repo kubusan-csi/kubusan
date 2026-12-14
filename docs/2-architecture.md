@@ -309,6 +309,12 @@ for both volume types.  What differs is the last step:
 
 - **Block** volumes are done there — consumers see the grown device
   directly, so the controller answers `NodeExpansionRequired=false`.
+  Note that the table swap re-derives the device's kernel read-only
+  state from the new table and thereby clears a `BLKROSET` a read-only
+  publish had set; the node controller re-applies and verifies
+  read-only immediately after the resume for volumes whose access modes
+  declare read-only (issue #300, see [docs/1, "Read-only
+  mounts"](1-getting-started.md#read-only-mounts)).
 - **Filesystem** volumes additionally need the file system grown to the
   device.  The controller answers `NodeExpansionRequired=true` and
   kubelet calls `NodeExpandVolume` on the consuming node
