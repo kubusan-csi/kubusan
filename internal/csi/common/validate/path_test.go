@@ -166,3 +166,97 @@ func TestPathSymlinkedRoot(t *testing.T) {
 		t.Errorf("Path(%q, %q) = nil, want rejection", elsewhere, link)
 	}
 }
+
+// Issue #411: a raw-block volume is staged by symlinking the staging
+// path onto the driver's own device-mapper wrapper, so a symlink that
+// lands under the driver's dm namespace is the supported shape and must
+// be accepted once the device exists.  The exception is name-scoped to
+// the prefix the driver itself creates; every other landing outside the
+// root stays refused, and a dangling symlink keeps the ordinary
+// not-yet-existing-tail rule unchanged.
+func TestPathBlockLandingOnDriverDevice(t *testing.T) {
+	dmDir := filepath.Join(t.TempDir(), "mapper")
+	restore := SetDriverDevicePrefixForTest(filepath.Join(dmDir, "kubusan-"))
+	defer restore()
+
+	root := t.TempDir()
+	if err := os.MkdirAll(dmDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	write := func(p string) string {
+		t.Helper()
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// Plain files stand in for the dm devices; Path only resolves.
+	upper := write(driverDevicePrefix + "upper-pvc-1")
+	lower := write(driverDevicePrefix + "lower-pvc-1")
+	// A name in the same directory without the driver prefix is not
+	// part of the driver's namespace.
+	foreign := write(filepath.Join(dmDir, "system-disk"))
+
+	stageDir := filepath.Join(root, "plugins/kubernetes.io/csi/driver/volumes/0a1b")
+	if err := os.MkdirAll(stageDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	land := func(name, target string) string {
+		t.Helper()
+		p := filepath.Join(stageDir, name)
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{"staging symlink onto the upper device", land("globalmount", upper), false},
+		{"staging symlink onto the lower device", land("lowermount", lower), false},
+		{"chain through the staging symlink", land("chain", filepath.Join(stageDir, "globalmount")), false},
+		{"dangling symlink onto the device namespace", land("gone", driverDevicePrefix+"upper-pvc-removed"), false},
+		{"dangling symlink to a foreign path", land("gone-elsewhere", "/nonexistent/kubusan-thing"), false},
+		{"symlink into the dm directory outside the prefix", land("foreign", foreign), true},
+		{"symlink to a plain outside file", land("etc", "/etc/passwd"), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Path(tc.path, root, "staging target path")
+			if tc.wantErr && err == nil {
+				t.Fatalf("Path(%q) = nil, want rejection", tc.path)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Path(%q) = %v, want nil", tc.path, err)
+			}
+			if tc.wantErr && !strings.Contains(err.Error(), "symbolic link") {
+				t.Errorf("error = %v, want it to name the symbolic link", err)
+			}
+		})
+	}
+}
+
+// The landing exception is name-scoped, not a blanket /dev allowance:
+// against the production prefix constant, a symlink onto another device
+// (/dev/null exists on every Linux machine) stays refused.
+func TestPathBlockLandingExceptionIsNameScoped(t *testing.T) {
+	if driverDevicePrefix != "/dev/mapper/kubusan-" {
+		t.Fatalf("production prefix = %q, want the driver's dm namespace", driverDevicePrefix)
+	}
+	root := t.TempDir()
+	link := filepath.Join(root, "globalmount")
+	if err := os.Symlink("/dev/null", link); err != nil {
+		t.Fatal(err)
+	}
+	err := Path(link, root, "staging target path")
+	if err == nil {
+		t.Fatalf("Path(%q) = nil, want rejection — only %s* names may land outside the root",
+			link, driverDevicePrefix)
+	}
+	if !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("error = %v, want it to name the symbolic link", err)
+	}
+}
