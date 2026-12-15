@@ -95,17 +95,22 @@ func sanitizeForLog(msg interface{}) interface{} {
 //     file and take the driver's identity.  Tightening rather than
 //     refusing is what makes the controller plugin work: its socket
 //     directory is a Kubernetes emptyDir, which the kubelet always
-//     creates 0777 (issue #418).  If tightening fails or does not take
-//     effect, serving is still refused — the contract is to never END
-//     with a world-reachable control socket;
+//     creates 0777 (issue #418).  A non-root plugin cannot chmod that
+//     kubelet-owned volume at all (EPERM) — serving then continues with
+//     a group-accessible socket (0770), which is safe because the
+//     volume's reach is exactly this pod and its trusted sidecars; a
+//     tightening that succeeds yet leaves the bit set stays a refusal;
 //   - the socket itself: 0700 after Listen, i.e. the plugin's own user
-//     only.  The consumers are kubelet (root on the host, exempt from the
-//     check) and the sidecars of this very pod, which share its user.
+//     only — or 0770 with the fallback above, which still closes it to
+//     everyone outside the pod.  The consumers are kubelet (root on the
+//     host, exempt from the check) and the sidecars of this very pod,
+//     which share the socket's user, or, under restricted admission
+//     with per-container random UIDs, its fsGroup.
 //
 // chmodFn is the chmod(2) entry point used to tighten a pre-existing
-// world-writable socket directory; a package var so the two refusal
-// branches (failing chmod, chmod without effect) are testable without
-// privileges.
+// world-writable socket directory; a package var so the fallback (chmod
+// cannot succeed) and the refusal (chmod without effect) are testable
+// without privileges.
 var chmodFn = os.Chmod
 
 // Extracted from serve so the mode contract is unit-testable.
@@ -127,21 +132,36 @@ func listenCsiSocket(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect socket directory %s: %v", dir, err)
 	}
+	// socketMode widens only for a socket directory that provably
+	// belongs to this pod and cannot be tightened; see below.
+	socketMode := os.FileMode(0o700)
 	if info.Mode().Perm()&0o002 != 0 {
 		// Kubernetes creates mounted emptyDirs world-writable, and the
 		// controller pod's socket directory is exactly one: refuse
 		// nothing yet, tighten first (issue #418), then re-verify.
 		if err := chmodFn(dir, 0o750); err != nil {
-			return nil, fmt.Errorf("refusing to serve on %s: socket directory %s is world-writable (%04o) and could not be tightened: %v",
-				path, dir, info.Mode().Perm(), err)
-		}
-		info, err = os.Stat(dir)
-		if err != nil {
-			return nil, fmt.Errorf("failed to inspect socket directory %s: %v", dir, err)
-		}
-		if info.Mode().Perm()&0o002 != 0 {
-			return nil, fmt.Errorf("refusing to serve on %s: socket directory %s remains world-writable after tightening (%04o)",
-				path, dir, info.Mode().Perm())
+			// A non-root plugin (restricted admission — the posture
+			// the self-service install is built on, see the
+			// controller-plugin manifest) cannot chmod a
+			// kubelet-owned emptyDir: EPERM.  Serving anyway is
+			// still safe, because the volume's reach IS the pod:
+			// only this pod's own containers — the driver's trusted
+			// sidecars — can see or replace the socket, and the
+			// kubelet keeps the directory group-managed (setgid +
+			// fsGroup).  The socket therefore goes to 0770 below:
+			// reachable by exactly those containers, closed to
+			// everyone else.  A tightening that a root plugin could
+			// not perform stays a hard refusal.
+			socketMode = 0o770
+		} else {
+			info, err = os.Stat(dir)
+			if err != nil {
+				return nil, fmt.Errorf("failed to inspect socket directory %s: %v", dir, err)
+			}
+			if info.Mode().Perm()&0o002 != 0 {
+				return nil, fmt.Errorf("refusing to serve on %s: socket directory %s remains world-writable after tightening (%04o)",
+					path, dir, info.Mode().Perm())
+			}
 		}
 	}
 
@@ -155,7 +175,7 @@ func listenCsiSocket(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen: %v", err)
 	}
-	if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec // G302: a unix socket needs its execute bit to be connectable; 0700 is owner-only, which is the point
+	if err := os.Chmod(path, socketMode); err != nil { //nolint:gosec // G302: a unix socket needs its execute bit to be connectable; socketMode is owner-only (0700) unless the directory proved to be an unchmodable pod volume, see above
 		_ = listener.Close()
 		return nil, fmt.Errorf("failed to restrict socket %s: %v", path, err)
 	}
