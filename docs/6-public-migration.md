@@ -207,13 +207,17 @@ curl -sI -H "Authorization: Bearer ${TOKEN}" \
   (A same-name push of an old local image silently passes `podman
   push` and leaves the tag stale — caught this way on 2026-12-03.)
 
-## Step 4 — community-operators pull requests
+## Step 4 — community-operators pull requests — **DONE for `v0.23.0` (submitted 2026-12-15, k8s-operatorhub/community-operators#10270)**
 
-Submit against the OperatorHub community repository (check
-operatorhub.io "Add your Operator" for the canonical repo and current
-PR template at submission time — it has moved before).
+Submit against **`k8s-operatorhub/community-operators`** (verified
+2026-12-15 via operatorhub.io "Add your Operator"; the former target
+`operator-framework/community-operators` is archived — re-check at
+every submission, this has moved before).  Package name is
+**`kubusan-operator`**, derived from the CSV name prefix
+`kubusan-operator.vX.Y.Z` (issue #431 — the directory must carry that
+name, not the Quay repo name `kubusan-csi`).
 
-1. Directory `operators/kubusan-csi/<version>/`: copy `manifests/`,
+1. Directory `operators/kubusan-operator/<version>/`: copy `manifests/`,
    `metadata/` and `tests/` from this repo's `bundle/` (scorecard
    config already pins the test image by digest).
 2. First version: `replaces`/`skipRange` empty, `supersedes` omitted.
@@ -225,7 +229,7 @@ PR template at submission time — it has moved before).
    `categories: Storage`, capability/feature bars honest
    (`basic install`), description already carries the privileged
    node-agent rationale (docs/5-operator.md item 5).
-4. `operators/kubusan-csi/ci.yaml` with `reviewers:` listing the
+4. `operators/kubusan-operator/ci.yaml` with `reviewers:` listing the
    maintainer GitHub handles (the upstream repo has no `OWNERS`/
    `OWNERS_ALIASES` files — checked on `main` 2026-12-14; the
    `reviewers` list is what gates the pipeline's `authorized-changes`

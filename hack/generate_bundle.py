@@ -691,7 +691,12 @@ def main():
     parser.add_argument("--replaces", default="",
                         help="CSV name this release replaces (empty keeps "
                              "the chain unset for fresh-install catalogs)")
-    parser.add_argument("--package", default="kubusan-csi")
+    # Must match the CSV name prefix (kubusan-operator.vX, see
+    # metadata.name above): OLM derives the package from the CSV name,
+    # and the OperatorHub pipeline keys the submission directory off it
+    # (issue #431 - the old "kubusan-csi" default was the Quay repo name,
+    # not the package name).
+    parser.add_argument("--package", default="kubusan-operator")
     parser.add_argument("--channel", default="stable")
     args = parser.parse_args()
 

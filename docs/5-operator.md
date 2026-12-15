@@ -1323,7 +1323,7 @@ is in [6-public-migration.md](6-public-migration.md).
    cairosvg command in the SVG header comment after design changes.
 3. **community-operators PR** — the procedure canon is
    [docs/6-public-migration.md](6-public-migration.md) Step 4
-   (`operators/kubusan-csi/<version>/`; `replaces`/`skipRange` empty
+   (`operators/kubusan-operator/<version>/`; `replaces`/`skipRange` empty
    and `supersedes` omitted for the first version; `containerImage`
    set to the Quay **bundle** image; plus an `OWNERS_ALIASES` PR).
    Nothing is left to prepare here: the scorecard config already
