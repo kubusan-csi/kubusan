@@ -400,3 +400,35 @@ authz), the proxy-overhead measurement, the live rollout of the flip
 over the drain handshake, and expiry-driven key rotation (today the
 material is create-if-missing; rotation is a delete-and-regenerate
 runbook).
+
+## Live cutover verification (2026-12-15, ocp4bm trio, image v0.22.2-rc9)
+
+Phase B ran the canon with the gate enabled (kustomize install: the
+documented node.yaml escape hatch).  Outcome: **the flip does not
+survive verification — enablement is blocked on issue #428**, and
+the gate ships `disabled`.
+
+PROVEN live:
+
+- the flip converges the node workload to the TLS shape and rolls
+  qemu-storage-daemon through the drain handshake with zero write
+  errors on a live O_DIRECT writer (`flap.err` = 0 across the rollout);
+- the Secret generates, and regenerates after deletion (the
+  delete-and-regenerate rotation runbook works) with live plaintext
+  connections untouched;
+- `nbd-restrict.yaml` containment still holds as documented (only
+  host-originated flows reach 10809 — probes from ordinary pods never
+  arrive, which invalidates any pod-side wire proof; all negatives
+  below ran from the host).
+
+BLOCKED (#428): no TLS attach ever establishes. `nbd-client -x -A -F
+-K -H` fails in option negotiation (`Negotiation: ..Error: Unable to
+read reply.`) on loopback and cross-node; qemu 11.1.3 logs `option
+negotiation failed: TLS handshake failed: Peer has terminated the
+connection`; an `openssl s_client` reference from a node host shows
+the listener answering a TLS ClientHello with plaintext bytes — the
+two ends do not speak the same TLS sequence, so the canon tests
+(mount-rwx, vm-live-migration) cannot run over TLS and the negative
+wire proofs cannot terminate meaningfully.  §b's "userspace proxy,
+kernel-independent" claim was measured from `--help` text only; the
+live measurement now contradicts it and belongs to #428.
