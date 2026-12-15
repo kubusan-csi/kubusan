@@ -50,6 +50,12 @@ kubectl create -f - <<EOF
       name: test-pod
     spec:
       nodeName: $(__ksan-get-node-name 1)
+      # The client must be in the host's network namespace: a real NBD
+      # consumer is the host kernel's nbd-client, and the driver's
+      # kubusan-nbd-restrict NetworkPolicy admits only the host-network
+      # policy group to port 10809.  (Stacks without NetworkPolicy
+      # enforcement, e.g. kind, ran this fine without the flag.)
+      hostNetwork: true
       terminationGracePeriodSeconds: 0
       restartPolicy: Never
       containers:
