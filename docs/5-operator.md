@@ -351,6 +351,21 @@ StorageClasses serving it (`<resource-name>-linear` and
 these cluster-scoped objects runs under the signed-in user's own
 permissions (`storageclasses.create`).
 
+**Cluster Overview status provider** (issue #435, phase A): a second
+extension (`console.dashboards/overview/health/resource`) adds a
+"KubuSAN storage" line to the administrator Overview status card.  It
+watches the `KubuSanStorage` and `Volume` lists across all namespaces
+through the console proxy — again the *signed-in user's* token, so the
+plugin ServiceAccount keeps its zero RBAC — and rolls the condition
+contract up: `HostIDMismatch`/`Abnormal` True or `Configured` False is
+an error, `Covered` False or a Volume with `Abnormal` True a warning;
+no storage CR reads "no KubuSAN storage configured" (a volume-only lab
+is a healthy state, not an error).  The roll-up is pure code in
+`src/lib/overview.ts` (node:test covered); `src/overview/` holds the
+two CodeRef modules the extension names.  The utilization tile the
+issue also sketches needs Prometheus capacity metrics the operands do
+not expose yet — that stays open as phase B.
+
 **Build and versioning** (issue #383): the plugin lives in
 `consoleplugin/web/` (node ≥ 22.18, `@openshift-console/dynamic-plugin-sdk`
 4.22 line: React 18, PatternFly 6; `make console-plugin` or

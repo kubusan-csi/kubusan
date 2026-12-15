@@ -108,6 +108,12 @@ type pluginManifest struct {
 			Component struct {
 				CodeRef string `json:"$codeRef"`
 			} `json:"component"`
+			Resources struct {
+				CodeRef string `json:"$codeRef"`
+			} `json:"resources"`
+			HealthHandler struct {
+				CodeRef string `json:"$codeRef"`
+			} `json:"healthHandler"`
 		} `json:"properties"`
 	} `json:"extensions"`
 }
@@ -210,22 +216,42 @@ func TestServerServesManifestAndAssets(t *testing.T) {
 		if manifest.Dependencies["@console/pluginAPI"] == "" {
 			t.Fatal("manifest lacks the @console/pluginAPI dependency pin")
 		}
-		if len(manifest.Extensions) != 1 {
-			t.Fatalf("want exactly one extension, got %d", len(manifest.Extensions))
+		if len(manifest.Extensions) != 2 {
+			t.Fatalf("want two extensions (create form + overview health), got %d", len(manifest.Extensions))
 		}
-		ext := manifest.Extensions[0]
-		if ext.Type != "console.resource/create" {
-			t.Fatalf("extension type = %q, want console.resource/create", ext.Type)
+		var createForm, overviewHealth int
+		for _, ext := range manifest.Extensions {
+			switch ext.Type {
+			case "console.resource/create":
+				createForm++
+				if ext.Properties.Model.Kind != "KubuSanStorage" ||
+					ext.Properties.Model.Group != "kubusan.io" ||
+					ext.Properties.Model.Version != "v1alpha1" ||
+					ext.Properties.Model.Plural != "kubusanstorages" {
+					t.Fatalf("extension model = %+v, want kubusan.io/v1alpha1 KubuSanStorage/kubusanstorages",
+						ext.Properties.Model)
+				}
+				if ext.Properties.Component.CodeRef != "deviceForm" {
+					t.Fatalf("$codeRef = %q, want deviceForm", ext.Properties.Component.CodeRef)
+				}
+			case "console.dashboards/overview/health/resource":
+				overviewHealth++
+				// Issue #435: the Overview status provider wires the
+				// pure roll-up behind two code refs; the names are the
+				// consoleplugin/web package.json exposedModules keys.
+				if ext.Properties.Resources.CodeRef != "overviewHealthResources" {
+					t.Fatalf("health resources $codeRef = %q, want overviewHealthResources", ext.Properties.Resources.CodeRef)
+				}
+				if ext.Properties.HealthHandler.CodeRef != "overviewHealthHandler" {
+					t.Fatalf("health healthHandler $codeRef = %q, want overviewHealthHandler", ext.Properties.HealthHandler.CodeRef)
+				}
+			default:
+				t.Fatalf("unexpected extension type %q", ext.Type)
+			}
 		}
-		if ext.Properties.Model.Kind != "KubuSanStorage" ||
-			ext.Properties.Model.Group != "kubusan.io" ||
-			ext.Properties.Model.Version != "v1alpha1" ||
-			ext.Properties.Model.Plural != "kubusanstorages" {
-			t.Fatalf("extension model = %+v, want kubusan.io/v1alpha1 KubuSanStorage/kubusanstorages",
-				ext.Properties.Model)
-		}
-		if ext.Properties.Component.CodeRef != "deviceForm" {
-			t.Fatalf("$codeRef = %q, want deviceForm", ext.Properties.Component.CodeRef)
+		if createForm != 1 || overviewHealth != 1 {
+			t.Fatalf("want exactly one create form and one overview health extension, got %d and %d",
+				createForm, overviewHealth)
 		}
 		assertLoadScripts(t, client, srv.URL, manifest.LoadScripts)
 	})

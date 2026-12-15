@@ -1,5 +1,17 @@
 [
   {
+    "type": "console.dashboards/overview/health/resource",
+    "properties": {
+      "title": "KubuSAN storage",
+      "resources": {
+        "$codeRef": "overviewHealthResources"
+      },
+      "healthHandler": {
+        "$codeRef": "overviewHealthHandler"
+      }
+    }
+  },
+  {
     "type": "console.resource/create",
     "properties": {
       "model": {

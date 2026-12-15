@@ -17,7 +17,9 @@
     "displayName": "KubuSAN Storage Setup",
     "description": "Device-inventory-driven KubuSanStorage create form for the OpenShift Console (KubuSAN operator).",
     "exposedModules": {
-      "deviceForm": "./components/DeviceForm"
+      "deviceForm": "./components/DeviceForm",
+      "overviewHealthResources": "./overview/resources",
+      "overviewHealthHandler": "./overview/healthHandler"
     },
     "dependencies": {
       "@console/pluginAPI": ">=4.22.0-0"
