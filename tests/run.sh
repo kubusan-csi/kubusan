@@ -68,7 +68,7 @@ Options:
    --use-cache             Use local cache when available (only supported for kcli).
    --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
    --vg <name>             Pre-created LVM volume group the StorageClasses use (required for external).
-   --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes).
+   --feature <name>        Declare a cluster capability so feature-gated tests run (repeatable; e.g. second-vg when a volume group literally named test-vg2 exists on all nodes; spare-block-device uses ${KSAN_SPARE_DEVICE:-/dev/vdc}).
    --test-image <ref>      Reference of the KubuSAN test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
    --vm-image <ref>        Containerdisk image the KubeVirt VM tests (tests/t/vm-*.sh) boot from (default: quay.io/kubevirt/cirros-container-disk-demo:latest; see tests/kubevirt/README.md).
    --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).

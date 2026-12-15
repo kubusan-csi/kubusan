@@ -40,7 +40,9 @@ export -f ksan-requires-nodes
 #   second-vg             a second volume group 'test-vg2' exists
 #   test-vg1              the first volume group is named 'test-vg1'
 #                         (tests inspecting LVM names directly)
-#   spare-block-device    an unused second block device /dev/vdc exists
+#   spare-block-device    an unused second block device exists; tests use
+#                         ${KSAN_SPARE_DEVICE:-/dev/vdc}, so set that
+#                         variable when the spare is elsewhere
 #
 # Tests run by tests/run.sh's suite mode are skipped (with reason) when
 # the feature is not advertised; elsewhere this is a no-op assertion.
