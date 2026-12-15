@@ -152,6 +152,14 @@ architecture docs covering that surface.
 
 This project is released under the Apache 2.0 license. See [LICENSE](LICENSE).
 
+KubuSAN is beta, community-developed, pre-1.0 software (see the status
+banner above).  As is customary for community open source, it comes
+**without any warranty or guarantee of any kind** — the Apache 2.0
+license provides the software "as is" (its sections 7 and 8 disclaim
+warranties and limit liability) — and there is no commercial support.
+Help is available by [filing an issue](https://github.com/kubusan-csi/kubusan/issues);
+use at your own risk and keep backups.
+
 [Create an issue]: https://github.com/kubusan-csi/kubusan/issues
 [gitlab.com/kubesan/kubesan/-/issues]: https://gitlab.com/kubesan/kubesan/-/issues
 [CSI]: https://github.com/container-storage-interface/spec

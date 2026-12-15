@@ -239,6 +239,13 @@ LONG_DESCRIPTION = """\
 (typically a single SAN LUN visible on every node) into a pool of
 Kubernetes-managed volumes using LVM.
 
+**Status: beta.** KubuSAN is a community-developed pre-1.0 project.
+As is customary for community open source it comes **without any
+warranty or guarantee of any kind** — the Apache 2.0 license provides
+the software "as is" (its sections 7 and 8 disclaim warranties and
+limit liability) — and there is no commercial support; help is through
+the [issue tracker](https://github.com/kubusan-csi/kubusan/issues).
+
 **Features**
 
 * Thin provisioning with snapshots and fast clones (LVM thin pools),
