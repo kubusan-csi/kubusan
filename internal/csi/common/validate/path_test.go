@@ -210,6 +210,22 @@ func TestPathBlockLandingOnDriverDevice(t *testing.T) {
 		return p
 	}
 
+	// The udev spelling of a dm device (issue #424): udev keeps
+	// /dev/mapper/<name> as a symlink onto ../dm-N, so the final
+	// landing (/dev/dm-N) carries no name to match at all — the
+	// exception must consult the intermediate hop that does.
+	dmNodes := filepath.Dir(dmDir)
+	write(filepath.Join(dmNodes, "dm-7"))
+	write(filepath.Join(dmNodes, "dm-8"))
+	udevName := filepath.Join(dmDir, "kubusan-upper-pvc-udev")
+	if err := os.Symlink("../dm-7", udevName); err != nil {
+		t.Fatal(err)
+	}
+	foreignName := filepath.Join(dmDir, "system-dm-8")
+	if err := os.Symlink("../dm-8", foreignName); err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
 		name    string
 		path    string
@@ -218,9 +234,11 @@ func TestPathBlockLandingOnDriverDevice(t *testing.T) {
 		{"staging symlink onto the upper device", land("globalmount", upper), false},
 		{"staging symlink onto the lower device", land("lowermount", lower), false},
 		{"chain through the staging symlink", land("chain", filepath.Join(stageDir, "globalmount")), false},
+		{"staging symlink through the udev indirection", land("udev", udevName), false},
 		{"dangling symlink onto the device namespace", land("gone", driverDevicePrefix+"upper-pvc-removed"), false},
 		{"dangling symlink to a foreign path", land("gone-elsewhere", "/nonexistent/kubusan-thing"), false},
 		{"symlink into the dm directory outside the prefix", land("foreign", foreign), true},
+		{"udev indirection under a foreign name", land("foreign-udev", foreignName), true},
 		{"symlink to a plain outside file", land("etc", "/etc/passwd"), true},
 	}
 	for _, tc := range tests {

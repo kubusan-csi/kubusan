@@ -23,6 +23,9 @@ the operator's entry text now tell the guided storage story end to end.
 
 ### Fixed
 
+- **Block volumes stage reliably on udev-managed hosts (issue #424, regression of the issue #302 path confinement).**  udev spells `/dev/mapper/<name>` as a symlink onto `../dm-N`, so the raw-block staging symlink (#411's supported shape) resolved past the `kubusan-` device namespace before the exception consulted it, and kubelet's publish/unstage of block volumes failed with `leads outside the kubelet root through a symbolic link` — whenever udev had (re)created the symlink.  The exception now consults every hop of the symlink chain, so the landing under the driver's own dm namespace is recognized while escapes to any other target stay refused.
+
+
 - **`NodeGetVolumeStats` answers `NotFound` for unknown volumes again (issue #421, regression of the issue #302 path confinement).**  Confinement ran before the volume lookup, so csi-sanity's probe — a well-formed but absent volume id with a path outside the kubelet root — got `InvalidArgument` instead of the truthful "does not exist".  Volume identity is now checked before path trust: unknown ids answer `NotFound` whatever path comes with them, while confinement stays exactly as strict for volumes the node actually knows.
 - **Build: re-pinned the `fedora:45` base digest.**  Upstream rotated the tag and quay.io garbage-collected the manifest pinned since v0.22.1, so image builds failed with `not found`.  The new digest is the tag's current content.
 
