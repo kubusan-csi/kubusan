@@ -1325,7 +1325,8 @@ is in [6-public-migration.md](6-public-migration.md).
    [docs/6-public-migration.md](6-public-migration.md) Step 4
    (`operators/kubusan-operator/<version>/`; `replaces`/`skipRange` empty
    and `supersedes` omitted for the first version; `containerImage`
-   set to the Quay **bundle** image; plus an `OWNERS_ALIASES` PR).
+   set to the Quay **bundle** image; plus the `ci.yaml`
+   `reviewers` list per docs/6).
    Nothing is left to prepare here: the scorecard config already
    ships at `bundle/tests/scorecard/config.yaml` (6/6 green locally;
    test image pinned by digest, operator-sdk v1.42.3 =
