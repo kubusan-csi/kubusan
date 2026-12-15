@@ -114,7 +114,12 @@ func TestListenCsiSocketModes(t *testing.T) {
 		}
 	})
 
-	t.Run("a failing chmod refuses to serve", func(t *testing.T) {
+	t.Run("a chmod that cannot succeed serves with the group socket", func(t *testing.T) {
+		// The OpenShift controller pod: restricted admission, a random
+		// per-container UID, and a kubelet-owned emptyDir the plugin
+		// cannot chmod (EPERM).  The volume's reach is exactly the pod,
+		// so serving proceeds — but the socket goes to 0770, closed to
+		// everyone outside the pod's fsGroup.
 		dir := shortTempDir(t)
 		if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // G302: world-writable start state is the point of this case
 			t.Fatal(err)
@@ -123,13 +128,26 @@ func TestListenCsiSocketModes(t *testing.T) {
 		chmodFn = func(string, os.FileMode) error { return errTestChmod }
 		t.Cleanup(func() { chmodFn = orig })
 
-		l, err := listenCsiSocket(filepath.Join(dir, "socket"))
-		if err == nil {
-			_ = l.Close()
-			t.Fatal("a chmod that fails must refuse to serve")
+		path := filepath.Join(dir, "socket")
+		l, err := listenCsiSocket(path)
+		if err != nil {
+			t.Fatalf("an unchmodable pod volume must serve with the group socket, got %v", err)
 		}
-		if !strings.Contains(err.Error(), "world-writable") {
-			t.Errorf("error = %v, want it to name the world-writable directory", err)
+		t.Cleanup(func() { _ = l.Close() })
+
+		sock, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sock.Mode().Perm(); got != 0o770 {
+			t.Errorf("socket mode = %04o, want 0770 (group-accessible, world-closed)", got)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o777 {
+			t.Errorf("socket directory mode = %04o, want the unchmodable dir left as it was", got)
 		}
 	})
 
