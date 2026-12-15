@@ -206,11 +206,15 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 		},
 		// NBD TLS key material (issue #374): create is the
 		// collection verb of the generated kubusan-nbd-tls
-		// Secret (RBAC cannot pin a name on create); the
-		// existence-check read is pinned to that one name, so
-		// no other Secret in the namespace opens up.  No
-		// update/delete: rotation is a delete-and-regenerate
-		// runbook, not operator traffic.
+		// Secret (RBAC cannot pin a name on create); the read
+		// AND the #441 self-heal rewrite (rehomeLegacyClient
+		// re-signs a legacy-subject client leaf under the
+		// existing CA) are pinned to that one name, so no other
+		// Secret in the namespace opens up.  update became
+		// load-bearing in #446: without it the heal is denied
+		// and a legacy Secret keeps qemu's authz-list denying
+		// every NBD connection.  CA rotation stays a
+		// delete-and-regenerate runbook: no delete verb.
 		{
 			APIGroups: []string{""}, Resources: []string{"secrets"},
 			Verbs: []string{"create"},
@@ -218,7 +222,7 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 		{
 			APIGroups: []string{""}, Resources: []string{"secrets"},
 			ResourceNames: []string{"kubusan-nbd-tls"},
-			Verbs:         []string{"get"},
+			Verbs:         []string{"get", "update"},
 		},
 		// Read-only access to the storage wizard CRs for
 		// the spec.tuning -> ENV injection (tuning.go,
