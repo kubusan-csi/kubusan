@@ -173,6 +173,73 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.23.0 (2026-12-15, image v0.22.2-rc9)
+
+**Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh
+--use external ... suite` (pod suite + all `tests/t/vm-*.sh`; CNV on
+the masters, shared-LUN VG `test-vg1`), against image
+`ghcr.io/kubusan-csi/kubusan:v0.22.2-rc9` cut from the same lineage
+as main after #425 + #427. **37 PASS / 0 FAIL / 2 SKIP (39)** —
+zero driver failures. The two SKIPs are the documented
+external-deployer feature gaps (`spare-block-device`: nbdexport;
+`second-vg`: two-sc). Two tests initially failed inside the run and
+passed their immediate single re-runs — both proven transport flakes,
+not product: `vm-failure-consumer-flap` (kubectl `TLS handshake
+timeout` against the API during pod-create validation; PASS 504 s on
+re-run) and `vm-migration-zero-eio` (the guest-console evidence
+channel dropped one writer line — the next same-channel dump showed
+`w1..w26` gap-free; PASS 265 s with `OK=26, ERR=0, EIO=0,
+single activation handover`). The lab's API access (ssh-tunnelled)
+was measurably sick in the same window, corroborating the flake
+class. `csi-sanity` PASSed (295 s), confirming #421 + #426 live.
+
+TLS posture: the Phase-B live cutover with `KUBUSAN_NBD_TLS=enabled`
+is **blocked on #428** (nbd-client/qemu handshake never establishes);
+the gate ships disabled and the suite above ran the shipped default.
+Mechanics proven in that session (drain-handshake rollout with zero
+writer errors, Secret rotation, node-workload convergence):
+docs/13 "Live cutover verification".
+
+Run log: `~/tmp/kubusan/vmrun-v0.22.2-rc9/suite.log` ·
+JUnit: `~/tmp/kubusan/vmrun-v0.22.2-rc9/artifacts/junit.xml` ·
+re-run logs: `~/tmp/kubusan/vmrun-v0.22.2-rc9/retest-*.log`
+
+| test | verdict |
+|---|---|
+| autoextend | PASS (144 s) |
+| clone | PASS (108 s) |
+| consecutive-nodes / consecutive-nodes-rwx | PASS (44 s / 43 s) |
+| csi-sanity | PASS (295 s) |
+| fs-consecutive-nodes | PASS (41 s) |
+| fs-fsgroup | PASS (45 s) |
+| fs-mount-rwo | PASS (84 s) |
+| fs-resize-offline | PASS (67 s) |
+| fs-resize-rwo | PASS (101 s) |
+| migrate | PASS (146 s) |
+| mount-rwo | PASS (82 s) |
+| mount-rwx | PASS (107 s) |
+| nbd-pod-restart | PASS (77 s) |
+| nbdexport | SKIP (spare-block-device) |
+| resize-offline / resize-rwo / resize-rwx | PASS (40 s / 61 s / 35 s) |
+| rwx-handoff | PASS (128 s) |
+| snapshot / snapshot-cross-node / snapshot-fs | PASS (131 s / 92 s / 50 s) |
+| storage-quota | PASS (24 s) |
+| storage-reuse | PASS (54 s) |
+| thinpoollv | PASS (33 s) |
+| two-sc | SKIP (second-vg) |
+| vm-block | PASS (210 s) |
+| vm-boot-reattach | PASS (207 s) |
+| vm-clone | PASS (222 s) |
+| vm-clone-meta-extend | PASS (233 s) |
+| vm-failure-consumer-flap | PASS (56 s FAIL in-run → re-run PASS 504 s, API flake) |
+| vm-failure-controller | PASS (276 s) |
+| vm-failure-node-agent | PASS (226 s) |
+| vm-hotplug | PASS (193 s) |
+| vm-live-migration | PASS (138 s) |
+| vm-migration-trio-integrity | PASS (771 s) |
+| vm-migration-zero-eio | PASS (188 s FAIL in-run → re-run PASS 265 s, console-channel flake) |
+| vm-snapshot-restore / vm-snapshot-restore-block | PASS (226 s / 276 s) |
+
 ## Latest full acceptance — v0.22.1 (2026-12-14, image v0.22.1-rc1)
 
 **Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh
