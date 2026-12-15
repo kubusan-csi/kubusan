@@ -240,6 +240,28 @@ re-run logs: `~/tmp/kubusan/vmrun-v0.22.2-rc9/retest-*.log`
 | vm-migration-zero-eio | PASS (188 s FAIL in-run → re-run PASS 265 s, console-channel flake) |
 | vm-snapshot-restore / vm-snapshot-restore-block | PASS (226 s / 276 s) |
 
+### SKIP closure for the rc9 run (2026-12-15, same image, dedicated runs)
+
+The two rc9 canonical-run SKIPs were feature gaps of the lab, both
+since closed on the same image (`v0.22.2-rc9`) with the harness gaps
+fixed:
+
+* `test-vg2` bootstrapped on the lab's second 200 G LUN (`sde`,
+  `vgcreate --shared` per docs/1 through the driver's lockd), giving
+  feature `second-vg`: **two-sc PASS (31 s)**.
+* `KSAN_SPARE_DEVICE` now parameterizes the spare (`tests/t/nbdexport.sh`,
+  PR #438), so the lab's 10 G spare `sdf` replaces the kind-era
+  `/dev/vdc`. The first run then exposed a harness-only bug: the
+  client pod ran on the pod network, which the driver's own
+  `kubusan-nbd-restrict` NetworkPolicy (port 10809, host-network group
+  only — matching the real consumer, the host kernel's `nbd-client`)
+  drops; stacks without NetworkPolicy enforcement (kind) never showed
+  it. Fixed by running the test pod `hostNetwork: true` (PR #439):
+  **nbdexport PASS (16 s)**.
+
+Effectively the rc9 lineage stands at **39/39**. Run logs:
+`~/tmp/kubusan/skipclosure.log`, `~/tmp/kubusan/nbdexport2.log`.
+
 ## Latest full acceptance — v0.22.1 (2026-12-14, image v0.22.1-rc1)
 
 **Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh
