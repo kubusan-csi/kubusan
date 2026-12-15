@@ -214,6 +214,28 @@ the codebase changed.  Explain the *why* in the body.
    squash or rebase a branch after review feedback has been given;
    address comments in new commits instead.
 
+### External contributions
+
+Pull requests from outside the maintainers are welcome — fixes, docs,
+tests and features alike.  Because KubuSAN is storage infrastructure
+that runs privileged on every node, we apply a few extra guardrails to
+contributions we do not author ourselves:
+
+* Every pull request gets a human maintainer review before merge;
+  green CI is necessary, never sufficient.  Maintainers merge, nobody
+  else.
+* First-time contributors' workflow runs are approved by a maintainer
+  before they execute (GitHub's default for fork pull requests), and
+  fork CI never receives repository secrets.
+* Changes to the trust-critical surface — `.github/workflows/`,
+  `release.sh`, `hack/` generators, the operator bundle/CSV, and
+  `SECURITY.md` — are reworked or explicitly co-authored by a
+  maintainer, never merged verbatim from an outside branch.
+* For larger features, open an issue first so design happens before
+  code; a pull request is not the place for that discussion.
+
+`CODEOWNERS` names the maintainer(s) whose review a change needs.
+
 By contributing you agree that your contributions are licensed under
 the Apache 2.0 license, as stated in [LICENSE](LICENSE).
 
