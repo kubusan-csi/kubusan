@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`NodeGetVolumeStats` answers `NotFound` for unknown volumes again (issue #421, regression of the issue #302 path confinement).**  Confinement ran before the volume lookup, so csi-sanity's probe — a well-formed but absent volume id with a path outside the kubelet root — got `InvalidArgument` instead of the truthful "does not exist".  Volume identity is now checked before path trust: unknown ids answer `NotFound` whatever path comes with them, while confinement stays exactly as strict for volumes the node actually knows.
+
+
 - **The controller plugin serves again on a stock install (issue #418, regression of the issue #302 socket hardening).**  Kubernetes creates the controller pod's socket directory (an emptyDir) world-writable (0777), and the new guard refused to serve there — the controller crash-looped on every fresh install, OLM included.  The guard now TIGHTENS such a directory to 0750 and re-verifies before serving; under restricted admission (OpenShift) a non-root plugin cannot chmod the kubelet-owned emptyDir at all, so serving then proceeds with the socket at 0770 — reachable only by the pod's own containers, which is exactly the volume's reach — while a tightening that succeeds yet leaves the world bit set still refuses.  The hardening's contract holds: never END with a world-reachable control socket.
 
 
