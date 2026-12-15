@@ -432,3 +432,44 @@ two ends do not speak the same TLS sequence, so the canon tests
 wire proofs cannot terminate meaningfully.  §b's "userspace proxy,
 kernel-independent" claim was measured from `--help` text only; the
 live measurement now contradicts it and belongs to #428.
+
+## Root cause of the Phase-B failure (#428, fixed on branch fix/nbd-tls-authz-dn)
+
+The ocp4bm Phase-B runs failed every TLS attach with the qemu server
+log line
+
+    negotiation failed: TLS x509 authz check for O=kubusan,CN=kubusan-node is denied
+
+(1044 occurrences in the canon4 node-controller diagnostics).  Two
+facts combine:
+
+1. qemu's `authz-list` compares the FULL peer DN verbatim
+   (`authz/list.c`, `g_str_equal(rule->match, identity)`; the glob
+   fallback only fires for match strings containing wildcards).
+2. The generated client certificate carried the subject
+   `CN=kubusan-node, O=kubusan` — the leaf helper attached the
+   Organization to every leaf — while the injected allow rule is
+   `match=CN=kubusan-node` (a multi-RDN match string cannot even be
+   written: qemu's keyval parser splits rule properties on commas).
+   Every attach therefore fell into the default-deny policy.
+
+Wire proof in the lab (qemu 11.1.3 `qemu-storage-daemon`, the shipped
+nbd-client 3.26.1-24-g87c5318): with the production authz form
+(`policy=deny,rules.0.match=CN=kubusan-node`) a client certificate
+whose subject is EXACTLY `CN=kubusan-node` completes STARTTLS + x509
+verification and serves I/O; `O=kubusan,CN=kubusan-node` is denied
+with the very production error line above.  Side findings from the
+same spike, recorded so nobody re-chases them: STARTTLS (not wrapped
+TLS) is what BOTH the qemu server and our pinned nbd-client speak —
+`--nbd-server`/QMP `nbd-server-start` reject `tls-auth` outright, and
+earlier "wrapped vs STARTTLS" theories were artifacts of (a) the test
+image's ancient nbd 3.25 client and (b) per-node PKI in the spike
+itself (node-local CAs never trust each other).
+
+The fix: the client leaf is generated with the single-attribute
+subject (no Organization), the unit assertion now includes
+`Organization`, and `ensureNbdTLSSecret` self-heals stored Secrets
+whose client certificate predates the fix — re-signing the client
+pair under the EXISTING CA, which needs no q-s-d restart because the
+server re-runs the authz check per connection against unchanged
+material.
