@@ -61,8 +61,8 @@ curl -sL -o ~/bin/opm https://github.com/operator-framework/operator-registry/re
 chmod +x ~/bin/opm
 export PATH="$HOME/bin:$PATH"
 # resolve the public bundle to its digest (docker works where it reads podman)
-podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.22.1
-BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.22.1 --format '{{.Digest}}')
+podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.23.0
+BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.23.0 --format '{{.Digest}}')
 # serve from the cluster's internal registry (any registry you can push to works - see detail Step 1A.3)
 oc new-project kubusan-catalog 2>/dev/null || true
 oc registry login
@@ -74,17 +74,17 @@ oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift
 # a dangling edge, and with --permissive it silently drops the bundle
 # (OLM would then report "no operators found").  Chain predecessors of
 # the current release, oldest first (v0.17.2 carries no edge):
-podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.22.1
-CHAIN=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.22.1 --format '{{.Digest}}')
-podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.22.1
-CHAIN="${CHAIN},quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.22.1 --format '{{.Digest}}')"
+podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.23.0
+CHAIN=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.23.0 --format '{{.Digest}}')
+podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.23.0
+CHAIN="${CHAIN},quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.23.0 --format '{{.Digest}}')"
 # build the catalog index and push it (add --skip-tls-verify when a
 # bundle lives on the cluster's internal registry: its serving cert is
 # signed by the cluster CA, which opm does not trust from this host)
 opm index add --bundles "${CHAIN},${BUNDLE}" --generate
 sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
-podman build -t "${REGISTRY}/kubusan-catalog-index:v0.22.1" -f index.Dockerfile .
-podman push "${REGISTRY}/kubusan-catalog-index:v0.22.1"
+podman build -t "${REGISTRY}/kubusan-catalog-index:v0.23.0" -f index.Dockerfile .
+podman push "${REGISTRY}/kubusan-catalog-index:v0.23.0"
 # serve the index (the namespace is load-bearing: openshift-marketplace)
 kubectl apply -f - <<EOF
 apiVersion: operators.coreos.com/v1alpha1
@@ -96,7 +96,7 @@ spec:
   displayName: KubuSAN (beta)
   publisher: kubusan-csi
   sourceType: grpc
-  image: ${REGISTRY}/kubusan-catalog-index:v0.22.1
+  image: ${REGISTRY}/kubusan-catalog-index:v0.23.0
 EOF
 # wait for the catalog to resolve
 kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s
@@ -128,7 +128,7 @@ spec:
   name: kubusan-csi
   source: kubusan-catalog
   sourceNamespace: openshift-marketplace
-  startingCSV: kubusan-operator.v0.22.1
+  startingCSV: kubusan-operator.v0.23.0
   installPlanApproval: Automatic
 EOF
 # verify: the CSV reads Succeeded, then all pods Ready (about a minute)
@@ -148,7 +148,7 @@ untouched, issue #318); the shared `openshift-storage` namespace is no
 longer touched at all (issue #319):
 
 ```console
-kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.22.1"
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.23.0"
 ```
 
 On plain Kubernetes one apply is all — it creates its own
@@ -156,7 +156,7 @@ On plain Kubernetes one apply is all — it creates its own
 no external-snapshotter CRDs (issue #323):
 
 ```console
-kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.22.1"
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.23.0"
 ```
 
 Snapshot and clone support on plain Kubernetes is opt-in: with the
@@ -448,7 +448,7 @@ remove them explicitly (`lvs`/`lvremove` in the shared VG) if the VG is
 meant to start clean.
 
 Note on release refs: the kustomize quick starts pin the
-`v0.22.1` tag, and the *image* tag is `ghcr.io/kubusan-csi/kubusan:v0.22.1`
+`v0.23.0` tag, and the *image* tag is `ghcr.io/kubusan-csi/kubusan:v0.23.0`
 in all kustomizations.  Released tags are built by the Release
 workflow when the tag is pushed and stay immutable afterwards; pin a
 commit and the image digest if you need byte-exact reproducibility.
@@ -519,9 +519,9 @@ steps 1-6 and use `source: redhat-operators`.
    the digest, not the mutable tag:
 
    ```console
-   podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.22.1
+   podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.23.0
    BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect \
-       quay.io/kubusan-csi/kubusan-operator-bundle:v0.22.1 --format '{{.Digest}}')
+       quay.io/kubusan-csi/kubusan-operator-bundle:v0.23.0 --format '{{.Digest}}')
    echo "$BUNDLE"   # prints the digest-pinned reference (your value differs)
    ```
 
@@ -618,8 +618,8 @@ steps 1-6 and use `source: redhat-operators`.
    # with "certificate signed by unknown authority"
    opm index add --bundles "${CHAIN},${BUNDLE}" --generate   # writes index.Dockerfile
    sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile   # pin the base
-   podman build -t "${REGISTRY}/kubusan-catalog-index:v0.22.1" -f index.Dockerfile .
-   podman push "${REGISTRY}/kubusan-catalog-index:v0.22.1"
+   podman build -t "${REGISTRY}/kubusan-catalog-index:v0.23.0" -f index.Dockerfile .
+   podman push "${REGISTRY}/kubusan-catalog-index:v0.23.0"
    ```
 
 5. **Serve it as a CatalogSource** (in `openshift-marketplace` — see
@@ -636,7 +636,7 @@ steps 1-6 and use `source: redhat-operators`.
      displayName: KubuSAN (beta)
      publisher: kubusan-csi
      sourceType: grpc
-     image: ${REGISTRY}/kubusan-catalog-index:v0.22.1
+     image: ${REGISTRY}/kubusan-catalog-index:v0.23.0
    EOF
    ```
 
@@ -716,7 +716,7 @@ spec:
   name: kubusan-csi
   source: kubusan-catalog               # name of your CatalogSource; redhat-operators once listed
   sourceNamespace: openshift-marketplace  # OLM resolves catalogs here
-  startingCSV: kubusan-operator.v0.22.1
+  startingCSV: kubusan-operator.v0.23.0
   installPlanApproval: Automatic
 EOF
 ```
@@ -725,7 +725,7 @@ Verify (all of it should hold within about a minute of the CSV
 reporting `Succeeded`):
 
 ```console
-kubectl -n kubusan-system get csv          # kubusan-operator.v0.22.1  Succeeded
+kubectl -n kubusan-system get csv          # kubusan-operator.v0.23.0  Succeeded
 kubectl -n kubusan-system get pods         # operator Deployments + all node DaemonSets Ready
 kubectl -n kubusan-system get ds -l kubusan.io/managed=true
 kubectl get csidriver kubusan.io -o jsonpath='{.metadata.labels.kubusan\.io/managed}'
@@ -754,7 +754,7 @@ patches them in its first pass; needs `kubectl` >= 1.27 for the
 kustomize `labels` fields, any recent one qualifies):
 
 ```console
-kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.22.1"
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.23.0"
 ```
 
 This is the **volume-only** base: it renders no `VolumeSnapshotClass`
@@ -802,7 +802,7 @@ ships the `snapshot.storage.k8s.io` CRDs on OpenShift, so class and
 sidecar belong in a single-apply install there.
 
 ```console
-kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.22.1"
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.23.0"
 ```
 
 (If you insist on a different namespace with the plain

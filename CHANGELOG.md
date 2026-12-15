@@ -3,7 +3,11 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## v0.23.0 — 2026-12-15
+
+Version note: the acceptance canon ran against image `v0.22.2-rc9`
+(the unreleased v0.22.2 candidate series, docs/10); the cut is at the
+minor bump because this ships the new `KUBUSAN_NBD_TLS` feature entry.
 
 ### Changed
 
