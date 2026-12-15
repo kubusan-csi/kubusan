@@ -1,0 +1,23 @@
+# CODEOWNERS — whose review a change needs (see CONTRIBUTING.md,
+# "External contributions").
+#
+# Note on enforcement: this repo is maintained as a one-maintainer
+# community project, so GitHub's branch-protection option "require
+# review from code owners" is intentionally NOT enabled — a sole owner
+# cannot approve their own pull request, so turning it on would block
+# every change.  CODEOWNERS therefore documents responsibility and
+# routes review requests; the human rule (a maintainer reviews and
+# merges everything, and trust-critical paths are maintainer-authored
+# or co-authored) is stated in CONTRIBUTING.md and held by the
+# maintainers, not by the setting.  Revisit when a second maintainer
+# joins: enable "require review from code owners" then.
+
+# Everything.
+*                               @its-me-and-only-me
+
+# Trust-critical surface (never merged verbatim from an outside PR).
+/.github/workflows/             @its-me-and-only-me
+/release.sh                     @its-me-and-only-me
+/hack/                          @its-me-and-only-me
+/bundle/                        @its-me-and-only-me
+/SECURITY.md                    @its-me-and-only-me
