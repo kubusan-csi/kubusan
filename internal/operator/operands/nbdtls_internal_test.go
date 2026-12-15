@@ -3,16 +3,22 @@
 package operands
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	crand "crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -119,10 +125,14 @@ func TestGenerateNbdTLSMaterials(t *testing.T) {
 	if clientCert.Subject.CommonName != config.NbdTLSClientCommonName {
 		t.Errorf("client CN = %q, want %q", clientCert.Subject.CommonName, config.NbdTLSClientCommonName)
 	}
-	if len(clientCert.Subject.Country)+len(clientCert.Subject.OrganizationalUnit)+
+	// Organization included on purpose: v0.23.0 added it here and the
+	// qemu authz-list then denied every attach with the FULL DN
+	// "O=kubusan,CN=kubusan-node" (issue #428).
+	if len(clientCert.Subject.Organization)+len(clientCert.Subject.Country)+
+		len(clientCert.Subject.OrganizationalUnit)+
 		len(clientCert.Subject.Locality)+len(clientCert.Subject.Province)+
 		len(clientCert.Subject.StreetAddress)+len(clientCert.Subject.PostalCode) > 0 {
-		t.Error("client subject must stay a single CN attribute")
+		t.Error("client subject must stay a single CN attribute (qemu authz-list matches the full DN verbatim)")
 	}
 	if len(clientCert.DNSNames) != 0 {
 		t.Errorf("client certificate needs no DNS names: %v", clientCert.DNSNames)
@@ -370,6 +380,116 @@ func TestEnsureNbdTLSSecretNeverOverwrites(t *testing.T) {
 	}
 	if string(got.Data["marker"]) != "pre-existing" {
 		t.Error("ensure must not rewrite existing key material (rotation is delete-and-regenerate)")
+	}
+}
+
+// forgeLegacyClientCert re-signs a v0.23.0-style client pair — CN plus
+// an Organization RDN — under the CA carried by data, reproducing the
+// subject the qemu authz-list denied on every attach (issue #428).
+func forgeLegacyClientCert(t *testing.T, data map[string][]byte) map[string][]byte {
+	t.Helper()
+	caCert := parseCertPEM(t, data[nbdTLSCACertKey])
+	caKey, ok := parseKeyPEM(t, data[nbdTLSCAKeyKey]).(*ecdsa.PrivateKey)
+	if !ok {
+		t.Fatal("stored CA key is not ECDSA")
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := newSerial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: config.NbdTLSClientCommonName, Organization: []string{nbdTLSOrganization}},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(crand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	maps.Copy(out, data)
+	out[nbdTLSClientCertKey] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	out[nbdTLSClientKeyKey] = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyPEM})
+	return out
+}
+
+func TestClientNeedsRerotate(t *testing.T) {
+	good, err := generateNbdTLSMaterials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clientNeedsRerotate(good) {
+		t.Error("the freshly generated client certificate must not demand re-rotation")
+	}
+	if !clientNeedsRerotate(forgeLegacyClientCert(t, good)) {
+		t.Error("the v0.23.0 subject (CN plus Organization) must demand re-rotation")
+	}
+	if clientNeedsRerotate(map[string][]byte{"marker": []byte("not a certificate")}) {
+		t.Error("unparseable foreign material must stay untouched")
+	}
+	if clientNeedsRerotate(nil) {
+		t.Error("a Secret without client.crt must stay untouched")
+	}
+}
+
+// The whole point of #428: an already-installed Secret with the legacy
+// subject must be healed WITHOUT touching the CA or server halves (the
+// running q-s-d holds those in memory).
+func TestEnsureNbdTLSSecretReRotatesLegacyClient(t *testing.T) {
+	t.Setenv(config.NbdTLSEnvVar, "enabled")
+	good, err := generateNbdTLSMaterials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := forgeLegacyClientCert(t, good)
+	existing := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "kubusan-system", Name: config.NbdTLSSecretName,
+			Labels: map[string]string{ManagedLabel: ManagedValue},
+		},
+		Data: legacy,
+	}
+	r := newTLSTestReconciler(existing)
+
+	if err := r.ensureNbdTLSSecret(context.Background()); err != nil {
+		t.Fatalf("ensureNbdTLSSecret: %v", err)
+	}
+	got := &corev1.Secret{}
+	if err := r.Client.Get(context.Background(),
+		client.ObjectKey{Namespace: r.Namespace, Name: config.NbdTLSSecretName}, got); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Data[nbdTLSCACertKey], legacy[nbdTLSCACertKey]) ||
+		!bytes.Equal(got.Data[nbdTLSCAKeyKey], legacy[nbdTLSCAKeyKey]) ||
+		!bytes.Equal(got.Data[nbdTLSServerCertKey], legacy[nbdTLSServerCertKey]) ||
+		!bytes.Equal(got.Data[nbdTLSServerKeyKey], legacy[nbdTLSServerKeyKey]) {
+		t.Error("re-rotation must not touch the CA or server halves (q-s-d caches them until restart)")
+	}
+	healed := parseCertPEM(t, got.Data[nbdTLSClientCertKey])
+	if healed.Subject.CommonName != config.NbdTLSClientCommonName {
+		t.Errorf("healed CN = %q, want %q", healed.Subject.CommonName, config.NbdTLSClientCommonName)
+	}
+	if len(healed.Subject.Organization) != 0 {
+		t.Errorf("healed subject must carry no Organization: %v", healed.Subject.Organization)
+	}
+	caPool := x509.NewCertPool()
+	caPool.AddCert(parseCertPEM(t, got.Data[nbdTLSCACertKey]))
+	if _, err := healed.Verify(x509.VerifyOptions{Roots: caPool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+		t.Errorf("healed client certificate must verify against the UNCHANGED CA: %v", err)
+	}
+	if clientNeedsRerotate(got.Data) {
+		t.Error("second ensure pass must find the Secret healthy (idempotence)")
 	}
 }
 

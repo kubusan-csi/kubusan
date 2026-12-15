@@ -106,6 +106,10 @@ const (
 	nbdTLSCertClockSkew = time.Hour
 	nbdTLSCACommonName  = "kubusan-nbd-ca"
 	nbdTLSOrganization  = "kubusan"
+
+	// PEM block types for the generated material (goconst discipline).
+	pemTypeCertificate = "CERTIFICATE"
+	pemTypePrivateKey  = "PRIVATE KEY"
 )
 
 // generateNbdTLSMaterials builds the cluster NBD TLS key pair set with
@@ -123,8 +127,14 @@ const (
 //     handshake.  (Open unknown 1 decision.)
 //   - client: signed by the CA, subject CN=config.NbdTLSClientCommonName
 //     — the exact DN the server's default-deny authz-list allows.  The
-//     DN must stay a single attribute: qemu's keyval parser separates
-//     authz rule properties on commas.
+//     DN must stay a single attribute — no Organization, nothing else:
+//     qemu's authz-list compares the FULL peer DN verbatim (authz/list.c
+//     g_str_equal), and its keyval parser separates rule properties on
+//     commas so a multi-RDN match string cannot even be written.  A
+//     client certificate with e.g. an Organization RDN therefore gets
+//     denied by the default policy on every attach (issue #428, lab-
+//     proven: "TLS x509 authz check for O=kubusan,CN=kubusan-node is
+//     denied").  ensureNbdTLSSecret below re-rotates such legacy pairs.
 func generateNbdTLSMaterials() (map[string][]byte, error) {
 	now := time.Now().Add(-nbdTLSCertClockSkew)
 
@@ -157,58 +167,159 @@ func generateNbdTLSMaterials() (map[string][]byte, error) {
 		return nil, fmt.Errorf("parsing back the generated NBD TLS CA: %w", err)
 	}
 
-	leaf := func(cn string, dnsNames []string, server bool) ([]byte, []byte, error) {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, nil, fmt.Errorf("generating the NBD TLS %s key: %w", cn, err)
-		}
-		serial, err := newSerial()
-		if err != nil {
-			return nil, nil, err
-		}
-		eku := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-		if server {
-			eku = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-		}
-		tmpl := &x509.Certificate{
-			SerialNumber: serial,
-			Subject:      pkix.Name{CommonName: cn, Organization: []string{nbdTLSOrganization}},
-			DNSNames:     dnsNames,
-			NotBefore:    now,
-			NotAfter:     now.Add(nbdTLSLeafValidFor),
-			KeyUsage:     x509.KeyUsageDigitalSignature,
-			ExtKeyUsage:  eku,
-		}
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
-		if err != nil {
-			return nil, nil, fmt.Errorf("signing the NBD TLS %s certificate: %w", cn, err)
-		}
-		keyPEM, err := x509.MarshalPKCS8PrivateKey(key)
-		if err != nil {
-			return nil, nil, fmt.Errorf("marshalling the NBD TLS %s key: %w", cn, err)
-		}
-		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-			pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyPEM}), nil
+	// The server certificate may carry the Organization: the authz-list
+	// only ever inspects the identity of the presenting CLIENT, so the
+	// single-attribute constraint (see above) applies to the client
+	// leaf alone.
+	serverKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generating the NBD TLS server key: %w", err)
 	}
-
-	serverCert, serverKey, err := leaf(config.NbdTLSServerName,
-		[]string{config.NbdTLSServerName}, true)
+	serverSerial, err := newSerial()
 	if err != nil {
 		return nil, err
 	}
-	clientCert, clientKey, err := leaf(config.NbdTLSClientCommonName, nil, false)
+	serverTmpl := &x509.Certificate{
+		SerialNumber: serverSerial,
+		Subject:      pkix.Name{CommonName: config.NbdTLSServerName, Organization: []string{nbdTLSOrganization}},
+		DNSNames:     []string{config.NbdTLSServerName},
+		NotBefore:    now,
+		NotAfter:     now.Add(nbdTLSLeafValidFor),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	serverDER, err := x509.CreateCertificate(rand.Reader, serverTmpl, caCert, &serverKey.PublicKey, caKey)
+	if err != nil {
+		return nil, fmt.Errorf("signing the NBD TLS server certificate: %w", err)
+	}
+	serverKeyPEM, err := x509.MarshalPKCS8PrivateKey(serverKey)
+	if err != nil {
+		return nil, fmt.Errorf("marshalling the NBD TLS server key: %w", err)
+	}
+	clientCert, clientKey, err := signNbdTLSClientLeaf(caCert, caKey, now)
 	if err != nil {
 		return nil, err
 	}
 
 	return map[string][]byte{
-		nbdTLSCACertKey:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
+		nbdTLSCACertKey:     pem.EncodeToMemory(&pem.Block{Type: pemTypeCertificate, Bytes: caDER}),
 		nbdTLSCAKeyKey:      encodePKCS8(caKey),
-		nbdTLSServerCertKey: serverCert,
-		nbdTLSServerKeyKey:  serverKey,
+		nbdTLSServerCertKey: pem.EncodeToMemory(&pem.Block{Type: pemTypeCertificate, Bytes: serverDER}),
+		nbdTLSServerKeyKey:  pem.EncodeToMemory(&pem.Block{Type: pemTypePrivateKey, Bytes: serverKeyPEM}),
 		nbdTLSClientCertKey: clientCert,
 		nbdTLSClientKeyKey:  clientKey,
 	}, nil
+}
+
+// signNbdTLSClientLeaf mints the NBD TLS client key pair signed by the
+// given CA.  The subject is exactly one attribute (CN) — see the
+// generateNbdTLSMaterials doc comment for why anything more breaks the
+// qemu authz-list match (issue #428): qemu compares the FULL peer DN
+// verbatim (authz/list.c g_str_equal), so the presented identity must
+// be byte-for-byte the rule's match string "CN=<CommonName>".  Shared
+// by first-time generation and the legacy self-heal in
+// ensureNbdTLSSecret.
+func signNbdTLSClientLeaf(caCert *x509.Certificate, caKey *ecdsa.PrivateKey, now time.Time) ([]byte, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generating the NBD TLS client key: %w", err)
+	}
+	serial, err := newSerial()
+	if err != nil {
+		return nil, nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: config.NbdTLSClientCommonName},
+		NotBefore:    now,
+		NotAfter:     now.Add(nbdTLSLeafValidFor),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("signing the NBD TLS client certificate: %w", err)
+	}
+	keyPEM, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshalling the NBD TLS client key: %w", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: pemTypeCertificate, Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: pemTypePrivateKey, Bytes: keyPEM}), nil
+}
+
+// clientNeedsRerotate reports whether a stored NBD TLS client
+// certificate would be denied by the server's authz-list.  The allow
+// rule matches the single-attribute DN verbatim (issue #428), so any
+// subject beyond "CN=<config.NbdTLSClientCommonName>" — in particular
+// the v0.23.0 material that also carried the Organization RDN, which
+// qemu presents as "O=kubusan,CN=kubusan-node" — falls into the
+// default-deny policy on every attach.  Material that cannot be
+// parsed stays untouched: that Secret is someone else's to police
+// (the never-overwrite contract above).
+func clientNeedsRerotate(data map[string][]byte) bool {
+	block, _ := pem.Decode(data[nbdTLSClientCertKey])
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	sub := cert.Subject
+	if sub.CommonName != config.NbdTLSClientCommonName {
+		return true
+	}
+	return len(sub.Organization)+len(sub.OrganizationalUnit)+len(sub.Country)+
+		len(sub.Locality)+len(sub.Province)+len(sub.StreetAddress)+len(sub.PostalCode) > 0
+}
+
+// rehomeLegacyClient re-signs a stored client key pair that carries a
+// legacy (multi-attribute) subject under the EXISTING CA, so the CA
+// and server halves of the Secret — which q-s-d loaded at startup —
+// stay untouched and no workload rollout is required: the node
+// managers re-read their client files on every attach (commands.
+// NBDClientConnect) and the server re-runs the authz check per
+// connection against the unchanged CA.
+func (r *Reconciler) rehomeLegacyClient(ctx context.Context, existing *corev1.Secret) error {
+	if !clientNeedsRerotate(existing.Data) {
+		return nil
+	}
+	logger := log.FromContext(ctx).WithName("operand-reconciler").WithValues(
+		"secret", config.NbdTLSSecretName)
+
+	caBlock, _ := pem.Decode(existing.Data[nbdTLSCACertKey])
+	caKeyBlock, _ := pem.Decode(existing.Data[nbdTLSCAKeyKey])
+	if caBlock == nil || caKeyBlock == nil {
+		// Not material this function could sign with; keep serving the
+		// previous state and stay loud (same contract as the creation
+		// path suppressing its pass).
+		return errors.New("legacy NBD TLS client certificate needs re-rotation but the stored CA cannot sign")
+	}
+	caCert, err := x509.ParseCertificate(caBlock.Bytes)
+	if err != nil {
+		return fmt.Errorf("parsing the stored NBD TLS CA: %w", err)
+	}
+	keyAny, err := x509.ParsePKCS8PrivateKey(caKeyBlock.Bytes)
+	if err != nil {
+		return fmt.Errorf("parsing the stored NBD TLS CA key: %w", err)
+	}
+	caKey, ok := keyAny.(*ecdsa.PrivateKey)
+	if !ok {
+		return errors.New("the stored NBD TLS CA key is not an EC key")
+	}
+	clientCert, clientKey, err := signNbdTLSClientLeaf(caCert, caKey, time.Now().Add(-nbdTLSCertClockSkew))
+	if err != nil {
+		return err
+	}
+	existing.Data[nbdTLSClientCertKey] = clientCert
+	existing.Data[nbdTLSClientKeyKey] = clientKey
+	if err := r.Client.Update(ctx, existing); err != nil {
+		return err
+	}
+	// Names and reasons only — never a byte of key material (docs/13).
+	logger.Info("re-rotated the NBD TLS client key pair under the existing CA (legacy multi-attribute subject)")
+	return nil
 }
 
 func newSerial() (*big.Int, error) {
@@ -226,7 +337,7 @@ func encodePKCS8(key *ecdsa.PrivateKey) []byte {
 		// cannot fail; fail loud rather than ship half a Secret.
 		panic("operands: PKCS#8 encoding of a generated P-256 key failed: " + err.Error())
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	return pem.EncodeToMemory(&pem.Block{Type: pemTypePrivateKey, Bytes: der})
 }
 
 // ensureNbdTLSSecret creates the cluster NBD TLS Secret when missing
@@ -239,7 +350,7 @@ func (r *Reconciler) ensureNbdTLSSecret(ctx context.Context) error {
 	existing := &corev1.Secret{}
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: config.NbdTLSSecretName}, existing)
 	if err == nil {
-		return nil // present: the runbook deletes to rotate
+		return r.rehomeLegacyClient(ctx, existing)
 	}
 	if !apierrors.IsNotFound(err) {
 		return err
