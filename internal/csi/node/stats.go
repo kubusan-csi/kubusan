@@ -56,9 +56,24 @@ func (s *NodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	if req.VolumePath == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume Path not provided")
 	}
+	// Volume identity before path trust (issue #421): an unknown volume
+	// answers NotFound whatever path comes with it — csi-sanity probes
+	// exactly that shape, and confining first would mask the truthful
+	// "does not exist" behind InvalidArgument.
+	//
+	// retrieve the volume
+	volume := &v1alpha1.Volume{}
+	if err := s.client.Get(ctx, namespacedName, volume); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return nil, status.Error(codes.NotFound, req.VolumeId+" does not exist")
+		}
+		return nil, err
+	}
+
 	// Finding KSA-13, issue #302: the path is probed straight from the
 	// request; confining it keeps a caller from using this RPC to
-	// confirm the existence of arbitrary host paths.
+	// confirm the existence of arbitrary host paths. Confinement stays
+	// as strict as ever for volumes this node actually knows.
 	if err := s.validatePath(req.VolumePath, "volume path"); err != nil {
 		return nil, err
 	}
@@ -67,15 +82,6 @@ func (s *NodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, status.Error(codes.NotFound, "Failed to find a volume at "+req.VolumePath)
-		}
-		return nil, err
-	}
-
-	// retrieve the volume
-	volume := &v1alpha1.Volume{}
-	if err := s.client.Get(ctx, namespacedName, volume); err != nil {
-		if k8serrors.IsNotFound(err) {
-			return nil, status.Error(codes.NotFound, req.VolumeId+" does not exist")
 		}
 		return nil, err
 	}

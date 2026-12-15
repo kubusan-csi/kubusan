@@ -112,6 +112,29 @@ func TestNodeGetVolumeStatsValidation(t *testing.T) {
 		})
 		requireNodeCode(t, err, codes.NotFound)
 	})
+
+	t.Run("volume not found wins over a confined path", func(t *testing.T) {
+		// The csi-sanity shape (issue #421): well-formed id that does
+		// not exist, path outside the kubelet root.  Identity is
+		// checked first, so the answer is NotFound, not the
+		// InvalidArgument of the confinement.
+		s := newTestNodeServer(t)
+		s.kubeletRoot = "/var/lib/kubelet"
+		_, err := s.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{
+			VolumeId: "pvc-absent", VolumePath: "/etc/shadow",
+		})
+		requireNodeCode(t, err, codes.NotFound)
+	})
+
+	t.Run("confinement still holds for a known volume", func(t *testing.T) {
+		vol := newVolume(t, "pvc-known", func(v *v1alpha1.Volume) {})
+		s := newTestNodeServer(t, vol)
+		s.kubeletRoot = "/var/lib/kubelet"
+		_, err := s.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{
+			VolumeId: "pvc-known", VolumePath: "/etc/shadow",
+		})
+		requireNodeCode(t, err, codes.InvalidArgument)
+	})
 }
 
 func TestNodeGetVolumeStatsFilesystem(t *testing.T) {

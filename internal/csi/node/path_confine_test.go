@@ -99,7 +99,10 @@ func TestNodeRPCsRejectPathsOutsideTheKubeletRoot(t *testing.T) {
 		}, nil},
 		{"Stats", func(t *testing.T, s *NodeServer, bad string) error {
 			_, err := s.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{
-				VolumeId: absentVol, VolumePath: bad,
+				// Identity precedes confinement (issue #421), so this
+				// case needs the volume to exist to reach the path
+				// check; "pvc-confine" is the object confined() seeds.
+				VolumeId: "pvc-confine", VolumePath: bad,
 			})
 			return err
 		}, nil},
