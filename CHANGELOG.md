@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`NodeGetVolumeStats` answers `NotFound` for unknown volumes again (issue #421, regression of the issue #302 path confinement).**  Confinement ran before the volume lookup, so csi-sanity's probe — a well-formed but absent volume id with a path outside the kubelet root — got `InvalidArgument` instead of the truthful "does not exist".  Volume identity is now checked before path trust: unknown ids answer `NotFound` whatever path comes with them, while confinement stays exactly as strict for volumes the node actually knows.
 - **Build: re-pinned the `fedora:45` base digest.**  Upstream rotated the tag and quay.io garbage-collected the manifest pinned since v0.22.1, so image builds failed with `not found`.  The new digest is the tag's current content.
 
 
