@@ -126,14 +126,27 @@ func TestNodeGetVolumeStatsValidation(t *testing.T) {
 		requireNodeCode(t, err, codes.NotFound)
 	})
 
-	t.Run("confinement still holds for a known volume", func(t *testing.T) {
+	t.Run("confined paths for a known volume answer NotFound", func(t *testing.T) {
+		// Issue #426: refusing to look outside the root must not leak
+		// through the code either — the volume simply is not there.
 		vol := newVolume(t, "pvc-known", func(v *v1alpha1.Volume) {})
 		s := newTestNodeServer(t, vol)
 		s.kubeletRoot = "/var/lib/kubelet"
 		_, err := s.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{
 			VolumeId: "pvc-known", VolumePath: "/etc/shadow",
 		})
-		requireNodeCode(t, err, codes.InvalidArgument)
+		requireNodeCode(t, err, codes.NotFound)
+	})
+
+	t.Run("relative path for a known volume answers NotFound", func(t *testing.T) {
+		// The csi-sanity shape (issue #426): existing volume, garbage
+		// relative path — NOT_FOUND, not "must be an absolute path".
+		vol := newVolume(t, "pvc-known2", func(v *v1alpha1.Volume) {})
+		s := newTestNodeServer(t, vol)
+		_, err := s.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{
+			VolumeId: "pvc-known2", VolumePath: "some/path",
+		})
+		requireNodeCode(t, err, codes.NotFound)
 	})
 }
 

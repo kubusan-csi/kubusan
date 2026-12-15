@@ -65,38 +65,42 @@ func TestNodeRPCsRejectPathsOutsideTheKubeletRoot(t *testing.T) {
 		name  string
 		call  func(*testing.T, *NodeServer, string) error
 		other func(*testing.T, *NodeServer, string) error // the second path field, if any
+		// notFound marks the RPC that refuses a confined path with the
+		// uniform NotFound of "the volume cannot be there" (issue #426)
+		// instead of the explanatory InvalidArgument.
+		notFound bool
 	}{
 		{"Stage", func(t *testing.T, s *NodeServer, bad string) error {
 			_, err := s.NodeStageVolume(context.Background(), &csi.NodeStageVolumeRequest{
 				VolumeId: absentVol, StagingTargetPath: bad, VolumeCapability: blockCapability(),
 			})
 			return err
-		}, nil},
+		}, nil, false},
 		{"Unstage", func(t *testing.T, s *NodeServer, bad string) error {
 			_, err := s.NodeUnstageVolume(context.Background(), &csi.NodeUnstageVolumeRequest{
 				VolumeId: absentVol, StagingTargetPath: bad,
 			})
 			return err
-		}, nil},
+		}, nil, false},
 		{"Publish", func(t *testing.T, s *NodeServer, bad string) error {
 			_, err := s.NodePublishVolume(context.Background(), publishReq(absentVol, goodStaging, bad, false))
 			return err
 		}, func(t *testing.T, s *NodeServer, bad string) error {
 			_, err := s.NodePublishVolume(context.Background(), publishReq(absentVol, bad, goodTarget, false))
 			return err
-		}},
+		}, false},
 		{"Unpublish", func(t *testing.T, s *NodeServer, bad string) error {
 			_, err := s.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
 				VolumeId: absentVol, TargetPath: bad,
 			})
 			return err
-		}, nil},
+		}, nil, false},
 		{"Expand", func(t *testing.T, s *NodeServer, bad string) error {
 			_, err := s.NodeExpandVolume(context.Background(), &csi.NodeExpandVolumeRequest{
 				VolumeId: "pvc-confine", StagingTargetPath: bad,
 			})
 			return err
-		}, nil},
+		}, nil, false},
 		{"Stats", func(t *testing.T, s *NodeServer, bad string) error {
 			_, err := s.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{
 				// Identity precedes confinement (issue #421), so this
@@ -105,7 +109,7 @@ func TestNodeRPCsRejectPathsOutsideTheKubeletRoot(t *testing.T) {
 				VolumeId: "pvc-confine", VolumePath: bad,
 			})
 			return err
-		}, nil},
+		}, nil, true},
 	}
 
 	for _, rpc := range rpcs {
@@ -116,6 +120,13 @@ func TestNodeRPCsRejectPathsOutsideTheKubeletRoot(t *testing.T) {
 				// needs the volume to exist to reach the path check at all.
 				s := confined(t, newVolume(t, "pvc-confine", nil))
 				err := rpc.call(t, s, bad)
+				if rpc.notFound {
+					// Stats refuses with the uniform NotFound of "the volume
+					// cannot be there" (issue #426): nothing outside the root
+					// is probed either way, but the code stops disclosing why.
+					requireNodeCode(t, err, codes.NotFound)
+					return
+				}
 				requireNodeCode(t, err, codes.InvalidArgument)
 				if !strings.Contains(err.Error(), "kubelet root") &&
 					!strings.Contains(err.Error(), "absolute path") &&

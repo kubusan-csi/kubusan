@@ -72,10 +72,13 @@ func (s *NodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVol
 
 	// Finding KSA-13, issue #302: the path is probed straight from the
 	// request; confining it keeps a caller from using this RPC to
-	// confirm the existence of arbitrary host paths. Confinement stays
-	// as strict as ever for volumes this node actually knows.
+	// confirm the existence of arbitrary host paths.  A refusal is
+	// answered NotFound (issue #426): the volume cannot exist at a path
+	// we do not trust, which is exactly what the CSI spec says to
+	// report, and nothing outside the root is probed either way — the
+	// answer just does not disclose why.
 	if err := s.validatePath(req.VolumePath, "volume path"); err != nil {
-		return nil, err
+		return nil, status.Errorf(codes.NotFound, "Failed to find a volume at %s", req.VolumePath)
 	}
 
 	st, err := statFn(req.VolumePath)

@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`NodeGetVolumeStats` answers `NotFound` for every path it will not look at (issue #426, CSI-spec conformance follow-up of #421).**  The harness shape — an existing volume id with a relative or outside-the-root path — got the confinement's `InvalidArgument`, but the CSI spec says NOT_FOUND when the volume path is not found.  Refusals are now uniform `NotFound "Failed to find a volume at <path>"`: nothing outside the kubelet root is probed either way, the answer merely stops disclosing why.  All other node RPCs keep the explanatory confinement errors.
+
+
 - **Block volumes stage reliably on udev-managed hosts (issue #424, regression of the issue #302 path confinement).**  udev spells `/dev/mapper/<name>` as a symlink onto `../dm-N`, so the raw-block staging symlink (#411's supported shape) resolved past the `kubusan-` device namespace before the exception consulted it, and kubelet's publish/unstage of block volumes failed with `leads outside the kubelet root through a symbolic link` — whenever udev had (re)created the symlink.  The exception now consults every hop of the symlink chain, so the landing under the driver's own dm namespace is recognized while escapes to any other target stay refused.
 
 
