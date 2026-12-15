@@ -3,6 +3,7 @@
 package validate
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -75,8 +76,11 @@ func SetDriverDevicePrefixForTest(prefix string) (restore func()) {
 // dir under the root, device symlink inside it — resolves to
 // /dev/mapper/kubusan-upper-<volume>, outside the root BY DESIGN (the
 // supported shape, issue #411).  A containment failure that came
-// through a symlink is therefore accepted when the RESOLVED path lies
-// under the driver's dm namespace (driverDevicePrefix).  The exception
+// through a symlink is therefore accepted when a hop of that symlink
+// chain lies under the driver's dm namespace (driverDevicePrefix):
+// udev spells /dev/mapper/<name> as a symlink onto ../dm-N, so the
+// chain is consulted hop by hop, not just its final landing
+// (issue #424).  The exception
 // is name-scoped to the prefix the driver itself creates: an escape to
 // any other target, /dev included, stays refused.  A dangling symlink
 // keeps the ordinary rule — its not-yet-existing tail is judged
@@ -119,9 +123,30 @@ func Path(p, root, field string) error {
 	if resolved != clean {
 		// The failure came through a symlink.  Raw-block volumes
 		// legitimately land on the driver's own dm wrapper (see the
-		// Path doc); anything else that resolves out is an escape.
-		if driverDevicePrefix != "" && strings.HasPrefix(resolved, driverDevicePrefix) {
-			return nil
+		// Path doc) — but the CHAIN, not just its end, carries that
+		// namespace: udev keeps /dev/mapper/<name> as a symlink onto
+		// ../dm-N (issue #424), so the fully resolved landing
+		// /dev/dm-N holds no name to match at all.  Walk the hops:
+		// a landing inside the root or under the driver's dm
+		// namespace is the staging shape kubelet drives us with.
+		// The walk is bounded so a symlink loop cannot hang
+		// validation, and a hop that is not a symlink stops it.
+		hop := clean
+		for depth := 0; depth < 8; depth++ {
+			target, err := os.Readlink(hop)
+			if err != nil {
+				break
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(hop), target)
+			}
+			hop = filepath.Clean(target)
+			if strictlyInside(hop, roots) {
+				return nil
+			}
+			if driverDevicePrefix != "" && strings.HasPrefix(hop, driverDevicePrefix) {
+				return nil
+			}
 		}
 		return status.Errorf(codes.InvalidArgument,
 			"%s %q leads outside the kubelet root %s through a symbolic link", field, p, root)
