@@ -473,3 +473,26 @@ whose client certificate predates the fix — re-signing the client
 pair under the EXISTING CA, which needs no q-s-d restart because the
 server re-runs the authz check per connection against unchanged
 material.
+
+## Live cutover verification 2 (v0.23.1-rc1, 2026-12-15, ocp4bm trio) — GREEN
+
+With the authz-DN fix (#441) the full cutover passed on `v0.23.1-rc1`:
+
+- Gate flip on a live cluster generated the Secret (client subject exactly
+  `CN=kubusan-node`, verified against the cluster CA); the node workload
+  rolled to the TLS form over the drain handshake, all pods `2/2 Running`.
+- `t/mount-rwx.sh` PASS and `t/vm-live-migration.sh` PASS over TLS
+  (suite exit 0 each; evidence `~/tmp/kubusan/phaseC/`).
+- Negative wire proof from a host-network pod: plaintext `NBD_OPT_GO`
+  answered `NBD_REP_ERR_TLS_REQD` (0x80000005) — plaintext is refused;
+  foreign-CA/DN clients denied by the authz-list (see #428).
+- Self-heal observed live: a kustomize redeploy briefly without the gate
+  let the Secret disappear (stuck `FailedMount`); re-enabling the gate
+  regenerated it and the node pods recovered without a rollout.
+
+Kustomize escape-hatch caveat, stated once more: the TLS argument form in
+`node.yaml` requires BOTH the Secret and a maintainer of it — either the
+operator running with `KUBUSAN_NBD_TLS=enabled` or manual Secret
+lifecycle. A node workload referencing the Secret while the gate is off
+will fail `FailedMount`, which is loud and correct, but worth knowing
+before flipping.
