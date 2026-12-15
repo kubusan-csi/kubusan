@@ -146,7 +146,7 @@ A documented StorageClass example for xfs lives in
 |---|---|---|---|---|
 | t/consecutive-nodes-rwx.sh | Access one RWX volume in turn from every node (activation-leak check for the RWX/NBD path, ≥ 2 nodes). | Linear, Thin | kubusan-\<mode\> | Suite |
 | t/mount-rwx.sh | Mount two RWX block volumes simultaneously from all nodes (via `mount-rwx-helper.sh` of the test image); proves parallel cross-node NBD devices. | Linear, Thin | kubusan-\<mode\> | Suite |
-| t/nbdexport.sh | The NBDExport CRD directly (no volumes/StorageClasses): export a spare block device (`/dev/vdc`, feature `spare-block-device`), admit a client, demote via `spec.path: ""`, tear down cleanly (≥ 2 nodes). | Any | n.a. (no SC; uses the test-vg1 device) | Suite |
+| t/nbdexport.sh | The NBDExport CRD directly (no volumes/StorageClasses): export a spare block device (`${KSAN_SPARE_DEVICE:-/dev/vdc}`, feature `spare-block-device`), admit a client, demote via `spec.path: ""`, tear down cleanly (≥ 2 nodes). | Any | n.a. (no SC; uses the test-vg1 device) | Suite |
 | t/nbd-pod-restart.sh | RWX connections survive pod restarts: secondary (the NBD client is independent of the pod) and primary (graceful server shutdown waits for client disconnects, ≥ 2 nodes). | Linear, Thin | kubusan-\<mode\> | Suite |
 | t/rwx-handoff.sh | Issue #60: when the last consumer on the activation owner of an RWX volume goes away, activation + NBD export move without an EIO window and without D-state hangs of the remaining readers (drain handshake; ≥ 3 nodes). | Thin | kubusan-\<mode\> | Suite |
 

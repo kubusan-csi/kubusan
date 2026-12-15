@@ -6,7 +6,10 @@
 ksan-supported-modes Any
 ksan-requires-nodes 2                 # exercises exports to a second node
 ksan-requires-feature test-image      # needs nbdexport-helper.sh of the test image
-ksan-requires-feature spare-block-device # cheats with the spare /dev/vdc device
+ksan-requires-feature spare-block-device # cheats with the spare device
+# (default /dev/vdc; export KSAN_SPARE_DEVICE to use a different one, e.g.
+# /dev/sdf on a lab whose spare LUN is not virtio) and set KSAN_SPARE_DEVICE
+# accordingly when invoking run.sh
 
 ksan-stage "Creating NBDExport..."
 
@@ -23,7 +26,7 @@ spec:
   # The CRD needs a block device in /dev. Cheat and reuse the second VG
   # that this test is otherwise not using; however, this is unsafe to
   # do in a production environment.
-  path: "/dev/vdc"
+  path: "${KSAN_SPARE_DEVICE:-/dev/vdc}"
   host: $(__ksan-get-node-name 0)
   sizeBytes: $((1024*1024))
 EOF
@@ -55,7 +58,7 @@ kubectl create -f - <<EOF
           command:
             - ./nbdexport-helper.sh
             - "$(kubectl -n kubusan-system get nbdexports export -o jsonpath='{.status.uri}')"
-            - /dev/vdc
+            - "${KSAN_SPARE_DEVICE:-/dev/vdc}"
           volumeMounts:
             - name: dev
               mountPath: /dev
