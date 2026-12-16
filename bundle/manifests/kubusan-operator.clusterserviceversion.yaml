@@ -718,6 +718,7 @@ spec:
           - consoleplugins
           verbs:
           - create
+          - delete
           - patch
         - &id018
           apiGroups:
