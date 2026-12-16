@@ -3,6 +3,50 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.23.1 — 2026-12-16
+
+### Fixed
+
+- **The NBD TLS client certificate now carries the single-attribute
+  subject the qemu authz-list matches (issue #428).**  The leaf minted
+  by the operand reconciler combined an Organization with the common
+  name, so the shipped `CN=kubusan-node` authorization rule never
+  matched it: every handshake authenticated yet was denied.  The leaf
+  is now minted with the bare `CN=kubusan-node`, and a Secret holding
+  a legacy multi-attribute leaf is re-signed under the existing CA on
+  the next operand pass.  Live proof: the docs/13 cutover and the
+  v0.23.1 acceptance canon (docs/10) — `mount-rwx` and
+  `vm-live-migration` PASS with the gate on, plaintext connections are
+  refused with `NBD_REP_ERR_TLS_REQD`.
+
+- **The NBD TLS self-heal is no longer RBAC-denied (issue #446).**
+  The legacy-leaf re-sign UPDATEs the pinned `kubusan-nbd-tls` Secret,
+  but the operand RBAC still encoded the pre-fix contract (create plus
+  a pinned get), so a cluster holding a legacy Secret could never
+  heal: every operand pass failed with `cannot update resource
+  "secrets"` and qemu kept denying every NBD connection.  The pinned
+  rule gains `update` (source RBAC and CSV); CA rotation stays the
+  documented delete-and-regenerate runbook (still no `delete`).
+
+### Changed
+
+- **The OperatorHub package annotation is `kubusan-operator` (issue
+  #431).**  The generated bundle's `package` annotation carried the
+  Quay repository name `kubusan-csi`; OLM derives the package from the
+  CSV name prefix, so the annotation now matches `kubusan-operator`
+  and the docs/6 submission paths point at `operators/kubusan-operator/`
+  in `k8s-operatorhub/community-operators`.
+
+- **OpenShift cluster Overview shows KubuSAN storage (issue #435).**
+  The console plugin registers a cluster-overview status provider:
+  KubuSAN node-agent health and volume readiness appear on the
+  administrator Overview.  Utilization items follow with the
+  capacity-metrics work.
+
+- **README and the OperatorHub description state the beta status and
+  the no-warranty posture**, carried into the CSV so the operatorhub.io
+  tile shows it too.
+
 ## v0.23.0 — 2026-12-15
 
 Version note: the acceptance canon ran against image `v0.22.2-rc9`
