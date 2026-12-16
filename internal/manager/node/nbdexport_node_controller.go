@@ -4,13 +4,19 @@ package node
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -39,6 +45,17 @@ type NBDExportNodeReconciler struct {
 	// recorder emits the Warning ActivationDrainPrunedClients event when
 	// the dead-client prune drops clients from an export that is going away.
 	recorder record.EventRecorder
+
+	// WireClientIPs reports the remote IPs that currently hold an
+	// ESTABLISHED TCP connection to this node's NBD server port -- the
+	// on-the-wire reality behind the issue #448 deletion escape.  Nil
+	// reads the kernel tables via nbd.EstablishedClientIPs; tests stub it.
+	WireClientIPs func() (map[string]bool, error)
+
+	// DeletionWireGrace bounds the deletion wait for clients that hold
+	// no wire connection (issue #448).  Zero means the shared
+	// ActivationHandoffTimeout; tests shorten it, production does not.
+	DeletionWireGrace time.Duration
 }
 
 func SetUpNBDExportNodeReconciler(mgr ctrl.Manager) error {
@@ -163,8 +180,7 @@ func (r *NBDExportNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	if export.DeletionTimestamp != nil {
 		log.Info("Attempting deletion")
-		err := r.reconcileDeleting(ctx, export)
-		return ctrl.Result{}, err
+		return r.reconcileDeleting(ctx, export)
 	}
 
 	if controllerutil.AddFinalizer(export, config.Finalizer) {
@@ -231,7 +247,7 @@ func (r *NBDExportNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return ctrl.Result{}, nil
 }
 
-func (r *NBDExportNodeReconciler) reconcileDeleting(ctx context.Context, export *v1alpha1.NBDExport) error {
+func (r *NBDExportNodeReconciler) reconcileDeleting(ctx context.Context, export *v1alpha1.NBDExport) (ctrl.Result, error) {
 	// Mark the export unavailable, so no new clients attach
 	if !nbd.ExportDegraded(export) {
 		condition := metav1.Condition{
@@ -242,11 +258,11 @@ func (r *NBDExportNodeReconciler) reconcileDeleting(ctx context.Context, export 
 		}
 		meta.SetStatusCondition(&export.Status.Conditions, condition)
 		if err := r.statusUpdate(ctx, export); err != nil {
-			return err
+			return ctrl.Result{}, err
 		}
 	}
 
-	// This wait has no deadline of its own, and a
+	// This wait used to have no deadline of its own, and a
 	// client whose node is gone or NotReady can never send the
 	// DisconnectClient that would release it (the same reasoning that
 	// bounds the drain handshake in awaitActivationDrain).  Prune the
@@ -255,21 +271,139 @@ func (r *NBDExportNodeReconciler) reconcileDeleting(ctx context.Context, export 
 	// still finishes instead of pinning its backing LV and thin pool on
 	// this node forever.  Clients on healthy nodes are never pruned here.
 	if _, err := pruneUnhealthyClients(ctx, r.Client, r.APIReader, export, export, r.recorder); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 
-	// Wait for all existing clients to detach
+	// Wait for all existing clients to detach -- now bounded by the
+	// issue #448 escape.  A healthy client node whose process died
+	// before its DisconnectClient (crashed workload, out-of-band CR
+	// delete) sends nothing ever again, and every reconcile of such an
+	// export pinned its backing device on this node forever (twice
+	// reproduced on the ocp4bm lab).  Past the grace, the wire decides:
+	// a client that holds no ESTABLISHED connection to this node's NBD
+	// port is provably not reading the export, whatever bookkeeping
+	// failed to unregister it, and is pruned with a Warning event.  A
+	// client that IS on the wire stays waited for without bound -- it
+	// is verifiably still attached -- exactly as the contract asked.
 	if len(export.Spec.Clients) > 0 {
-		return nil // wait until no longer attached
+		grace := r.DeletionWireGrace
+		if grace <= 0 {
+			grace = ActivationHandoffTimeout
+		}
+		elapsed := time.Since(export.DeletionTimestamp.Time)
+		if elapsed >= grace {
+			if err := r.pruneDisconnectedClients(ctx, export); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if len(export.Spec.Clients) > 0 {
+			// Requeue rather than rely on events: the wedging client is
+			// by definition no longer patching this CR, and the
+			// escalation (or a connected client's eventual departure)
+			// must fire without external input.
+			if remaining := grace - elapsed; remaining > 0 {
+				return ctrl.Result{RequeueAfter: remaining}, nil
+			}
+			return ctrl.Result{RequeueAfter: deletionWireRecheck}, nil
+		}
 	}
 
 	if err := nbd.StopExport(ctx, export.Spec.Export); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 
 	// Now the CR can be deleted
 	controllerutil.RemoveFinalizer(export, config.Finalizer)
-	return r.Update(ctx, export)
+	return ctrl.Result{}, r.Update(ctx, export)
+}
+
+// deletionWireRecheck is how often a deletion re-reads the wire for
+// clients that were still connected at the previous pass.
+const deletionWireRecheck = 5 * time.Second
+
+// pruneDisconnectedClients is the issue #448 escape of reconcileDeleting:
+// past the grace it drops every client entry whose node holds no
+// ESTABLISHED connection to this node's NBD server port.  The wait stays
+// open -- fail closed, like pruneUnhealthyClients -- for clients that are
+// on the wire, for nodes that cannot be read or carry no address, and
+// when the kernel tables themselves cannot be read: this authorises the
+// abrupt teardown of THIS export only after the client was proven to
+// consume nothing, never an eviction on a guess.
+func (r *NBDExportNodeReconciler) pruneDisconnectedClients(ctx context.Context, export *v1alpha1.NBDExport) error {
+	log := log.FromContext(ctx).WithValues("export", export.Name)
+	wire := r.WireClientIPs
+	if wire == nil {
+		wire = func() (map[string]bool, error) {
+			return nbd.EstablishedClientIPs(nbd.NbdServerDefaultPort)
+		}
+	}
+	connected, err := wire()
+	if err != nil {
+		log.Error(err, "could not read the established NBD connections; keeping deletion clients (fail closed)")
+		return nil
+	}
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	var kept, pruned []string
+	for _, nodeName := range export.Spec.Clients {
+		node := &corev1.Node{}
+		if err := reader.Get(ctx, types.NamespacedName{Name: nodeName}, node); err != nil {
+			log.Error(err, "could not read an NBD deletion client's node; keeping the client (fail closed)", "client", nodeName)
+			kept = append(kept, nodeName)
+			continue
+		}
+		wired, known := nodeWiredTo(node, connected)
+		if wired {
+			kept = append(kept, nodeName)
+			continue
+		}
+		if !known {
+			log.Info("deletion client's node advertises no address to match the wire against; keeping the client (fail closed)",
+				"client", nodeName)
+			kept = append(kept, nodeName)
+			continue
+		}
+		pruned = append(pruned, nodeName)
+	}
+	if len(pruned) == 0 {
+		return nil
+	}
+	export.Spec.Clients = kept
+	if err := r.Update(ctx, export); err != nil {
+		return err
+	}
+	log.Error(errors.New("releasing an NBD export whose remaining clients hold no connection"),
+		"AUTO-REPAIR: dropping deletion clients that provably read nothing (issue #448)",
+		"prunedClients", strings.Join(pruned, ", "),
+		"remainingClients", strings.Join(kept, ", "))
+	handoffEvent(r.recorder, export, corev1.EventTypeWarning, ReasonDeletionPrunedDisconnected,
+		"clients held no established connection to this export past the deletion grace; "+
+			"removed them so the deletion can finish: "+strings.Join(pruned, ", "))
+	return nil
+}
+
+// nodeWiredTo reports whether any address of the node appears in the
+// set of remote IPs with an established connection to the local NBD
+// port, and whether the node offered any address to judge by at all.
+// A node without usable addresses is indeterminate -- callers must
+// fail closed and keep its client.
+func nodeWiredTo(node *corev1.Node, connected map[string]bool) (wired, known bool) {
+	for _, addr := range node.Status.Addresses {
+		if addr.Type != corev1.NodeInternalIP && addr.Type != corev1.NodeExternalIP {
+			continue
+		}
+		ip := net.ParseIP(addr.Address)
+		if ip == nil {
+			continue
+		}
+		known = true
+		if connected[ip.String()] {
+			return true, true
+		}
+	}
+	return false, known
 }
 
 func (r *NBDExportNodeReconciler) statusUpdate(ctx context.Context, export *v1alpha1.NBDExport) error {
