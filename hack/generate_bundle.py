@@ -608,6 +608,7 @@ def build_csv(args, split, permissions, cluster_permissions):
                 "url": "https://github.com/kubusan-csi",
             },
             "links": [
+                {"name": "Documentation", "url": "https://www.kubusan.io"},
                 {"name": "Community fork", "url": "https://github.com/kubusan-csi/kubusan"},
                 {"name": "Upstream project", "url": "https://gitlab.com/kubesan/kubesan"},
             ],
