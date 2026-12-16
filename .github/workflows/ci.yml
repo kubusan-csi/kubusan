@@ -390,7 +390,20 @@ jobs:
       # Validation only; publishing happens in release.yml on v* tags
       # (ghcr.io, linux/amd64 only for now).
       - name: Build image
-        run: docker build -f Containerfile -t kubusan:ci .
+        # Docker Hub rate limiting (HTTP 429 from auth.docker.io) hits the
+        # shared GitHub-runner IP fleet intermittently, and the pinned node
+        # base image is this build's only docker.io dependency (everything
+        # else builds FROM quay.io).  Retry the whole build before failing;
+        # a full base-image mirror is tracked separately.
+        run: |
+          for attempt in 1 2 3 4 5; do
+              if docker build -f Containerfile -t kubusan:ci .; then
+                  exit 0
+              fi
+              echo "::warning::docker build attempt ${attempt} failed (commonly a Docker Hub 429); retrying in 120s"
+              sleep 120
+          done
+          exit 1
 
   # The hand-maintained deploy trees have no generator and no other CI
   # job touches them, so a refactor that renames a resource they
