@@ -381,6 +381,23 @@ fake zero.  The queries and the binary-bytes humanize are pure code in
 `src/lib/utilization.ts` (node:test covered); `src/overview/` carries
 the three CodeRef modules the extension names.
 
+**Overview popovers** (issue #461): the two surfaces above become
+interactive the way the OpenShift Virtualization entry is.  The status
+line gains a `popupComponent` — clicking it opens *KubuSAN storage*
+with the firing alerts (`ALERTS{alertstate="firing",alertname=~
+"(?i)kubusan.+"}` through the console Prometheus proxy, so future
+alerting rules surface without a plugin change), the full condition
+list per storage (problem polarity highlighted) and the volume count,
+each section carrying its list link plus a link to the KubuSAN metrics
+dashboards.  The utilization value becomes a `TopConsumerPopover` with
+the per-volume-group breakdown (size/free/used/fill per `storage`+`vg`
+from the #286 gauges, the very series the tile row sums) and the same
+dashboard link — the utilization-item contract offers no graph-row
+link of its own, so the dashboards land inside the popover.  Parsing
+(alert vectors, gauge joins, condition polarity) is pure code in
+`src/lib/popovers.ts` (node:test covered); the React shells are
+`src/overview/healthPopup.tsx` and `src/overview/storagePopover.tsx`.
+
 **NBD TLS cluster-configuration switch** (issue #442): a
 `console.cluster-configuration/item` "NBD data path TLS" (group
 *KubuSAN*) on Administration → Cluster configuration

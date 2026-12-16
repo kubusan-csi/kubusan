@@ -20,9 +20,11 @@
       "deviceForm": "./components/DeviceForm",
       "overviewHealthResources": "./overview/resources",
       "overviewHealthHandler": "./overview/healthHandler",
+      "overviewHealthPopup": "./overview/healthPopup",
       "storageUtilizationQuery": "./overview/storageUtilization",
       "storageTotalQuery": "./overview/storageTotal",
       "humanizeBytes": "./overview/humanizeBytes",
+      "storageTopConsumerPopover": "./overview/storagePopover",
       "nbdTlsField": "./config/nbdTlsField"
     },
     "dependencies": {
