@@ -380,10 +380,31 @@ wave_hygiene() {
         fi
     done
     # lockspace start failures around this wave (#73/#86 family wedge
-    # signature) must not appear anywhere on the cluster
-    events="$( kubectl get events --all-namespaces --field-selector reason=LockspaceStartFailed --no-headers 2> /dev/null || true )"
+    # signature) must not appear anywhere on the cluster.  Issue #466:
+    # "around this wave" means while THIS test runs - an unfiltered
+    # cluster-wide scan failed the suite on hours-old bootstrap events
+    # (an operand rollout restarts lvmlockd on every node, and the
+    # lockspace-start churn that follows is expected, self-healing
+    # behaviour whose events the API keeps long after the rollout).
+    events="$( kubectl get events --all-namespaces --field-selector reason=LockspaceStartFailed -o json --no-headers 2> /dev/null | python3 -c '
+import json, sys
+start = sys.argv[1]
+hits = []
+for e in json.load(sys.stdin).get("items", []):
+    ts = e.get("lastTimestamp") or e.get("eventTime") or e["metadata"].get("creationTimestamp", "")
+    if ts >= start:
+        obj = e.get("involvedObject", {})
+        hits.append("%s %s %s/%s: %s" % (obj.get("namespace", "?"), ts, obj.get("kind", "?"), obj.get("name", "?"), e.get("message", "")[:120]))
+print("\n".join(hits))
+' "${test_started_utc}" || true )"
     [[ -z "${events}" ]] || fail "LockspaceStartFailed events during wave ${current_wave}: ${events}"
 }
+
+# Wall-clock floor for the LockspaceStartFailed checks (issue #466):
+# ISO-8601 UTC strings compare lexicographically.  Events from before
+# this instant belong to the suite bootstrap or to sibling tests'
+# deliberate lvmlockd chaos, not to this test's waves.
+test_started_utc="$( date -u +%Y-%m-%dT%H:%M:%SZ )"
 
 ksan-stage "Preparing VM namespace \"%s\"..." "${KUBUSAN_VM_NAMESPACE}"
 ksan-vm-prepare
