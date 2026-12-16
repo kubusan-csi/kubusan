@@ -123,6 +123,13 @@ const (
 	// deadline because their node is not healthy.
 	ReasonActivationDrainPruned = "ActivationDrainPrunedClients"
 
+	// ReasonDeletionPrunedDisconnected is the Warning event naming the
+	// clients the issue #448 deletion escape dropped from an export that
+	// could not wait for a disconnect that was never coming: past the
+	// grace these nodes hold no established connection to the export,
+	// so whatever consumed it died before its DisconnectClient.
+	ReasonDeletionPrunedDisconnected = "NBDExportDeletionPrunedClients"
+
 	// Reason values of the NBDExport "Draining" condition.  Transitions
 	// between reasons (status stays True) let meta.SetStatusCondition
 	// double as once-only latches for the events above.
