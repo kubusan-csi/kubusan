@@ -30,6 +30,26 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Pulls with a Docker Hub account count against the account's quota
+      # instead of the shared GitHub-runner IP pool - the pool is what
+      # intermittently answers 429 ("too many failed login attempts for
+      # username or IP address").  Plain run step on purpose: the secrets
+      # context is not allowed in step-level if:, so gate on the variable
+      # being set inside the shell - absent secrets keep the anonymous
+      # route (plus the retry below) unchanged.  Set DOCKERHUB_USERNAME
+      # and a read-only DOCKERHUB_TOKEN under Settings -> Secrets ->
+      # Actions.
+      - name: Log in to Docker Hub (optional)
+        run: |
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+              echo "${DOCKERHUB_TOKEN}" | docker login docker.io --username "${DOCKERHUB_USERNAME}" --password-stdin
+          else
+              echo "no DOCKERHUB_TOKEN secret - pulling anonymously"
+          fi
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
       # Single-arch (linux/amd64) for now; multi-arch publishing is a
       # future pipeline item (make container-multiarch builds locally,
       # but nothing publishes those images yet).
