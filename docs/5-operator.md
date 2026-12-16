@@ -480,9 +480,16 @@ conditions, no requeue storm, and operator health is unaffected. The
 form degrades symmetrically: with the plugin down or absent, creating
 `KubuSanStorage` via YAML keeps working unchanged.
 
-**Removing it** (this belongs between the Subscription removal and the
-operand sweep of the Uninstall walkthrough below — with the operator
-gone nothing rewrites the list for you):
+**Removing it:** since the fix for issue #469 the operator releases
+the integration **by itself** when it is uninstalled: the enabler's
+shutdown hook notices that its own `cluster-controller-manager`
+Deployment is deleted or terminating (not merely rolled, so upgrades
+keep the plugin warm) and removes both cluster-visible satellites —
+the `ConsolePlugin` CR and the `kubusan` entry in the console
+operator's `spec.plugins`. The manual sequence below is the belt: use
+it after an operator that was removed before it could clean up (its
+RBAC can win a race against the hook on a fast `kubectl delete -k`
+stream), or to drop the console integration while the operator stays:
 
 ```console
 # deactivate first: drop kubusan from the console operator's
@@ -493,7 +500,7 @@ gone nothing rewrites the list for you):
 oc get consoles.operator.openshift.io cluster -o json \
   | jq '{spec:{plugins:[.spec.plugins[]? | select(. != "kubusan")]}}' \
   | oc patch consoles.operator.openshift.io cluster --type=merge --patch-file=/dev/stdin
-kubectl delete consoleplugin kubusan
+kubectl delete consoleplugin kubusan --ignore-not-found
 kubectl -n kubusan-system delete deployment kubusan-console-plugin
 kubectl -n kubusan-system delete service kubusan-console-plugin
 kubectl -n kubusan-system delete serviceaccount console-plugin
@@ -501,7 +508,8 @@ kubectl -n kubusan-system delete serviceaccount console-plugin
 
 The four objects carry no finalizers; among them the order does not
 matter — only the `spec.plugins` cleanup must happen, on every cluster
-where the plugin had been activated.
+where the plugin had been activated. The Uninstall walkthrough below
+verifies both after step 2.
 
 ## The KubuSanStorage resource (storage onboarding wizard)
 
@@ -1081,7 +1089,18 @@ they keep running until an administrator removes them. The order:
    ```
 
    The operand reconciler dies with the operator pod — from here on,
-   everything that runs stays running.
+   everything that runs stays running. The console integration is the
+   one exception the operator still cleans up from inside that death:
+   its shutdown hook releases the `ConsolePlugin` CR and the
+   `spec.plugins` entry when the operator Deployment is deleted (issue
+   #469, see **Removing it** under the console plugin section).
+   Verify nothing remained:
+
+   ```console
+   kubectl get consoleplugin kubusan --ignore-not-found        # must print nothing
+   oc get consoles.operator.openshift.io cluster -o jsonpath='{.spec.plugins}' \
+     | grep -c kubusan || true                                 # must print 0
+   ```
 
 3. **Operand DaemonSets away, by label.** Everything the reconciler
    created carries the marker `kubusan.io/managed=true`:
@@ -1143,6 +1162,18 @@ they keep running until an administrator removes them. The order:
 Finally the namespace (`kubectl delete namespace kubusan-system`) if
 it holds nothing else; if it hangs on `kubusan.io/finalizer`, step 1
 was incomplete — the gotchas section below names the recovery.
+
+The console dashboard ConfigMap (`kubusan-dashboards` in
+`openshift-config-managed`, see **Console dashboard**) is deliberately
+admin-applied — RBAC cannot scope a ConfigMap create to one namespace,
+so the operator never owns it. It therefore survives every teardown
+including the shutdown release above; if it was ever applied, remove
+it too, or the Metrics → dashboards dropdown keeps advertising a
+product that is no longer installed:
+
+```console
+kubectl delete configmap kubusan-dashboards -n openshift-config-managed --ignore-not-found
+```
 
 ## When a pool reports ThinPoolNeedsCheck
 

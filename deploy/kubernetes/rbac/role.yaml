@@ -29,6 +29,7 @@ rules:
   - consoleplugins
   verbs:
   - create
+  - delete
   - patch
 - apiGroups:
   - kubusan.io
