@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Pure logic behind the "NBD data path TLS" cluster-configuration
-// toggle (issue #442).  The console renders it on Settings -> Cluster
-// configuration; every decision the widget makes (what the CR says,
+// toggle (issue #442).  The console renders it on Administration ->
+// Cluster configuration (route /cluster-configuration); every
+// decision the widget makes (what the CR says,
 // what the operator actually applied, whether an environment override
 // or a pending pass makes the switch a lie) lives here, node:test
 // covered, free of React and SDK imports.
@@ -91,6 +92,73 @@ export const toggleCopy = (
         "The Secret kubusan-nbd-tls stays in place; it is inert while TLS is disabled.",
       ],
 });
+
+// A 404 from the singleton watch is a STATE (no CR yet), not a fault -
+// the console SDK surfaces it through the watch's error slot, so the
+// widget must classify it before deciding "absent" (live ocp4bm
+// acceptance on v0.24.0-rc1: treating the 404 as loading left the
+// switch clickable with no CR behind it, and treating the CR's absence
+// as "nothing to do" disabled the switch forever, so TLS could never
+// be enabled from the GUI at all).
+export const isNotFound = (err: unknown): boolean => {
+  const e = err as { code?: number; status?: number; message?: string } | null;
+  if (e && typeof e === "object") {
+    if (e.code === 404 || e.status === 404) return true;
+    if (typeof e.message === "string" && e.message.includes("404")) return true;
+  }
+  return String(err ?? "").includes("404");
+};
+
+export type ToggleState = {
+  // settled: the watch (or its error) has spoken; until then the
+  // widget shows a disabled switch because it cannot know the state.
+  settled: boolean;
+  // error: a real (non-404) watch failure, shown to the admin; the
+  // switch stays disabled because "absent" vs. "unreachable" is
+  // unknowable from here.
+  error: string | null;
+  // missing: settled, no CR, and the 404 (or plain absence) is the
+  // only explanation - flipping on must CREATE the singleton.
+  missing: boolean;
+  // action: what the pending flip writes. "none" means the flip has
+  // nothing to write (disabling while no singleton exists: the
+  // operator's default already IS plaintext).
+  action: "none" | "create" | "update";
+};
+
+// The single decision table behind the toggle, covering every watch
+// outcome - loading, 404-absent, real error, CR present.  targetTLS is
+// the value the flip is about to write (the component derives it from
+// the CURRENT display state, so "off while absent" can only arrive
+// here through a stale view and is reported as a no-op).
+export const toggleState = (
+  cfg: KubuSanConfig | null | undefined,
+  loaded: boolean,
+  loadError: unknown,
+  targetTLS: string,
+): ToggleState => {
+  if (!loaded && !loadError) {
+    return { settled: false, error: null, missing: false, action: "none" };
+  }
+  if (loadError && !isNotFound(loadError)) {
+    const e = loadError as { message?: string };
+    return {
+      settled: true,
+      error: (e && e.message) || String(loadError),
+      missing: false,
+      action: "none",
+    };
+  }
+  if (!cfg) {
+    return {
+      settled: true,
+      error: null,
+      missing: true,
+      action: targetTLS === NBD_TLS_ENABLED ? "create" : "none",
+    };
+  }
+  return { settled: true, error: null, missing: false, action: "update" };
+};
 
 // The create body when the singleton does not exist yet and the admin
 // flips TLS on (flipping "off" from a no-CR state is a no-op, the

@@ -530,8 +530,8 @@ operator's own environment shadowed the spec — so the GUI shows the
 override instead of a silent no-op.  Steady state
 writes nothing (no per-pass status churn, no events).
 
-**GUI** (delivered with the console plugin): Settings → Cluster
-configuration → *KubuSAN* → **NBD data path TLS**.  The switch writes
+**GUI** (delivered with the console plugin): Administration → Cluster
+configuration (web-console route `/cluster-configuration`) → *KubuSAN* → **NBD data path TLS**.  The switch writes
 `spec.nbdTLS` through the signed-in user's own session (the plugin
 keeps its zero RBAC; the console's access reviews render it
 disabled/read-only for users who cannot `update` `kubusanconfigs`),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// "NBD data path TLS" on Settings -> Cluster configuration (issue
+// "NBD data path TLS" on Administration -> Cluster configuration
+// (route /cluster-configuration, issue
 // #442): the GUI switch for the KubuSanConfig singleton.  The widget
 // writes spec.nbdTLS through the signed-in user's own session (the
 // plugin ServiceAccount keeps its zero RBAC - the console's access
@@ -40,6 +41,7 @@ import {
   newSingleton,
   pendingSync,
   toggleCopy,
+  toggleState,
   withTLS,
   type KubuSanConfig,
 } from "../lib/tls.ts";
@@ -75,9 +77,12 @@ const NbdTlsField: React.FC<{ readonly: boolean }> = ({ readonly }) => {
   const [busy, setBusy] = useState(false);
   const [writeError, setWriteError] = useState("");
 
-  // Absent singleton (404) is a state, not an error: flipping TLS on
-  // creates it; absent CRD surfaces as a load error and stays quiet.
-  const missing = loaded && !cfg;
+  // The decision table (lib/tls.ts toggleState) covers every watch
+  // outcome: the SDK reports the absent singleton through the ERROR
+  // slot (404), so "loaded" alone would strand the switch - live
+  // ocp4bm acceptance on v0.24.0-rc1 caught exactly this.  Flipping
+  // TLS on with no singleton CREATEs it; a real load error is shown
+  // and the switch stays disabled.
   const enabled = desiredTLS(cfg) === NBD_TLS_ENABLED;
   const effective = effectiveTLS(cfg);
   const override = envOverride(cfg);
@@ -85,19 +90,32 @@ const NbdTlsField: React.FC<{ readonly: boolean }> = ({ readonly }) => {
 
   const target = enabled ? NBD_TLS_DISABLED : NBD_TLS_ENABLED;
   const copy = toggleCopy(target === NBD_TLS_ENABLED);
+  const state = toggleState(cfg, loaded, loadError, target);
 
   function apply() {
     setBusy(true);
     setWriteError("");
+    if (state.action === "none") {
+      // Only reachable from a view that went stale under the dialog;
+      // writing anything now would be a guess.
+      setBusy(false);
+      setConfirming(false);
+      setWriteError(
+        state.error
+          ? state.error
+          : "Nothing to change: no KubuSanConfig exists and the operator default is already plaintext.",
+      );
+      return;
+    }
     const request =
-      missing && target === NBD_TLS_ENABLED
+      state.action === "create"
         ? k8sCreate<KubuSanConfig>({
             model: CONFIG_MODEL,
             data: newSingleton(target) as KubuSanConfig,
           })
         : k8sUpdate<KubuSanConfig>({
             model: CONFIG_MODEL,
-            data: withTLS(cfg, target) as KubuSanConfig,
+            data: withTLS(cfg as KubuSanConfig, target) as KubuSanConfig,
           });
     request.then(
       () => {
@@ -116,11 +134,6 @@ const NbdTlsField: React.FC<{ readonly: boolean }> = ({ readonly }) => {
     );
   }
 
-  // Flipping "off" while no singleton exists is a no-op - the
-  // operator's default already IS plaintext; creating a disabled CR
-  // only adds a file no one reads.
-  const nothingToDisable = missing && !enabled;
-
   return (
     <Stack hasGutter>
       <StackItem>
@@ -128,14 +141,21 @@ const NbdTlsField: React.FC<{ readonly: boolean }> = ({ readonly }) => {
           id="kubusan-nbd-tls-switch"
           label="TLS enabled"
           isChecked={enabled}
-          isDisabled={readonly || busy || (!loaded && !loadError) || nothingToDisable}
+          isDisabled={readonly || busy || !state.settled}
           onChange={(_event, checked) => {
             void checked;
             setConfirming(true);
           }}
         />
       </StackItem>
-      {loaded && cfg && (
+      {state.error && (
+        <StackItem>
+          <Alert variant="danger" isInline title="Could not read KubuSanConfig">
+            {state.error}
+          </Alert>
+        </StackItem>
+      )}
+      {state.settled && cfg && (
         <StackItem isFilled>
           {override ? (
             <Alert

@@ -12,9 +12,11 @@ import {
   desiredTLS,
   effectiveTLS,
   envOverride,
+  isNotFound,
   newSingleton,
   pendingSync,
   toggleCopy,
+  toggleState,
   withTLS,
   type KubuSanConfig,
 } from "./tls.ts";
@@ -97,4 +99,57 @@ test("payloads match the API contract", () => {
   assert.equal("status" in updated, false);
   // everything identity-carrying survives
   assert.deepEqual(updated.metadata, live.metadata);
+});
+
+test("isNotFound classifies the absent-singleton 404 shapes", () => {
+  assert.equal(isNotFound({ code: 404 }), true);
+  assert.equal(isNotFound({ status: 404 }), true);
+  assert.equal(isNotFound(new Error("Not found (404): kubusanconfigs")), true);
+  assert.equal(isNotFound("StatusError 404"), true);
+  assert.equal(isNotFound({ code: 403 }), false);
+  assert.equal(isNotFound(new Error("internal error")), false);
+  assert.equal(isNotFound(null), false);
+  assert.equal(isNotFound(undefined), false);
+});
+
+// The live ocp4bm acceptance on v0.24.0-rc1 found the widget stranded
+// in both directions around the absent singleton: the SDK surfaces a
+// 404 through the watch's error slot (so "loaded" alone never became
+// true), and the old nothingToDisable condition disabled the switch
+// exactly when the only meaningful flip was "on -> create".  These
+// cases pin the decision table that replaced it.
+test("toggleState covers loading, absent, error and present", () => {
+  // still loading: no verdict, switch stays disabled.
+  let s = toggleState(undefined, false, undefined, NBD_TLS_ENABLED);
+  assert.equal(s.settled, false);
+  assert.equal(s.action, "none");
+
+  // 404 through the error slot, flipping ON: create the singleton.
+  s = toggleState(undefined, false, { code: 404 }, NBD_TLS_ENABLED);
+  assert.equal(s.settled, true);
+  assert.equal(s.missing, true);
+  assert.equal(s.error, null);
+  assert.equal(s.action, "create");
+
+  // plainly absent after a settled watch, flipping ON: create.
+  s = toggleState(undefined, true, undefined, NBD_TLS_ENABLED);
+  assert.equal(s.action, "create");
+
+  // absent while the flip targets disabled (stale view): honest no-op.
+  s = toggleState(undefined, true, undefined, "disabled");
+  assert.equal(s.action, "none");
+  assert.equal(s.error, null);
+
+  // real (non-404) watch failure: surface it, write nothing.
+  s = toggleState(undefined, false, new Error("internal"), NBD_TLS_ENABLED);
+  assert.equal(s.settled, true);
+  assert.equal(s.missing, false);
+  assert.match(s.error || "", /internal/);
+  assert.equal(s.action, "none");
+
+  // the singleton exists: plain update, even when it was just created.
+  s = toggleState(cfg({ spec: { nbdTLS: "enabled" } }), true, undefined, "disabled");
+  assert.equal(s.settled, true);
+  assert.equal(s.missing, false);
+  assert.equal(s.action, "update");
 });
