@@ -600,6 +600,28 @@ func TestResolveNbdTLSGatePrecedence(t *testing.T) {
 		if gate.enabled || !gate.viaEnv {
 			t.Errorf("gate = %+v, want the environment's disabled to shadow the CR's enabled", gate)
 		}
+		// The override must still find the singleton, or
+		// reportNbdTLS refuses to publish and the GUI watches a
+		// stale status forever (v0.24.0-rc2 acceptance finding).
+		if !gate.crFound {
+			t.Error("gate.crFound = false, want the shadowed singleton recorded for reporting")
+		}
+		// resolve+report round trip: the override reaches status.
+		if err := r.reportNbdTLS(context.Background(), gate); err != nil {
+			t.Fatalf("reportNbdTLS: %v", err)
+		}
+		got := &v1alpha1.KubuSanConfig{}
+		if err := r.Client.Get(context.Background(),
+			client.ObjectKeyFromObject(singleton()), got); err != nil {
+			t.Fatal(err)
+		}
+		cond := meta.FindStatusCondition(got.Status.Conditions, "Available")
+		if cond == nil || cond.Reason != "EnvironmentOverride" {
+			t.Errorf("Available = %+v, want reason EnvironmentOverride from the resolved gate", cond)
+		}
+		if got.Status.EffectiveNBDTLS != v1alpha1.NBDTLSxDisabled {
+			t.Errorf("effectiveNBDTLS = %q, want the override's disabled", got.Status.EffectiveNBDTLS)
+		}
 	})
 	t.Run("CR enables without any environment", func(t *testing.T) {
 		r := newTLSTestReconciler(singleton())
