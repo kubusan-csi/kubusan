@@ -383,7 +383,8 @@ the three CodeRef modules the extension names.
 
 **NBD TLS cluster-configuration switch** (issue #442): a
 `console.cluster-configuration/item` "NBD data path TLS" (group
-*KubuSAN*) on Settings → Cluster configuration writes the
+*KubuSAN*) on Administration → Cluster configuration
+(web-console route `/cluster-configuration`) writes the
 `KubusanConfig` singleton's `spec.nbdTLS` through the signed-in
 user's session — zero plugin RBAC again, the extension's
 read/writeAccessReviews decide disabled vs read-only vs editable.  It
