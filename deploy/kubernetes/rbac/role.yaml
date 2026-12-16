@@ -31,6 +31,22 @@ rules:
   - create
   - patch
 - apiGroups:
+  - kubusan.io
+  resources:
+  - kubusanconfigs
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - kubusan.io
+  resources:
+  - kubusanconfigs/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
   - operator.openshift.io
   resources:
   - consoles

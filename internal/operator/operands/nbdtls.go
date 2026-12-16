@@ -13,17 +13,20 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
 )
 
@@ -384,6 +387,110 @@ func (r *Reconciler) ensureNbdTLSSecret(ctx context.Context) error {
 	return nil
 }
 
+// nbdTLSGate is the TLS gate resolved for one operand pass
+// (issue #442).  Precedence: an explicitly set KUBUSAN_NBD_TLS on the
+// operator process wins - the escape hatch for headless installs,
+// byte-identical to the original #374 contract - otherwise the
+// KubuSanConfig singleton "kubusan" spec.nbdTLS, otherwise disabled.
+// With neither env nor CR, every operand path stays byte-identical to
+// the releases before the gate.
+type nbdTLSGate struct {
+	enabled bool // what this pass applies
+	viaEnv  bool // the environment set it; the CR is shadowed
+	crFound bool // the singleton exists and was readable
+}
+
+// resolveNbdTLSGate reads the two gate sources.  A CRD that has not
+// landed yet is the same quiet disabled as with no CR at all (the
+// tuning pass has the same rule); a genuine read failure fails closed
+// toward plaintext, because an operand pass that could not see the
+// switch must not tear down a serving transport on a guess - and
+// equally must not enable TLS that nobody asked for.
+func (r *Reconciler) resolveNbdTLSGate(ctx context.Context) nbdTLSGate {
+	gate := nbdTLSGate{}
+	if v, ok := os.LookupEnv(config.NbdTLSEnvVar); ok && v != "" {
+		gate.enabled = v == v1alpha1.NBDTLSxEnabled
+		gate.viaEnv = true
+		return gate
+	}
+	if r.APIPresence == nil {
+		return gate // no discovery: same quiet disabled as an absent CRD
+	}
+	present, err := resourcePresent(r.APIPresence, v1alpha1.GroupVersion.String(), "kubusanconfigs")
+	if err != nil || !present {
+		return gate
+	}
+	cfg := &v1alpha1.KubuSanConfig{}
+	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(
+		&v1alpha1.KubuSanConfig{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.KubuSanConfigSingletonName}}), cfg); err != nil {
+		if !apierrors.IsNotFound(err) {
+			log.FromContext(ctx).WithName("operand-reconciler").Error(err,
+				"could not read the KubuSanConfig singleton; keeping the NBD TLS gate as-is (fail closed)")
+		}
+		return gate
+	}
+	gate.crFound = true
+	gate.enabled = cfg.Spec.NBDTLS == v1alpha1.NBDTLSxEnabled
+	return gate
+}
+
+// reportNbdTLS publishes the applied gate onto the singleton's status
+// (issue #442): status.effectiveNBDTLS plus an Available condition
+// whose reason distinguishes "the CR is in charge" from "an
+// environment override shadowed the CR" - the GUI reads this instead
+// of guessing whether its write took effect.  Best-effort by design:
+// the operand pass must converge even when the status write loses a
+// race, the next pass (60 s) retries.
+func (r *Reconciler) reportNbdTLS(ctx context.Context, gate nbdTLSGate) error {
+	if !gate.crFound {
+		return nil
+	}
+	logger := log.FromContext(ctx).WithName("operand-reconciler")
+	cfg := &v1alpha1.KubuSanConfig{}
+	key := client.ObjectKeyFromObject(
+		&v1alpha1.KubuSanConfig{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.KubuSanConfigSingletonName}})
+	if err := r.Client.Get(ctx, key, cfg); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil // deleted mid-pass; nothing to report to
+		}
+		return err
+	}
+	effective := v1alpha1.NBDTLSxDisabled
+	if gate.enabled {
+		effective = v1alpha1.NBDTLSxEnabled
+	}
+	reason := "Reconciled"
+	message := "spec.nbdTLS is in charge"
+	if gate.viaEnv {
+		reason = "EnvironmentOverride"
+		message = fmt.Sprintf("the %s environment variable on the operator overrides spec.nbdTLS", config.NbdTLSEnvVar)
+	}
+	cond := metav1.Condition{
+		Type:               "Available",
+		Status:             metav1.ConditionTrue,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: cfg.Generation,
+	}
+	if cfg.Status.EffectiveNBDTLS == effective &&
+		cfg.Status.ObservedGeneration == cfg.Generation &&
+		meta.IsStatusConditionPresentAndEqual(cfg.Status.Conditions, cond.Type, cond.Status) &&
+		meta.FindStatusCondition(cfg.Status.Conditions, cond.Type).Reason == reason {
+		return nil // steady state: no write, no event spam
+	}
+	cfg.Status.EffectiveNBDTLS = effective
+	cfg.Status.ObservedGeneration = cfg.Generation
+	meta.SetStatusCondition(&cfg.Status.Conditions, cond)
+	if err := r.Client.Status().Update(ctx, cfg); err != nil {
+		if apierrors.IsConflict(err) {
+			logger.V(1).Info("KubuSanConfig status update lost the race; the next pass retries")
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
 // applyNbdTLS returns objs with the node workload converged onto the
 // TLS transport when the gate is enabled and the Secret is in place.
 // With the gate disabled the very same objects come back (untouched
@@ -392,8 +499,8 @@ func (r *Reconciler) ensureNbdTLSSecret(ctx context.Context) error {
 // qemu-storage-daemon with a tls-creds dir that does not exist would
 // crash-loop the whole node workload, while deferring keeps the
 // previous state serving until the retry (RetryInterval) succeeds.
-func (r *Reconciler) applyNbdTLS(ctx context.Context, objs []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
-	if !config.NbdTLSEnabled() {
+func (r *Reconciler) applyNbdTLS(ctx context.Context, objs []*unstructured.Unstructured, gate nbdTLSGate) ([]*unstructured.Unstructured, error) {
+	if !gate.enabled {
 		return objs, nil
 	}
 	if err := r.ensureNbdTLSSecret(ctx); err != nil {

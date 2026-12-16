@@ -719,13 +719,31 @@ spec:
           - patch
         - &id018
           apiGroups:
+          - kubusan.io
+          resources:
+          - kubusanconfigs
+          verbs:
+          - get
+          - list
+          - watch
+        - &id019
+          apiGroups:
+          - kubusan.io
+          resources:
+          - kubusanconfigs/status
+          verbs:
+          - get
+          - patch
+          - update
+        - &id020
+          apiGroups:
           - operator.openshift.io
           resources:
           - consoles
           verbs:
           - get
           - patch
-        - &id019
+        - &id021
           apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -1038,7 +1056,7 @@ spec:
           - patch
       - serviceAccountName: csi-node-plugin
         rules:
-        - &id020
+        - &id022
           apiGroups:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
@@ -1056,6 +1074,8 @@ spec:
         - *id018
         - *id019
         - *id020
+        - *id021
+        - *id022
   customresourcedefinitions:
     owned:
     - name: kubusanstorages.kubusan.io
@@ -1176,14 +1196,53 @@ spec:
         description: Last observed facts about the managed volume group itself;
           absent until some node reports seeing it.
       resources:
-      - &id021
+      - &id023
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id022
+      - &id024
         name: node-controller-manager
         version: v1
         kind: DaemonSet
+    - name: kubusanconfigs.kubusan.io
+      version: v1alpha1
+      kind: KubuSanConfig
+      displayName: KubuSanConfig
+      description: ''
+      specDescriptors:
+      - path: nbdTLS
+        displayName: Nbd TLS
+        description: 'NBDTLS gates TLS-x509 on the NBD data path (docs/13-nbd-tls.md):
+          "enabled" converges the operand toward the TLS transport - the cluster
+          key material Secret, the qemu-storage-daemon tls-creds arguments and
+          the node env that makes attaches speak TLS - "disabled" re-converges
+          toward plaintext. The flip is disruptive the way every operand rewrite
+          is: the node workload restarts and live exports ride the drain handshake.
+          A GUI writer must state that to the human before writing (issue #442).'
+      statusDescriptors:
+      - path: conditions
+        displayName: Conditions
+        description: 'Conditions follow the project contract (Available True/False
+          + Abnormal): today the only reported problem is the environment override
+          shadowing the spec (Reason EnvironmentOverride on Available, Warning
+          severity by message), which is informational - the operator is healthy,
+          the CR is just not in charge.'
+      - path: effectiveNBDTLS
+        displayName: Effective NBDTLS
+        description: 'EffectiveNBDTLS is the gate value the operand pass ACTUALLY
+          applied: "enabled" or "disabled", after the environment override. It
+          is deliberately not the spec value echoed back - an operator run with
+          KUBUSAN_NBD_TLS set wins, and the human editing the CR learns that from
+          this field plus the EnvOverride condition rather than from a silent
+          no-op.'
+      - path: observedGeneration
+        displayName: Observed Generation
+        description: ObservedGeneration reports which spec generation this status
+          reflects; the GUI uses it to tell "accepted" from "not yet picked up"
+          (60 s operand pass, no watch).
+      resources:
+      - *id023
+      - *id024
     - name: kubusandeviceinventories.kubusan.io
       version: v1alpha1
       kind: KubuSanDeviceInventory
@@ -1217,8 +1276,8 @@ spec:
         description: Per-node scans, one entry per node that runs the operator's
           node workload. Each node-controller-manager writes only its own entry.
       resources:
-      - *id021
-      - *id022
+      - *id023
+      - *id024
     - name: linearlvs.kubusan.io
       version: v1alpha1
       kind: LinearLv
@@ -1282,8 +1341,8 @@ spec:
         description: The size the executor actually observed on the LV when it
           completed the observed generation (0 until LVMComplete).
       resources:
-      - *id021
-      - *id022
+      - *id023
+      - *id024
     - name: nbdexports.kubusan.io
       version: v1alpha1
       kind: NBDExport
@@ -1322,8 +1381,8 @@ spec:
         description: NBD URI for connecting to the NBD export, using IP address.
           write-once when Conditions["Available"] is first set
       resources:
-      - *id021
-      - *id022
+      - *id023
+      - *id024
     - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
@@ -1385,8 +1444,8 @@ spec:
         displayName: Size Bytes
         description: The size of the snapshot, immutable once set.
       resources:
-      - *id021
-      - *id022
+      - *id023
+      - *id024
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -1425,8 +1484,8 @@ spec:
         description: The status of each LVM thin LV that currently exists in the
           LVM thin pool LV.
       resources:
-      - *id021
-      - *id022
+      - *id023
+      - *id024
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -1504,8 +1563,8 @@ spec:
         displayName: Size Bytes
         description: Reflects the current size of the volume.
       resources:
-      - *id021
-      - *id022
+      - *id023
+      - *id024
     required: []
   apiservicedefinitions:
     owned: []

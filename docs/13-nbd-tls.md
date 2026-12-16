@@ -496,3 +496,37 @@ operator running with `KUBUSAN_NBD_TLS=enabled` or manual Secret
 lifecycle. A node workload referencing the Secret while the gate is off
 will fail `FailedMount`, which is loud and correct, but worth knowing
 before flipping.
+
+## Cluster configuration singleton (issue #442)
+
+The runbook flip got a first-class API: the cluster-scoped
+`KubusanConfig` singleton named **`kubusan`** with
+`spec.nbdTLS: enabled|disabled`.  The operand pass (60 s) resolves the
+gate in this precedence:
+
+1. `KUBUSAN_NBD_TLS` **explicitly set (non-empty) on the operator
+   process** wins — the escape hatch for headless installs keeps the
+   exact #374 contract;
+2. else the singleton's `spec.nbdTLS` (`enabled` is the only enabling
+   value, spelled identically to the environment's);
+3. else `disabled` — an absent CR, an absent CRD, or an unreadable one
+   all resolve to plaintext, deliberately **fail closed**: a pass that
+   cannot see the switch neither tears down a serving TLS transport
+   nor enables one nobody asked for.
+
+Enabling from the CR drives the identical machine as the environment
+did: the Secret `kubusan-nbd-tls` is generated (or adopted — the #441
+self-heal path is untouched), the node workload converges onto
+`tls-creds-x509` + default-deny authz, and the injection still writes
+`KUBUSAN_NBD_TLS=enabled` **into the node pods**, so the attach side
+reads exactly the variable it always read.  The flip stays disruptive
+the way every operand rewrite is: node workload rollout over the drain
+handshake, plaintext refused afterwards.
+
+The pass publishes what it ACTUALLY applied to
+`status.effectiveNBDTLS` plus an `Available` condition — reason
+`Reconciled` when the CR is in charge, `EnvironmentOverride` when the
+operator's own environment shadowed the spec — so a GUI (next step of
+#442) shows the override instead of a silent no-op.  Steady state
+writes nothing (no per-pass status churn, no events).
+
