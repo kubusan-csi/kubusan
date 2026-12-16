@@ -7,9 +7,23 @@ WORKDIR /csi-sanity
 RUN curl -L https://github.com/kubernetes-csi/csi-test/archive/refs/tags/v5.3.0.tar.gz | tar xz
 RUN ln -s csi-test-5.3.0 csi-test && cd csi-test && make
 
-FROM quay.io/fedora/fedora:40
+# The exact nbd-client the driver image ships (see Containerfile's nbd
+# stage): the TLS check in nbdexport-helper.sh (issue #449) runs the
+# product's real client, not a lookalike.
+FROM quay.io/kubusan-csi/nbd-client-i@sha256:758c7b9c8abab5fa5408d743e253c7ff524f3d23ca34d5418fb39e01f8a9d7a6 AS nbd
+
+# Fedora 45, digest-pinned like the driver's base (quay API
+# docker-content-digest of tag 45, OCI index, checked 2026-12-16): the
+# pinned nbd-client is built on Fedora 45 and links its gnutls, so the
+# runtime base must match - floating on :40 would silently degrade the
+# client the harness is supposed to test.
+FROM quay.io/fedora/fedora:45@sha256:0005c3654f184a2d37d45c1e9d9ab9e036b810af02b02d689aef0949bcf73b4a
 
 RUN dnf install -qy e2fsprogs fio nbd nmap-ncat qemu-img strace util-linux-core && dnf clean all
+
+# Overwrite the distro nbd-client with the pinned one, exactly as the
+# driver image does.
+COPY --from=nbd /bin/nbd-client /usr/sbin/nbd-client
 
 COPY --chmod=744 scripts ./
 COPY --from=builder /csi-sanity/csi-test/cmd/csi-sanity/csi-sanity ./

@@ -40,6 +40,52 @@ spec:
   clients:
     - $(__ksan-get-node-name 1)
 "
+
+# With the NBD TLS gate on (issue #374, docs/13) the server refuses
+# plaintext, so the helper needs the client key material (issue #449):
+# copy the kubusan-nbd-tls Secret into the test namespace (its keys
+# are named ca.crt/client.crt/client.key, exactly what the helper's
+# nbd-client -A/-F/-K want) and hand the mount path to the helper.
+# The gate env is probed on the workloads that can carry it - the node
+# DaemonSet and cluster Deployment (kustomize installs and the
+# operator's operand injection) and the kubusan-operator Deployment
+# (the operator's own gate) - first non-empty wins.  KSAN_NBD_TLS
+# overrides the probe (enabled/disabled or 1/0).
+tls_mode="${KSAN_NBD_TLS:-}"
+if [[ -z "${tls_mode}" ]]; then
+    for target in daemonset/node-controller-manager deployment/cluster-controller-manager deployment/kubusan-operator; do
+        tls_mode=$(kubectl -n kubusan-system get "${target}" \
+            -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="KUBUSAN_NBD_TLS")].value}' \
+            2>/dev/null || true)
+        [[ -n "${tls_mode}" ]] && break
+    done
+fi
+case "${tls_mode}" in
+    1 | true) tls_mode=enabled ;;
+    0 | false) tls_mode=disabled ;;
+esac
+tls_helper_arg=""
+tls_mount_item=""
+tls_volume_item=""
+if [[ "${tls_mode}" == "enabled" ]]; then
+    ksan-stage "Copying the NBD TLS client material..."
+    cert_dir=$(mktemp -d)
+    for cert_key in ca.crt client.crt client.key; do
+        kubectl -n kubusan-system get secret kubusan-nbd-tls \
+            -o "jsonpath={.data.${cert_key//./\\.}}" | base64 -d > "${cert_dir}/${cert_key}"
+    done
+    kubectl create secret generic nbd-tls-client --from-file="${cert_dir}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+    rm -rf "${cert_dir}"
+    tls_helper_arg="            - /etc/nbd-tls"
+    tls_mount_item="            - name: nbd-tls
+              mountPath: /etc/nbd-tls
+              readOnly: true"
+    tls_volume_item="        - name: nbd-tls
+          secret:
+            secretName: nbd-tls-client"
+fi
+
 # Run a pod with two containers: one to keep the pod alive indefinitely
 # (useful for debugging), the other that checks the NBD connection via
 # the accompanying test script
@@ -65,9 +111,11 @@ kubectl create -f - <<EOF
             - ./nbdexport-helper.sh
             - "$(kubectl -n kubusan-system get nbdexports export -o jsonpath='{.status.uri}')"
             - "${KSAN_SPARE_DEVICE:-/dev/vdc}"
+${tls_helper_arg}
           volumeMounts:
             - name: dev
               mountPath: /dev
+${tls_mount_item}
           securityContext:
             privileged: true
         - name: sleep
@@ -80,6 +128,7 @@ kubectl create -f - <<EOF
           hostPath:
             path: /dev
             type: Directory
+${tls_volume_item}
 EOF
 
 # The exit-code jsonpath lives in a variable because the ksan-poll below
@@ -100,6 +149,7 @@ ksan-poll 1 30 '[[ "$(ksan-get-condition nbdexport export Available)" == False ]
 ksan-stage "Deleting export..."
 kubectl delete pod test-pod --timeout=30s
 kubectl delete --namespace kubusan-system --wait=false nbdexport export
+kubectl delete secret nbd-tls-client --ignore-not-found
 
 ksan-stage "Dropping client..."
 kubectl patch --namespace kubusan-system nbdexport export --type merge -p "
