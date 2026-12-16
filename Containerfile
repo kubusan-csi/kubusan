@@ -51,7 +51,7 @@ FROM --platform=$TARGETPLATFORM quay.io/kubusan-csi/nbd-client-i@sha256:758c7b9c
 # reason, see hack/check-console-plugin-dist.sh.)  Digest pin of the
 # node:22 multi-arch index (checked 2026-12-13; refresh by re-querying
 # the tag's Docker-Content-Digest).
-FROM --platform=$BUILDPLATFORM docker.io/library/node:22@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31 AS plugin-assets
+FROM --platform=$BUILDPLATFORM ghcr.io/kubusan-csi/node@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31 AS plugin-assets
 
 # Release version for the built manifest (no leading 'v'; the SDK
 # validates semver).  Plain dev builds keep package.json's 0.0.0-dev.
