@@ -530,9 +530,16 @@ operator's own environment shadowed the spec — so the GUI shows the
 override instead of a silent no-op.  Steady state
 writes nothing (no per-pass status churn, no events).
 
-**GUI** (delivered with the console plugin): Administration → Cluster
-configuration (web-console route `/cluster-configuration`) → *KubuSAN* → **NBD data path TLS**.  The switch writes
-`spec.nbdTLS` through the signed-in user's own session (the plugin
+**GUI** — two surfaces, one contract.  (1) *Operators → kubusan-operator →
+Instances → Create KubuSanConfig*: the console form generated from the
+CRD (and seeded by `alm-examples` with the only valid name, `kubusan`)
+offers **NBD data path TLS** as an enabled/disabled dropdown right after
+install — OLM CSVs have no `requiredCRs` anymore (removed from the CSV
+schema), so the instance form is the install-time option.  (2) *Cluster
+configuration* (web-console route `/cluster-configuration`; console
+4.22 ships no nav link for it — the Instances tab above is the linked
+entry point) → *KubuSAN* → **NBD data path TLS**: the console-plugin
+switch writes `spec.nbdTLS` through the signed-in user's own session (the plugin
 keeps its zero RBAC; the console's access reviews render it
 disabled/read-only for users who cannot `update` `kubusanconfigs`),
 confirms the honest consequences first (workload rollout over the

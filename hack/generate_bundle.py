@@ -183,6 +183,11 @@ def humanize(key):
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key[0].upper() + key[1:])
 
 
+# Console displayName fixes for acronyms humanize() would mangle
+# ("nbdTLS" would otherwise render as "Nbd TLS" in the forms).
+DISPLAY_NAMES = {"nbdTLS": "NBD data path TLS"}
+
+
 def _top_level_descriptors(crd, section):
     """One CSV descriptor per top-level field of the given CRD schema
     section ("spec" or "status").
@@ -213,11 +218,20 @@ def _top_level_descriptors(crd, section):
         # internal/scorecard/tests/olm.go checkOwnedCSVSpecDescriptors)
         # compares Descriptor.Path against the bare top-level spec field
         # name, not the "{.spec.<field>}" jsonpath form.
-        descriptors.append({
+        descriptor = {
             "path": key,
-            "displayName": humanize(key),
+            "displayName": DISPLAY_NAMES.get(key, humanize(key)),
             "description": description,
-        })
+        }
+        # A string enum renders as a dropdown in the console's create/
+        # edit form (Instances tab) instead of a free-text field - the
+        # console reads the tectonic select descriptors for this.
+        enum = schema.get("enum")
+        if enum and all(isinstance(v, str) for v in enum):
+            descriptor["x-descriptors"] = [
+                f"urn:alm:descriptor:com.tectonic.ui:select:{v}" for v in enum
+            ]
+        descriptors.append(descriptor)
     return descriptors
 
 
@@ -337,6 +351,18 @@ ALM_EXAMPLES = [
         "kind": "KubuSanStorage",
         "metadata": {"name": "kubusan-vg"},
         "spec": {"vgName": "kubusan-vg", "devices": []},
+    },
+    {
+        # The cluster-configuration singleton (issue #442): the example
+        # carries THE instance name "kubusan" so the console's Create
+        # form (Instances tab, dropdown from the nbdTLS enum) starts
+        # from the only name the operator watches.  Absent CR means
+        # plaintext (fail closed); creating it with "enabled" flips the
+        # NBD data path, disruptive per docs/13.
+        "apiVersion": "kubusan.io/v1alpha1",
+        "kind": "KubuSanConfig",
+        "metadata": {"name": "kubusan"},
+        "spec": {"nbdTLS": "disabled"},
     },
     {
         # The operator maintains this instance itself (issue #272);
