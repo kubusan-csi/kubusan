@@ -411,7 +411,13 @@ func (r *Reconciler) resolveNbdTLSGate(ctx context.Context) nbdTLSGate {
 	if v, ok := os.LookupEnv(config.NbdTLSEnvVar); ok && v != "" {
 		gate.enabled = v == v1alpha1.NBDTLSxEnabled
 		gate.viaEnv = true
-		return gate
+		// No early return: reportNbdTLS only publishes when crFound,
+		// and an override over an EXISTING singleton is exactly the
+		// state the GUI must see (issue #442; found live on the
+		// v0.24.0-rc2 acceptance: the early return left
+		// EnvironmentOverride unreachable and the status stuck on the
+		// stale pre-override value).  The probe below never changes
+		// the gate's enabled/viaEnv - it only records existence.
 	}
 	if r.APIPresence == nil {
 		return gate // no discovery: same quiet disabled as an absent CRD
@@ -423,14 +429,19 @@ func (r *Reconciler) resolveNbdTLSGate(ctx context.Context) nbdTLSGate {
 	cfg := &v1alpha1.KubuSanConfig{}
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(
 		&v1alpha1.KubuSanConfig{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.KubuSanConfigSingletonName}}), cfg); err != nil {
-		if !apierrors.IsNotFound(err) {
+		if !apierrors.IsNotFound(err) && !gate.viaEnv {
+			// Under an environment override the read failure cannot
+			// change the applied gate; stay quiet.  Without the env,
+			// the fail-closed keeping-as-is still deserves the noise.
 			log.FromContext(ctx).WithName("operand-reconciler").Error(err,
 				"could not read the KubuSanConfig singleton; keeping the NBD TLS gate as-is (fail closed)")
 		}
 		return gate
 	}
 	gate.crFound = true
-	gate.enabled = cfg.Spec.NBDTLS == v1alpha1.NBDTLSxEnabled
+	if !gate.viaEnv {
+		gate.enabled = cfg.Spec.NBDTLS == v1alpha1.NBDTLSxEnabled
+	}
 	return gate
 }
 
