@@ -18,6 +18,14 @@ import {
   type WatchK8sResults,
 } from "@openshift-console/dynamic-plugin-sdk";
 import { Stack, StackItem } from "@patternfly/react-core";
+import {
+  CogIcon,
+  ExclamationCircleIcon,
+  ExclamationTriangleIcon,
+  InfoCircleIcon,
+  ServerIcon,
+  WrenchIcon,
+} from "@patternfly/react-icons";
 
 import { storageIssue, type OverviewObject } from "../lib/overview.ts";
 import {
@@ -28,7 +36,20 @@ import {
 
 const STORAGES_LIST_PATH = "/k8s/all-namespaces/kubusan.io~v1alpha1~kubusanstorages";
 const VOLUMES_LIST_PATH = "/k8s/all-namespaces/kubusan.io~v1alpha1~volumes";
-const DASHBOARD_PATH = "/monitoring/dashboards/kubusan-dashboards";
+
+// One recognizable icon per KubuSanStorage condition type (issue #461
+// follow-up): the popup reads as a status list instead of a text wall.
+// The mapping mirrors each condition's meaning in the CRD contract
+// (api/v1alpha1/kubusanstorage_types.go); unknown types fall back to a
+// plain info icon rather than a wrong guess.
+const CONDITION_ICONS: Record<string, typeof CogIcon> = {
+  Covered: ServerIcon, // every expected node reports fresh
+  Configured: CogIcon, // the volume group matches spec.devices
+  Setup: WrenchIcon, // authorized onboarding actions (pv/vgcreate)
+  Abnormal: ExclamationCircleIcon, // a human needs to look
+  HostIDMismatch: ExclamationTriangleIcon, // sanlock host_id disagreement
+};
+const DEFAULT_CONDITION_ICON: typeof CogIcon = InfoCircleIcon;
 
 type ResultsLike = {
   storages: OverviewObject[];
@@ -105,18 +126,22 @@ const HealthPopup: React.FC<WatchK8sResults<ResultsLike>> = ({
                     {s.metadata?.namespace ? ` (${s.metadata.namespace})` : ""}
                     {issue ? ` — ${issue.reason}` : ""}
                   </div>
-                  {rows.map((r) => (
-                    <div
-                      key={r.type}
-                      style={{
-                        ...conditionLine,
-                        color: r.problem ? "var(--pf-t--global--color--status--danger--default)" : undefined,
-                      }}
-                    >
-                      {r.type}: {r.status}
-                      {r.message ? ` — ${r.message}` : ""}
-                    </div>
-                  ))}
+                  {rows.map((r) => {
+                    const Icon = CONDITION_ICONS[r.type] ?? DEFAULT_CONDITION_ICON;
+                    return (
+                      <div
+                        key={r.type}
+                        style={{
+                          ...conditionLine,
+                          color: r.problem ? "var(--pf-t--global--color--status--danger--default)" : undefined,
+                        }}
+                      >
+                        <Icon aria-hidden style={{ marginRight: 6 }} />
+                        {r.type}: {r.status}
+                        {r.message ? ` — ${r.message}` : ""}
+                      </div>
+                    );
+                  })}
                 </div>
               );
             })
@@ -135,9 +160,6 @@ const HealthPopup: React.FC<WatchK8sResults<ResultsLike>> = ({
               <a href={VOLUMES_LIST_PATH}>View volumes</a>
             </div>
           )}
-        </StackItem>
-        <StackItem>
-          <a href={DASHBOARD_PATH}>View KubuSAN metrics dashboards</a>
         </StackItem>
       </Stack>
     </div>
