@@ -64,6 +64,16 @@ func reconcile(t *testing.T, name string) error {
 	return err
 }
 
+// reconcileResult returns the full verdict; the issue #463 regression test
+// needs the requeue contract, not just the error.
+func reconcileResult(t *testing.T, name string) (ctrl.Result, error) {
+	t.Helper()
+	r := &cluster.VolumeReconciler{Client: apiClient, Scheme: config.Scheme}
+	return r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: name, Namespace: config.Namespace},
+	})
+}
+
 func getVolume(t *testing.T, name string) *v1alpha1.Volume {
 	t.Helper()
 	volume := &v1alpha1.Volume{}
@@ -141,7 +151,6 @@ func TestThinVolumeFirstReconcileCreatesThinPoolLv(t *testing.T) {
 	if err := reconcile(t, "vol-create"); err != nil {
 		t.Fatalf("reconcile returned %v, want WatchPending swallowed as nil", err)
 	}
-
 	pool := getThinPoolLv(t, "vol-create")
 	if pool.Spec.VgName != testVg {
 		t.Errorf("ThinPoolLv.Spec.VgName = %q, want %q", pool.Spec.VgName, testVg)
@@ -944,5 +953,22 @@ func TestPlainVolumeDeletionDoesNotSearchPools(t *testing.T) {
 	deleteCloneTarget(t, &poolLists, "vol-plain", "vol-plain")
 	if poolLists != 0 {
 		t.Errorf("deleting a non-clone Volume listed ThinPoolLvs %d times, want 0", poolLists)
+	}
+}
+
+// Issue #463: a parked create (WatchPending swallowed to a nil error)
+// must still come back on a bounded requeue.  Without it, one lost
+// watch event - found live when a same-name delete/recreate burst
+// swallowed the ThinPoolLv wake-ups - wedged the CSI CreateVolume call
+// forever: the volume sat with an empty status while both controllers
+// waited for an event nobody was going to send.
+func TestThinVolumeParkedCreateRequeues(t *testing.T) {
+	mustCreate(t, newThinVolume("vol-requeue"))
+	result, err := reconcileResult(t, "vol-requeue")
+	if err != nil {
+		t.Fatalf("reconcile returned %v, want WatchPending swallowed as nil", err)
+	}
+	if result.RequeueAfter <= 0 {
+		t.Errorf("RequeueAfter = %v, want the bounded #463 wake-up (> 0)", result.RequeueAfter)
 	}
 }

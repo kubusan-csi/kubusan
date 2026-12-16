@@ -670,10 +670,26 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	err = r.reconcileNotDeleting(ctx, blobMgr, volume)
 	if watch, ok := err.(*util.WatchPending); ok {
 		log.Info("reconcile waiting for Watch", "why", watch.Why)
-		err = nil // wait until Watch triggers
+		// Issue #463: never trust the watch alone (the #73/#93 lesson,
+		// written for the snapshot controller, applies verbatim here).
+		// A live same-name delete/recreate burst swallowed the ThinPoolLv
+		// wake events: the parked reconcile - and with it the CSI
+		// CreateVolume RPC - waited forever for an event nobody would
+		// ever send.  The bounded requeue re-evaluates reality even when
+		// the watch stays silent, and a wait that carries its own
+		// deadline wakes at the earlier of the two.
+		requeue := volumeWatchPendingRequeue
+		if watch.RequeueAfter > 0 && watch.RequeueAfter < requeue {
+			requeue = watch.RequeueAfter
+		}
+		return ctrl.Result{RequeueAfter: requeue}, nil
 	}
 	return ctrl.Result{}, err
 }
+
+// volumeWatchPendingRequeue bounds how long a parked volume reconcile may
+// wait for its watch event before re-checking reality (issue #463).
+var volumeWatchPendingRequeue = 15 * time.Second
 
 func (r *VolumeReconciler) statusUpdate(ctx context.Context, volume *v1alpha1.Volume) error {
 	volume.Status.ObservedGeneration = volume.Generation
