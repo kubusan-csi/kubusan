@@ -263,6 +263,15 @@ func (r *Reconciler) Start(ctx context.Context) error {
 	}
 }
 
+// KubuSanConfig, the cluster configuration singleton (issue #442): the
+// operand pass reads it every pass to resolve the NBD TLS gate and
+// publishes the applied value to its status.  Cluster-scoped marker:
+// the singleton lives outside the driver namespace by design, and the
+// read set is exactly one object.
+//
+// +kubebuilder:rbac:groups=kubusan.io,resources=kubusanconfigs,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kubusan.io,resources=kubusanconfigs/status,verbs=get;update;patch
+
 // Reconcile runs one level-triggered pass.  Order matters (ocp4bm UAT):
 // PSA labels first, then the node SCC (created if absent, then
 // granted), then the workloads.  It continues past individual operand
@@ -295,13 +304,21 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("reading storage tuning: %w", tuningErr))
 	}
 
-	// NBD transport TLS (issue #374, docs/13-nbd-tls.md): with
-	// KUBUSAN_NBD_TLS=enabled on the operator, the cluster key material
-	// Secret is generated here and the node workload is converged onto
-	// the TLS transport.  Disabled — the shipped default — returns the
+	// NBD transport TLS (issue #374, docs/13-nbd-tls.md): with the gate
+	// enabled, the cluster key material Secret is generated here and
+	// the node workload is converged onto the TLS transport.  The gate
+	// (issue #442) resolves from the KubuSanConfig singleton, with an
+	// explicitly set KUBUSAN_NBD_TLS environment on the operator
+	// overriding it; disabled — the shipped default — returns the
 	// objects untouched, so every other release's byte-identical path
-	// stays byte-identical.
-	objs, nbdTLSErr := r.applyNbdTLS(ctx, objs)
+	// stays byte-identical.  The singleton's status learns what was
+	// actually applied (effectiveNBDTLS), which is how the GUI sees an
+	// environment override instead of a silent no-op.
+	nbdGate := r.resolveNbdTLSGate(ctx)
+	if err := r.reportNbdTLS(ctx, nbdGate); err != nil {
+		errs = append(errs, fmt.Errorf("reporting the NBD TLS gate: %w", err))
+	}
+	objs, nbdTLSErr := r.applyNbdTLS(ctx, objs, nbdGate)
 	if nbdTLSErr != nil {
 		errs = append(errs, nbdTLSErr)
 	}
