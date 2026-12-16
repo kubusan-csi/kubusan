@@ -225,7 +225,14 @@ name, not the Quay repo name `kubusan-csi`).
    `./release.sh --replaces vPREV vX.Y.Z` (docs/5-operator.md,
    "Upgrading through a self-hosted catalog") so the submitted copy
    already carries `spec.replaces` - no manual CSV edits here.
-3. CSV annotations: `containerImage` = the Quay bundle image,
+3. CSV annotations: `containerImage` = the **operator operand image,
+   byte-identical to the deployment container** (the hub harness
+   `kiwi / Full operator test` fails the PR otherwise: "Value of
+   'metadata.annotations.containerImage' not used in any container");
+   in practice `ghcr.io/kubusan-csi/kubusan:vX.Y.Z`, same string as
+   `install.spec.deployments[...].containers[0].image`. Do NOT put the
+   Quay bundle reference here - the bundle is how the catalog ingests
+   the manifests, not a workload image.
    `categories: Storage`, capability/feature bars honest
    (`basic install`), description already carries the privileged
    node-agent rationale (docs/5-operator.md item 5).
