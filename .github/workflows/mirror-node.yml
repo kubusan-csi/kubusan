@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Mirror of the Containerfile's only docker.io base image (node:22,
+# pinned by digest there).  Docker Hub rate-limits the shared
+# GitHub-runner IP fleet ("429 ... too many failed login attempts for
+# username or IP address" from auth.docker.io) and the failures land
+# on unrelated PRs; ghcr.io pulls are not rate limited.  Run manually
+# after bumping the pin in the Containerfile; the Containerfile
+# references the ghcr tag by its digest, which this job prints.
+name: Mirror base images
+on:
+  workflow_dispatch:
+permissions:
+  packages: write
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Copy the pinned manifest list verbatim
+        run: |
+          docker buildx imagetools create \
+            -t ghcr.io/kubusan-csi/node:22 \
+            node:22@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31
+          echo "ghcr digest:"
+          docker buildx imagetools inspect ghcr.io/kubusan-csi/node:22 \
+            --format '{{.Manifest.Digest}}'
