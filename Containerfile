@@ -24,7 +24,7 @@ ARG TARGETPLATFORM
 # reason.  Digest pin of the tag (quay API manifest_digest, checked
 # 2026-12-14): floating runtime RPMs below are pinned separately by
 # NEVRA; the base layers themselves must not float either.
-FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:45@sha256:dc4565da9a995282fb0de7fbb78f1d7b6d1c7c50289019a3e4a1a7dc6c8145a0 AS target
+FROM --platform=$TARGETPLATFORM quay.io/fedora/fedora:45@sha256:0005c3654f184a2d37d45c1e9d9ab9e036b810af02b02d689aef0949bcf73b4a AS target
 
 ## --target nbd
 # Latest release of nbd 3.26 lacks patches we need for 'nbd-client -i'
