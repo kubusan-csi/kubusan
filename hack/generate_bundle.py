@@ -274,37 +274,19 @@ the [issue tracker](https://github.com/kubusan-csi/kubusan/issues).
 * Multi-node access to thin volumes over NBD, coordinated through the
   cluster so that only one node ever holds the LVM lock
 
-**Prerequisites** (see the [getting started guide](https://github.com/kubusan-csi/kubusan/blob/main/docs/1-getting-started.md))
+**Prerequisites**
 
 * the shared block device (SAN LUN) presented to every node that will
   serve storage
-* the volume group built from it is created *after* deploying: the
-  operator's Storage Setup form (console) or a `KubuSanStorage`
-  resource (kubectl) onboards the devices themselves, and the
-  one-command manual path (`vgcreate --shared`) stays documented —
-  no host `lvmlockd`/`sanlock` installation, no kernel-module or
-  per-node LVM-identity handwork: since v0.17 the driver containers
-  run the lock stack and prepare the hosts themselves
 * the external-snapshotter CRDs installed for snapshot support
+  (already included in OpenShift)
 
-**After installing this operator** nothing else is required for the
-driver itself: the operator creates and maintains the node DaemonSets,
-the CSIDriver object, the default VolumeSnapshotClass (once the
-external-snapshotter CRDs exist), the aggregated `view` role and — on
-OpenShift — its own privileged SCC (`kubusan-node`) with the node
-service accounts granted; the built-in `privileged` SCC stays
-untouched.
-
-**To get usable StorageClasses** on OpenShift console 4.22 and newer,
-open this operator's **Storage Setup** tab → **Create KubuSanStorage**:
-the form lists the disks your LUNs expose (live device inventory),
-creates the volume group you name from the selected disks — raw ones,
-behind an explicit authorisation — and provisions the two
-StorageClasses that serve it (`<name>-linear`, `<name>-thin`, both
-expandable); the Thin pool appears on first use by itself. On plain
-Kubernetes or older consoles the same happens through the documented
-`KubuSanStorage` resource, plus StorageClasses you write by hand when
-you want different names or settings.
+**After installing this operator**, open its **Storage Setup** tab →
+**Create KubuSanStorage** and follow the wizard: it onboards the
+devices, creates the volume group you name from the selected disks and
+provisions the two StorageClasses that serve it (`<name>-linear`,
+`<name>-thin`). On plain Kubernetes the same runs through the
+documented `KubuSanStorage` resource.
 """
 
 ALM_EXAMPLES = [
