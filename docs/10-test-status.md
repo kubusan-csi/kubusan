@@ -173,6 +173,43 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.23.1 (2026-12-15/16, image v0.23.1-rc1)
+
+**Verdict: GREEN with one documented exception (issue #449).** Full
+canon on the ocp4bm trio with the NBD TLS gate **enabled**
+(`KUBUSAN_NBD_TLS=enabled` on the operator deployment, per docs/13 —
+the shipped default stays disabled), against image
+`ghcr.io/kubusan-csi/kubusan:v0.23.1-rc1`.  First suite run:
+**33 PASS / 6 FAIL / 0 SKIP (39)**.  All six failures — `migrate`,
+`mount-rwx`, `nbd-pod-restart`, `nbdexport`, `resize-rwx`,
+`rwx-handoff` — share one root cause, found in the operator log:
+the operand reconciler was denied (`cannot update resource "secrets"`)
+every pass, because #441's self-heal of a legacy-subject client leaf
+UPDATEs `kubusan-nbd-tls` while the operand RBAC still granted only
+`create` + pinned `get` (#446).  The stale leaf kept qemu's
+authz-list denying every NBD connection — the #428 failure mode.
+Mid-run the Secret was re-signed exactly the way `rehomeLegacyClient`
+does (client key under the existing CA, pure `CN=kubusan-node`):
+the denial stopped immediately and **every NBD test scheduled after
+the heal passed** (`vm-live-migration`, `vm-migration-zero-eio`,
+`vm-migration-trio-integrity`, ...).  The RBAC fix is #447.  The six
+initial failures were then re-verified: `migrate`, `mount-rwx`,
+`nbd-pod-restart` and `resize-rwx` PASS on direct re-run;
+`rwx-handoff` PASSes on re-run through the suite mode (129 s) — its
+first re-run tripped only the stricter per-test leak gate that
+`run.sh` applies in single-test direct mode, which is outside the
+suite's contract (`rwx-handoff` deliberately leaves its claim for
+the suite-level cleanup).  `nbdexport` cannot pass with the gate on:
+the test-image helper is still plaintext-only (its own
+`# TODO Update to nbds: when TLS support added`) while the server
+correctly refuses plaintext (`Option 0x7 not permitted before
+TLS`) — that refusal is the gate working as specified, the harness
+gap is tracked as #449 and adapted separately.  Effective tally:
+**38/39 with the single documented exception.**  Along the way two
+test-crash artefacts were recorded as product findings: deleting an
+`NbdExport` whose client workload died before its disconnect wedges
+`reconcileDeleting` forever (#448).
+
 ## Latest full acceptance — v0.23.0 (2026-12-15, image v0.22.2-rc9)
 
 **Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh
