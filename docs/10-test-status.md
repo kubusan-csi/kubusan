@@ -173,6 +173,56 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.24.0 (2026-12-16, image v0.24.0-rc4, reruns on rc5)
+
+**Verdict: GREEN with two failures re-verified green on targeted
+re-runs after their fixes.** Full canon on the ocp4bm trio —
+`tests/run.sh --use external ... suite` (pod suite + all
+`tests/t/vm-*.sh`; CNV on the masters, shared-LUN VG `test-vg1`),
+against image `ghcr.io/kubusan-csi/kubusan:v0.24.0-rc4`, NBD TLS gate
+**disabled** (the shipped default; the gate-enabled path carries its
+own acceptance above for v0.23.1, and both gate flips were re-walked
+end-to-end through the Console cluster-configuration widget for #442).
+First suite run: **37 PASS / 2 FAIL / 0 SKIP (39)**; both failures
+root-caused and re-verified:
+
+* `csi-sanity` hung 26 minutes in the spec `Controller Service
+  CreateVolume should create volume from an existing source volume`:
+  a same-name delete/recreate burst swallowed the ThinPoolLv wake
+  events while the volume controller's WatchPending park waited on
+  the watch alone (`err = nil // wait until Watch triggers`), wedging
+  the blocking CreateVolume RPC and leaving the recreated Volume CR
+  without status — product bug #463, fixed by giving the park the
+  snapshot controller's bounded requeue (#73/#93 lesson, #464).
+  Re-run on `v0.24.0-rc5`: **PASS — 66 specs passed, 0 failed**
+  (2026-12-16).
+* `vm-migration-trio-integrity` failed its per-wave
+  `LockspaceStartFailed` gate on four cluster-bootstrap events from
+  the suite's own operand rollout (14:41Z, lvmlockd restarted on all
+  three nodes — expected, self-healing churn; all waves, the
+  attachment-path invariants and the in-guest ledger scrubbers ran
+  clean around them): the scan had no time window (#466), fixed by
+  anchoring the check at a test-start floor (#467).  Re-run on
+  `v0.24.0-rc5`: **PASS (836 s)** — W0 spread → W1 rotation → W2
+  all-on-one → W3 spread, ledger scrubbed clean after every wave and
+  after the restart, host-side `e2fsck` CLEAN on all three detached
+  LVs, `vgck` clean, writer `ERR=0`.
+
+Environment note: the lab's ssh-tunnelled API access produced its
+recurring `TLS handshake timeout` clusters during both the suite and
+the first rc5 re-run window; every affected failure was root-caused
+as above, and the successful re-runs coincided with measured-healthy
+transport.  One rc5 re-run attempt of `vm-migration-trio-integrity`
+was a genuine no-show: its install preflight landed inside a tunnel
+outage (CRD apply TLS timeout) and failed before any test content;
+the standalone re-run quoted above is the verdict.
+
+Console/Overview surfaces shipped in this cycle (#442 widget, #461
+popovers, plus the post-acceptance polish #465: clickable usage value
+with the per-VG popover, the metrics dashboards reached by clicking
+the utilization graph, per-condition icons in the health popup) were
+verified live in the Console (4.22.20) on `v0.24.0-rc5` 2026-12-16.
+
 ## Latest full acceptance — v0.23.1 (2026-12-15/16, image v0.23.1-rc1)
 
 **Verdict: GREEN with one documented exception (issue #449).** Full
