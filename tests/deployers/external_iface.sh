@@ -419,6 +419,18 @@ __external_uninstall() {
     __log_cyan "Deleting KubuSAN StorageClasses..."
     kubectl delete --ignore-not-found storageclass kubusan-thin kubusan-linear
 
+    # Console-integration satellites live outside every manifest set the
+    # deployer applies (issue #470): the cluster-scoped ConsolePlugin CR
+    # the console plugin enabler creates (whose backend Service dies
+    # with the namespace below), and the metrics dashboard ConfigMap a
+    # cluster may carry from the docs/5 Console dashboard instructions.
+    # The operator's own shutdown release (#469) races the RBAC teardown
+    # of a fast delete stream, so the harness guarantees the end state.
+    __log_cyan "Removing console integration satellites..."
+    kubectl delete --ignore-not-found consoleplugin kubusan
+    kubectl delete --ignore-not-found configmap kubusan-dashboards \
+        --namespace openshift-config-managed
+
     __log_cyan "Deleting KubuSAN driver (deploy/kubernetes)..."
     if kubectl delete --ignore-not-found --timeout=180s \
         -k "${repo_root}/deploy/kubernetes"; then
