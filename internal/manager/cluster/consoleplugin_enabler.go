@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -99,6 +100,12 @@ const (
 	consolePluginListenPort  = int32(9443)
 	consolePluginServicePort = int32(443)
 
+	// shutdownReleaseTimeout bounds the uninstall-release write of
+	// issue #469 (see releaseOnShutdown): the kubelet grace is 30 s,
+	// the manager gives Runnables the same window; 20 s leaves the
+	// rest to the other shutdown hooks.
+	shutdownReleaseTimeout = 20 * time.Second
+
 	// Cadences: after an applied pass and while the console API is
 	// absent the same leisurely 5 minutes (level-triggered SSA makes
 	// "someone deleted it" converge within one interval, and the skip
@@ -112,7 +119,9 @@ const (
 	ConsolePluginImageEnvVar = "KUBUSAN_CONSOLE_PLUGIN_IMAGE"
 )
 
-// +kubebuilder:rbac:groups=console.openshift.io,resources=consoleplugins,verbs=create;patch
+// The enabler also releases the plugin on uninstall shutdown (issue
+// #469), which needs delete on its own ConsolePlugin CR.
+// +kubebuilder:rbac:groups=console.openshift.io,resources=consoleplugins,verbs=create;patch;delete
 // Activation of the plugin edits the CVO-owned cluster Console operator
 // config: read the activation list, append our name (ensureEnabledIn-
 // Console).  Never create: the CR belongs to the CVO and may legitimately
@@ -215,6 +224,7 @@ func (e *ConsolePluginEnabler) Start(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
+			e.releaseOnShutdown(logger)
 			return nil
 		case <-time.After(interval):
 		}
@@ -521,6 +531,107 @@ func consolePluginCRObj(namespace string) *unstructured.Unstructured {
 			"i18n": map[string]any{"loadType": "Preload"},
 		},
 	}}
+}
+
+// releaseOnShutdown drops the console integration when the process is
+// being torn down because the OPERATOR itself is going away (issue
+// #469). The two cluster-visible satellites - the ConsolePlugin CR and
+// the activation entry in the Console operator config - live outside
+// the driver namespace, so every namespace-scoped teardown (kustomize
+// delete, namespace cascade, CSV removal) leaves them dangling with a
+// backend pointing at a dead Service. The pod dies with its own
+// Deployment, and every documented uninstall path delivers a SIGTERM
+// that reaches this hook while the API is still writable.
+//
+// The Deployment GET is what distinguishes the cases: a rollout
+// (upgrade, config change) leaves the Deployment alive and only the
+// pod moves - releasing there would fight the incoming pod for nothing
+// and roll the Console twice per upgrade - while a deleted or
+// terminating Deployment has no future pass to re-add anything, so
+// releasing is exactly what keeps the Console clean.
+//
+// Best-effort by design: a racing RBAC teardown on a fast
+// kustomize-delete stream (or an unreachable API) can make the write
+// fail, and no in-operator mechanism can win that race from beyond its
+// own process; the docs/5-operator.md Uninstall walkthrough and the
+// test deployer carry the manual belt.
+func (e *ConsolePluginEnabler) releaseOnShutdown(logger logr.Logger) {
+	// The runnable ctx is already cancelled at this point; the write
+	// runs on a fresh deadline within the kubelet grace.
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownReleaseTimeout)
+	defer cancel()
+
+	present, err := consoleAPIPresent(e.APIPresence)
+	if err != nil || !present {
+		return // plain Kubernetes never had the integration to release
+	}
+	dep := &appsv1.Deployment{}
+	key := client.ObjectKey{Namespace: e.Namespace, Name: consoleOperatorDeploymentName}
+	err = e.Client.Get(ctx, key, dep)
+	if err == nil && dep.DeletionTimestamp.IsZero() {
+		return // rollout: the operator lives on, keep the plugin warm
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		return // cannot decide on a broken read, and cannot write either
+	}
+	if err := e.releaseConsoleIntegration(ctx, logger); err != nil {
+		logger.Error(err, "console plugin release on shutdown failed; "+
+			"remove the ConsolePlugin and the console operator spec.plugins entry manually "+
+			"(docs/5-operator.md, Uninstall)")
+	}
+}
+
+// releaseConsoleIntegration deletes the ConsolePlugin CR and removes
+// the plugin name from the Console operator's spec.plugins activation
+// list. Both steps treat "already gone" as success - the end state is
+// what counts - and the activation write keeps the surgical patch
+// discipline of ensureEnabledInConsole: only our own name leaves the
+// list, foreign entries and their order survive untouched.
+func (e *ConsolePluginEnabler) releaseConsoleIntegration(ctx context.Context, logger logr.Logger) error {
+	cr := &unstructured.Unstructured{}
+	cr.SetAPIVersion(consoleAPIGroupVersion)
+	cr.SetKind("ConsolePlugin")
+	cr.SetName(consolePluginCRName)
+	if err := e.Client.Delete(ctx, cr); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("deleting ConsolePlugin %s: %w", consolePluginCRName, err)
+	}
+
+	console := &unstructured.Unstructured{}
+	console.SetAPIVersion(consoleOperatorAPIVersion)
+	console.SetKind(consoleOperatorKind)
+	key := client.ObjectKey{Name: consoleOperatorCRName}
+	if err := e.Client.Get(ctx, key, console); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil // no activation record exists (or survives)
+		}
+		return fmt.Errorf("reading %s %s for plugin de-activation: %w",
+			consoleOperatorAPIVersion, consoleOperatorCRName, err)
+	}
+	plugins, found, err := unstructured.NestedStringSlice(console.Object, "spec", "plugins")
+	if err != nil {
+		return fmt.Errorf("reading spec.plugins of %s %s: %w",
+			consoleOperatorKind, consoleOperatorCRName, err)
+	}
+	if !found || !slices.Contains(plugins, consolePluginCRName) {
+		return nil
+	}
+	original := console.DeepCopy()
+	remaining := make([]string, 0, len(plugins))
+	for _, p := range plugins {
+		if p != consolePluginCRName {
+			remaining = append(remaining, p)
+		}
+	}
+	if err := unstructured.SetNestedStringSlice(console.Object, remaining, "spec", "plugins"); err != nil {
+		return fmt.Errorf("building spec.plugins release patch: %w", err)
+	}
+	if err := e.Client.Patch(ctx, console, client.MergeFrom(original)); err != nil {
+		return fmt.Errorf("removing %q from spec.plugins of %s %s: %w",
+			consolePluginCRName, consoleOperatorAPIVersion, consoleOperatorCRName, err)
+	}
+	logger.Info("released console plugin: deleted ConsolePlugin CR and removed name from console operator spec.plugins",
+		"plugin", consolePluginCRName)
+	return nil
 }
 
 func toAnyMap(in map[string]string) map[string]any {

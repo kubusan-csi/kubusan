@@ -15,6 +15,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+
+	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -479,4 +482,101 @@ func TestConsolePluginEnablerWithoutConsoleOperatorCREnablesNothing(t *testing.T
 	if consolePatches != 0 {
 		t.Fatalf("console operator patches = %d, want 0 (the CR is never created)", consolePatches)
 	}
+}
+
+// terminatingOperatorDeployment is the operator Deployment mid-
+// deletion. The finalizer holds the object so the fake client keeps
+// the deletionTimestamp visible (a bare timestamp without a finalizer
+// is an object the tracker drops at Build).
+func terminatingOperatorDeployment() *appsv1.Deployment {
+	dep := operatorDeployment()
+	dep.Finalizers = []string{"kubusan.io/test-hold"}
+	dep.DeletionTimestamp = ptr.To(metav1.Now())
+	return dep
+}
+
+//nolint:paralleltest // config.Scheme registration in consoleOperatorTypes is process-global
+func TestConsolePluginEnablerReleaseOnShutdown(t *testing.T) {
+	consoleOperatorTypes()
+
+	newEnabler := func(t *testing.T, api fakeConsoleAPI, objs ...client.Object) (*ConsolePluginEnabler, client.Client) {
+		t.Helper()
+		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(objs...).Build()
+		return &ConsolePluginEnabler{
+			Client:      c,
+			APIPresence: api,
+			Namespace:   config.Namespace,
+		}, c
+	}
+	getPluginErr := func(c client.Client) error {
+		cr := &unstructured.Unstructured{}
+		cr.SetAPIVersion(consoleAPIGroupVersion)
+		cr.SetKind("ConsolePlugin")
+		return c.Get(context.Background(), client.ObjectKey{Name: consolePluginCRName}, cr)
+	}
+
+	t.Run("deleted operator deployment releases both satellites", func(t *testing.T) {
+		e, c := newEnabler(t, fakeConsoleAPI{present: true},
+			consolePluginCRObj(config.Namespace),
+			consoleOperatorCR("kubevirt-plugin", consolePluginCRName, "acm"))
+
+		e.releaseOnShutdown(logr.Discard())
+
+		if err := getPluginErr(c); !apierrors.IsNotFound(err) {
+			t.Fatalf("ConsolePlugin after release: %v, want NotFound", err)
+		}
+		if got := getConsolePlugins(t, c); !slices.Equal(got, []string{"kubevirt-plugin", "acm"}) {
+			t.Fatalf("spec.plugins = %v, want the foreign entries in their original order", got)
+		}
+	})
+
+	t.Run("terminating operator deployment releases", func(t *testing.T) {
+		e, c := newEnabler(t, fakeConsoleAPI{present: true},
+			consolePluginCRObj(config.Namespace),
+			consoleOperatorCR(consolePluginCRName),
+			terminatingOperatorDeployment())
+
+		e.releaseOnShutdown(logr.Discard())
+
+		if err := getPluginErr(c); !apierrors.IsNotFound(err) {
+			t.Fatalf("ConsolePlugin after release: %v, want NotFound", err)
+		}
+		if got := getConsolePlugins(t, c); len(got) != 0 {
+			t.Fatalf("spec.plugins = %v, want empty", got)
+		}
+	})
+
+	t.Run("live operator deployment keeps the integration (rollout)", func(t *testing.T) {
+		e, c := newEnabler(t, fakeConsoleAPI{present: true},
+			consolePluginCRObj(config.Namespace),
+			consoleOperatorCR(consolePluginCRName),
+			operatorDeployment())
+
+		e.releaseOnShutdown(logr.Discard())
+
+		if err := getPluginErr(c); err != nil {
+			t.Fatalf("ConsolePlugin after rollout shutdown: %v, want it kept", err)
+		}
+		if got := getConsolePlugins(t, c); !slices.Equal(got, []string{consolePluginCRName}) {
+			t.Fatalf("spec.plugins = %v, want untouched", got)
+		}
+	})
+
+	t.Run("console API absent means nothing to release", func(t *testing.T) {
+		e, c := newEnabler(t, fakeConsoleAPI{present: false},
+			consolePluginCRObj(config.Namespace))
+
+		e.releaseOnShutdown(logr.Discard())
+
+		if err := getPluginErr(c); err != nil {
+			t.Fatalf("ConsolePlugin on a plain-Kubernetes shutdown: %v, want untouched", err)
+		}
+	})
+
+	t.Run("already-clean cluster releases without error", func(t *testing.T) {
+		e, _ := newEnabler(t, fakeConsoleAPI{present: true}, operatorDeployment())
+		if err := e.releaseConsoleIntegration(context.Background(), logr.Discard()); err != nil {
+			t.Fatalf("release over an empty cluster: %v, want nil", err)
+		}
+	})
 }
