@@ -381,6 +381,18 @@ fake zero.  The queries and the binary-bytes humanize are pure code in
 `src/lib/utilization.ts` (node:test covered); `src/overview/` carries
 the three CodeRef modules the extension names.
 
+**NBD TLS cluster-configuration switch** (issue #442): a
+`console.cluster-configuration/item` "NBD data path TLS" (group
+*KubuSAN*) on Settings → Cluster configuration writes the
+`KubusanConfig` singleton's `spec.nbdTLS` through the signed-in
+user's session — zero plugin RBAC again, the extension's
+read/writeAccessReviews decide disabled vs read-only vs editable.  It
+confirms the honest consequences before writing and keeps wish
+(`spec`) apart from truth (`status.effectiveNBDTLS`), flagging an
+environment override or a pending operand pass; the pure logic lives
+in `src/lib/tls.ts` (node:test covered), the widget is
+`src/config/nbdTlsField.tsx`.
+
 **Build and versioning** (issue #383): the plugin lives in
 `consoleplugin/web/` (node ≥ 22.18, `@openshift-console/dynamic-plugin-sdk`
 4.22 line: React 18, PatternFly 6; `make console-plugin` or

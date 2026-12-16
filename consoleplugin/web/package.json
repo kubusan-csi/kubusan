@@ -22,7 +22,8 @@
       "overviewHealthHandler": "./overview/healthHandler",
       "storageUtilizationQuery": "./overview/storageUtilization",
       "storageTotalQuery": "./overview/storageTotal",
-      "humanizeBytes": "./overview/humanizeBytes"
+      "humanizeBytes": "./overview/humanizeBytes",
+      "nbdTlsField": "./config/nbdTlsField"
     },
     "dependencies": {
       "@console/pluginAPI": ">=4.22.0-0"

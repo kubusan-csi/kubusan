@@ -526,7 +526,19 @@ handshake, plaintext refused afterwards.
 The pass publishes what it ACTUALLY applied to
 `status.effectiveNBDTLS` plus an `Available` condition — reason
 `Reconciled` when the CR is in charge, `EnvironmentOverride` when the
-operator's own environment shadowed the spec — so a GUI (next step of
-#442) shows the override instead of a silent no-op.  Steady state
+operator's own environment shadowed the spec — so the GUI shows the
+override instead of a silent no-op.  Steady state
 writes nothing (no per-pass status churn, no events).
+
+**GUI** (delivered with the console plugin): Settings → Cluster
+configuration → *KubuSAN* → **NBD data path TLS**.  The switch writes
+`spec.nbdTLS` through the signed-in user's own session (the plugin
+keeps its zero RBAC; the console's access reviews render it
+disabled/read-only for users who cannot `update` `kubusanconfigs`),
+confirms the honest consequences first (workload rollout over the
+drain handshake, plaintext refused afterwards — resp. TLS clients
+refused when disabling), and shows the applied value next to the
+wish, flagging an environment override or a still-pending operand
+pass.  Enabling from a cluster without the singleton creates it;
+disabling from that state is a no-op the switch does not offer.
 

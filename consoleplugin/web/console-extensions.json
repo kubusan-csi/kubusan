@@ -27,6 +27,42 @@
     }
   },
   {
+    "type": "console.cluster-configuration/group",
+    "properties": {
+      "id": "kubusan",
+      "label": "KubuSAN"
+    }
+  },
+  {
+    "type": "console.cluster-configuration/item",
+    "properties": {
+      "id": "kubusan-nbd-tls",
+      "groupId": "kubusan",
+      "label": "NBD data path TLS",
+      "description": "Encrypts the NBD data path between nodes with operator-generated key material (Secret kubusan-nbd-tls). Flipping restarts the node storage workload over the drain handshake.",
+      "field": {
+        "type": "custom",
+        "component": {
+          "$codeRef": "nbdTlsField"
+        }
+      },
+      "readAccessReview": [
+        {
+          "group": "kubusan.io",
+          "resource": "kubusanconfigs",
+          "verb": "get"
+        }
+      ],
+      "writeAccessReview": [
+        {
+          "group": "kubusan.io",
+          "resource": "kubusanconfigs",
+          "verb": "update"
+        }
+      ]
+    }
+  },
+  {
     "type": "console.resource/create",
     "properties": {
       "model": {
