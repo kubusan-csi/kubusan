@@ -15,6 +15,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -117,6 +118,22 @@ const (
 	// (emergency/dev builds; same idea as RELATED_IMAGE_KUBUSAN for
 	// the operands, issue #226).
 	ConsolePluginImageEnvVar = "KUBUSAN_CONSOLE_PLUGIN_IMAGE"
+
+	// consoleIntegrationAnnotation is the release marker written on
+	// the operator's own ServiceAccount (named like its Deployment on
+	// both install paths).  Deleting the LAST KubuSanStorage CR - the
+	// documented first step of an uninstall, always taken while the
+	// operator still runs - flips it to "released" (issue #469): the
+	// enabler then stands the plugin down and stays down, because a
+	// SIGTERM hook can never do that job itself: `kubectl delete -k`
+	// tears the operator's RBAC down BEFORE its Deployment, so a hook
+	// in the dying pod is Forbidden from every write.  Re-creating (or
+	// ordinarily reconciling) any KubuSanStorage CR flips the marker
+	// back to "enabled" and the enabler re-adds the plugin.
+	consoleIntegrationAnnotation = "kubusan.io/console-integration" //nolint:gosec // G101: annotation key, not a credential
+	consoleIntegrationReleased   = "released"
+	consoleIntegrationEnabled    = "enabled"
+	consoleIntegrationMarkerName = "cluster-controller-manager"
 )
 
 // The enabler also releases the plugin on uninstall shutdown (issue
@@ -131,8 +148,10 @@ const (
 // +kubebuilder:rbac:groups="",resources=services,verbs=create;patch,namespace=kubusan-system
 // The plugin's own ServiceAccount needs only create;patch (SSA) - the
 // plugin holds no cluster permissions by design, so there is nothing
-// further to grant and no RBAC creation here.
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=create;patch,namespace=kubusan-system
+// further to grant and no RBAC creation here.  get is for the console
+// integration release marker (issue #469) on the operator's own
+// ServiceAccount.
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;create;patch,namespace=kubusan-system
 
 // consoleAPIPresence is the discovery slice this enabler needs (the
 // same shape the operand reconciler defines; kept local to avoid a
@@ -240,6 +259,20 @@ func (e *ConsolePluginEnabler) pass(ctx context.Context) (bool, error) {
 	}
 	if !present {
 		return false, nil
+	}
+	// Release marker (issue #469): the last KubuSanStorage deletion
+	// stands the plugin down, and the enabler must not undo it on the
+	// next pass. While released it keeps the end state enforced (a
+	// manual re-add of the CR is removed again) and touches nothing
+	// else.
+	released, err := consoleIntegrationIsReleased(ctx, e.Client, e.Namespace)
+	if err != nil {
+		// Fail open: a broken marker read must not take the plugin
+		// down; the next pass re-reads.
+		log.FromContext(ctx).V(1).Info("console integration marker unreadable, keeping the plugin warm",
+			"error", err.Error())
+	} else if released {
+		return true, releaseConsoleIntegration(ctx, e.Client, log.FromContext(ctx))
 	}
 	image, err := e.resolveImage(ctx)
 	if err != nil {
@@ -535,13 +568,15 @@ func consolePluginCRObj(namespace string) *unstructured.Unstructured {
 
 // releaseOnShutdown drops the console integration when the process is
 // being torn down because the OPERATOR itself is going away (issue
-// #469). The two cluster-visible satellites - the ConsolePlugin CR and
-// the activation entry in the Console operator config - live outside
-// the driver namespace, so every namespace-scoped teardown (kustomize
-// delete, namespace cascade, CSV removal) leaves them dangling with a
-// backend pointing at a dead Service. The pod dies with its own
-// Deployment, and every documented uninstall path delivers a SIGTERM
-// that reaches this hook while the API is still writable.
+// #469). It is the belt: the guaranteed release rides on the deletion
+// of the LAST KubuSanStorage CR (documented uninstall step 1, always
+// taken while the operator still runs - see
+// releaseConsoleIntegrationForLastStorage), because a teardown that
+// starts at the manifests (`kubectl delete -k` without step 1) deletes
+// the operator's own RBAC before its Deployment and leaves this hook
+// nothing to write with. Where the RBAC outlives the pod - namespace
+// cascade, an OLM order that keeps permissions, a bare
+// `kubectl delete deployment` - the hook finishes the job anyway.
 //
 // The Deployment GET is what distinguishes the cases: a rollout
 // (upgrade, config change) leaves the Deployment alive and only the
@@ -574,11 +609,44 @@ func (e *ConsolePluginEnabler) releaseOnShutdown(logger logr.Logger) {
 	if err != nil && !apierrors.IsNotFound(err) {
 		return // cannot decide on a broken read, and cannot write either
 	}
-	if err := e.releaseConsoleIntegration(ctx, logger); err != nil {
+	if err := releaseConsoleIntegration(ctx, e.Client, logger); err != nil {
 		logger.Error(err, "console plugin release on shutdown failed; "+
 			"remove the ConsolePlugin and the console operator spec.plugins entry manually "+
 			"(docs/5-operator.md, Uninstall)")
 	}
+}
+
+// consoleIntegrationIsReleased reports the marker state from the
+// operator's own ServiceAccount. A missing SA or missing annotation
+// reads as "not released" (fresh install, or an install that never
+// went through a release).
+func consoleIntegrationIsReleased(ctx context.Context, cl client.Client, namespace string) (bool, error) {
+	sa := &corev1.ServiceAccount{}
+	key := client.ObjectKey{Namespace: namespace, Name: consoleIntegrationMarkerName}
+	if err := cl.Get(ctx, key, sa); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return sa.Annotations[consoleIntegrationAnnotation] == consoleIntegrationReleased, nil
+}
+
+// setConsoleIntegrationMarker writes the release marker; value is one
+// of consoleIntegrationReleased / consoleIntegrationEnabled. A missing
+// ServiceAccount (nothing to mark, e.g. test rigs) is not an error.
+func setConsoleIntegrationMarker(ctx context.Context, cl client.Client, namespace, value string) error {
+	sa := &corev1.ServiceAccount{}
+	key := client.ObjectKey{Namespace: namespace, Name: consoleIntegrationMarkerName}
+	if err := cl.Get(ctx, key, sa); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if sa.Annotations[consoleIntegrationAnnotation] == value {
+		return nil
+	}
+	original := sa.DeepCopy()
+	if sa.Annotations == nil {
+		sa.Annotations = map[string]string{}
+	}
+	sa.Annotations[consoleIntegrationAnnotation] = value
+	return cl.Patch(ctx, sa, client.MergeFrom(original))
 }
 
 // releaseConsoleIntegration deletes the ConsolePlugin CR and removes
@@ -586,13 +654,16 @@ func (e *ConsolePluginEnabler) releaseOnShutdown(logger logr.Logger) {
 // list. Both steps treat "already gone" as success - the end state is
 // what counts - and the activation write keeps the surgical patch
 // discipline of ensureEnabledInConsole: only our own name leaves the
-// list, foreign entries and their order survive untouched.
-func (e *ConsolePluginEnabler) releaseConsoleIntegration(ctx context.Context, logger logr.Logger) error {
+// list, foreign entries and their order survive untouched. On clusters
+// without the console.openshift.io API every write reads as "nothing
+// to release" (NoKindMatch), which keeps this callable from the
+// storage-side teardown without a discovery round trip.
+func releaseConsoleIntegration(ctx context.Context, cl client.Client, logger logr.Logger) error {
 	cr := &unstructured.Unstructured{}
 	cr.SetAPIVersion(consoleAPIGroupVersion)
 	cr.SetKind("ConsolePlugin")
 	cr.SetName(consolePluginCRName)
-	if err := e.Client.Delete(ctx, cr); err != nil && !apierrors.IsNotFound(err) {
+	if err := cl.Delete(ctx, cr); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 		return fmt.Errorf("deleting ConsolePlugin %s: %w", consolePluginCRName, err)
 	}
 
@@ -600,8 +671,8 @@ func (e *ConsolePluginEnabler) releaseConsoleIntegration(ctx context.Context, lo
 	console.SetAPIVersion(consoleOperatorAPIVersion)
 	console.SetKind(consoleOperatorKind)
 	key := client.ObjectKey{Name: consoleOperatorCRName}
-	if err := e.Client.Get(ctx, key, console); err != nil {
-		if apierrors.IsNotFound(err) {
+	if err := cl.Get(ctx, key, console); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			return nil // no activation record exists (or survives)
 		}
 		return fmt.Errorf("reading %s %s for plugin de-activation: %w",
@@ -625,7 +696,7 @@ func (e *ConsolePluginEnabler) releaseConsoleIntegration(ctx context.Context, lo
 	if err := unstructured.SetNestedStringSlice(console.Object, remaining, "spec", "plugins"); err != nil {
 		return fmt.Errorf("building spec.plugins release patch: %w", err)
 	}
-	if err := e.Client.Patch(ctx, console, client.MergeFrom(original)); err != nil {
+	if err := cl.Patch(ctx, console, client.MergeFrom(original)); err != nil {
 		return fmt.Errorf("removing %q from spec.plugins of %s %s: %w",
 			consolePluginCRName, consoleOperatorAPIVersion, consoleOperatorCRName, err)
 	}

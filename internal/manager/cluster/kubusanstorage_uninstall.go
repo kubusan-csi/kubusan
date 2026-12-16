@@ -156,8 +156,9 @@ func uninstallBlockedMessage(vgName string, blockers []inUseObject) string {
 
 // reconcileUninstall is the whole deletion path of a KubuSanStorage CR:
 // hold while blocked, release when clear.  It never runs a host
-// command and never touches LVM; releasing the finalizer is its only
-// mutation besides the guard condition.
+// command and never touches LVM; besides the guard condition it only
+// performs the console-integration release of issue #469 (when this is
+// the last CR) and the guard-finalizer removal.
 func (r *KubuSanStorageReconciler) reconcileUninstall(ctx context.Context, cr *v1alpha1.KubuSanStorage) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
@@ -167,6 +168,13 @@ func (r *KubuSanStorageReconciler) reconcileUninstall(ctx context.Context, cr *v
 	}
 
 	if len(blockers) == 0 {
+		// Issue #469: this is the guaranteed console release. Deleting
+		// the last KubuSanStorage CR is documented uninstall step 1,
+		// always taken while the operator - and its RBAC - still runs,
+		// unlike any hook in the operator's own dying pod.
+		if err := r.releaseConsoleIntegrationForLastStorage(ctx, cr); err != nil {
+			return ctrl.Result{}, err
+		}
 		if controllerutil.RemoveFinalizer(cr, config.UninstallGuardFinalizer) {
 			if err := r.Update(ctx, cr); err != nil {
 				return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -241,4 +249,60 @@ func (r *KubuSanStorageReconciler) mapVolumeToStorage(ctx context.Context, obj c
 		}
 	}
 	return requests
+}
+
+// releaseConsoleIntegrationForLastStorage is the guaranteed console
+// release of issue #469, run from reconcileUninstall before the guard
+// finalizer goes away.  Deleting the last KubuSanStorage CR is
+// documented uninstall step 1 - the one teardown moment that always
+// happens while the operator and its RBAC are fully alive - so the
+// writes can be made for real: mark the release on the operator's own
+// ServiceAccount (which stops the plugin enabler from re-adding) and
+// drop both cluster-visible satellites (ConsolePlugin CR, activation
+// entry).  A live (non-deleting) sibling CR keeps the integration;
+// on clusters without the console API every write self-no-ops.
+//
+// The marker is written BEFORE the release: a process killed between
+// the two writes leaves the enabler's own released-state pass to
+// finish the deletion, never the other way around.
+func (r *KubuSanStorageReconciler) releaseConsoleIntegrationForLastStorage(ctx context.Context, cr *v1alpha1.KubuSanStorage) error {
+	if r.DirectClient == nil {
+		return nil // test rigs without cluster-scoped write access
+	}
+	var storages v1alpha1.KubuSanStorageList
+	if err := r.List(ctx, &storages, client.InNamespace(config.Namespace)); err != nil {
+		return err
+	}
+	for i := range storages.Items {
+		s := &storages.Items[i]
+		if s.Name != cr.Name && s.DeletionTimestamp == nil {
+			return nil // a live sibling keeps the console integration
+		}
+	}
+	if err := setConsoleIntegrationMarker(ctx, r.DirectClient, config.Namespace, consoleIntegrationReleased); err != nil {
+		return err
+	}
+	return releaseConsoleIntegration(ctx, r.DirectClient, log.FromContext(ctx))
+}
+
+// reenableConsoleIntegration flips a leftover release marker back on
+// an ordinary pass over a live CR (issue #469): re-creating a
+// KubuSanStorage - or simply never having deleted it - means the
+// product is in use, and the plugin enabler stands the console plugin
+// back up on its next pass.  Cheap by design: one GET, a PATCH only
+// on the released -> enabled edge.
+func (r *KubuSanStorageReconciler) reenableConsoleIntegration(ctx context.Context) error {
+	if r.DirectClient == nil {
+		return nil
+	}
+	released, err := consoleIntegrationIsReleased(ctx, r.DirectClient, config.Namespace)
+	if err != nil || !released {
+		return err
+	}
+	if err := setConsoleIntegrationMarker(ctx, r.DirectClient, config.Namespace, consoleIntegrationEnabled); err != nil {
+		return err
+	}
+	log.FromContext(ctx).Info("console integration re-enabled by a live KubuSanStorage CR; " +
+		"the plugin enabler re-adds the plugin on its next pass")
+	return nil
 }

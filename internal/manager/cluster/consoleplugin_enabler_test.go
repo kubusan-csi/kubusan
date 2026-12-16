@@ -574,9 +574,73 @@ func TestConsolePluginEnablerReleaseOnShutdown(t *testing.T) {
 	})
 
 	t.Run("already-clean cluster releases without error", func(t *testing.T) {
-		e, _ := newEnabler(t, fakeConsoleAPI{present: true}, operatorDeployment())
-		if err := e.releaseConsoleIntegration(context.Background(), logr.Discard()); err != nil {
+		_, c := newEnabler(t, fakeConsoleAPI{present: true}, operatorDeployment())
+		if err := releaseConsoleIntegration(context.Background(), c, logr.Discard()); err != nil {
 			t.Fatalf("release over an empty cluster: %v, want nil", err)
+		}
+	})
+}
+
+//nolint:paralleltest // config.Scheme registration in consoleOperatorTypes is process-global
+func TestConsolePluginEnablerReleasedMarker(t *testing.T) {
+	consoleOperatorTypes()
+	marker := func(value string) *corev1.ServiceAccount {
+		return &corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        consoleIntegrationMarkerName,
+				Namespace:   config.Namespace,
+				Annotations: map[string]string{consoleIntegrationAnnotation: value},
+			},
+		}
+	}
+
+	t.Run("released marker stands the plugin down and skips ensure", func(t *testing.T) {
+		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+			marker(consoleIntegrationReleased),
+			consolePluginCRObj(config.Namespace),
+			consoleOperatorCR("kubevirt-plugin", consolePluginCRName),
+		).Build()
+		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
+		ctx := context.Background()
+
+		applied, err := e.pass(ctx)
+		if err != nil || !applied {
+			t.Fatalf("pass with released marker: applied=%v err=%v", applied, err)
+		}
+		cr := &unstructured.Unstructured{}
+		cr.SetAPIVersion(consoleAPIGroupVersion)
+		cr.SetKind("ConsolePlugin")
+		if err := c.Get(ctx, client.ObjectKey{Name: consolePluginCRName}, cr); !apierrors.IsNotFound(err) {
+			t.Fatalf("ConsolePlugin after released pass: %v, want NotFound", err)
+		}
+		if got := getConsolePlugins(t, c); !slices.Equal(got, []string{"kubevirt-plugin"}) {
+			t.Fatalf("spec.plugins = %v, want only the foreign entry", got)
+		}
+		// Skip-ensure proof: the operator Deployment (needed for the
+		// image lookup) is absent; a non-released pass would have
+		// failed resolveImage or created objects here.
+		dep := &appsv1.Deployment{}
+		if err := c.Get(ctx, client.ObjectKey{
+			Namespace: config.Namespace, Name: consolePluginComponentName,
+		}, dep); !apierrors.IsNotFound(err) {
+			t.Fatalf("plugin Deployment after released pass: %v, want it never ensured", err)
+		}
+	})
+
+	t.Run("enabled marker (or none) keeps the ordinary ensure path", func(t *testing.T) {
+		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+			marker(consoleIntegrationEnabled), operatorDeployment()).Build()
+		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
+
+		applied, err := e.pass(context.Background())
+		if err != nil || !applied {
+			t.Fatalf("pass with enabled marker: applied=%v err=%v", applied, err)
+		}
+		cr := &unstructured.Unstructured{}
+		cr.SetAPIVersion(consoleAPIGroupVersion)
+		cr.SetKind("ConsolePlugin")
+		if err := c.Get(context.Background(), client.ObjectKey{Name: consolePluginCRName}, cr); err != nil {
+			t.Fatalf("ConsolePlugin with enabled marker: %v, want ensured", err)
 		}
 	})
 }

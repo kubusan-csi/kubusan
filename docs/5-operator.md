@@ -481,15 +481,25 @@ form degrades symmetrically: with the plugin down or absent, creating
 `KubuSanStorage` via YAML keeps working unchanged.
 
 **Removing it:** since the fix for issue #469 the operator releases
-the integration **by itself** when it is uninstalled: the enabler's
-shutdown hook notices that its own `cluster-controller-manager`
-Deployment is deleted or terminating (not merely rolled, so upgrades
-keep the plugin warm) and removes both cluster-visible satellites —
-the `ConsolePlugin` CR and the `kubusan` entry in the console
-operator's `spec.plugins`. The manual sequence below is the belt: use
-it after an operator that was removed before it could clean up (its
-RBAC can win a race against the hook on a fast `kubectl delete -k`
-stream), or to drop the console integration while the operator stays:
+the integration **by itself** as part of a proper uninstall. The
+guaranteed mechanism rides on step 1 of the Uninstall walkthrough
+below: deleting the LAST `KubuSanStorage` CR — the one teardown moment
+that always runs while the operator and its RBAC are still alive —
+marks the release on the operator's own ServiceAccount
+(`kubusan.io/console-integration: released`) and removes both
+cluster-visible satellites: the `ConsolePlugin` CR and the `kubusan`
+entry in the console operator's `spec.plugins`. While released, the
+plugin enabler stays down (it even removes a manually re-added
+ConsolePlugin); re-creating a `KubuSanStorage` re-arms it and the
+plugin is back within one pass. A shutdown hook in the operator pod
+catches the teardowns where the RBAC outlives the pod (namespace
+cascade, bare Deployment deletion) — but it is only the belt: a
+teardown that starts at the manifests (`kubectl delete -k` without
+step 1) deletes the operator's own RBAC before its Deployment, and
+nothing can write from beyond its own permissions. The manual sequence
+below is therefore the final belt: use it after an uninstall that
+skipped step 1, or to drop the console integration while the operator
+stays:
 
 ```console
 # deactivate first: drop kubusan from the console operator's
@@ -1078,6 +1088,12 @@ they keep running until an administrator removes them. The order:
    section at the end of this document names what that leaves behind
    on the nodes.
 
+   Deleting the LAST `KubuSanStorage` CR is also where the console
+   integration releases itself (issue #469): the operator removes the
+   `ConsolePlugin` CR and its own `spec.plugins` entry at this moment
+   and stays down until a new CR re-arms it — see **Removing it**
+   under the console plugin section.
+
 2. **Subscription and CSV away.** OLM owns the two controller
    Deployments and everything its `permissions`/`clusterPermissions`
    derived (ServiceAccounts, Roles, ClusterRoles, bindings) and
@@ -1089,12 +1105,13 @@ they keep running until an administrator removes them. The order:
    ```
 
    The operand reconciler dies with the operator pod — from here on,
-   everything that runs stays running. The console integration is the
-   one exception the operator still cleans up from inside that death:
-   its shutdown hook releases the `ConsolePlugin` CR and the
-   `spec.plugins` entry when the operator Deployment is deleted (issue
-   #469, see **Removing it** under the console plugin section).
-   Verify nothing remained:
+   everything that runs stays running. The console integration has
+   already released itself back in step 1 (last `KubuSanStorage` CR,
+   issue #469); where the operator died without step 1, its shutdown
+   hook still catches the case whenever the RBAC outlives the pod
+   (namespace cascade, bare Deployment removal — not `delete -k`,
+   which tears RBAC down first; see **Removing it** under the console
+   plugin section). Verify nothing remained:
 
    ```console
    kubectl get consoleplugin kubusan --ignore-not-found        # must print nothing
