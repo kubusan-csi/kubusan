@@ -9,6 +9,7 @@ import test from "node:test";
 import {
   conditionRows,
   firingAlerts,
+  isStorageGraphLink,
   vgRows,
   type OverviewObject,
   type VectorResponse,
@@ -122,4 +123,24 @@ test("conditionRows flags problems by the CRD's polarity", () => {
     ],
   );
   assert.equal(rows[1].message, "vg missing");
+});
+
+test("isStorageGraphLink matches only the console's KubuSAN storage query-browser anchor", () => {
+  const href = "/monitoring/query-browser?query0=kubusan_storage_vg_size_bytes&namespace=openshift-monitoring";
+  assert.equal(
+    isStorageGraphLink(href, "View KubuSAN storage metrics in query browser"),
+    true,
+    "the console's own anchor around our sparkline redirects",
+  );
+  assert.equal(
+    isStorageGraphLink(href, "View CPU metrics in query browser"),
+    false,
+    "another row's graph keeps its destination",
+  );
+  assert.equal(
+    isStorageGraphLink("/monitoring/dashboards/kubusan-dashboards", "View KubuSAN storage metrics in query browser"),
+    false,
+    "our dashboard path must never be re-redirected",
+  );
+  assert.equal(isStorageGraphLink(href, null), false, "no label, no claim");
 });

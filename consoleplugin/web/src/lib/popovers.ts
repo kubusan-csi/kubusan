@@ -152,3 +152,26 @@ export function conditionRows(obj: OverviewObject): ConditionRow[] {
     return { type: c.type, status: c.status, message: c.message ?? "", problem };
   });
 }
+
+// ---------------------------------------------------------------------------
+// Graph-click redirect (issue #461 follow-up)
+// ---------------------------------------------------------------------------
+
+export const DASHBOARD_PATH = "/monitoring/dashboards/kubusan-dashboards";
+
+// Pure predicate behind the utilization-graph click redirect (see
+// ../overview/dashboardLink.ts).  The console wraps every utilization
+// chart in its own query-browser anchor (/monitoring/query-browser?
+// query0=...) whose aria-label it builds from the row title - for our
+// row that is "View KubuSAN storage metrics in query browser".  Only
+// exactly that combination may be redirected; anything else keeps the
+// console's own destination.
+export function isStorageGraphLink(
+  href: string,
+  ariaLabel: string | null,
+): boolean {
+  return (
+    href.startsWith("/monitoring/query-browser") &&
+    (ariaLabel ?? "").includes("KubuSAN storage")
+  );
+}
