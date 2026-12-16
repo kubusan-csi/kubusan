@@ -12,6 +12,21 @@
     }
   },
   {
+    "type": "console.cluster-overview/utilization-item",
+    "properties": {
+      "title": "KubuSAN storage",
+      "getUtilizationQuery": {
+        "$codeRef": "storageUtilizationQuery"
+      },
+      "getTotalQuery": {
+        "$codeRef": "storageTotalQuery"
+      },
+      "humanize": {
+        "$codeRef": "humanizeBytes"
+      }
+    }
+  },
+  {
     "type": "console.resource/create",
     "properties": {
       "model": {

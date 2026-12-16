@@ -19,7 +19,10 @@
     "exposedModules": {
       "deviceForm": "./components/DeviceForm",
       "overviewHealthResources": "./overview/resources",
-      "overviewHealthHandler": "./overview/healthHandler"
+      "overviewHealthHandler": "./overview/healthHandler",
+      "storageUtilizationQuery": "./overview/storageUtilization",
+      "storageTotalQuery": "./overview/storageTotal",
+      "humanizeBytes": "./overview/humanizeBytes"
     },
     "dependencies": {
       "@console/pluginAPI": ">=4.22.0-0"

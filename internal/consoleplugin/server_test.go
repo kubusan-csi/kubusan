@@ -99,6 +99,7 @@ type pluginManifest struct {
 	Extensions         []struct {
 		Type       string `json:"type"`
 		Properties struct {
+			Title string `json:"title"`
 			Model struct {
 				Group   string `json:"group"`
 				Version string `json:"version"`
@@ -114,6 +115,15 @@ type pluginManifest struct {
 			HealthHandler struct {
 				CodeRef string `json:"$codeRef"`
 			} `json:"healthHandler"`
+			GetUtilizationQuery struct {
+				CodeRef string `json:"$codeRef"`
+			} `json:"getUtilizationQuery"`
+			GetTotalQuery struct {
+				CodeRef string `json:"$codeRef"`
+			} `json:"getTotalQuery"`
+			Humanize struct {
+				CodeRef string `json:"$codeRef"`
+			} `json:"humanize"`
 		} `json:"properties"`
 	} `json:"extensions"`
 }
@@ -170,6 +180,66 @@ func assertLoadScripts(t *testing.T, client *http.Client, srvURL string, scripts
 	}
 }
 
+// assertManifestExtensions checks the contribution list the console
+// loader will register: exactly the create form (issue #379), the
+// Overview status provider (issue #435 phase A) and the capacity tile
+// (issue #435 phase B), each wired to the exposedModules keys of
+// consoleplugin/web/package.json.  A helper keeps the parent test
+// inside the gocyclo budget as contributions grow.
+func assertManifestExtensions(t *testing.T, manifest pluginManifest) {
+	t.Helper()
+	if len(manifest.Extensions) != 3 {
+		t.Fatalf("want three extensions (create form + overview health + utilization), got %d", len(manifest.Extensions))
+	}
+	var createForm, overviewHealth, utilization int
+	for _, ext := range manifest.Extensions {
+		switch ext.Type {
+		case "console.resource/create":
+			createForm++
+			if ext.Properties.Model.Kind != "KubuSanStorage" ||
+				ext.Properties.Model.Group != "kubusan.io" ||
+				ext.Properties.Model.Version != "v1alpha1" ||
+				ext.Properties.Model.Plural != "kubusanstorages" {
+				t.Fatalf("extension model = %+v, want kubusan.io/v1alpha1 KubuSanStorage/kubusanstorages",
+					ext.Properties.Model)
+			}
+			if ext.Properties.Component.CodeRef != "deviceForm" {
+				t.Fatalf("$codeRef = %q, want deviceForm", ext.Properties.Component.CodeRef)
+			}
+		case "console.dashboards/overview/health/resource":
+			overviewHealth++
+			if ext.Properties.Resources.CodeRef != "overviewHealthResources" {
+				t.Fatalf("health resources $codeRef = %q, want overviewHealthResources", ext.Properties.Resources.CodeRef)
+			}
+			if ext.Properties.HealthHandler.CodeRef != "overviewHealthHandler" {
+				t.Fatalf("health healthHandler $codeRef = %q, want overviewHealthHandler", ext.Properties.HealthHandler.CodeRef)
+			}
+		case "console.cluster-overview/utilization-item":
+			utilization++
+			// The capacity tile names its two PromQL providers and
+			// its bytes humanizer.
+			if ext.Properties.Title != "KubuSAN storage" {
+				t.Fatalf("utilization title = %q, want KubuSAN storage", ext.Properties.Title)
+			}
+			if ext.Properties.GetUtilizationQuery.CodeRef != "storageUtilizationQuery" {
+				t.Fatalf("utilization query $codeRef = %q, want storageUtilizationQuery", ext.Properties.GetUtilizationQuery.CodeRef)
+			}
+			if ext.Properties.GetTotalQuery.CodeRef != "storageTotalQuery" {
+				t.Fatalf("utilization total $codeRef = %q, want storageTotalQuery", ext.Properties.GetTotalQuery.CodeRef)
+			}
+			if ext.Properties.Humanize.CodeRef != "humanizeBytes" {
+				t.Fatalf("utilization humanize $codeRef = %q, want humanizeBytes", ext.Properties.Humanize.CodeRef)
+			}
+		default:
+			t.Fatalf("unexpected extension type %q", ext.Type)
+		}
+	}
+	if createForm != 1 || overviewHealth != 1 || utilization != 1 {
+		t.Fatalf("want exactly one create form, one overview health and one utilization extension, got %d, %d and %d",
+			createForm, overviewHealth, utilization)
+	}
+}
+
 func TestServerServesManifestAndAssets(t *testing.T) {
 	handler, err := NewHandler()
 	if err != nil {
@@ -216,43 +286,7 @@ func TestServerServesManifestAndAssets(t *testing.T) {
 		if manifest.Dependencies["@console/pluginAPI"] == "" {
 			t.Fatal("manifest lacks the @console/pluginAPI dependency pin")
 		}
-		if len(manifest.Extensions) != 2 {
-			t.Fatalf("want two extensions (create form + overview health), got %d", len(manifest.Extensions))
-		}
-		var createForm, overviewHealth int
-		for _, ext := range manifest.Extensions {
-			switch ext.Type {
-			case "console.resource/create":
-				createForm++
-				if ext.Properties.Model.Kind != "KubuSanStorage" ||
-					ext.Properties.Model.Group != "kubusan.io" ||
-					ext.Properties.Model.Version != "v1alpha1" ||
-					ext.Properties.Model.Plural != "kubusanstorages" {
-					t.Fatalf("extension model = %+v, want kubusan.io/v1alpha1 KubuSanStorage/kubusanstorages",
-						ext.Properties.Model)
-				}
-				if ext.Properties.Component.CodeRef != "deviceForm" {
-					t.Fatalf("$codeRef = %q, want deviceForm", ext.Properties.Component.CodeRef)
-				}
-			case "console.dashboards/overview/health/resource":
-				overviewHealth++
-				// Issue #435: the Overview status provider wires the
-				// pure roll-up behind two code refs; the names are the
-				// consoleplugin/web package.json exposedModules keys.
-				if ext.Properties.Resources.CodeRef != "overviewHealthResources" {
-					t.Fatalf("health resources $codeRef = %q, want overviewHealthResources", ext.Properties.Resources.CodeRef)
-				}
-				if ext.Properties.HealthHandler.CodeRef != "overviewHealthHandler" {
-					t.Fatalf("health healthHandler $codeRef = %q, want overviewHealthHandler", ext.Properties.HealthHandler.CodeRef)
-				}
-			default:
-				t.Fatalf("unexpected extension type %q", ext.Type)
-			}
-		}
-		if createForm != 1 || overviewHealth != 1 {
-			t.Fatalf("want exactly one create form and one overview health extension, got %d and %d",
-				createForm, overviewHealth)
-		}
+		assertManifestExtensions(t, manifest)
 		assertLoadScripts(t, client, srv.URL, manifest.LoadScripts)
 	})
 

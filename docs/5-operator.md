@@ -362,9 +362,24 @@ an error, `Covered` False or a Volume with `Abnormal` True a warning;
 no storage CR reads "no KubuSAN storage configured" (a volume-only lab
 is a healthy state, not an error).  The roll-up is pure code in
 `src/lib/overview.ts` (node:test covered); `src/overview/` holds the
-two CodeRef modules the extension names.  The utilization tile the
-issue also sketches needs Prometheus capacity metrics the operands do
-not expose yet — that stays open as phase B.
+two CodeRef modules the extension names.
+
+**Cluster Overview utilization tile** (issue #435, phase B): a third
+extension (`console.cluster-overview/utilization-item`) adds a
+"KubuSAN storage" capacity bar to the Overview utilization card.  It
+is fed by the issue #286 capacity gauges — utilization
+`sum(kubusan_storage_vg_size_bytes - kubusan_storage_vg_free_bytes)`,
+total `sum(kubusan_storage_vg_size_bytes)` — which the console runs
+against the platform Prometheus that already scrapes the
+cluster-controller metrics (see *Metrics* below); the plugin itself
+still holds zero RBAC and no proxy endpoint.  Storage capacity is a
+fleet dimension (the gauges distill the shared SAN across nodes), so
+the node-role filter the console hands every utilization provider is
+accepted and ignored.  A cluster whose operands never reported fresh
+has no series and the tile renders empty — the honest unknown, never a
+fake zero.  The queries and the binary-bytes humanize are pure code in
+`src/lib/utilization.ts` (node:test covered); `src/overview/` carries
+the three CodeRef modules the extension names.
 
 **Build and versioning** (issue #383): the plugin lives in
 `consoleplugin/web/` (node ≥ 22.18, `@openshift-console/dynamic-plugin-sdk`
