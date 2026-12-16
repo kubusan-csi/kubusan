@@ -89,43 +89,59 @@ func writeCertPair(t *testing.T, dir string, cert tls.Certificate) {
 // pluginManifest mirrors the fields of the SDK-generated
 // plugin-manifest.json that the console 4.22 loader depends on.
 type pluginManifest struct {
-	Name               string            `json:"name"`
-	Version            string            `json:"version"`
-	RegistrationMethod string            `json:"registrationMethod"`
-	BaseURL            string            `json:"baseURL"`
-	LoadScripts        []string          `json:"loadScripts"`
-	BuildHash          string            `json:"buildHash"`
-	Dependencies       map[string]string `json:"dependencies"`
-	Extensions         []struct {
-		Type       string `json:"type"`
-		Properties struct {
-			Title string `json:"title"`
-			Model struct {
-				Group   string `json:"group"`
-				Version string `json:"version"`
-				Plural  string `json:"plural"`
-				Kind    string `json:"kind"`
-			} `json:"model"`
+	Name               string              `json:"name"`
+	Version            string              `json:"version"`
+	RegistrationMethod string              `json:"registrationMethod"`
+	BaseURL            string              `json:"baseURL"`
+	LoadScripts        []string            `json:"loadScripts"`
+	BuildHash          string              `json:"buildHash"`
+	Dependencies       map[string]string   `json:"dependencies"`
+	Extensions         []manifestExtension `json:"extensions"`
+}
+
+// manifestExtension is one contribution entry; named so the assert
+// helpers can pass entries around and stay inside the gocyclo budget
+// as contributions grow.
+type manifestExtension struct {
+	Type       string `json:"type"`
+	Properties struct {
+		Title string `json:"title"`
+		Model struct {
+			Group   string `json:"group"`
+			Version string `json:"version"`
+			Plural  string `json:"plural"`
+			Kind    string `json:"kind"`
+		} `json:"model"`
+		Component struct {
+			CodeRef string `json:"$codeRef"`
+		} `json:"component"`
+		Resources struct {
+			CodeRef string `json:"$codeRef"`
+		} `json:"resources"`
+		HealthHandler struct {
+			CodeRef string `json:"$codeRef"`
+		} `json:"healthHandler"`
+		GetUtilizationQuery struct {
+			CodeRef string `json:"$codeRef"`
+		} `json:"getUtilizationQuery"`
+		GetTotalQuery struct {
+			CodeRef string `json:"$codeRef"`
+		} `json:"getTotalQuery"`
+		Humanize struct {
+			CodeRef string `json:"$codeRef"`
+		} `json:"humanize"`
+		ID      string `json:"id"`
+		GroupID string `json:"groupId"`
+		Label   string `json:"label"`
+		Field   struct {
+			Type      string `json:"type"`
 			Component struct {
 				CodeRef string `json:"$codeRef"`
 			} `json:"component"`
-			Resources struct {
-				CodeRef string `json:"$codeRef"`
-			} `json:"resources"`
-			HealthHandler struct {
-				CodeRef string `json:"$codeRef"`
-			} `json:"healthHandler"`
-			GetUtilizationQuery struct {
-				CodeRef string `json:"$codeRef"`
-			} `json:"getUtilizationQuery"`
-			GetTotalQuery struct {
-				CodeRef string `json:"$codeRef"`
-			} `json:"getTotalQuery"`
-			Humanize struct {
-				CodeRef string `json:"$codeRef"`
-			} `json:"humanize"`
-		} `json:"properties"`
-	} `json:"extensions"`
+		} `json:"field"`
+		ReadAccessReview  []map[string]string `json:"readAccessReview"`
+		WriteAccessReview []map[string]string `json:"writeAccessReview"`
+	} `json:"properties"`
 }
 
 // fetchManifest GETs the manifest and decodes it, asserting the
@@ -182,16 +198,17 @@ func assertLoadScripts(t *testing.T, client *http.Client, srvURL string, scripts
 
 // assertManifestExtensions checks the contribution list the console
 // loader will register: exactly the create form (issue #379), the
-// Overview status provider (issue #435 phase A) and the capacity tile
-// (issue #435 phase B), each wired to the exposedModules keys of
+// Overview status provider (issue #435 phase A), the capacity tile
+// (issue #435 phase B) and the NBD TLS cluster-configuration toggle
+// (issue #442), each wired to the exposedModules keys of
 // consoleplugin/web/package.json.  A helper keeps the parent test
 // inside the gocyclo budget as contributions grow.
 func assertManifestExtensions(t *testing.T, manifest pluginManifest) {
 	t.Helper()
-	if len(manifest.Extensions) != 3 {
-		t.Fatalf("want three extensions (create form + overview health + utilization), got %d", len(manifest.Extensions))
+	if len(manifest.Extensions) != 5 {
+		t.Fatalf("want five extensions (create form + overview health + utilization + config group + TLS item), got %d", len(manifest.Extensions))
 	}
-	var createForm, overviewHealth, utilization int
+	var createForm, overviewHealth, utilization, group, tlsItem int
 	for _, ext := range manifest.Extensions {
 		switch ext.Type {
 		case "console.resource/create":
@@ -230,13 +247,46 @@ func assertManifestExtensions(t *testing.T, manifest pluginManifest) {
 			if ext.Properties.Humanize.CodeRef != "humanizeBytes" {
 				t.Fatalf("utilization humanize $codeRef = %q, want humanizeBytes", ext.Properties.Humanize.CodeRef)
 			}
+		case "console.cluster-configuration/group":
+			group++
+			if ext.Properties.ID != "kubusan" || ext.Properties.Label != "KubuSAN" {
+				t.Fatalf("configuration group = %q/%q, want kubusan/KubuSAN",
+					ext.Properties.ID, ext.Properties.Label)
+			}
+		case "console.cluster-configuration/item":
+			tlsItem++
+			assertClusterConfigItem(t, ext)
 		default:
 			t.Fatalf("unexpected extension type %q", ext.Type)
 		}
 	}
-	if createForm != 1 || overviewHealth != 1 || utilization != 1 {
-		t.Fatalf("want exactly one create form, one overview health and one utilization extension, got %d, %d and %d",
-			createForm, overviewHealth, utilization)
+	if createForm != 1 || overviewHealth != 1 || utilization != 1 || group != 1 || tlsItem != 1 {
+		t.Fatalf("want exactly one create form, overview health, utilization, configuration group and TLS item, got %d, %d, %d, %d and %d",
+			createForm, overviewHealth, utilization, group, tlsItem)
+	}
+}
+
+// assertClusterConfigItem pins the NBD TLS toggle (issue #442): it
+// names its group, writes through a custom component and declares
+// both access reviews - the console then renders read-only/disabled
+// for users who cannot update kubusanconfigs.
+func assertClusterConfigItem(t *testing.T, ext manifestExtension) {
+	t.Helper()
+	if ext.Properties.GroupID != "kubusan" {
+		t.Fatalf("configuration item groupId = %q, want kubusan", ext.Properties.GroupID)
+	}
+	if ext.Properties.Label != "NBD data path TLS" {
+		t.Fatalf("configuration item label = %q, want NBD data path TLS", ext.Properties.Label)
+	}
+	if ext.Properties.Field.Type != "custom" {
+		t.Fatalf("configuration item field type = %q, want custom", ext.Properties.Field.Type)
+	}
+	if ext.Properties.Field.Component.CodeRef != "nbdTlsField" {
+		t.Fatalf("configuration item $codeRef = %q, want nbdTlsField", ext.Properties.Field.Component.CodeRef)
+	}
+	if len(ext.Properties.ReadAccessReview) != 1 || len(ext.Properties.WriteAccessReview) != 1 {
+		t.Fatalf("configuration item access reviews = %v / %v, want one each",
+			ext.Properties.ReadAccessReview, ext.Properties.WriteAccessReview)
 	}
 }
 
