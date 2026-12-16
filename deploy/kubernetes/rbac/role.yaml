@@ -83,10 +83,17 @@ rules:
   - ""
   resources:
   - events
-  - serviceaccounts
   - services
   verbs:
   - create
+  - patch
+- apiGroups:
+  - ""
+  resources:
+  - serviceaccounts
+  verbs:
+  - create
+  - get
   - patch
 - apiGroups:
   - apps
