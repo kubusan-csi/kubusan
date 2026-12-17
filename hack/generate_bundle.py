@@ -600,7 +600,10 @@ def build_csv(args, split, permissions, cluster_permissions):
             "namespace": "placeholder",
             "annotations": {
                 "alm-examples": json.dumps(ALM_EXAMPLES),
-                "capabilities": "Basic Install",
+                # Seamless Upgrades is backed, not claimed: docs/5
+                # "Upgrade contract" + tests/olm-upgrade.sh, whose green
+                # run gates this flip (issue #482).
+                "capabilities": "Seamless Upgrades",
                 "categories": "Storage",
                 "certified": "false",
                 "containerImage": args.image,
