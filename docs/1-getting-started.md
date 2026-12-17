@@ -74,14 +74,25 @@ oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift
 # a dangling edge, and with --permissive it silently drops the bundle
 # (OLM would then report "no operators found").  Chain predecessors of
 # the current release, oldest first (v0.17.2 carries no edge):
-podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.24.1
-CHAIN=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.24.1 --format '{{.Digest}}')
-podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.24.1
-CHAIN="${CHAIN},quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.24.1 --format '{{.Digest}}')"
+CHAIN=""
+for v in v0.24.0; do   # chain predecessors of ${BUNDLE}, oldest first
+  podman pull "quay.io/kubusan-csi/kubusan-operator-bundle:$v"
+  ENTRY="quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect "quay.io/kubusan-csi/kubusan-operator-bundle:$v" --format '{{.Digest}}')"
+  CHAIN="${CHAIN:+$CHAIN,}$ENTRY"
+done
 # build the catalog index and push it (add --skip-tls-verify when a
 # bundle lives on the cluster's internal registry: its serving cert is
 # signed by the cluster CA, which opm does not trust from this host)
 opm index add --bundles "${CHAIN},${BUNDLE}" --generate
+# Two caveats learned the hard way (lab run 2026-12-17):
+# * The published v0.23.0/v0.23.1 bundle images still carry the stale
+#   package annotation kubusan-csi (fixed for the catalog copies only,
+#   issue #437), so opm refuses them ("must belong to exactly one
+#   package") - they cannot be chain members for 0.24.x indexes.
+# * If nothing is installed yet, skip the chain entirely and index the
+#   current bundle alone in semver mode; plain replaces mode would
+#   reject it ("replaces nonexistent bundle"):
+#     opm index add --bundles "${BUNDLE}" --mode=semver --generate
 sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
 podman build -t "${REGISTRY}/kubusan-catalog-index:v0.24.1" -f index.Dockerfile .
 podman push "${REGISTRY}/kubusan-catalog-index:v0.24.1"
