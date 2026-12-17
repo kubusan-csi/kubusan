@@ -23,7 +23,11 @@
 #
 # Prerequisites asserted (not created): clean cluster (no kubusan
 # CSIDriver, no kubusan CSVs), oc + kubectl context, rootful podman
-# where required (set KSAN_PODMAN), ~/bin/opm (docs/1).
+# where required (set KSAN_PODMAN), ~/bin/opm (docs/1).  The VG itself
+# is CREATED when missing (--device, default /dev/sdd), through the
+# installed operand's own lockd pod - the docs/1 "VG via the driver's
+# lockd" canon, which also side-steps the host_id trap (the operand
+# has reserved its ids and written lvmlocal.conf by then).
 #
 # Exit 0 = PASS: prev CSV Succeeded, data written, upgrade approved
 # and new CSV Succeeded, operand deployment on the head image, volume
@@ -34,6 +38,7 @@ set -euo pipefail
 
 kubeconfig="${KUBECONFIG:-}"
 vg="test-vg1"
+vgdevice="${KSAN_DEVICE:-/dev/sdd}"
 prev_bundle="quay.io/kubusan-csi/kubusan-operator-bundle:v0.24.1"
 teardown=0
 podman="${KSAN_PODMAN:-sudo podman}"
@@ -47,6 +52,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --kubeconfig) kubeconfig="$2"; shift 2 ;;
     --vg) vg="$2"; shift 2 ;;
+    --device) vgdevice="$2"; shift 2 ;;
     --prev) prev_bundle="$2"; shift 2 ;;
     --teardown) teardown=1; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -177,6 +183,16 @@ kubectl -n "$ns" wait catalogsource/"$catalog_name" --for=jsonpath='{.status.con
 ip="$(wait_for "installplan for $prev_csv" 120 -n "$ns" get installplan -o jsonpath="{.items[?(@.spec.clusterServiceVersionNames[0]=='$prev_csv')].metadata.name}")"
 kubectl -n "$ns" patch installplan "$ip" --type merge -p '{"spec":{"approved":true}}'
 wait_csv "$prev_csv" 420
+
+# ----------------------------------------- ensure the target VG exists
+if ! kubectl -n "$ns" exec -c lockd ds/kubusan-lockd -- lvm vgs "$vg" >/dev/null 2>&1; then
+  log "VG $vg missing - creating it on $vgdevice through the operand's lockd pod"
+  kubectl -n "$ns" exec -c lockd ds/kubusan-lockd -- \
+    lvm vgcreate --devicesfile "$vg" --shared "$vg" "$vgdevice" \
+    >>"$log_dir/vgcreate.log" 2>&1 \
+    || fail "vgcreate $vg on $vgdevice failed (see $log_dir/vgcreate.log)"
+  log "VG $vg created"
+fi
 
 # --------------------------------------------------- write the data
 kubectl apply -f - <<EOF

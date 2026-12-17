@@ -112,7 +112,7 @@ A documented StorageClass example for xfs lives in
 | t/storage-quota.sh | A ResourceQuota `requests.storage` bounds PVC provisioning: 1Gi succeeds, the following 512Mi fails with “exceeded quota”. | Linear, Thin | kubusan-\<mode\> | Suite |
 | t/storage-reuse.sh | After delete/recreate: old data does not block the new LV (`lvcreate -Zy -Wn`); the block volume starts zeroed and an in-device file system is not auto-mounted. | Linear, Thin | kubusan-\<mode\> | Suite |
 | t/two-sc.sh | Two StorageClasses side by side (suite class + `second` with `lvmVolumeGroup: test-vg2`, needs feature `second-vg`): one PVC binds per class, one pod reads/writes both at once. | Linear, Thin | kubusan-\<mode\> + `second` (explicit, test-vg2) | Suite |
-| olm-upgrade.sh | OLM upgrade proof for the capability ladder (issue #482): prev release via catalog index -> HEAD bundle, data survives; standalone, needs OLM + VG + internal registry, NOT part of the run.sh suite | Thin | own class on `lvmVolumeGroup: test-vg1` | manual (lab, release acceptance) |
+| olm-upgrade.sh | OLM upgrade proof for the capability ladder (issue #482): prev release via catalog index -> HEAD bundle, data survives; standalone, needs OLM + internal registry, creates the VG via the operand lockd when missing (--device), NOT part of the run.sh suite | Thin | own class on `lvmVolumeGroup: test-vg1` | manual (lab, release acceptance) |
 
 ## 2. Filesystem & mounts
 
