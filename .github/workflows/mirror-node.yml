@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Mirror of the Containerfile's only docker.io base image (node:22,
-# pinned by digest there).  Docker Hub rate-limits the shared
-# GitHub-runner IP fleet ("429 ... too many failed login attempts for
-# username or IP address" from auth.docker.io) and the failures land
-# on unrelated PRs; ghcr.io pulls are not rate limited.  Run manually
-# after bumping the pin in the Containerfile; the Containerfile
-# references the ghcr tag by its digest, which this job prints.
+# Mirror of every third-party base image the Containerfile pins
+# (node:22 from docker.io, fedora:45 from quay.io).  Two upstream
+# hazards, both observed taking down unrelated PRs: Docker Hub
+# rate-limits the shared GitHub-runner IP fleet ("429 ... from
+# auth.docker.io"), and quay.io garbage-collects rotated tags
+# (fedora:45@sha256:39f697f9... vanished between two green CI runs on
+# 2026-12-15; the same happened to 0005c365... on 2026-12-17 - dead
+# pins never come back, only re-pinning heals).  ghcr.io pulls are
+# neither rate limited nor GC'd by someone else.  Run manually after
+# bumping a pin in the Containerfile; the Containerfile references the
+# ghcr images by digest, which the jobs print.
 name: Mirror base images
 on:
   workflow_dispatch:
@@ -28,4 +32,20 @@ jobs:
             node:22@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31
           echo "ghcr digest:"
           docker buildx imagetools inspect ghcr.io/kubusan-csi/node:22 \
+            --format '{{.Manifest.Digest}}'
+  fedora:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Copy the pinned manifest list verbatim
+        run: |
+          docker buildx imagetools create \
+            -t ghcr.io/kubusan-csi/fedora:45 \
+            quay.io/fedora/fedora@sha256:b571f8318700a0331728b1fa24514db4dc9239f026ecf6408a89d29fdcf67bfa
+          echo "ghcr digest:"
+          docker buildx imagetools inspect ghcr.io/kubusan-csi/fedora:45 \
             --format '{{.Manifest.Digest}}'
