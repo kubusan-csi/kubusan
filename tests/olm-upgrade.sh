@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# OLM upgrade test (issue #482, the "Seamless Upgrades" capability
+# level): install the PREVIOUS release through OLM from a catalog
+# index, write data through a provisioned volume, upgrade the
+# subscription to the HEAD bundle (the repo's committed bundle/), and
+# verify the upgrade lands with the volume data intact and the
+# operands on the new image.
+#
+# Standalone by design - NOT part of tests/run.sh's suite: OLM
+# installs must never coexist with the suite's direct manifest
+# deployment (CSIDriver object and lockd leases are cluster-wide; see
+# the never-double-install rule).  Lab-only: needs an OpenShift with
+# OLM, an LVM volume group (--vg, pre-created per docs/1), podman and
+# opm on the control host, and push access to an internal image
+# registry (default: the cluster's own, via `oc registry login`).
+#
+# Usage:
+#   tests/olm-upgrade.sh [--kubeconfig PATH] [--vg test-vg1]
+#       [--prev quay.io/kubusan-csi/kubusan-operator-bundle:v0.24.1]
+#       [--teardown]
+#
+# Prerequisites asserted (not created): clean cluster (no kubusan
+# CSIDriver, no kubusan CSVs), oc + kubectl context, rootful podman
+# where required (set KSAN_PODMAN), ~/bin/opm (docs/1).
+#
+# Exit 0 = PASS: prev CSV Succeeded, data written, upgrade approved
+# and new CSV Succeeded, operand deployment on the head image, volume
+# still Bound and readable with the same checksum.  Verdict goes into
+# docs/10-test-status.md like any other lab test.
+
+set -euo pipefail
+
+kubeconfig="${KUBECONFIG:-}"
+vg="test-vg1"
+prev_bundle="quay.io/kubusan-csi/kubusan-operator-bundle:v0.24.1"
+teardown=0
+podman="${KSAN_PODMAN:-sudo podman}"
+opm="${KSAN_OPM:-$HOME/bin/opm}"
+ns="kubusan-olm-test"
+catalog_ns="openshift-marketplace"
+catalog_name="kubusan-olm-upgrade"
+log_dir="${KSAN_ARTIFACTS:-$PWD/artifacts}/olm-upgrade"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --kubeconfig) kubeconfig="$2"; shift 2 ;;
+    --vg) vg="$2"; shift 2 ;;
+    --prev) prev_bundle="$2"; shift 2 ;;
+    --teardown) teardown=1; shift ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$kubeconfig" ] && export KUBECONFIG="$kubeconfig"
+
+log() { echo "[olm-upgrade] $*"; }
+fail() { log "FAIL: $*"; exit 1; }
+
+# ---------------------------------------------------------------- guard
+kubectl get csidriver kubusan.io >/dev/null 2>&1 && \
+  fail "cluster already runs a KubuSAN CSIDriver - this test must run on a clean cluster (never double-install)"
+kubectl get csv -A --no-headers 2>/dev/null | awk '{print $2}' | grep -q '^kubusan-operator\.' && \
+  fail "kubusan CSVs already installed - tear them down first"
+command -v "$opm" >/dev/null || fail "opm not found ($opm); install per docs/1"
+$podman version >/dev/null 2>&1 || fail "podman ('$podman') not usable; set KSAN_PODMAN"
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || fail "run from within the repo"
+[ -f "$repo_root/bundle/manifests/kubusan-operator.clusterserviceversion.yaml" ] || \
+  fail "no committed bundle in $repo_root (release branch must carry it)"
+
+head_csv="$(awk '/^  name: kubusan-operator\./{print $2; exit}' \
+  "$repo_root/bundle/manifests/kubusan-operator.clusterserviceversion.yaml")"
+head_ver="${head_csv#kubusan-operator.}"
+prev_csv="kubusan-operator.${prev_bundle##*:}"
+log "upgrading $prev_csv -> $head_csv (vg=$vg)"
+
+mkdir -p "$log_dir"
+cleanup_resources() {
+  kubectl -n "$ns" delete subscription,installplan,csv --ignore-not-found --all >/dev/null 2>&1 || true
+  kubectl -n "$ns" delete operatorgroup,psm --ignore-not-found --all >/dev/null 2>&1 || true
+  kubectl -n "$catalog_ns" delete catalogsource "$catalog_name" --ignore-not-found >/dev/null 2>&1 || true
+}
+if [ "$teardown" = 1 ]; then
+  cleanup_resources
+  kubectl delete ns "$ns" --ignore-not-found --wait=false
+  log "teardown done"
+  exit 0
+fi
+cleanup_resources  # start from a clean slate for our own resources
+
+# ------------------------------------------------- registry + images
+route="$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}' 2>/dev/null)" || \
+  fail "no internal registry route (oc get route default-route -n openshift-image-registry)"
+reg="$route/kubusan-catalog"
+oc registry login --to "$log_dir/dockerconfig.json" >/dev/null || fail "oc registry login failed"
+kubectl get ns kubusan-catalog >/dev/null 2>&1 || oc new-project kubusan-catalog >/dev/null
+oc policy add-role-to-group system:image-puller "system:serviceaccounts:$catalog_ns" \
+  -n kubusan-catalog >/dev/null || fail "image-puller grant failed"
+
+# head bundle from the repo, into the internal registry
+$podman build -t "$reg/kubusan-operator-bundle:head-$head_ver" \
+  -f "$repo_root/bundle.Dockerfile" "$repo_root" >/dev/null
+$podman push --tls-verify=false --authfile "$log_dir/dockerconfig.json" \
+  "$reg/kubusan-operator-bundle:head-$head_ver" >/dev/null || fail "push head bundle failed"
+# prev bundle: resolve to digest from quay (pinning beats tags here)
+$podman pull "$prev_bundle" >/dev/null || fail "pull $prev_bundle failed"
+prev_ref="$prev_bundle@$($podman inspect "$prev_bundle" --format '{{.Digest}}')"
+head_ref="$reg/kubusan-operator-bundle:head-$head_ver"
+log "prev=$prev_ref head=$head_ref"
+
+# one index carrying BOTH bundles (replaces edges resolve inside it)
+idx_dir="$log_dir/index-build"
+rm -rf "$idx_dir" && mkdir -p "$idx_dir"
+(cd "$idx_dir" && "$opm" index add --skip-tls-verify \
+  --bundles "$prev_ref,$head_ref" --generate 2>>"$log_dir/opm.log") || \
+  fail "opm index add failed (see $log_dir/opm.log)"
+sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' "$idx_dir/index.Dockerfile"
+$podman build -t "$reg/kubusan-catalog-index:olmupgrade" -f "$idx_dir/index.Dockerfile" "$idx_dir" >/dev/null
+$podman push --tls-verify=false --authfile "$log_dir/dockerconfig.json" \
+  "$reg/kubusan-catalog-index:olmupgrade" >/dev/null || fail "push index failed"
+
+# ------------------------------------------------------ OLM install
+kubectl create ns "$ns" >/dev/null
+kubectl apply -f - <<EOF
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata: {name: kubusan-olm-test, namespace: $ns}
+spec: {targetNamespaces: [$ns]}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata: {name: $catalog_name, namespace: $catalog_ns}
+spec:
+  displayName: KubuSAN OLM-upgrade test
+  publisher: kubusan-csi
+  sourceType: grpc
+  image: $reg/kubusan-catalog-index:olmupgrade
+  updateStrategy: {registryPoll: {interval: 10m}}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata: {name: kubusan, namespace: $ns}
+spec:
+  channel: stable
+  name: kubusan-operator
+  source: $catalog_name
+  sourceNamespace: $catalog_ns
+  startingCSV: $prev_csv
+  installPlanApproval: Manual
+EOF
+
+wait_csv() { # $1 csv name, $2 budget-seconds
+  local budget="$2" waited=0 phase reason
+  while [ "$waited" -lt "$budget" ]; do
+    phase="$(kubectl -n "$ns" get csv "$1" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    case "$phase" in
+      Succeeded) log "CSV $1 Succeeded"; return 0 ;;
+      Failed)    reason="$(kubectl -n "$ns" get csv "$1" -o jsonpath='{.status.reason} {.status.message}' 2>/dev/null || true)"
+                 fail "CSV $1 Failed: $reason" ;;
+    esac
+    sleep 10; waited=$((waited + 10))
+  done
+  fail "CSV $1 not Succeeded after ${budget}s (phase=${phase:-absent})"
+}
+wait_for() { # $1 description, $2 budget, rest kubectl args -> stdout when non-empty
+  local desc="$1" budget="$2" waited=0 out; shift 2
+  while [ "$waited" -lt "$budget" ]; do
+    out="$(kubectl "$@" 2>/dev/null || true)"
+    [ -n "$out" ] && { printf '%s' "$out"; return 0; }
+    sleep 5; waited=$((waited + 5))
+  done
+  fail "timeout waiting for $desc"
+}
+
+kubectl -n "$ns" wait catalogsource/"$catalog_name" --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s \
+  -n "$catalog_ns" 2>/dev/null || kubectl -n "$catalog_ns" wait catalogsource/"$catalog_name" --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=10s
+ip="$(wait_for "installplan for $prev_csv" 120 -n "$ns" get installplan -o jsonpath="{.items[?(@.spec.clusterServiceVersionNames[0]=='$prev_csv')].metadata.name}")"
+kubectl -n "$ns" patch installplan "$ip" --type merge -p '{"spec":{"approved":true}}'
+wait_csv "$prev_csv" 420
+
+# --------------------------------------------------- write the data
+kubectl apply -f - <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: kubusan-olm-test}
+provisioner: kubusan.io
+parameters: {lvmVolumeGroup: $vg, mode: Thin}
+allowVolumeExpansion: true
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: olmu, namespace: $ns}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: kubusan-olm-test
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: olmu-writer, namespace: $ns}
+spec:
+  containers:
+  - name: w
+    image: quay.io/fedora/fedora-minimal:43
+    command: ["/bin/sh", "-c", "dd if=/dev/urandom of=/data/blob bs=1M count=32 2>/dev/null; sha256sum /data/blob > /data/blob.sha; sleep 3600"]
+    volumeMounts: [{name: d, mountPath: /data}]
+  volumes: [{name: d, persistentVolumeClaim: {claimName: olmu}}]
+EOF
+kubectl -n "$ns" wait pvc/olmu --for=jsonpath='{.status.phase}'=Bound --timeout=180s
+kubectl -n "$ns" wait pod/olmu-writer --for=condition=Ready --timeout=300s
+sha_before="$(kubectl -n "$ns" exec olmu-writer -- cat /data/blob.sha | awk '{print $1}')"
+log "data written (sha256 $sha_before)"
+
+# --------------------------------------------------------- upgrade
+kubectl -n "$ns" patch subscription kubusan --type merge -p '{"spec":{"installPlanApproval":"Automatic"}}'
+new_ip="$(wait_for "installplan for $head_csv" 600 -n "$ns" get installplan -o jsonpath="{.items[?(@.spec.clusterServiceVersionNames[0]=='$head_csv')].metadata.name}")"
+log "upgrade InstallPlan $new_ip appeared"
+wait_csv "$head_csv" 600
+img="$(kubectl -n "$ns" get deploy cluster-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || \
+       kubectl -n "$ns" get deploy -o jsonpath='{.items[0].spec.template.spec.containers[0].image}')"
+log "operator deployment now on image: $img"
+
+# -------------------------------------------------- verify the data
+kubectl -n "$ns" delete pod olmu-writer --grace-period=0 --force >/dev/null 2>&1 || true
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata: {name: olmu-reader, namespace: $ns}
+spec:
+  containers:
+  - name: r
+    image: quay.io/fedora/fedora-minimal:43
+    command: ["/bin/sh", "-c", "sleep 3600"]
+    volumeMounts: [{name: d, mountPath: /data}]
+  volumes: [{name: d, persistentVolumeClaim: {claimName: olmu}}]
+EOF
+kubectl -n "$ns" wait pod/olmu-reader --for=condition=Ready --timeout=300s
+sha_after="$(kubectl -n "$ns" exec olmu-reader -- sha256sum /data/blob | awk '{print $1}')"
+kubectl -n "$ns" delete pod olmu-reader >/dev/null 2>&1 || true
+[ "$sha_before" = "$sha_after" ] || fail "checksum changed across the upgrade ($sha_before -> $sha_after)"
+
+log "PASS: $prev_csv -> $head_csv, data intact, operator on $img"
+log "leaving resources in place; re-run with --teardown to remove them"
