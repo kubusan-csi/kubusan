@@ -3,6 +3,58 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.25.0 — 2026-12-17
+
+v0.24.0 and v0.24.1 shipped without sections here (their auto-generated
+GitHub release notes remain accurate); this entry covers v0.25.0 only.
+
+### Added
+
+- **TLS choice in the storage-setup form (issue #488).** The console's
+  "Create Storage Setup" flow now offers the NBD data-path encryption
+  as an option: ticking it writes the `kubusan` `KubuSanConfig`
+  singleton (`nbdTLS: enabled`) as part of the same submit, before the
+  storage is created; the wizard never turns TLS off — flipping back
+  stays the confirmed Cluster-configuration toggle. Fresh setups start
+  encrypted with no restart; the copy states the drain-handshake cost
+  of later flips (docs/13).
+
+- **The capability level is now "Seamless Upgrades" — backed by a
+  proof (issue #482).** docs/5 carries the upgrade contract (no manual
+  step ever; the v1beta1 conversion rule fixed before it is needed;
+  the data path survives operator rollouts), and `tests/olm-upgrade.sh`
+  is the evidence: it installs the previous release through OLM from a
+  catalog index, writes data, upgrades to the committed bundle and
+  re-verifies checksums and operand images. It runs in every release
+  acceptance round.
+
+- **`hack/build-catalog-index.sh`**: one-shot rebuild of the lab catalog
+  index (opm, internal registry), with the five known walls encoded as
+  preflights; docs/1 Step 1A and the docs/6 release runbook point at
+  it per release.
+
+### Changed
+
+- **OperatorHub installs no longer force a namespace choice (issue
+  #485).** The CSV declares OwnNamespace-only; the console
+  pre-selects the operator's own namespace and creates the
+  OperatorGroup. The operator was always namespace-agnostic (its
+  ServiceAccount resolves the home); AllNamespaces/MultiNamespace stay
+  false for the documented least-privilege reason.
+
+- **The bundle passes the operatorframework validator with zero
+  warnings** (owned-CRD descriptions for kubusanconfigs and linearlvs,
+  and an alm-examples instance for every owned GVK).
+
+### Build and CI
+
+- Third-party base images now come from our own ghcr mirror
+  (`ghcr.io/kubusan-csi/node:22`, `ghcr.io/kubusan-csi/fedora`), fed by
+  the manual "Mirror base images" workflow: quay's GC took two
+  `fedora:45` pins within three days (2026-12-15, 2026-12-17) and
+  Docker Hub rate-limits the runner fleet — both are now one workflow
+  dispatch away from being someone else's problem.
+
 ## v0.23.1 — 2026-12-16
 
 ### Fixed

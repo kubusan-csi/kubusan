@@ -43,7 +43,7 @@ prev_bundle="quay.io/kubusan-csi/kubusan-operator-bundle:v0.24.1"
 teardown=0
 podman="${KSAN_PODMAN:-sudo podman}"
 opm="${KSAN_OPM:-$HOME/bin/opm}"
-ns="kubusan-olm-test"
+ns="${KSAN_NS:-kubusan-system}"
 catalog_ns="openshift-marketplace"
 catalog_name="kubusan-olm-upgrade"
 log_dir="${KSAN_ARTIFACTS:-$PWD/artifacts}/olm-upgrade"
@@ -55,6 +55,8 @@ while [ $# -gt 0 ]; do
     --device) vgdevice="$2"; shift 2 ;;
     --prev) prev_bundle="$2"; shift 2 ;;
     --teardown) teardown=1; shift ;;
+    # KSAN_HEAD_REF (env): bundle ref opm should index for HEAD, when the
+    # internal registry rejects opm's anonymous resolver
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -102,6 +104,12 @@ oc registry login --to "$log_dir/dockerconfig.json" >/dev/null || fail "oc regis
 kubectl get ns kubusan-catalog >/dev/null 2>&1 || oc new-project kubusan-catalog >/dev/null
 oc policy add-role-to-group system:image-puller "system:serviceaccounts:$catalog_ns" \
   -n kubusan-catalog >/dev/null || fail "image-puller grant failed"
+# opm (v1.74) has no --auth flag: it resolves the head bundle with the
+# anonymous registry client.  Grant unauthenticated image-puller on the
+# (lab-only) catalog namespace so the resolve works without plumbing a
+# credentials file through opm.
+oc policy add-role-to-group system:image-puller system:unauthenticated \
+  -n kubusan-catalog >/dev/null || fail "anonymous image-puller grant failed"
 
 # head bundle from the repo, into the internal registry
 $podman build -t "$reg/kubusan-operator-bundle:head-$head_ver" \
@@ -111,13 +119,16 @@ $podman push --tls-verify=false --authfile "$log_dir/dockerconfig.json" \
 # prev bundle: resolve to digest from quay (pinning beats tags here)
 $podman pull "$prev_bundle" >/dev/null || fail "pull $prev_bundle failed"
 prev_ref="$prev_bundle@$($podman inspect "$prev_bundle" --format '{{.Digest}}')"
-head_ref="$reg/kubusan-operator-bundle:head-$head_ver"
+head_ref="${KSAN_HEAD_REF:-$reg/kubusan-operator-bundle:head-$head_ver}"
 log "prev=$prev_ref head=$head_ref"
 
 # one index carrying BOTH bundles (replaces edges resolve inside it)
 idx_dir="$log_dir/index-build"
 rm -rf "$idx_dir" && mkdir -p "$idx_dir"
-(cd "$idx_dir" && "$opm" index add --skip-tls-verify \
+# --mode=semver: the bundles' own replaces edges reach further back
+# (v0.24.1 -> v0.24.0) than the two bundles we put in the index; the
+# replaces mode would demand their targets too (docs/1 Step 1A).
+(cd "$idx_dir" && "$opm" index add --skip-tls-verify --mode semver \
   --bundles "$prev_ref,$head_ref" --generate 2>>"$log_dir/opm.log") || \
   fail "opm index add failed (see $log_dir/opm.log)"
 sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' "$idx_dir/index.Dockerfile"
@@ -185,10 +196,27 @@ kubectl -n "$ns" patch installplan "$ip" --type merge -p '{"spec":{"approved":tr
 wait_csv "$prev_csv" 420
 
 # ----------------------------------------- ensure the target VG exists
+# The operand bootstraps its DaemonSets asynchronously after the CSV
+# reaches Succeeded; wait until lockd is ready on every node before
+# the first exec.  Polling the status counters, not `rollout status`:
+# the lockd DS uses the OnDelete strategy, which rollout rejects.
+waited=0
+while [ "$waited" -lt 300 ]; do
+  read -r ready desired < <(kubectl -n "$ns" get ds kubusan-lockd \
+    -o jsonpath='{.status.numberReady} {.status.desiredNumberScheduled}' 2>/dev/null || echo "0 0")
+  [ "$desired" -gt 0 ] && [ "$ready" -ge "$desired" ] && break
+  sleep 10; waited=$((waited + 10))
+done
+[ "$desired" -gt 0 ] && [ "$ready" -ge "$desired" ] \
+  || fail "operand lockd daemonset never became ready ($ready/$desired)"
 if ! kubectl -n "$ns" exec -c lockd ds/kubusan-lockd -- lvm vgs "$vg" >/dev/null 2>&1; then
   log "VG $vg missing - creating it on $vgdevice through the operand's lockd pod"
+  # use_lvmlockd=1 mirrors the storage-setup executor's canonical
+  # vgcreate config (docs/1, docs/5); the container's stock lvm.conf
+  # defaults to 0 and rejects --shared without it.
   kubectl -n "$ns" exec -c lockd ds/kubusan-lockd -- \
-    lvm vgcreate --devicesfile "$vg" --shared "$vg" "$vgdevice" \
+    lvm vgcreate --config "global { use_lvmlockd = 1 }" \
+    --devicesfile "$vg" --shared "$vg" "$vgdevice" \
     >>"$log_dir/vgcreate.log" 2>&1 \
     || fail "vgcreate $vg on $vgdevice failed (see $log_dir/vgcreate.log)"
   log "VG $vg created"
