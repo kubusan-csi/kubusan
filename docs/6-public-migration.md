@@ -206,6 +206,18 @@ curl -sI -H "Authorization: Bearer ${TOKEN}" \
 
   (A same-name push of an old local image silently passes `podman
   push` and leaves the tag stale — caught this way on 2026-12-03.)
+* [ ] **After every Quay bundle push: refresh the lab catalog index**
+  with `hack/build-catalog-index.sh` (digest-pinned bundle ref, new
+  index tag) and patch the `kubusan-catalog` CatalogSource to the
+  printed ref — the lab then sees the release immediately instead of
+  waiting on the OCP-pinned `community-operators` catalog, which
+  deliberately lags the hub (docs/1-getting-started.md, Step 1A):
+
+  ```console
+  hack/build-catalog-index.sh \
+      --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<digest> \
+      --tag vX.Y.Z
+  ```
 
 ## Step 4 — community-operators pull requests — **DONE for `v0.23.0` (submitted 2026-12-15, k8s-operatorhub/community-operators#10270)**
 
@@ -253,6 +265,11 @@ name, not the Quay repo name `kubusan-csi`).
 
 * Docs: install instructions gain the OperatorHub tile; keep the
   kustomize path documented.
+* Per-release lab visibility: with every published bundle, refresh the
+  lab catalog index via `hack/build-catalog-index.sh` and patch the
+  `kubusan-catalog` CatalogSource (Step 3 above) — the OCP-pinned
+  `community-operators` catalog will not surface the release for its
+  own reasons.
 * P6: automate tag → images → bundle → PR in the Release workflow
   (`docs/3-development.md` gets the pipeline notes).
 * Optional FBC catalog image (docs/5-operator.md item 4) for CI.

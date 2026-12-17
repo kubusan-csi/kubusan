@@ -147,6 +147,22 @@ kubectl -n kubusan-system get csv
 kubectl -n kubusan-system get pods
 ```
 
+The whole recipe above is automated by `hack/build-catalog-index.sh`,
+and **every release refreshes the index with it** — the OCP-shipped
+`community-operators` catalog is release-pinned and lags the hub by
+design, so this custom catalog is how the lab sees new releases at all
+(release-runbook entry: docs/6-public-migration.md, Step 3). The script
+indexes the digest-pinned bundle in semver mode, rewrites the pinned
+`FROM` base, builds, pushes and prints the ready `oc patch` command;
+building a full `replaces`-mode chain over several versions still
+follows the manual steps above:
+
+```console
+hack/build-catalog-index.sh \
+    --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<digest> \
+    --tag v0.24.1
+```
+
 ### Step 1B — Kustomize install instead of the operator
 
 The same workloads without OLM — you own and update the objects
