@@ -1417,6 +1417,34 @@ the OperatorHub listing is pending.* Quirks found with OLM v0.46:
   DaemonSets), so a lab run without registry access patches the image
   to a cluster-local build in the configMap copy as well.
 
+## Upgrade contract (issue #482)
+
+What an OLM upgrade of this operator promises, level **"Seamless
+Upgrades"** of the capability ladder:
+
+* **No manual step, ever.** Upgrading from any catalog-reachable
+  version to the newest is OLM's replaces chain alone; there is no
+  migration job, no CR rewrite, no CLI procedure. If a future release
+  ever needs one, that release must NOT ship as a plain upgrade.
+* **CR schema evolution rule.** Today there is one version
+  (`v1alpha1`) so no conversion exists. Should `v1beta1` arrive, the
+  rule is fixed here in advance: `v1alpha1` stays served with a
+  conversion webhook, `v1alpha1`-written CRs keep round-tripping
+  losslessly, and the upgrade test below runs the
+  `v1alpha1`-written-CRs-on-`v1beta1` case before the release cuts.
+* **Data path survives.** Volumes stay attached and readable across
+  the upgrade; operand rollouts go through the drain handshake (the
+  NBD TLS flip in docs/13 is the model for disruptive operand
+  changes - those are announced, the storage path itself is not).
+* **Proof, not promise.** `tests/olm-upgrade.sh` (repo root of
+  `tests/`) installs the previous release through OLM from a catalog
+  index, writes data through a provisioned volume, upgrades to the
+  committed bundle and verifies checksums and operand images. It
+  runs on the lab as part of the release acceptance round; the
+  verdict lands in docs/10 like any other test. The CI annotation
+  flip `capabilities: Seamless Upgrades` happens in the release PR
+  that carries a green run of this test.
+
 ## Remaining until an OperatorHub PR
 
 Estimates assume one maintainer familiar with this doc.  The ordered
