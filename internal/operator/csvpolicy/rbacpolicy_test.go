@@ -299,11 +299,14 @@ func TestOperandDaemonSetRoleScoped(t *testing.T) {
 	}
 }
 
-// TestCSVInstallModes pins the install modes: a KubuSAN subscription serves
-// ONE namespace.  AllNamespaces would make OLM turn the namespaced
-// permissions (including the operand daemonsets Role) into
-// cluster-wide grants, which contradicts both the OperatorGroup
-// documented install and the narrowed RBAC.
+// TestCSVInstallModes pins the install modes: OwnNamespace-only.  A
+// SingleNamespace=true alongside OwnNamespace made the OpenShift console
+// force a namespace pick on every OperatorHub install although the
+// operator adapts to whatever namespace it lands in (issue #485).
+// AllNamespaces would make OLM turn the namespaced permissions
+// (including the operand daemonsets Role) into cluster-wide grants,
+// which contradicts both the OperatorGroup documented install and the
+// narrowed RBAC.
 func TestCSVInstallModes(t *testing.T) {
 	data, err := os.ReadFile(csvPath)
 	if err != nil {
@@ -325,8 +328,8 @@ func TestCSVInstallModes(t *testing.T) {
 		ok, _ := mm["supported"].(bool)
 		supported[s] = ok
 	}
-	if !supported["OwnNamespace"] || !supported["SingleNamespace"] {
-		t.Errorf("OwnNamespace and SingleNamespace must stay supported: %v", supported)
+	if !supported["OwnNamespace"] || supported["SingleNamespace"] {
+		t.Errorf("install modes must be OwnNamespace-only (issue #485): %v", supported)
 	}
 	if supported["AllNamespaces"] {
 		t.Error("AllNamespaces must be false: an AllNamespaces install widens the " +

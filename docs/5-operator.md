@@ -79,9 +79,11 @@ carry:
   refuse are refused; `internal/operator/csvpolicy/rbacpolicy_test.go`
   pins the same shape statically (whitelist) and with it the CSV
   half, which envtest cannot exercise.
-* `deploymentStrategy: deployment`; install modes **OwnNamespace +
-  SingleNamespace** only (MultiNamespace and AllNamespaces false). An
-  AllNamespaces install would make OLM widen the CSV's namespaced
+* `deploymentStrategy: deployment`; install mode **OwnNamespace** only
+  (SingleNamespace, MultiNamespace and AllNamespaces false — issue
+  #485: declaring SingleNamespace alongside OwnNamespace makes the
+  OpenShift console force a namespace pick on OperatorHub installs).
+  An AllNamespaces install would make OLM widen the CSV's namespaced
   `permissions` — the operand bootstrap's node-DaemonSet Role among
   them — to cluster-wide grants, undoing the least-privilege scoping;
   the driver is a per-namespace install anyway (one OperatorGroup,
@@ -782,9 +784,9 @@ semantics around that flow:
 
 * The install is **per namespace**: the OperatorGroup's single target
   namespace is where the operator, the node DaemonSets and the
-  `WATCH_NAMESPACE`-scoped workloads live (install modes
-  OwnNamespace/SingleNamespace only — see "How it works" for why
-  AllNamespaces would contradict the RBAC).
+  `WATCH_NAMESPACE`-scoped workloads live (install mode OwnNamespace
+  only, so the console pre-selects the operator's own namespace — see
+  "How it works" for why AllNamespaces would contradict the RBAC).
 * The namespace needs **no labels**. The only cluster where it needs an
   administrator's hand is one whose Pod-security policy enforces
   baseline/restricted by default even on unlabeled namespaces — such a

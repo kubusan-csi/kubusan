@@ -648,19 +648,26 @@ def build_csv(args, split, permissions, cluster_permissions):
             ],
             "minKubeVersion": args.min_kube_version,
             "installModes": [
-                # KubuSAN installs per namespace (docs/5-operator.md):
-                # one OperatorGroup-targeted namespace runs the whole
-                # driver.  AllNamespaces=true would be a lie AND a
-                # hazard: OLM turns the CSV's namespaced `permissions`
-                # (including the operand bootstrap's node-DaemonSet
-                # Role) into CLUSTER-WIDE grants under an
-                # AllNamespaces install, silently undoing the
-                # least-privilege scoping of the operand RBAC
-                # (finding N15b).  operator-sdk bundle validate checks
-                # that the declared modes match what the install
-                # strategy can serve, not that every mode is on.
+                # OwnNamespace-only (issue #485): declaring
+                # SingleNamespace=true alongside OwnNamespace makes the
+                # OpenShift console force a namespace pick on every
+                # OperatorHub install.  With OwnNamespace-only the
+                # console pre-selects the operator's own namespace and
+                # creates the OperatorGroup itself.  The operator is
+                # namespace-agnostic either way -- it resolves its
+                # namespace from its ServiceAccount and drift-checks
+                # it -- but everyone means `kubusan-system` anyway.
+                # AllNamespaces/MultiNamespace stay false for the
+                # least-privilege reason (finding N15b): OLM turns the
+                # CSV's namespaced `permissions` (including the operand
+                # bootstrap's node-DaemonSet Role) into CLUSTER-WIDE
+                # grants under an AllNamespaces install, silently
+                # undoing the least-privilege scoping of the operand
+                # RBAC.  operator-sdk bundle validate checks that the
+                # declared modes match what the install strategy can
+                # serve, not that every mode is on.
                 {"supported": True, "type": "OwnNamespace"},
-                {"supported": True, "type": "SingleNamespace"},
+                {"supported": False, "type": "SingleNamespace"},
                 {"supported": False, "type": "MultiNamespace"},
                 {"supported": False, "type": "AllNamespaces"},
             ],
