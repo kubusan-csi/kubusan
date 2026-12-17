@@ -42,6 +42,18 @@
 // read-only) and the lvmVolumeGroup cross-reference line is gone as
 // redundancy - the StorageClass pairing is this form's own job.
 //
+// Issue #488: the form also offers the NBD data path TLS choice
+// (shape "b" of the issue).  A ticked box folds the KubuSanConfig
+// singleton write into the SAME submit as the storage create - no
+// second page, and no silent half-install: the config write runs
+// FIRST (fresh GET, then create/update through lib/tls.ts
+// setupTLSPlan), so a failure there aborts before anything is
+// created; a later storage-create failure says so honestly and the
+// TLS write is idempotent on retry.  The checkbox reflects an
+// existing kubusanconfig (a cluster-wide "enabled" cannot be silently
+// overwritten or flipped off here - that stays the cluster page's
+// confirmed toggle).
+//
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
 // holds no kubeconfig and no RBAC), and the document is created with
@@ -60,10 +72,24 @@ import {
 } from "@patternfly/react-core";
 import {
   k8sCreate,
+  k8sGet,
+  k8sUpdate,
   useK8sWatchResource,
   type K8sModel,
   type K8sResourceCommon,
 } from "@openshift-console/dynamic-plugin-sdk";
+
+import {
+  CONFIG,
+  NBD_TLS_ENABLED,
+  SETUP_TLS_LABEL,
+  SINGLETON_NAME,
+  desiredTLS,
+  isNotFound,
+  setupTLSCopy,
+  setupTLSPlan,
+  type KubuSanConfig,
+} from "../lib/tls.ts";
 
 import {
   entriesToRows,
@@ -112,6 +138,20 @@ const SC_MODEL: K8sModel = {
   namespaced: false,
 };
 
+// KubuSanConfig model for the optional TLS write (issue #488) — the
+// same cluster-scoped singleton the cluster-configuration switch
+// writes (lib/tls.ts CONFIG).
+const CONFIG_MODEL: K8sModel = {
+  abbr: "KSC",
+  kind: CONFIG.kind,
+  label: CONFIG.kind,
+  labelPlural: "KubuSanConfigs",
+  plural: CONFIG.plural,
+  apiGroup: CONFIG.group,
+  apiVersion: CONFIG.version,
+  namespaced: false,
+};
+
 // Minimal device inventory view: only status.devices is read.
 interface DeviceInventory extends K8sResourceCommon {
   status?: {
@@ -126,6 +166,20 @@ interface DeviceFormProps {
   namespace?: string;
   callback?: (resource: K8sResourceCommon) => void;
 }
+
+// Flat error text from the SDK request failures (the console proxy
+// surfaces either a message or a raw status response).
+function errorDetail(err: unknown): string {
+  const e = err as { message?: string; response?: unknown };
+  return (
+    (e && e.message) ||
+    (e && e.response !== undefined && String(e.response)) ||
+    String(err)
+  );
+}
+
+// What the submit's TLS step did, for the honest success/failure copy.
+type TLSOutcome = "written" | "already" | "none";
 
 const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   const namespace = (props && props.namespace) || DEFAULT_NAMESPACE;
@@ -146,6 +200,24 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   const [inventory, loaded, loadError] =
     useK8sWatchResource<DeviceInventory>(watchResource);
 
+  // The KubuSanConfig singleton watch, purely to REFLECT the current
+  // cluster-wide TLS wish in the checkbox (issue #488).  The submit
+  // never trusts this snapshot - it GETs fresh (below).
+  const watchConfig = useMemo(
+    () => ({
+      groupVersionKind: {
+        group: CONFIG.group,
+        version: CONFIG.version,
+        kind: CONFIG.kind,
+      },
+      name: SINGLETON_NAME,
+      namespaced: false,
+    }),
+    []
+  );
+  const [tlsCfg, tlsCfgLoaded, tlsCfgError] =
+    useK8sWatchResource<KubuSanConfig>(watchConfig);
+
   const [crName, setCrName] = useState(DEFAULT_CR_NAME);
   const [vgName, setVgName] = useState("");
   const [metadataSize, setMetadataSize] = useState("");
@@ -163,6 +235,17 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   const [classError, setClassError] = useState("");
   const [createClasses, setCreateClasses] = useState(true);
   const [busy, setBusy] = useState(false);
+  // TLS checkbox (issue #488): null = "follow what the CR shows", so
+  // an existing kubusanconfig with nbdTLS enabled reflects as ticked
+  // instead of being silently ignored (or overwritten on submit).
+  const [tlsChoice, setTlsChoice] = useState<boolean | null>(null);
+  const [tlsDone, setTlsDone] = useState<TLSOutcome>("none");
+  const tlsOnCR = desiredTLS(tlsCfg) === NBD_TLS_ENABLED;
+  const tlsWanted = tlsChoice === null ? tlsOnCR : tlsChoice;
+  // A real (non-404) watch failure means the box cannot reflect the
+  // CR; the submit's fresh GET still decides, so say that honestly.
+  const tlsCfgUnreadable =
+    !tlsCfgLoaded && !!tlsCfgError && !isNotFound(tlsCfgError);
 
   const deviceEntries =
     inventory && inventory.status ? inventory.status.devices : [];
@@ -199,6 +282,39 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     });
   }
 
+  // writeTLS is the submit's TLS step (issue #488): a FRESH GET of the
+  // singleton (never the possibly-stale watch), setupTLSPlan's verdict
+  // on the live object, then the create/update it prescribes.  The
+  // 404 means "absent" (create path); any other GET failure rejects
+  // so the whole submit aborts before the KubuSanStorage exists.
+  function writeTLS(): Promise<TLSOutcome> {
+    if (!tlsWanted) {
+      return Promise.resolve<TLSOutcome>("none");
+    }
+    return k8sGet<KubuSanConfig>({ model: CONFIG_MODEL, name: SINGLETON_NAME })
+      .then(
+        (cfg) => cfg,
+        (err: unknown) => {
+          if (isNotFound(err)) {
+            return undefined;
+          }
+          return Promise.reject(err);
+        }
+      )
+      .then((cfg) => {
+        const plan = setupTLSPlan(cfg, true);
+        if (plan.action === "none") {
+          // Only "already-enabled" is reachable with the box ticked.
+          return Promise.resolve<TLSOutcome>("already");
+        }
+        const request =
+          plan.action === "create"
+            ? k8sCreate<KubuSanConfig>({ model: CONFIG_MODEL, data: plan.data })
+            : k8sUpdate<KubuSanConfig>({ model: CONFIG_MODEL, data: plan.data });
+        return request.then(() => "written" as TLSOutcome);
+      });
+  }
+
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
     const problems = validateForm(state);
@@ -209,41 +325,58 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     setSubmitError("");
     setBusy(true);
     const withClasses = createClasses && !vgExists;
-    k8sCreate<K8sResourceCommon>({
-      model: STORAGE_MODEL,
-      data: {
-        apiVersion: STORAGE.group + "/" + STORAGE.version,
-        kind: STORAGE.kind,
-        metadata: { name: state.name, namespace },
-        spec: specFrom(state),
-      } as K8sResourceCommon,
-    }).then(
-      (obj) => {
-        if (!withClasses) {
-          finish(obj, false, "");
-          return;
-        }
-        // The CR exists by now; class failures must never hide that.
-        Promise.all(
-          storageClassDocs(state.name, state.vgName).map((doc) =>
-            k8sCreate<K8sResourceCommon>({ model: SC_MODEL, data: doc as K8sResourceCommon })
-          )
-        ).then(
-          () => finish(obj, true, ""),
+    // TLS config FIRST: a config failure aborts with NOTHING created
+    // (no half-install), and the storage create's admission checks
+    // stay the user's own either way.
+    writeTLS().then(
+      (tlsOutcome) => {
+        setTlsDone(tlsOutcome);
+        k8sCreate<K8sResourceCommon>({
+          model: STORAGE_MODEL,
+          data: {
+            apiVersion: STORAGE.group + "/" + STORAGE.version,
+            kind: STORAGE.kind,
+            metadata: { name: state.name, namespace },
+            spec: specFrom(state),
+          } as K8sResourceCommon,
+        }).then(
+          (obj) => {
+            if (!withClasses) {
+              finish(obj, false, "");
+              return;
+            }
+            // The CR exists by now; class failures must never hide that.
+            Promise.all(
+              storageClassDocs(state.name, state.vgName).map((doc) =>
+                k8sCreate<K8sResourceCommon>({ model: SC_MODEL, data: doc as K8sResourceCommon })
+              )
+            ).then(
+              () => finish(obj, true, ""),
+              (err: unknown) => {
+                finish(obj, false, errorDetail(err));
+              }
+            );
+          },
           (err: unknown) => {
-            const e = err as { message?: string; response?: unknown };
-            const detail =
-              (e && e.message) || (e && e.response !== undefined && String(e.response));
-            finish(obj, false, detail || String(err));
+            setBusy(false);
+            let detail = errorDetail(err);
+            if (tlsOutcome !== "none") {
+              // The TLS write survived a failed storage create; say
+              // so and that a retry re-applies it idempotently.
+              detail +=
+                " — the NBD TLS choice is already saved on the KubuSanConfig “kubusan” (harmless without storage; submitting again keeps it).";
+            }
+            setSubmitError(detail);
           }
         );
       },
       (err: unknown) => {
         setBusy(false);
-        const e = err as { message?: string; response?: unknown };
-        const detail =
-          (e && e.message) || (e && e.response !== undefined && String(e.response));
-        setSubmitError(detail || String(err));
+        setSubmitError(
+          "Could not read or write the NBD TLS setting on the KubuSanConfig “kubusan” (" +
+            errorDetail(err) +
+            "). Nothing was created: the TLS choice needs kubusanconfigs get and update (or untick it and submit again)."
+        );
       }
     );
   }
@@ -268,6 +401,11 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         <Alert variant="success" isInline title="KubuSanStorage created">
           {`KubuSanStorage ${state.name} created in ${namespace}. `}
           {createdClasses ? `StorageClasses ${scNames} created. ` : ""}
+          {tlsDone === "written"
+            ? "NBD data path TLS enabled on the KubuSanConfig “kubusan” — the operator converges the nodes onto the encrypted transport (Secret kubusan-nbd-tls). "
+            : tlsDone === "already"
+              ? "NBD data path TLS stays enabled cluster-wide (KubuSanConfig “kubusan”). "
+              : ""}
           <a href={`/k8s/ns/${namespace}/${STORAGE.plural}`}>
             View all KubuSanStorage resources
           </a>
@@ -324,6 +462,27 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         pvcreate/vgcreate/vgextend on the devices listed below; untick
         to create a strictly read-only declaration.
       </p>
+      <Checkbox
+        id="kubusan-nbd-tls"
+        label={SETUP_TLS_LABEL}
+        isChecked={tlsWanted}
+        // A cluster-wide "enabled" is not this wizard's to undo: the
+        // dedicated Cluster-settings toggle owns the (disruptive)
+        // flip-back (issue #488).
+        isDisabled={busy || tlsOnCR}
+        onChange={(_e, checked) => setTlsChoice(checked)}
+      />
+      {setupTLSCopy(tlsOnCR).map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+      {tlsCfgUnreadable ? (
+        <p>
+          The current KubuSanConfig could not be read, so the box
+          cannot show the cluster&rsquo;s present TLS state; submitting
+          with it ticked re-reads it and any failure aborts the whole
+          create.
+        </p>
+      ) : null}
       {vgName && !vgExists ? (
         <>
           <Checkbox

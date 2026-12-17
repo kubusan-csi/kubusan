@@ -8,6 +8,7 @@ import { test } from "node:test";
 
 import {
   NBD_TLS_ENABLED,
+  SETUP_TLS_LABEL,
   SINGLETON_NAME,
   desiredTLS,
   effectiveTLS,
@@ -15,6 +16,8 @@ import {
   isNotFound,
   newSingleton,
   pendingSync,
+  setupTLSCopy,
+  setupTLSPlan,
   toggleCopy,
   toggleState,
   withTLS,
@@ -152,4 +155,65 @@ test("toggleState covers loading, absent, error and present", () => {
   assert.equal(s.settled, true);
   assert.equal(s.missing, false);
   assert.equal(s.action, "update");
+});
+
+// Issue #488: the storage-setup wizard folds the singleton write into
+// the SAME submit as the KubuSanStorage create.  setupTLSPlan is the
+// wizard's only TLS-writing authority; these cases pin that it never
+// flips TLS off, never writes when the wish already holds, and builds
+// the right body for create vs. update from the FRESH GET's object.
+test("setupTLSPlan covers the wizard's whole decision space", () => {
+  // Unticked (the default): the wizard never touches the singleton —
+  // not even to "confirm" disabled, and never to disable an enabled
+  // cluster (that flip is the cluster page's confirmed toggle).
+  let p = setupTLSPlan(null, false);
+  assert.deepEqual(p, { action: "none", reason: "not-requested" });
+  p = setupTLSPlan(cfg({ spec: { nbdTLS: "enabled" } }), false);
+  assert.deepEqual(p, { action: "none", reason: "not-requested" });
+
+  // Ticked, no singleton (the 404 the GET maps to undefined): create
+  // it enabled — the same body the cluster page's toggle uses.
+  p = setupTLSPlan(undefined, true);
+  assert.equal(p.action, "create");
+  assert.deepEqual(
+    p.action === "create" && p.data,
+    newSingleton(NBD_TLS_ENABLED)
+  );
+
+  // Ticked, singleton exists but never had the field: update the LIVE
+  // object to enabled (read-modify-write, identity survives).
+  const live = cfg({ metadata: { name: SINGLETON_NAME, generation: 3, resourceVersion: "77" } });
+  p = setupTLSPlan(live, true);
+  assert.equal(p.action, "update");
+  const body = p.action === "update" && p.data;
+  assert.deepEqual((body as KubuSanConfig).metadata, live.metadata);
+  assert.deepEqual((body as KubuSanConfig).spec, { nbdTLS: "enabled" });
+
+  // Ticked, explicitly disabled before: converge to enabled.
+  p = setupTLSPlan(cfg({ spec: { nbdTLS: "disabled" } }), true);
+  assert.equal(p.action, "update");
+
+  // Ticked while the CR already says enabled: no write — the wish is
+  // the state, and a PUT here would race the cluster page.
+  p = setupTLSPlan(cfg({ spec: { nbdTLS: "enabled" } }), true);
+  assert.deepEqual(p, { action: "none", reason: "already-enabled" });
+});
+
+// The checkbox wording is a contract, not decoration: the disruptive-
+// flip caveat from docs/13 must be on the wizard (issue #442's
+// "state the honest consequences"), while a FRESH setup is worded as
+// the non-disruptive choice it actually is.
+test("the wizard's TLS copy keeps the docs/13 caveat honest", () => {
+  assert.equal(SETUP_TLS_LABEL, "Encrypt the NBD data path between nodes (TLS)");
+
+  const fresh = setupTLSCopy(false).join(" ");
+  assert.match(fresh, /plaintext default/); // today's fail-closed default
+  assert.match(fresh, /no restart/); // fresh setup is not disruptive
+  assert.match(fresh, /restarts the node storage workload over the drain handshake/);
+  // the caveat must be about the LATER flip, not the current choice
+  assert.match(fresh, /Changing TLS later/);
+
+  const on = setupTLSCopy(true).join(" ");
+  assert.match(on, /already enabled cluster-wide/);
+  assert.match(on, /Cluster settings/); // where the flip-back lives
 });

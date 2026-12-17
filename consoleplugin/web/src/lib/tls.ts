@@ -177,3 +177,67 @@ export const withTLS = (cfg: KubuSanConfig, nbdTLS: string): KubuSanConfig => {
   const { status: _status, ...rest } = cfg;
   return { ...rest, spec: { ...cfg.spec, nbdTLS } };
 };
+
+// ---------------------------------------------------------------------
+// The storage-setup wizard's optional TLS choice (issue #488): the
+// create form offers "encrypt the NBD data path" as a checkbox and,
+// when ticked, folds the KubuSanConfig singleton write into the SAME
+// submit as the KubuSanStorage create.
+// ---------------------------------------------------------------------
+
+export type SetupTLSPlan =
+  // "not-requested": checkbox off — the wizard never touches the
+  // singleton; plaintext is the operator default and switching TLS
+  // OFF again is the dedicated toggle's confirmed job, not this one.
+  // "already-enabled": the CR says enabled — the wish is already the
+  // state, writing would be a no-op PUT racing the cluster page.
+  | { action: "none"; reason: "not-requested" | "already-enabled" }
+  // "create": no singleton yet, the ticked box CREATEs it enabled.
+  | { action: "create"; data: KubuSanConfig }
+  // "update": the singleton exists (whatever it says), the ticked box
+  // converges it to enabled through a read-modify-write of the LIVE
+  // object (GET at submit, never the possibly-stale watch snapshot).
+  | { action: "update"; data: KubuSanConfig };
+
+// The single decision the wizard's submit makes about the singleton,
+// given the FRESHLY-GET object (null/undefined = absent, i.e. the GET
+// answered 404) and the checkbox.  Keep the enum vocabulary in
+// NBD_TLS_* alone — this is the wizard's only TLS-writing authority.
+export const setupTLSPlan = (
+  cfg: KubuSanConfig | null | undefined,
+  wantTLS: boolean,
+): SetupTLSPlan => {
+  if (!wantTLS) {
+    return { action: "none", reason: "not-requested" };
+  }
+  if (!cfg) {
+    return { action: "create", data: newSingleton(NBD_TLS_ENABLED) };
+  }
+  if (desiredTLS(cfg) === NBD_TLS_ENABLED) {
+    return { action: "none", reason: "already-enabled" };
+  }
+  return { action: "update", data: withTLS(cfg, NBD_TLS_ENABLED) };
+};
+
+// The checkbox label (the wizard must not rephrase the cluster-page
+// switch's subject differently, or an admin cannot tell they are the
+// same setting).
+export const SETUP_TLS_LABEL = "Encrypt the NBD data path between nodes (TLS)";
+
+// The wizard's help text.  The disruptive-flip caveat from docs/13
+// must be on screen (issue #442's "state the honest consequences"
+// rule applied to a first-touch surface): a FRESH setup rides nothing
+// — the nodes simply start TLS — but the switch is not free
+// afterwards, so the admin learns that at the moment they choose.
+// `alreadyEnabled` is the reflected-CR state (issue #488: prefer the
+// existing value over blindly overwriting), which reads as "stay on",
+// not "enable".
+export const setupTLSCopy = (alreadyEnabled: boolean): string[] =>
+  alreadyEnabled
+    ? [
+        "TLS is already enabled cluster-wide (KubuSanConfig “kubusan”) — this setup keeps it. Disabling it restarts the node storage workload over the drain handshake, so that flip lives on the dedicated Cluster settings switch, not here.",
+      ]
+    : [
+        "Off keeps today's plaintext default (fail closed). Ticked, this submit also enables the KubuSanConfig “kubusan”, so a fresh setup starts encrypted with no restart.",
+        "Changing TLS later is not free: it restarts the node storage workload over the drain handshake.",
+      ];
