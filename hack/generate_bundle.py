@@ -124,6 +124,22 @@ CRD_DESCRIPTIONS = {
         "operator injects into the node workloads. Creating the CR "
         "alone changes nothing on any host."
     ),
+    "kubusanconfigs.kubusan.io": (
+        "The cluster's operator-configuration singleton: one "
+        "well-known instance named \"kubusan\" carries the cluster-wide "
+        "switches that have no better CR to live on - currently the "
+        "NBD data-path TLS toggle (issue #442), which encrypts traffic "
+        "between nodes with operator-generated key material. An absent "
+        "CR means every field at its default, so installing the "
+        "operator changes nothing by itself."
+    ),
+    "linearlvs.kubusan.io": (
+        "A LinearLv is one LVM linear (thick) logical volume on the "
+        "shared volume group: what size the owning Volume asked for, "
+        "where the LV ended up, and which node currently executes the "
+        "LVM operation for it. Normally only managed indirectly "
+        "through Volumes."
+    ),
     "kubusandeviceinventories.kubusan.io": (
         "The operator's self-maintained picture of the block devices "
         "on its nodes: one well-known instance, filled before any "
@@ -143,6 +159,8 @@ CRD_DISPLAY_NAMES = {
     "nbdexports.kubusan.io": "NBD Export",
     "kubusanstorages.kubusan.io": "Storage Setup",
     "kubusandeviceinventories.kubusan.io": "Device Inventory",
+    "kubusanconfigs.kubusan.io": "Cluster Config",
+    "linearlvs.kubusan.io": "Linear LV",
 }
 
 # The workloads that reconcile the owned CRs, listed in every CRD's
@@ -345,6 +363,21 @@ ALM_EXAMPLES = [
         "kind": "KubuSanConfig",
         "metadata": {"name": "kubusan"},
         "spec": {"nbdTLS": "disabled"},
+    },
+    {
+        # Internal lifecycle object: the volume controller creates and
+        # drives it for a mode=Linear Volume.  The request verb lives in
+        # spec.mode (Create/Grow/Remove); shown here so the operator's
+        # provided API surface carries an example for every owned kind.
+        "apiVersion": "kubusan.io/v1alpha1",
+        "kind": "LinearLv",
+        "metadata": {"name": "example-linearlv"},
+        "spec": {
+            "vgName": "kubusan",
+            "volumeName": "example-volume",
+            "mode": "Create",
+            "requestedSizeBytes": 1073741824,
+        },
     },
     {
         # The operator maintains this instance itself (issue #272);

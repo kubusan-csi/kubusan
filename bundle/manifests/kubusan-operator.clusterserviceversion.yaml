@@ -22,8 +22,10 @@ metadata:
       {"name": "kubusan-vg"}, "spec": {"vgName": "kubusan-vg", "devices": []}},
       {"apiVersion": "kubusan.io/v1alpha1", "kind": "KubuSanConfig", "metadata":
       {"name": "kubusan"}, "spec": {"nbdTLS": "disabled"}}, {"apiVersion": "kubusan.io/v1alpha1",
-      "kind": "KubuSanDeviceInventory", "metadata": {"name": "device-inventory"},
-      "spec": {}}]'
+      "kind": "LinearLv", "metadata": {"name": "example-linearlv"}, "spec": {"vgName":
+      "kubusan", "volumeName": "example-volume", "mode": "Create", "requestedSizeBytes":
+      1073741824}}, {"apiVersion": "kubusan.io/v1alpha1", "kind": "KubuSanDeviceInventory",
+      "metadata": {"name": "device-inventory"}, "spec": {}}]'
     capabilities: Basic Install
     categories: Storage
     certified: 'false'
@@ -1205,8 +1207,13 @@ spec:
     - name: kubusanconfigs.kubusan.io
       version: v1alpha1
       kind: KubuSanConfig
-      displayName: KubuSanConfig
-      description: ''
+      displayName: Cluster Config
+      description: 'The cluster''s operator-configuration singleton: one well-known
+        instance named "kubusan" carries the cluster-wide switches that have no
+        better CR to live on - currently the NBD data-path TLS toggle (issue #442),
+        which encrypts traffic between nodes with operator-generated key material.
+        An absent CR means every field at its default, so installing the operator
+        changes nothing by itself.'
       specDescriptors:
       - path: nbdTLS
         displayName: NBD data path TLS
@@ -1282,8 +1289,11 @@ spec:
     - name: linearlvs.kubusan.io
       version: v1alpha1
       kind: LinearLv
-      displayName: LinearLv
-      description: ''
+      displayName: Linear LV
+      description: 'A LinearLv is one LVM linear (thick) logical volume on the
+        shared volume group: what size the owning Volume asked for, where the
+        LV ended up, and which node currently executes the LVM operation for it.
+        Normally only managed indirectly through Volumes.'
       specDescriptors:
       - path: binding
         displayName: Binding
