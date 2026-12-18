@@ -97,10 +97,33 @@
 // form to its END - the common path (name, volume group, TLS,
 // devices) is what you see first; and the confirmation alert's
 // "View all KubuSanStorage resources" link now uses the console's
-// custom-resource list route (group~version~plural model reference
-// through lib/form.ts crListPath) - the bare plural
+// custom-resource list route (group~version~plural model reference;
+// a route since superseded by issue #528 below) - the bare plural
 // /k8s/ns/<ns>/kubusanstorages renders an empty/404 view, live-
 // confirmed on the v0.25.1 console.
+//
+// Issue #527 (v0.25.2 console UAT): Create went through with NO
+// device selected and produced a KubuSanStorage with devices: [] —
+// Setup=True, NoActionsPending, a volume group that is never built
+// and a setup that can never provision.  Before the pre-flight reads
+// (let alone any POST) the submit now runs lib/form.ts
+// deviceRequirementProblem: a volume group the inventory does not
+// report needs at least one device when onboarding is authorised,
+// and cannot be created at all when it is not; zero devices stay
+// legal only for an existing volume group.  A miss renders as an
+// inline error at the Devices section and creates nothing.
+//
+// Issue #528 (v0.25.2 console UAT): #518's replacement link is dead
+// too — /k8s/ns/<ns>/kubusan.io~v1alpha1~kubusanstorages does not
+// exist on this OCP 4.22 console either (maintainer-verified with
+// the same empty-view screenshot), and the console serves no stable
+// CR-list route across versions.  The confirmation box now links to
+// the operator's INSTANCES view
+// (/k8s/ns/<ns>/operators.coreos.com~v1alpha1~ClusterServiceVersion/
+// <csv>/instances), taking <csv> from the created resource's OLM
+// ownership annotation (lib/form.ts ownerCSVName), and falls back to
+// the namespace's Installed Operators page when no annotation names
+// an owner (kustomize installs).
 //
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
@@ -153,12 +176,15 @@ import {
   STORAGE,
   TUNING_DEFAULTS,
   classConflictWarning,
-  crListPath,
+  deviceRequirementProblem,
   devicesFrom,
   ensureStorageClasses,
   errorDetail,
+  installedOperatorsPath,
   isAlreadyExists,
   nameInUseMessage,
+  operatorInstancesPath,
+  ownerCSVName,
   preflightCreate,
   specFrom,
   storageClassDocs,
@@ -313,6 +339,12 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   // problems) because the alert tells the user WHICH existing
   // resources conflict.
   const [preflightHits, setPreflightHits] = useState<PreflightHit[] | null>(null);
+  // Whether the last submit attempt tripped the device gate (issue
+  // #527).  The message itself is DERIVED (deviceProblem below), so
+  // selecting a device clears the error without another submit —
+  // this flag only keeps the error from nagging before the first
+  // attempt.
+  const [deviceCheckShown, setDeviceCheckShown] = useState(false);
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
   // One verdict per generated class (created/adopted/conflict/failed,
   // issue #510); null while no submit has finished.
@@ -351,6 +383,10 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     autoextendPercent,
     hostCmdTimeout,
   };
+  // Issue #527: would this setup build its volume group from the
+  // current selection?  Derived, so a later selection change clears
+  // the rendered error by itself.
+  const deviceProblem = deviceRequirementProblem(state, vgExists);
 
   function toggleDevice(wwid: string, selected: boolean) {
     setSelections((prev) => {
@@ -413,6 +449,15 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     }
     setSubmitError("");
     setPreflightHits(null);
+    // Issue #527: a fresh volume group needs devices to be built at
+    // all — gate BEFORE the pre-flight reads, so a miss reaches
+    // neither them nor any POST; the error renders at the Devices
+    // section (where the fix is).
+    if (deviceProblem) {
+      setDeviceCheckShown(true);
+      return;
+    }
+    setDeviceCheckShown(false);
     setBusy(true);
     const withClasses = createClasses && !vgExists;
     // Issue #520: validate BEFORE any write — the TLS config write
@@ -544,6 +589,12 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
 
   if (created) {
     const outcomes = classOutcomes || [];
+    // Issue #528: the operator's INSTANCES view needs the owning
+    // CSV, read off the POST response's OLM annotations; a kustomize
+    // install stamps none, and then the Installed Operators page of
+    // the namespace is the honest target.  No CR-list route — the
+    // console has no stable one (the live repro behind #528).
+    const createdCsv = ownerCSVName(created, namespace);
     const join = (names: string[]) =>
       names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
     const createdNames = outcomes.filter((o) => o.status === "created").map((o) => o.name);
@@ -563,8 +614,16 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             : tlsDone === "already"
               ? "NBD data path TLS stays enabled cluster-wide (KubuSanConfig “kubusan”). "
               : ""}
-          <a href={crListPath(STORAGE, namespace)}>
-            View all KubuSanStorage resources
+          <a
+            href={
+              createdCsv
+                ? operatorInstancesPath(createdCsv, namespace)
+                : installedOperatorsPath(namespace)
+            }
+          >
+            {createdCsv
+              ? "View the operator's instances in this namespace"
+              : "Open the Installed Operators page for this namespace"}
           </a>
         </Alert>
         {conflicts.length ? (
@@ -680,6 +739,17 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         the documented kubectl flow (docs/1). The inventory fills about
         a minute after the node pods start.
       </p>
+      {deviceCheckShown && deviceProblem ? (
+        // Issue #527: inline at the section whose checkboxes fix it,
+        // not buried with the other submit alerts.
+        <Alert
+          variant="danger"
+          isInline
+          title="Nothing was created — this setup cannot build its volume group"
+        >
+          {deviceProblem}
+        </Alert>
+      ) : null}
       {!loaded && !loadError ? (
         <p style={desc}>Loading the device inventory…</p>
       ) : null}
