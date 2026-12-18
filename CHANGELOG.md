@@ -3,6 +3,20 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.25.3 — 2026-12-18
+
+Third patch of the 0.25 series: one console polish fix, no behavior
+change.
+
+### Fixed
+
+- **Wizard description spacing** (UAT round 2): help text now sits
+  directly under its control instead of behind a blank-line gap (the
+  two-line TLS copy no longer tears apart), while the deliberate
+  blank line separating one field from the next is preserved -
+  inside the collapsed tuning section it is the only structure the
+  reader has.
+
 ## v0.25.2 — 2026-12-18
 
 The second patch of the 0.25 series, from the maintainer click-through
