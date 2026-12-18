@@ -63,9 +63,10 @@ func (f fakeConsoleAPI) ServerResourcesForGroupVersion(groupVersion string) (*me
 }
 
 // installUID is the UID the shared operatorDeployment() carries: the
-// identity of "this install" in the console-integration marker tests
-// (issue #508 - the released marker is stamped with it and only matches
-// while the same Deployment object lives).
+// identity the pre-#517 release machinery stamped into the marker
+// annotation, so the stale-marker tests can seed the EXACT value
+// ("released/<installUID>") that used to keep the enabler down for
+// this very install.
 const installUID = types.UID("install-uid-current")
 
 func operatorDeployment() *appsv1.Deployment {
@@ -590,7 +591,7 @@ func TestConsolePluginEnablerReleaseOnShutdown(t *testing.T) {
 }
 
 //nolint:paralleltest // config.Scheme registration in consoleOperatorTypes is process-global
-func TestConsolePluginEnablerReleasedMarker(t *testing.T) {
+func TestConsolePluginEnablerIgnoresAndClearsStaleReleaseMarker(t *testing.T) {
 	consoleOperatorTypes()
 	marker := func(value string) *corev1.ServiceAccount {
 		return &corev1.ServiceAccount{
@@ -601,185 +602,111 @@ func TestConsolePluginEnablerReleasedMarker(t *testing.T) {
 			},
 		}
 	}
-
-	t.Run("released marker stamped by this install stands the plugin down and skips ensure", func(t *testing.T) {
-		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-			marker(consoleIntegrationReleasedPrefix+string(installUID)),
-			operatorDeployment(),
-			consolePluginCRObj(config.Namespace),
-			consoleOperatorCR("kubevirt-plugin", consolePluginCRName),
-		).Build()
-		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
-		ctx := context.Background()
-
-		applied, err := e.pass(ctx)
-		if err != nil || !applied {
-			t.Fatalf("pass with released marker: applied=%v err=%v", applied, err)
-		}
-		cr := &unstructured.Unstructured{}
-		cr.SetAPIVersion(consoleAPIGroupVersion)
-		cr.SetKind("ConsolePlugin")
-		if err := c.Get(ctx, client.ObjectKey{Name: consolePluginCRName}, cr); !apierrors.IsNotFound(err) {
-			t.Fatalf("ConsolePlugin after released pass: %v, want NotFound", err)
-		}
-		if got := getConsolePlugins(t, c); !slices.Equal(got, []string{"kubevirt-plugin"}) {
-			t.Fatalf("spec.plugins = %v, want only the foreign entry", got)
-		}
-		// Skip-ensure proof: the enabler's own objects (plugin
-		// Deployment, plugin ServiceAccount) must never be built -
-		// the pass ended at the marker, before the image lookup.
-		dep := &appsv1.Deployment{}
-		if err := c.Get(ctx, client.ObjectKey{
-			Namespace: config.Namespace, Name: consolePluginComponentName,
-		}, dep); !apierrors.IsNotFound(err) {
-			t.Fatalf("plugin Deployment after released pass: %v, want it never ensured", err)
-		}
+	getMarker := func(t *testing.T, c client.Client) *corev1.ServiceAccount {
+		t.Helper()
 		sa := &corev1.ServiceAccount{}
-		if err := c.Get(ctx, client.ObjectKey{
-			Namespace: config.Namespace, Name: consolePluginServiceAccount,
-		}, sa); !apierrors.IsNotFound(err) {
-			t.Fatalf("plugin ServiceAccount after released pass: %v, want it never ensured", err)
+		if err := c.Get(context.Background(), client.ObjectKey{
+			Namespace: config.Namespace, Name: consoleIntegrationMarkerName,
+		}, sa); err != nil {
+			t.Fatalf("marker SA: %v", err)
 		}
-	})
-
-	// The #508 regression: uninstall leaves the marker SA in place
-	// (proven live in the v0.25.0 acceptance round), so a fresh install
-	// reads the previous install's stamp - and must treat it as a ghost
-	// and bring the wizard back WITHOUT any KubuSanStorage CR.
-	t.Run("a released marker stamped by a gone install re-arms the enabler", func(t *testing.T) {
-		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-			marker(consoleIntegrationReleasedPrefix+"uid-of-a-gone-install"),
-			operatorDeployment(),
-			consoleOperatorCR("kubevirt-plugin"),
-		).Build()
-		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
-		ctx := context.Background()
-
-		applied, err := e.pass(ctx)
-		if err != nil || !applied {
-			t.Fatalf("pass with ghost marker: applied=%v err=%v", applied, err)
-		}
-		cr := &unstructured.Unstructured{}
-		cr.SetAPIVersion(consoleAPIGroupVersion)
-		cr.SetKind("ConsolePlugin")
-		if err := c.Get(ctx, client.ObjectKey{Name: consolePluginCRName}, cr); err != nil {
-			t.Fatalf("ConsolePlugin after ghost-marker pass: %v, want re-ensured", err)
-		}
-		if got := getConsolePlugins(t, c); !slices.Equal(got, []string{"kubevirt-plugin", consolePluginCRName}) {
-			t.Fatalf("spec.plugins = %v, want kubusan activated again after the foreign entry", got)
-		}
-	})
-
-	// The transition case the annotation comment spells out: v0.25.0
-	// stamped nothing, and its bare "released" is indistinguishable
-	// from the ghost of exactly the issue's reinstall - ghosts win, so
-	// an upgraded operator re-arms once instead of staying down.
-	t.Run("the bare unstamped released marker of an operator before #508 is a ghost too", func(t *testing.T) {
-		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-			marker(consoleIntegrationReleased),
-			operatorDeployment(),
-		).Build()
-		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
-
-		applied, err := e.pass(context.Background())
-		if err != nil || !applied {
-			t.Fatalf("pass with legacy bare marker: applied=%v err=%v", applied, err)
-		}
-		cr := &unstructured.Unstructured{}
-		cr.SetAPIVersion(consoleAPIGroupVersion)
-		cr.SetKind("ConsolePlugin")
-		if err := c.Get(context.Background(), client.ObjectKey{Name: consolePluginCRName}, cr); err != nil {
-			t.Fatalf("ConsolePlugin with legacy bare marker: %v, want re-ensured", err)
-		}
-	})
-
-	t.Run("enabled marker (or none) keeps the ordinary ensure path", func(t *testing.T) {
-		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-			marker(consoleIntegrationEnabled), operatorDeployment()).Build()
-		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
-
-		applied, err := e.pass(context.Background())
-		if err != nil || !applied {
-			t.Fatalf("pass with enabled marker: applied=%v err=%v", applied, err)
-		}
-		cr := &unstructured.Unstructured{}
-		cr.SetAPIVersion(consoleAPIGroupVersion)
-		cr.SetKind("ConsolePlugin")
-		if err := c.Get(context.Background(), client.ObjectKey{Name: consolePluginCRName}, cr); err != nil {
-			t.Fatalf("ConsolePlugin with enabled marker: %v, want ensured", err)
-		}
-	})
-
-	// Fail open: the released END state may only be enforced on a
-	// verified stamp. Without the Deployment the stamp is unverifiable,
-	// so the pass must neither release nor pretend to - it reports the
-	// broken read (early retry) and leaves the plugin alone.
-	t.Run("an unverifiable stamp fails open and never takes the plugin down", func(t *testing.T) {
-		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-			marker(consoleIntegrationReleasedPrefix+"whatever"),
-			consolePluginCRObj(config.Namespace),
-		).Build()
-		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
-
-		applied, err := e.pass(context.Background())
-		if !applied || err == nil {
-			t.Fatalf("pass with unverifiable stamp: applied=%v err=%v, want applied with the broken read reported", applied, err)
-		}
-		cr := &unstructured.Unstructured{}
-		cr.SetAPIVersion(consoleAPIGroupVersion)
-		cr.SetKind("ConsolePlugin")
-		if err := c.Get(context.Background(), client.ObjectKey{Name: consolePluginCRName}, cr); err != nil {
-			t.Fatalf("ConsolePlugin after unverifiable pass: %v, want it kept warm", err)
-		}
-	})
-}
-
-// The marker grammar (issue #508): only "released/<running operator
-// Deployment UID>" is released; everything else - armed, absent, foreign
-// stamp, the pre-#508 bare value, garbage - reads as not released, and a
-// released-looking value over an unreadable Deployment reports the error
-// for the fail-open path instead of guessing.
-func TestConsoleIntegrationIsReleasedGrammar(t *testing.T) {
-	ctx := context.Background()
-	sa := func(value string) *corev1.ServiceAccount {
-		return &corev1.ServiceAccount{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        consoleIntegrationMarkerName,
-				Namespace:   config.Namespace,
-				Annotations: map[string]string{consoleIntegrationAnnotation: value},
-			},
-		}
+		return sa
 	}
-	cases := []struct {
-		name    string
-		objs    []client.Object
-		want    bool
-		wantErr bool
-	}{
-		{"no marker SA at all", nil, false, false},
-		{"armed value", []client.Object{
-			sa(consoleIntegrationEnabled), operatorDeployment()}, false, false},
-		{"released with this install's stamp", []client.Object{
-			sa(consoleIntegrationReleasedPrefix + string(installUID)), operatorDeployment()}, true, false},
-		{"released with a gone install's stamp", []client.Object{
-			sa(consoleIntegrationReleasedPrefix + "uid-of-a-gone-install"), operatorDeployment()}, false, false},
-		{"released unstamped (pre-#508)", []client.Object{
-			sa(consoleIntegrationReleased), operatorDeployment()}, false, false},
-		{"garbage value", []client.Object{
-			sa("yes-actually"), operatorDeployment()}, false, false},
-		{"released over an unreadable Deployment", []client.Object{
-			sa(consoleIntegrationReleasedPrefix + string(installUID))}, false, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(tc.objs...).Build()
-			got, err := consoleIntegrationIsReleased(ctx, c, config.Namespace)
-			if got != tc.want {
-				t.Fatalf("consoleIntegrationIsReleased = %v, want %v (err %v)", got, tc.want, err)
+
+	// Issue #517 reversed the release-on-last-CR semantics of #469:
+	// the marker annotation decides NOTHING any more.  Every leftover
+	// value re-arms through the ordinary pass - including "released/"
+	// plus THIS install's UID, the exact string that used to stand the
+	// plugin down - and the stale annotation is cleared on the way, so
+	// the operator ServiceAccount admins inspect during acceptance
+	// rounds tells the truth again.  Ghost acceptance from #508 falls
+	// out of the ignoring: a foreign stamp cannot suppress anything.
+	for _, leftover := range []string{
+		"released/" + string(installUID),
+		"released/uid-of-a-gone-install",
+		"released",
+		"enabled",
+		"yes-actually",
+	} {
+		t.Run("leftover "+leftover, func(t *testing.T) {
+			c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+				marker(leftover),
+				operatorDeployment(),
+				consoleOperatorCR("kubevirt-plugin"),
+			).Build()
+			e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
+			ctx := context.Background()
+
+			applied, err := e.pass(ctx)
+			if err != nil || !applied {
+				t.Fatalf("pass with leftover marker %q: applied=%v err=%v", leftover, applied, err)
 			}
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("consoleIntegrationIsReleased error = %v, wantErr %v", err, tc.wantErr)
+			cr := &unstructured.Unstructured{}
+			cr.SetAPIVersion(consoleAPIGroupVersion)
+			cr.SetKind("ConsolePlugin")
+			if err := c.Get(ctx, client.ObjectKey{Name: consolePluginCRName}, cr); err != nil {
+				t.Fatalf("ConsolePlugin with leftover marker %q: %v, want ensured", leftover, err)
+			}
+			if got := getConsolePlugins(t, c); !slices.Equal(got, []string{"kubevirt-plugin", consolePluginCRName}) {
+				t.Fatalf("spec.plugins = %v, want kubusan activated after the foreign entry", got)
+			}
+			if value, stale := getMarker(t, c).Annotations[consoleIntegrationAnnotation]; stale {
+				t.Fatalf("marker annotation = %q, want cleared", value)
+			}
+			// Housekeeping is a one-time edge: once the annotation is
+			// gone, later passes must not write the SA again.
+			before := getMarker(t, c).ResourceVersion
+			if _, err := e.pass(ctx); err != nil {
+				t.Fatalf("second pass: %v", err)
+			}
+			if after := getMarker(t, c).ResourceVersion; after != before {
+				t.Fatalf("marker SA resourceVersion %s -> %s, want no write once clean", before, after)
 			}
 		})
 	}
+
+	// A missing marker SA (fresh installs, test rigs) never bothered
+	// the pass - the pre-#517 code path for that was the plain ensure,
+	// and it still is.
+	t.Run("missing marker SA is silently skipped", func(t *testing.T) {
+		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+			operatorDeployment(),
+			consoleOperatorCR(),
+		).Build()
+		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
+		if applied, err := e.pass(context.Background()); err != nil || !applied {
+			t.Fatalf("pass without marker SA: applied=%v err=%v", applied, err)
+		}
+	})
+
+	// The cleanup is best-effort: a broken write is one quiet line and
+	// a retry next pass, never a failed pass - the ensure result must
+	// stand whatever the stale marker says or the API does about it.
+	t.Run("an uncleareable stale marker never fails the pass", func(t *testing.T) {
+		c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+			marker("released"),
+			operatorDeployment(),
+			consoleOperatorCR(),
+		).WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
+				patch client.Patch, opts ...client.PatchOption) error {
+				if obj.GetName() == consoleIntegrationMarkerName {
+					return errors.New("the API server had a headache")
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+		e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}
+
+		applied, err := e.pass(context.Background())
+		if err != nil || !applied {
+			t.Fatalf("pass with failing marker cleanup: applied=%v err=%v, want the pass unaffected", applied, err)
+		}
+		cr := &unstructured.Unstructured{}
+		cr.SetAPIVersion(consoleAPIGroupVersion)
+		cr.SetKind("ConsolePlugin")
+		if err := c.Get(context.Background(), client.ObjectKey{Name: consolePluginCRName}, cr); err != nil {
+			t.Fatalf("ConsolePlugin after failing cleanup: %v, want ensured", err)
+		}
+	})
 }

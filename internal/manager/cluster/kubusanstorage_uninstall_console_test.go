@@ -18,12 +18,15 @@ import (
 	"kubusan.io/kubusan/internal/common/config"
 )
 
-// Issue #469, storage side: deleting the LAST KubuSanStorage CR is the
-// guaranteed console release (documented uninstall step 1 always runs
-// while the operator and its RBAC are alive); a live sibling keeps the
-// integration, and an ordinary pass over a live CR re-enables it.  Issue
-// #508 added the install stamp: the release names the operator
-// Deployment's UID so a reinstall cannot inherit it.
+// Issue #517, storage side: deleting the LAST KubuSanStorage CR keeps
+// the console integration exactly as it is.  The pre-#517 release that
+// used to ride on this moment (issue #469, install-stamped by #508)
+// removed the very UX - the KubuSAN page and its wizard - that an
+// admin needs to build a replacement setup, so the deletion path now
+// coordinates the guard finalizer ONLY: no ConsolePlugin write, no
+// activation-list write, and not even a read of the retired marker
+// annotation.  The enabler's own tests pin that a leftover marker
+// neither suppresses it nor survives it.
 
 func deletingStorage(name string) *v1alpha1.KubuSanStorage {
 	cr := &v1alpha1.KubuSanStorage{}
@@ -33,14 +36,6 @@ func deletingStorage(name string) *v1alpha1.KubuSanStorage {
 	cr.Finalizers = []string{config.UninstallGuardFinalizer}
 	now := metav1.Now()
 	cr.DeletionTimestamp = &now
-	return cr
-}
-
-func liveStorage(name string) *v1alpha1.KubuSanStorage {
-	cr := &v1alpha1.KubuSanStorage{}
-	cr.Name = name
-	cr.Namespace = config.Namespace
-	cr.Spec.VgName = "vg-" + name
 	return cr
 }
 
@@ -54,16 +49,23 @@ func markerServiceAccount(annotations map[string]string) *corev1.ServiceAccount 
 	}
 }
 
+// The last CR of the namespace deletes cleanly (guard finalizer gone)
+// while the full console integration stays armed behind it: the empty
+// storage state is the page's create-CTA state, not a teardown.  The
+// seeded leftover marker is the exact stamped value a pre-#517 install
+// would have written here; the deletion path must leave it untouched
+// for the enabler to ignore and clear - writing to it from this path
+// in either direction is precisely what #517 removed.
+//
 //nolint:paralleltest // config.Scheme registration in consoleOperatorTypes is process-global
-func TestUninstallReleasesConsoleForLastStorage(t *testing.T) {
+func TestUninstallLastStorageKeepsConsoleIntegration(t *testing.T) {
 	consoleOperatorTypes()
 	ctx := context.Background()
 
-	// Direct-side cluster: marker SA, the operator's own Deployment
-	// (whose UID is the install stamp, issue #508), live plugin,
-	// plugin in the activation list behind two foreign entries.
 	direct := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-		markerServiceAccount(nil),
+		markerServiceAccount(map[string]string{
+			consoleIntegrationAnnotation: "released/" + string(installUID),
+		}),
 		operatorDeployment(),
 		consolePluginCRObj(config.Namespace),
 		consoleOperatorCR("kubevirt-plugin", consolePluginCRName, "acm"),
@@ -71,183 +73,44 @@ func TestUninstallReleasesConsoleForLastStorage(t *testing.T) {
 	r := &KubuSanStorageReconciler{
 		Client: crfake.NewClientBuilder().WithScheme(config.Scheme).
 			WithObjects(deletingStorage("kubusan-vg")).Build(),
-		DirectClient: direct,
 	}
 
 	deleting := &v1alpha1.KubuSanStorage{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: "kubusan-vg"}, deleting); err != nil {
 		t.Fatalf("get deleting CR: %v", err)
 	}
-	if _, err := r.reconcileUninstall(ctx, deleting); err != nil {
+	res, err := r.reconcileUninstall(ctx, deleting)
+	if err != nil {
 		t.Fatalf("reconcileUninstall: %v", err)
 	}
+	if res.RequeueAfter != 0 {
+		t.Fatalf("result = %+v, want a plain release of the guard", res)
+	}
 
-	sa := &corev1.ServiceAccount{}
-	if err := direct.Get(ctx, client.ObjectKey{
-		Namespace: config.Namespace, Name: consoleIntegrationMarkerName,
-	}, sa); err != nil {
-		t.Fatalf("marker SA: %v", err)
+	// The guard finalizer went away: with the fake client's finalizer
+	// semantics that means the CR itself is gone - the documented
+	// deletion still runs through untouched by #517.
+	gone := &v1alpha1.KubuSanStorage{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: "kubusan-vg"}, gone); !apierrors.IsNotFound(err) {
+		t.Fatalf("deleting CR after unblocked uninstall: %v, want NotFound (guard released)", err)
 	}
-	if got, want := sa.Annotations[consoleIntegrationAnnotation],
-		consoleIntegrationReleasedPrefix+string(installUID); got != want {
-		t.Fatalf("marker = %q, want %q (released, stamped with this install)", got, want)
-	}
+
 	plugin := &unstructured.Unstructured{}
 	plugin.SetAPIVersion(consoleAPIGroupVersion)
 	plugin.SetKind("ConsolePlugin")
-	if err := direct.Get(ctx, client.ObjectKey{Name: consolePluginCRName}, plugin); !apierrors.IsNotFound(err) {
-		t.Fatalf("ConsolePlugin after last-CR uninstall: %v, want NotFound", err)
+	if err := direct.Get(ctx, client.ObjectKey{Name: consolePluginCRName}, plugin); err != nil {
+		t.Fatalf("ConsolePlugin after last-CR deletion: %v, want it kept", err)
 	}
-	if got := getConsolePlugins(t, direct); !slices.Equal(got, []string{"kubevirt-plugin", "acm"}) {
-		t.Fatalf("spec.plugins = %v, want the foreign entries in order", got)
+	if got := getConsolePlugins(t, direct); !slices.Equal(got, []string{"kubevirt-plugin", consolePluginCRName, "acm"}) {
+		t.Fatalf("spec.plugins = %v, want kubusan still activated between the foreign entries", got)
 	}
-}
-
-// The stamp failure mode must never block the uninstall: with the
-// operator Deployment unreadable (exactly what a teardown in flight
-// looks like), the satellites are still released, the marker stays
-// untouched (an unstamped "released" would be a ghost the moment it is
-// written), and the guard finalizer still goes away.
-//
-//nolint:paralleltest // config.Scheme registration in consoleOperatorTypes is process-global
-func TestUninstallReleasesWithoutMarkerWhenStampUnreadable(t *testing.T) {
-	consoleOperatorTypes()
-	ctx := context.Background()
-
-	direct := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-		markerServiceAccount(nil),
-		consolePluginCRObj(config.Namespace),
-		consoleOperatorCR("kubevirt-plugin", consolePluginCRName),
-	).Build()
-	r := &KubuSanStorageReconciler{
-		Client: crfake.NewClientBuilder().WithScheme(config.Scheme).
-			WithObjects(deletingStorage("kubusan-vg")).Build(),
-		DirectClient: direct,
-	}
-
-	deleting := &v1alpha1.KubuSanStorage{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: "kubusan-vg"}, deleting); err != nil {
-		t.Fatalf("get deleting CR: %v", err)
-	}
-	if _, err := r.reconcileUninstall(ctx, deleting); err != nil {
-		t.Fatalf("reconcileUninstall with unreadable stamp: %v, want the release to proceed anyway", err)
-	}
-
 	sa := &corev1.ServiceAccount{}
 	if err := direct.Get(ctx, client.ObjectKey{
 		Namespace: config.Namespace, Name: consoleIntegrationMarkerName,
 	}, sa); err != nil {
 		t.Fatalf("marker SA: %v", err)
 	}
-	if got := sa.Annotations[consoleIntegrationAnnotation]; got != "" {
-		t.Fatalf("marker = %q, want untouched (no honest stamp was available)", got)
+	if got := sa.Annotations[consoleIntegrationAnnotation]; got != "released/"+string(installUID) {
+		t.Fatalf("marker = %q, want the untouched leftover (the enabler ignores and clears it)", got)
 	}
-	plugin := &unstructured.Unstructured{}
-	plugin.SetAPIVersion(consoleAPIGroupVersion)
-	plugin.SetKind("ConsolePlugin")
-	if err := direct.Get(ctx, client.ObjectKey{Name: consolePluginCRName}, plugin); !apierrors.IsNotFound(err) {
-		t.Fatalf("ConsolePlugin after last-CR uninstall: %v, want NotFound", err)
-	}
-	if got := getConsolePlugins(t, direct); !slices.Equal(got, []string{"kubevirt-plugin"}) {
-		t.Fatalf("spec.plugins = %v, want only the foreign entry", got)
-	}
-}
-
-//nolint:paralleltest // config.Scheme registration in consoleOperatorTypes is process-global
-func TestUninstallKeepsConsoleWithLiveSibling(t *testing.T) {
-	consoleOperatorTypes()
-	ctx := context.Background()
-
-	direct := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-		markerServiceAccount(nil),
-		consolePluginCRObj(config.Namespace),
-		consoleOperatorCR(consolePluginCRName),
-	).Build()
-	r := &KubuSanStorageReconciler{
-		Client: crfake.NewClientBuilder().WithScheme(config.Scheme).
-			WithObjects(deletingStorage("kubusan-vg"), liveStorage("kubusan-vg2")).Build(),
-		DirectClient: direct,
-	}
-
-	deleting := &v1alpha1.KubuSanStorage{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: "kubusan-vg"}, deleting); err != nil {
-		t.Fatalf("get deleting CR: %v", err)
-	}
-	if _, err := r.reconcileUninstall(ctx, deleting); err != nil {
-		t.Fatalf("reconcileUninstall: %v", err)
-	}
-
-	sa := &corev1.ServiceAccount{}
-	if err := direct.Get(ctx, client.ObjectKey{
-		Namespace: config.Namespace, Name: consoleIntegrationMarkerName,
-	}, sa); err != nil {
-		t.Fatalf("marker SA: %v", err)
-	}
-	if got := sa.Annotations[consoleIntegrationAnnotation]; got != "" {
-		t.Fatalf("marker = %q, want untouched (live sibling)", got)
-	}
-	cr := &unstructured.Unstructured{}
-	cr.SetAPIVersion(consoleAPIGroupVersion)
-	cr.SetKind("ConsolePlugin")
-	if err := direct.Get(ctx, client.ObjectKey{Name: consolePluginCRName}, cr); err != nil {
-		t.Fatalf("ConsolePlugin with live sibling: %v, want kept", err)
-	}
-}
-
-// A live CR makes every non-enabled marker value a lie - this install's
-// stamped release as well as the ghosts issue #508 introduced (a gone
-// install's stamp, the pre-#508 bare "released") - and one pass retires
-// it to "enabled".
-func TestReenableConsoleIntegration(t *testing.T) {
-	cases := []struct {
-		name        string
-		markerValue string
-	}{
-		{"this install's stamped release", consoleIntegrationReleasedPrefix + string(installUID)},
-		{"a gone install's stamp (ghost)", consoleIntegrationReleasedPrefix + "uid-of-a-gone-install"},
-		{"the pre-#508 bare release", consoleIntegrationReleased},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			direct := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-				markerServiceAccount(map[string]string{consoleIntegrationAnnotation: tc.markerValue}),
-			).Build()
-			r := &KubuSanStorageReconciler{DirectClient: direct}
-
-			if err := r.reenableConsoleIntegration(ctx); err != nil {
-				t.Fatalf("reenable: %v", err)
-			}
-			sa := &corev1.ServiceAccount{}
-			if err := direct.Get(ctx, client.ObjectKey{
-				Namespace: config.Namespace, Name: consoleIntegrationMarkerName,
-			}, sa); err != nil {
-				t.Fatalf("marker SA: %v", err)
-			}
-			if got := sa.Annotations[consoleIntegrationAnnotation]; got != consoleIntegrationEnabled {
-				t.Fatalf("marker = %q, want %q", got, consoleIntegrationEnabled)
-			}
-
-			// Idempotent and silent when already enabled.
-			if err := r.reenableConsoleIntegration(ctx); err != nil {
-				t.Fatalf("reenable (second pass): %v", err)
-			}
-			if got := sa.Annotations[consoleIntegrationAnnotation]; got != consoleIntegrationEnabled {
-				t.Fatalf("marker after second pass = %q, want %q", got, consoleIntegrationEnabled)
-			}
-		})
-	}
-
-	// A fresh install's marker SA carries no annotation at all: the
-	// no-op path must not write and must not error.
-	t.Run("absent annotation is a silent no-op", func(t *testing.T) {
-		ctx := context.Background()
-		direct := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
-			markerServiceAccount(nil),
-		).Build()
-		r := &KubuSanStorageReconciler{DirectClient: direct}
-		if err := r.reenableConsoleIntegration(ctx); err != nil {
-			t.Fatalf("reenable on a fresh marker: %v", err)
-		}
-	})
 }

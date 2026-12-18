@@ -157,8 +157,7 @@ func uninstallBlockedMessage(vgName string, blockers []inUseObject) string {
 // reconcileUninstall is the whole deletion path of a KubuSanStorage CR:
 // hold while blocked, release when clear.  It never runs a host
 // command and never touches LVM; besides the guard condition it only
-// performs the console-integration release of issue #469 (when this is
-// the last CR) and the guard-finalizer removal.
+// performs the guard-finalizer removal.
 func (r *KubuSanStorageReconciler) reconcileUninstall(ctx context.Context, cr *v1alpha1.KubuSanStorage) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
@@ -168,13 +167,16 @@ func (r *KubuSanStorageReconciler) reconcileUninstall(ctx context.Context, cr *v
 	}
 
 	if len(blockers) == 0 {
-		// Issue #469: this is the guaranteed console release. Deleting
-		// the last KubuSanStorage CR is documented uninstall step 1,
-		// always taken while the operator - and its RBAC - still runs,
-		// unlike any hook in the operator's own dying pod.
-		if err := r.releaseConsoleIntegrationForLastStorage(ctx, cr); err != nil {
-			return ctrl.Result{}, err
-		}
+		// Issue #517, reversing issue #469: deleting the LAST
+		// KubuSanStorage CR deliberately does NOT touch the console
+		// integration any more.  The live UAT rounds proved that
+		// release removed exactly the UX an admin needs next - the
+		// KubuSAN page and its wizard are how a replacement setup gets
+		// built, and an empty namespace is a normal state the page
+		// serves with the create CTA.  The release belongs to operator
+		// removal alone (the enabler's shutdown hook plus the manual
+		// belt in docs/5-operator.md).  What remains here is the guard
+		// itself: drop the finalizer and let the deletion run through.
 		if controllerutil.RemoveFinalizer(cr, config.UninstallGuardFinalizer) {
 			if err := r.Update(ctx, cr); err != nil {
 				return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -249,85 +251,4 @@ func (r *KubuSanStorageReconciler) mapVolumeToStorage(ctx context.Context, obj c
 		}
 	}
 	return requests
-}
-
-// releaseConsoleIntegrationForLastStorage is the guaranteed console
-// release of issue #469, run from reconcileUninstall before the guard
-// finalizer goes away.  Deleting the last KubuSanStorage CR is
-// documented uninstall step 1 - the one teardown moment that always
-// happens while the operator and its RBAC are fully alive - so the
-// writes can be made for real: mark the release on the operator's own
-// ServiceAccount (which stops the plugin enabler from re-adding, for
-// exactly this install's UID - issue #508) and drop both cluster-visible
-// satellites (ConsolePlugin CR, activation entry).  A live (non-deleting)
-// sibling CR keeps the integration; on clusters without the console API
-// every write self-no-ops.
-//
-// The marker is written BEFORE the release: a process killed between
-// the two writes leaves the enabler's own released-state pass to
-// finish the deletion, never the other way around (the stamp matches
-// while the Deployment lives, so that fallback pass can verify it).
-func (r *KubuSanStorageReconciler) releaseConsoleIntegrationForLastStorage(ctx context.Context, cr *v1alpha1.KubuSanStorage) error {
-	if r.DirectClient == nil {
-		return nil // test rigs without cluster-scoped write access
-	}
-	var storages v1alpha1.KubuSanStorageList
-	if err := r.List(ctx, &storages, client.InNamespace(config.Namespace)); err != nil {
-		return err
-	}
-	for i := range storages.Items {
-		s := &storages.Items[i]
-		if s.Name != cr.Name && s.DeletionTimestamp == nil {
-			return nil // a live sibling keeps the console integration
-		}
-	}
-	// Issue #508: the marker names the install that wrote it - the UID
-	// of the operator's own Deployment, which a reinstall mints anew.
-	// An unreadable stamp means an unattributable marker (anything
-	// unstamped reads as a ghost), and that Deployment is precisely
-	// what the teardown takes away first: skip the write instead of
-	// failing, because failing here would wedge the guard finalizer and
-	// the CR's deletion over a console nicety.  The satellite release
-	// below is what the admin sees; once the Deployment is gone,
-	// releaseOnShutdown re-runs it, and a reinstall re-arms anyway.
-	stamp, err := consoleInstallStamp(ctx, r.DirectClient, config.Namespace)
-	if err != nil {
-		log.FromContext(ctx).Info("console integration release: operator Deployment unreadable, "+
-			"releasing without the marker (a reinstall re-arms either way)", "error", err.Error())
-	} else if err := setConsoleIntegrationMarker(ctx, r.DirectClient, config.Namespace,
-		consoleIntegrationReleasedPrefix+stamp); err != nil {
-		return err
-	}
-	return releaseConsoleIntegration(ctx, r.DirectClient, log.FromContext(ctx))
-}
-
-// reenableConsoleIntegration normalises the release marker on an
-// ordinary pass over a live CR (issue #469): re-creating a
-// KubuSanStorage - or simply never having deleted it - means the product
-// is in use, and the plugin enabler stands the console plugin back up on
-// its next pass.  Since issue #508 anything but "enabled" (or absent)
-// joins the flip, not just this install's stamped release: a live CR
-// makes even a ghost - the stamp of an install that is gone, or the bare
-// "released" of an operator that predates the stamping - a lie on an
-// object admins inspect during exactly the acceptance round the issue
-// came from, and one PATCH retires it.  Cheap by design: one GET, a
-// PATCH only on the not-enabled -> enabled edge.
-func (r *KubuSanStorageReconciler) reenableConsoleIntegration(ctx context.Context) error {
-	if r.DirectClient == nil {
-		return nil
-	}
-	sa := &corev1.ServiceAccount{}
-	key := client.ObjectKey{Namespace: config.Namespace, Name: consoleIntegrationMarkerName}
-	if err := r.DirectClient.Get(ctx, key, sa); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if value := sa.Annotations[consoleIntegrationAnnotation]; value == "" || value == consoleIntegrationEnabled {
-		return nil
-	}
-	if err := setConsoleIntegrationMarker(ctx, r.DirectClient, config.Namespace, consoleIntegrationEnabled); err != nil {
-		return err
-	}
-	log.FromContext(ctx).Info("console integration re-enabled by a live KubuSanStorage CR; " +
-		"the plugin enabler re-adds the plugin on its next pass")
-	return nil
 }
