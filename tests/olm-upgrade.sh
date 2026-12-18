@@ -209,7 +209,11 @@ while [ "$waited" -lt 300 ]; do
   vals="$(kubectl -n "$ns" get ds kubusan-lockd \
     -o jsonpath='{.status.numberReady} {.status.desiredNumberScheduled}' 2>/dev/null || true)"
   ready="${vals%% *}"; desired="${vals##* }"
-  case "$ready $desired" in *[!0-9]*) ready=0; desired=0 ;; esac
+  # per field, not "$ready $desired": a digit-plus-space string always
+  # matches *[!0-9]* (the space is the non-digit), which once reset a
+  # perfectly good "3 3" to 0/0 for the whole window.
+  case "$ready" in ""|*[!0-9]*) ready=0 ;; esac
+  case "$desired" in ""|*[!0-9]*) desired=0 ;; esac
   [ "$desired" -gt 0 ] && [ "$ready" -ge "$desired" ] && break
   sleep 10; waited=$((waited + 10))
 done
