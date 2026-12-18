@@ -257,14 +257,16 @@ func (r *KubuSanStorageReconciler) mapVolumeToStorage(ctx context.Context, obj c
 // documented uninstall step 1 - the one teardown moment that always
 // happens while the operator and its RBAC are fully alive - so the
 // writes can be made for real: mark the release on the operator's own
-// ServiceAccount (which stops the plugin enabler from re-adding) and
-// drop both cluster-visible satellites (ConsolePlugin CR, activation
-// entry).  A live (non-deleting) sibling CR keeps the integration;
-// on clusters without the console API every write self-no-ops.
+// ServiceAccount (which stops the plugin enabler from re-adding, for
+// exactly this install's UID - issue #508) and drop both cluster-visible
+// satellites (ConsolePlugin CR, activation entry).  A live (non-deleting)
+// sibling CR keeps the integration; on clusters without the console API
+// every write self-no-ops.
 //
 // The marker is written BEFORE the release: a process killed between
 // the two writes leaves the enabler's own released-state pass to
-// finish the deletion, never the other way around.
+// finish the deletion, never the other way around (the stamp matches
+// while the Deployment lives, so that fallback pass can verify it).
 func (r *KubuSanStorageReconciler) releaseConsoleIntegrationForLastStorage(ctx context.Context, cr *v1alpha1.KubuSanStorage) error {
 	if r.DirectClient == nil {
 		return nil // test rigs without cluster-scoped write access
@@ -279,25 +281,48 @@ func (r *KubuSanStorageReconciler) releaseConsoleIntegrationForLastStorage(ctx c
 			return nil // a live sibling keeps the console integration
 		}
 	}
-	if err := setConsoleIntegrationMarker(ctx, r.DirectClient, config.Namespace, consoleIntegrationReleased); err != nil {
+	// Issue #508: the marker names the install that wrote it - the UID
+	// of the operator's own Deployment, which a reinstall mints anew.
+	// An unreadable stamp means an unattributable marker (anything
+	// unstamped reads as a ghost), and that Deployment is precisely
+	// what the teardown takes away first: skip the write instead of
+	// failing, because failing here would wedge the guard finalizer and
+	// the CR's deletion over a console nicety.  The satellite release
+	// below is what the admin sees; once the Deployment is gone,
+	// releaseOnShutdown re-runs it, and a reinstall re-arms anyway.
+	stamp, err := consoleInstallStamp(ctx, r.DirectClient, config.Namespace)
+	if err != nil {
+		log.FromContext(ctx).Info("console integration release: operator Deployment unreadable, "+
+			"releasing without the marker (a reinstall re-arms either way)", "error", err.Error())
+	} else if err := setConsoleIntegrationMarker(ctx, r.DirectClient, config.Namespace,
+		consoleIntegrationReleasedPrefix+stamp); err != nil {
 		return err
 	}
 	return releaseConsoleIntegration(ctx, r.DirectClient, log.FromContext(ctx))
 }
 
-// reenableConsoleIntegration flips a leftover release marker back on
-// an ordinary pass over a live CR (issue #469): re-creating a
-// KubuSanStorage - or simply never having deleted it - means the
-// product is in use, and the plugin enabler stands the console plugin
-// back up on its next pass.  Cheap by design: one GET, a PATCH only
-// on the released -> enabled edge.
+// reenableConsoleIntegration normalises the release marker on an
+// ordinary pass over a live CR (issue #469): re-creating a
+// KubuSanStorage - or simply never having deleted it - means the product
+// is in use, and the plugin enabler stands the console plugin back up on
+// its next pass.  Since issue #508 anything but "enabled" (or absent)
+// joins the flip, not just this install's stamped release: a live CR
+// makes even a ghost - the stamp of an install that is gone, or the bare
+// "released" of an operator that predates the stamping - a lie on an
+// object admins inspect during exactly the acceptance round the issue
+// came from, and one PATCH retires it.  Cheap by design: one GET, a
+// PATCH only on the not-enabled -> enabled edge.
 func (r *KubuSanStorageReconciler) reenableConsoleIntegration(ctx context.Context) error {
 	if r.DirectClient == nil {
 		return nil
 	}
-	released, err := consoleIntegrationIsReleased(ctx, r.DirectClient, config.Namespace)
-	if err != nil || !released {
-		return err
+	sa := &corev1.ServiceAccount{}
+	key := client.ObjectKey{Namespace: config.Namespace, Name: consoleIntegrationMarkerName}
+	if err := r.DirectClient.Get(ctx, key, sa); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if value := sa.Annotations[consoleIntegrationAnnotation]; value == "" || value == consoleIntegrationEnabled {
+		return nil
 	}
 	if err := setConsoleIntegrationMarker(ctx, r.DirectClient, config.Namespace, consoleIntegrationEnabled); err != nil {
 		return err

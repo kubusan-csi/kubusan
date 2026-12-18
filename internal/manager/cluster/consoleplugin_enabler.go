@@ -123,17 +123,45 @@ const (
 	// the operator's own ServiceAccount (named like its Deployment on
 	// both install paths).  Deleting the LAST KubuSanStorage CR - the
 	// documented first step of an uninstall, always taken while the
-	// operator still runs - flips it to "released" (issue #469): the
+	// operator still runs - flips it to released (issue #469): the
 	// enabler then stands the plugin down and stays down, because a
 	// SIGTERM hook can never do that job itself: `kubectl delete -k`
 	// tears the operator's RBAC down BEFORE its Deployment, so a hook
 	// in the dying pod is Forbidden from every write.  Re-creating (or
 	// ordinarily reconciling) any KubuSanStorage CR flips the marker
 	// back to "enabled" and the enabler re-adds the plugin.
+	//
+	// Since issue #508 the released value carries the UID of the
+	// operator's own cluster-controller-manager Deployment -
+	// "released/<uid>", the identity of the install that wrote it.
+	// The ServiceAccount is NOT install-scoped: the v0.25.0 acceptance
+	// round proved that an uninstall can leave it in place with its
+	// annotation (the marker was found on the ServiceAccount of the
+	// REinstall, where it kept the enabler down until an admin
+	// hand-bootstrapped a KubuSanStorage CR - the wizard simply did not
+	// exist).  The Deployment is the honest scope, for the very reason
+	// releaseOnShutdown reads it: a full reinstall deletes and
+	// recreates it together with the CSV or the kustomize manifests
+	// (new UID), while an upgrade rolls the pods under the live
+	// Deployment (same UID - and with it a release that is still meant
+	// to hold).  A marker whose stamp does not match the running
+	// install is a ghost from an install that is gone and reads as
+	// "not released", the bare unstamped "released" of every operator
+	// before #508 included.  That is the deliberate bias for the
+	// upgrade transition: honouring the unstamped value would keep the
+	// bug alive for exactly the reinstall the issue reports, while
+	// re-arming a released pre-#508 operator once on upgrade merely
+	// shows the wizard - what a fresh install serves anyway, and
+	// deleting the LAST CR releases again.
 	consoleIntegrationAnnotation = "kubusan.io/console-integration" //nolint:gosec // G101: annotation key, not a credential
 	consoleIntegrationReleased   = "released"
 	consoleIntegrationEnabled    = "enabled"
-	consoleIntegrationMarkerName = "cluster-controller-manager"
+	// consoleIntegrationReleasedPrefix separates the released keyword
+	// from the install stamp in the marker value (issue #508; see the
+	// annotation comment).  Only values of exactly this shape with the
+	// running install's UID read as released.
+	consoleIntegrationReleasedPrefix = consoleIntegrationReleased + "/"
+	consoleIntegrationMarkerName     = "cluster-controller-manager"
 )
 
 // The enabler also releases the plugin on uninstall shutdown (issue
@@ -260,9 +288,11 @@ func (e *ConsolePluginEnabler) pass(ctx context.Context) (bool, error) {
 	if !present {
 		return false, nil
 	}
-	// Release marker (issue #469): the last KubuSanStorage deletion
-	// stands the plugin down, and the enabler must not undo it on the
-	// next pass. While released it keeps the end state enforced (a
+	// Release marker (issue #469, install-scoped since #508): the last
+	// KubuSanStorage deletion of THIS install stands the plugin down,
+	// and the enabler must not undo it on the next pass - while a
+	// marker stamped by an install that is gone must not keep a fresh
+	// install down.  While released it keeps the end state enforced (a
 	// manual re-add of the CR is removed again) and touches nothing
 	// else.
 	released, err := consoleIntegrationIsReleased(ctx, e.Client, e.Namespace)
@@ -616,22 +646,60 @@ func (e *ConsolePluginEnabler) releaseOnShutdown(logger logr.Logger) {
 	}
 }
 
+// consoleInstallStamp returns the identity of the running install: the UID
+// of the operator's own cluster-controller-manager Deployment.  A full
+// reinstall deletes and recreates that object (with the CSV under OLM,
+// with the manifests under kustomize), so it mints a new UID per install,
+// while an upgrade rolls the pods under the live object and keeps the UID
+// - exactly the lifetime the console integration release marker must be
+// scoped to (issue #508; see consoleIntegrationAnnotation).  The enabler
+// already GETs this Deployment every pass for the image, so the RBAC is
+// in place on both install paths.
+func consoleInstallStamp(ctx context.Context, cl client.Client, namespace string) (string, error) {
+	dep := &appsv1.Deployment{}
+	key := client.ObjectKey{Namespace: namespace, Name: consoleOperatorDeploymentName}
+	if err := cl.Get(ctx, key, dep); err != nil {
+		return "", fmt.Errorf("reading operator deployment %s for the console-integration install stamp: %w", key, err)
+	}
+	return string(dep.UID), nil
+}
+
 // consoleIntegrationIsReleased reports the marker state from the
-// operator's own ServiceAccount. A missing SA or missing annotation
-// reads as "not released" (fresh install, or an install that never
-// went through a release).
+// operator's own ServiceAccount, honouring only the part of it that
+// belongs to THIS install (issue #508): a released marker counts only
+// when its stamp equals the running operator Deployment's UID.  A
+// missing SA, a missing annotation or an "enabled" value reads as "not
+// released" (fresh install, or an install that never went through a
+// release) - and so does every other released value, be it the stamp of
+// an install that is gone or the bare, unstamped "released" written by an
+// operator before #508: an unmatchable stamp is a ghost, and a wizard
+// coming back is the recoverable direction (deleting the LAST CR releases
+// again; see the annotation comment for why ghosts must win).  Only the
+// armed and unstamped paths skip the Deployment read; every value shaped
+// like a stamp pays one GET to be believed.
 func consoleIntegrationIsReleased(ctx context.Context, cl client.Client, namespace string) (bool, error) {
 	sa := &corev1.ServiceAccount{}
 	key := client.ObjectKey{Namespace: namespace, Name: consoleIntegrationMarkerName}
 	if err := cl.Get(ctx, key, sa); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	return sa.Annotations[consoleIntegrationAnnotation] == consoleIntegrationReleased, nil
+	value := sa.Annotations[consoleIntegrationAnnotation]
+	if !strings.HasPrefix(value, consoleIntegrationReleasedPrefix) {
+		return false, nil // enabled, absent, or a ghost stamp
+	}
+	stamp, err := consoleInstallStamp(ctx, cl, namespace)
+	if err != nil {
+		return false, err
+	}
+	return value == consoleIntegrationReleasedPrefix+stamp, nil
 }
 
-// setConsoleIntegrationMarker writes the release marker; value is one
-// of consoleIntegrationReleased / consoleIntegrationEnabled. A missing
-// ServiceAccount (nothing to mark, e.g. test rigs) is not an error.
+// setConsoleIntegrationMarker writes the release marker; value is the
+// armed consoleIntegrationEnabled or the install-stamped
+// consoleIntegrationReleasedPrefix + install UID the callers compose
+// (issue #508; the grammar lives with consoleIntegrationIsReleased).  A
+// missing ServiceAccount (nothing to mark, e.g. test rigs) is not an
+// error.
 func setConsoleIntegrationMarker(ctx context.Context, cl client.Client, namespace, value string) error {
 	sa := &corev1.ServiceAccount{}
 	key := client.ObjectKey{Namespace: namespace, Name: consoleIntegrationMarkerName}
