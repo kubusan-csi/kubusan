@@ -26,6 +26,7 @@ metadata:
       "kubusan", "volumeName": "example-volume", "mode": "Create", "requestedSizeBytes":
       1073741824}}, {"apiVersion": "kubusan.io/v1alpha1", "kind": "KubuSanDeviceInventory",
       "metadata": {"name": "device-inventory"}, "spec": {}}]'
+    operatorframework.io/suggested-namespace: kubusan-system
     capabilities: Seamless Upgrades
     categories: Storage
     certified: 'false'

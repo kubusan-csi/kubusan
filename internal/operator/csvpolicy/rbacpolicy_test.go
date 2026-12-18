@@ -340,4 +340,12 @@ func TestCSVInstallModes(t *testing.T) {
 	if supported["MultiNamespace"] {
 		t.Error("MultiNamespace must stay false")
 	}
+	// OwnNamespace-only alone does NOT pre-select a namespace in the
+	// console (live UAT for issue #485): the install page needs the CSV
+	// annotation operatorframework.io/suggested-namespace, or the admin
+	// faces an empty dropdown and a manual "Create Project".
+	annotations, _ := csv["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if got := annotations["operatorframework.io/suggested-namespace"]; got != "kubusan-system" {
+		t.Errorf("suggested-namespace must be kubusan-system (issue #485), got %v", got)
+	}
 }
