@@ -10,7 +10,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  STORAGE,
   TUNING_DEFAULTS,
+  classConflictWarning,
+  crListPath,
   devicesFrom,
   ensureStorageClasses,
   isAlreadyExists,
@@ -323,4 +326,36 @@ test("ensureStorageClasses reports failure when an AlreadyExists class cannot be
   // The detail carries BOTH why we looked and why looking failed.
   assert.match((results[0] as { detail: string }).detail, /read.*back failed/i);
   assert.match((results[0] as { detail: string }).detail, /forbidden/);
+});
+
+test("crListPath builds the console's group~version~plural list route", () => {
+  // Issue #518: the bare plural (/k8s/ns/<ns>/kubusanstorages) is NOT
+  // a console route — custom resources resolve through the
+  // group~version~plural model reference, the form the overview
+  // health popup links carry too.
+  assert.equal(
+    crListPath(STORAGE, "kubusan-system"),
+    "/k8s/ns/kubusan-system/kubusan.io~v1alpha1~kubusanstorages"
+  );
+});
+
+test("classConflictWarning names the classes and the way out (issue #518)", () => {
+  const text = classConflictWarning([
+    {
+      name: "kubusan-storage-linear",
+      detail: "parameter “lvmVolumeGroup” is “test-vg1”, this form writes “test-vg2”",
+    },
+    {
+      name: "kubusan-storage-thin",
+      detail: "parameter “lvmVolumeGroup” is “test-vg1”, this form writes “test-vg2”",
+    },
+  ]);
+  assert.match(text, /kept untouched and NOT overwritten/);
+  assert.match(text, /kubusan-storage-linear \(parameter/);
+  assert.match(text, /kubusan-storage-thin/);
+  // The live-UAT way out: class names follow the resource name 1:1,
+  // so a separate setup needs a new name (or deleting unused classes).
+  assert.match(text, /StorageClass names follow this resource's name/);
+  assert.match(text, /give it a new name \(which generates its own classes\)/);
+  assert.match(text, /delete the old classes with kubectl when no volume uses them anymore/);
 });
