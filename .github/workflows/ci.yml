@@ -317,6 +317,16 @@ jobs:
             exit 1
           }
 
+      # The drift check above can only prove the COMMITTED cut regenerates
+      # byte-identically; it cannot see prerelease modes.  Issue #506 (the
+      # v0.25.0-rc1 lab bundle shipped without relatedImages and every
+      # node pod ErrImagePulled the embedded tag): pin that every
+      # generated CSV, final or rc, carries the kubusan relatedImages
+      # entry equal to the pinned deployment images.  Needs the
+      # python3+PyYAML installed above.
+      - name: Bundle generator invariant selftest
+        run: python3 hack/test_generate_bundle.py
+
   # release.sh must keep working on main: it is the release.  Run it
   # as --dry-run against the version the beta line rolls into (the
   # current Makefile pin stripped of its prerelease suffix, else
