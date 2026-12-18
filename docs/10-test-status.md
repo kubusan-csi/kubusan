@@ -173,6 +173,62 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest acceptance — v0.25.0 (2026-12-18, targeted: upgrade proof + console UAT)
+
+**Verdict: GREEN (scoped).** v0.25.0's content is operator, bundle,
+console-plugin and test scope; the operand data path is a pure version
+re-pin since v0.24.1 (`git diff v0.24.1..HEAD` over `cmd/`,
+`internal/cli`, `internal/nbd` and the embedded manifests touches only
+version labels and image pins), so the full pod/VM canon was
+deliberately not re-run — the v0.24.x canon (above) still covers the
+data path, and every PR of the release range ran the CI unit/lint jobs.
+
+**OLM upgrade proof (`tests/olm-upgrade.sh`, formal run 25, PASS from
+zero state).** On the wiped trio the test created the VG through the
+operand node executor, installed v0.24.1 through OLM from a lab catalog
+index, wrote data, upgraded to the v0.25.0 bundle (InstallPlan approved
+explicitly) and re-verified: data checksum identical across the upgrade
+(sha256 2544bbbf…), operand and all three node DaemonSets rolled onto
+the new image, no volume disruption. The first live runs fixed five
+script walls, each upstreamed as its own green PR (#499 read-EOF on the
+empty DS-status window under `set -e`, #500 per-field readiness
+normalisation, #501 VG creation through the node-controller-manager pod
+rather than the lockd container — no `host_id` there, #502
+group-qualified `subscription.operators.coreos.com` because the lab's
+ACM hub resolves the bare name, #505 explicit upgrade-plan approval
+plus the rc-bundle relatedImages shim). This is the evidence behind the
+"Seamless Upgrades" capability claim (issue #482).
+
+**Console UAT (OperatorHub install + setup wizard).**
+- *Install (issue #485):* the install page offers OwnNamespace only —
+  no forced install-mode choice. The namespace is however NOT
+  pre-selected: the recommended-namespace UX of other operators needs
+  the CSV annotation `operatorframework.io/suggested-namespace`, which
+  the generator never emitted; fixed with #507 (generator + committed
+  CSV + csvpolicy pin) and effective from the bundle generated for this
+  release onward.
+- *TLS in the setup form (issue #488):* full chain verified live — the
+  wizard checkbox wrote `KubuSanConfig kubusan` (`nbdTLS: enabled`)
+  with the same submit, the operator generated the `kubusan-nbd-tls`
+  Secret on its own, the node workload gained the TLS mounts plus
+  `KUBUSAN_NBD_TLS=enabled`, the host's qemu-storage-daemon runs with
+  `tls-creds-x509,endpoint=server`, and the first PVC provisioned and
+  mounted over the encrypted export. RWX requests are refused for
+  Filesystem volumes by design (clean InvalidArgument).
+- *Wizard findings filed from the session:* the released-marker of the
+  console integration survives an uninstall, so a reinstall cannot
+  reach the wizard until a CR is hand-bootstrapped (#508); the generic
+  CRD form shows tuning parameters the wizard hides (#509); recreating
+  a setup whose generated StorageClasses still exist warns
+  "StorageClass creation failed" instead of adopting them (#510).
+
+**Known caveats, stated honestly.** The rc1 bundle in the lab catalog
+lacked `relatedImages` (issue #506) — reproduced live as the expected
+operand ImagePullBackOff and shimmed with `RELATED_IMAGE_KUBUSAN` on
+the CSV; the proper bundle this release carries them. Flipping the TLS
+gate on a RUNNING cluster (drain handshake) was not exercised — that
+cutover proof remains tracked on #374.
+
 ## Latest full acceptance — v0.24.0 (2026-12-16, image v0.24.0-rc4, reruns on rc5)
 
 **Verdict: GREEN with two failures re-verified green on targeted
