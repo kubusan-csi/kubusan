@@ -3,7 +3,10 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## v0.25.2 — 2026-12-18
+
+The second patch of the 0.25 series, from the maintainer click-through
+of v0.25.1: three console findings fixed, no data-path change.
 
 ### Fixed
 
@@ -21,6 +24,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   leftover marker from a v0.25.x install — including the
   install-scoped `released/<uid>` grammar of issue #508 — is ignored
   and opportunistically cleared by the enabler.
+
+- **Setup wizard preflights Create** (issue #520): the resource name,
+  the volume group's claim by another setup, and existing generated
+  StorageClasses that diverge from the form are now checked BEFORE
+  anything is created - a hit is an in-place error and nothing is
+  written. Reusing a resource name with a different vgName used to
+  create the CR first and warn afterwards, leaving the setup's 1:1-
+  named classes provisioning from the old volume group. Equivalent
+  classes still adopt silently (issue #510).
+- **Wizard readability and placement** (issue #518): clickable control
+  labels are bold, the "Advanced (tuning)" section sits at the END of
+  the form (common path first), the confirmation link opens the
+  console's actual custom-resource list route instead of an empty
+  view, and the class-conflict warning names the way out (a new
+  resource name generates its own classes).
+
+### Docs
+
+- Getting Started now tells the admin to wait for the KubuSAN nav
+  item after an operator install before using "Create" (issue #519) -
+  during the console's rollout window the button still lands on the
+  generic CRD form.
 
 ## v0.25.1 — 2026-12-18
 
