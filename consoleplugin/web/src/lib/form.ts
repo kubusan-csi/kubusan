@@ -235,6 +235,37 @@ export interface DeviceSelection {
   allow: boolean;
 }
 
+// --- Advanced (tuning) knobs (issue #509) ----------------------------------
+//
+// The device-inventory wizard must cover the same surface as the
+// generic CRD form, so it re-offers every user-settable KubuSanStorage
+// knob except the ones covered elsewhere (vgName, devices,
+// enableSetup).  These are the built-in defaults, mirrored from the Go
+// single source of truth (api/v1alpha1/kubusanstorage_types.go now
+// states each default in its field description): metadataSize is the
+// kubebuilder default; autoextendInterval/Threshold/Percent are
+// autoextend.Default{Interval,Threshold,Percent}
+// (internal/manager/node/autoextend); hostCmdTimeout is
+// config.DefaultHostCmdTimeout (internal/common/config).  Keep these
+// in sync when the Go constants move.
+//
+// The wizard PRE-FILLS every field with its default and names the
+// default in the help text, so leaving a field empty visibly selects
+// the default.  On submit, specFrom only writes fields that DEVIATE
+// from the default: the CRD/operand defaults then still apply
+// server-side, and — the load-bearing part for tuning — an unset
+// tuning field never injects a KUBUSAN_* environment override
+// (issue #131), so pre-filled defaults do not silently pin the
+// env-var fallback.
+export const TUNING_DEFAULTS = {
+  metadataSize: "64",
+  autoextendDisabled: false,
+  autoextendInterval: "30s",
+  autoextendThreshold: "95",
+  autoextendPercent: "20",
+  hostCmdTimeout: "300s",
+} as const;
+
 // The whole form state (validation input).
 export interface FormState {
   name: string;
@@ -243,6 +274,11 @@ export interface FormState {
   metadataSize: string;
   enableSetup: boolean;
   devices: SubmittedDevice[];
+  autoextendDisabled: boolean;
+  autoextendInterval: string;
+  autoextendThreshold: string;
+  autoextendPercent: string;
+  hostCmdTimeout: string;
 }
 
 // devicesFrom collects the submitted spec.devices entries from the
@@ -261,6 +297,13 @@ export function devicesFrom(
     });
   return devices;
 }
+
+// A Go duration string as metav1.Duration (and the KUBUSAN_* fallback)
+// parses it: one or more <number><unit> components, e.g. "30s", "2m",
+// "1h30m".  The API server accepts any string here (metav1.Duration
+// has no schema pattern) and the operator drops unparseable values at
+// the workload, so the form refuses them up front instead.
+export const DURATION_PATTERN = /^(\d+(\.\d+)?(ns|µs|us|ms|s|m|h))+$/;
 
 // validateForm returns human-readable problems, empty when the state
 // would survive CRD validation.
@@ -286,6 +329,24 @@ export function validateForm(state: FormState): string[] {
       problems.push("metadataSize must be a whole number between 8 and 4096 (MiB)");
     }
   }
+  // Tuning validation mirrors the CRD (issue #509): empty is always
+  // fine (the documented default applies), a set value must survive
+  // the schema and CEL checks.
+  ["autoextendThreshold", "autoextendPercent"].forEach((field) => {
+    const value = state[field as "autoextendThreshold" | "autoextendPercent"];
+    if (value) {
+      const n = Number(value);
+      if (!/^[0-9]+$/.test(value) || n < 1 || n > 100) {
+        problems.push(field + " must be a whole number between 1 and 100 (percent)");
+      }
+    }
+  });
+  ["autoextendInterval", "hostCmdTimeout"].forEach((field) => {
+    const value = state[field as "autoextendInterval" | "hostCmdTimeout"];
+    if (value && !DURATION_PATTERN.test(value)) {
+      problems.push(field + ' must be a duration like "30s" or "2m"');
+    }
+  });
   (state.devices || []).forEach((d) => {
     if (!d.wwid || d.wwid.length > 128 || !WWID_PATTERN.test(d.wwid)) {
       problems.push("'" + d.wwid + "' is not a valid storage device id");
@@ -305,6 +366,30 @@ export function specFrom(state: FormState): Record<string, unknown> {
   }
   if (state.enableSetup) {
     spec.enableSetup = true;
+  }
+  // Tuning: only deviating fields are written (see TUNING_DEFAULTS) —
+  // a field left at its default (or emptied) stays unset in the CR, so
+  // it never injects a KUBUSAN_* environment override and the
+  // server-side default remains the single live definition (issue
+  // #131 discipline behind the issue #509 pre-fill).
+  const tuning: Record<string, unknown> = {};
+  if (state.autoextendDisabled) {
+    tuning.autoextendDisabled = true;
+  }
+  if (state.autoextendInterval && state.autoextendInterval !== TUNING_DEFAULTS.autoextendInterval) {
+    tuning.autoextendInterval = state.autoextendInterval;
+  }
+  if (state.autoextendThreshold && Number(state.autoextendThreshold) !== Number(TUNING_DEFAULTS.autoextendThreshold)) {
+    tuning.autoextendThreshold = Number(state.autoextendThreshold);
+  }
+  if (state.autoextendPercent && Number(state.autoextendPercent) !== Number(TUNING_DEFAULTS.autoextendPercent)) {
+    tuning.autoextendPercent = Number(state.autoextendPercent);
+  }
+  if (state.hostCmdTimeout && state.hostCmdTimeout !== TUNING_DEFAULTS.hostCmdTimeout) {
+    tuning.hostCmdTimeout = state.hostCmdTimeout;
+  }
+  if (Object.keys(tuning).length) {
+    spec.tuning = tuning;
   }
   return spec;
 }

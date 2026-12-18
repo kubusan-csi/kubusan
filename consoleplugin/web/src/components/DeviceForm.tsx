@@ -55,6 +55,17 @@
 // non-admin hits without storageclasses.create) keeps the old,
 // still-correct permission guidance.
 //
+// Issue #509: the generic CRD form is the fallback path, so the
+// wizard must cover the WHOLE user-settable spec surface.  Everything
+// except vgName/devices/enableSetup (covered above) now lives in an
+// "Advanced (tuning)" collapsible: metadataSize plus the five
+// spec.tuning knobs.  Every field is PRE-FILLED with its built-in
+// default (lib/form.ts TUNING_DEFAULTS, mirrored from the Go
+// doc-comment defaults) and its help text names that default, so
+// leaving a field blank is visibly a choice of the default — and
+// specFrom then leaves it out of the CR, keeping the server-side
+// default (and the KUBUSAN_* env fallback behind it) live.
+//
 // Issue #488: the form also offers the NBD data path TLS choice
 // (shape "b" of the issue).  A ticked box folds the KubuSanConfig
 // singleton write into the SAME submit as the storage create - no
@@ -78,6 +89,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  ExpandableSection,
   Form,
   FormGroup,
   Label,
@@ -114,6 +126,7 @@ import {
   DEFAULT_NAMESPACE,
   INVENTORY,
   STORAGE,
+  TUNING_DEFAULTS,
   devicesFrom,
   ensureStorageClasses,
   errorDetail,
@@ -225,7 +238,15 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
 
   const [crName, setCrName] = useState(DEFAULT_CR_NAME);
   const [vgName, setVgName] = useState("");
-  const [metadataSize, setMetadataSize] = useState("");
+  // The tuning fields start at their documented defaults (issue
+  // #509): a visible default plus help text naming it makes "leave it
+  // alone" and "choose the default" the same honest gesture.
+  const [metadataSize, setMetadataSize] = useState<string>(TUNING_DEFAULTS.metadataSize);
+  const [autoextendDisabled, setAutoextendDisabled] = useState<boolean>(TUNING_DEFAULTS.autoextendDisabled);
+  const [autoextendInterval, setAutoextendInterval] = useState<string>(TUNING_DEFAULTS.autoextendInterval);
+  const [autoextendThreshold, setAutoextendThreshold] = useState<string>(TUNING_DEFAULTS.autoextendThreshold);
+  const [autoextendPercent, setAutoextendPercent] = useState<string>(TUNING_DEFAULTS.autoextendPercent);
+  const [hostCmdTimeout, setHostCmdTimeout] = useState<string>(TUNING_DEFAULTS.hostCmdTimeout);
   // Onboarding authorisation defaults ON: the form's whole purpose is
   // the guided create (un-ticking keeps the resource read-only, and
   // nothing mutates without declared devices either way).
@@ -267,6 +288,11 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     metadataSize,
     enableSetup,
     devices,
+    autoextendDisabled,
+    autoextendInterval,
+    autoextendThreshold,
+    autoextendPercent,
+    hostCmdTimeout,
   };
 
   function toggleDevice(wwid: string, selected: boolean) {
@@ -478,17 +504,94 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           onChange={(_e, value) => setVgName(value)}
         />
       </FormGroup>
-      <FormGroup label="LVM metadata area size, MiB (optional)">
-        <TextInput
-          aria-label="metadata size in MiB"
-          type="number"
-          min={8}
-          max={4096}
-          placeholder="64"
-          value={metadataSize}
-          onChange={(_e, value) => setMetadataSize(value)}
+      {/* Issue #509: the generic CRD form is the fallback path, so
+          the wizard covers the whole user-settable spec surface.
+          Everything except vgName/devices/enableSetup (handled above)
+          lives here, pre-filled with the documented defaults. */}
+      <ExpandableSection toggleText="Advanced (tuning)">
+        <p>
+          Every field below is pre-filled with its default and repeats
+          that default in the help text, so leaving a field alone (or
+          emptying it) visibly selects the default — and a field at
+          its default is not written to the resource, keeping the
+          operator&rsquo;s built-in default and its documented
+          environment-variable fallback the live definition.
+        </p>
+        <FormGroup label="LVM metadata area size, MiB (spec.metadataSize)">
+          <TextInput
+            aria-label="metadata size in MiB"
+            type="number"
+            min={8}
+            max={4096}
+            value={metadataSize}
+            onChange={(_e, value) => setMetadataSize(value)}
+          />
+          <p>
+            The metadata area vgcreate carves out on every device;
+            defaults to 64 MiB.  Applies when the volume group is
+            created and cannot change afterwards (8–4096).
+          </p>
+        </FormGroup>
+        <Checkbox
+          id="kubusan-autoextend-disabled"
+          label="Turn off the thin-pool autoextend watcher (spec.tuning.autoextendDisabled)"
+          isChecked={autoextendDisabled}
+          onChange={(_e, checked) => setAutoextendDisabled(checked)}
         />
-      </FormGroup>
+        <p>Defaults to off: the watcher keeps thin pools growing on their own.</p>
+        <FormGroup label="Autoextend check interval (spec.tuning.autoextendInterval)">
+          <TextInput
+            aria-label="autoextend check interval"
+            value={autoextendInterval}
+            placeholder="30s"
+            onChange={(_e, value) => setAutoextendInterval(value)}
+          />
+          <p>
+            How often the watcher evaluates pool usage; defaults to
+            30s (a duration like 45s, 2m or 1h30m).
+          </p>
+        </FormGroup>
+        <FormGroup label="Autoextend threshold, percent (spec.tuning.autoextendThreshold)">
+          <TextInput
+            aria-label="autoextend threshold percent"
+            type="number"
+            min={1}
+            max={100}
+            value={autoextendThreshold}
+            onChange={(_e, value) => setAutoextendThreshold(value)}
+          />
+          <p>
+            Pool usage percentage at which autoextend fires (1–100);
+            defaults to 95.
+          </p>
+        </FormGroup>
+        <FormGroup label="Autoextend growth, percent (spec.tuning.autoextendPercent)">
+          <TextInput
+            aria-label="autoextend growth percent"
+            type="number"
+            min={1}
+            max={100}
+            value={autoextendPercent}
+            onChange={(_e, value) => setAutoextendPercent(value)}
+          />
+          <p>
+            How much the pool grows per extension, percent of its
+            current size (1–100); defaults to 20.
+          </p>
+        </FormGroup>
+        <FormGroup label="Host command timeout (spec.tuning.hostCmdTimeout)">
+          <TextInput
+            aria-label="host command timeout"
+            value={hostCmdTimeout}
+            placeholder="300s"
+            onChange={(_e, value) => setHostCmdTimeout(value)}
+          />
+          <p>
+            Upper bound for one host command execution before it is
+            killed; defaults to 300s (a duration like 90s or 5m).
+          </p>
+        </FormGroup>
+      </ExpandableSection>
       <Checkbox
         id="kubusan-enable-setup"
         label="Authorize onboarding actions (spec.enableSetup)"
