@@ -202,8 +202,14 @@ wait_csv "$prev_csv" 420
 # the lockd DS uses the OnDelete strategy, which rollout rejects.
 waited=0
 while [ "$waited" -lt 300 ]; do
-  read -r ready desired < <(kubectl -n "$ns" get ds kubusan-lockd \
-    -o jsonpath='{.status.numberReady} {.status.desiredNumberScheduled}' 2>/dev/null || echo "0 0")
+  # Command substitution, not read: the DS exists seconds after the CSV
+  # succeeds but its .status is still {} - jsonpath prints NOTHING then,
+  # a read over the empty stream hits EOF and returns non-zero, which
+  # set -e turns into a silent exit one line after the CSV succeeded.
+  vals="$(kubectl -n "$ns" get ds kubusan-lockd \
+    -o jsonpath='{.status.numberReady} {.status.desiredNumberScheduled}' 2>/dev/null || true)"
+  ready="${vals%% *}"; desired="${vals##* }"
+  case "$ready $desired" in *[!0-9]*) ready=0; desired=0 ;; esac
   [ "$desired" -gt 0 ] && [ "$ready" -ge "$desired" ] && break
   sleep 10; waited=$((waited + 10))
 done
