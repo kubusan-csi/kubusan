@@ -250,6 +250,153 @@ export function classConflictWarning(
   );
 }
 
+// --- Pre-submit conflict checks (issue #520) --------------------------------
+//
+// The wizard used to submit FIRST and report conflicts AFTER: reusing
+// a resource name whose previous setup's StorageClasses still pointed
+// at the old VG CREATED the new CR (new vgName) and only then warned
+// that the old classes were kept — a half-wired state no warning can
+// undo (the setup manages vg2 while its 1:1-named classes provision
+// from vg1).  Create must therefore validate BEFORE creating
+// anything, and "do nothing" on any hit:
+//
+//   1. the resource NAME is not taken by a KubuSANStorage in the
+//      target namespace;
+//   2. the VG is not claimed by ANOTHER KubuSANStorage CR in the same
+//      namespace (an on-disk VG claimed by no CR stays legal — the
+//      documented docs/1 flow has the admin create the VG and the
+//      first CR claim it; OwnNamespace install, so same-namespace
+//      CRs are the whole claiming set);
+//   3. an already-existing generated class <name>-linear/-thin must
+//      be EQUIVALENT to this form under issue #510's adoption
+//      comparison (storageClassConflicts); a divergence is an upfront
+//      error, not a post-create warning.  An equivalent class is NOT
+//      a hit: the silent-adoption path keeps working (the create
+//      still answers 409 and ensureStorageClasses adopts).
+//
+// All checks are plain GET/LIST through the injected callbacks (the
+// component wires them to k8sList/k8sGet; node:test drives the whole
+// decision chain without the SDK).  The function NEVER writes: the
+// real create calls stay the component's job and the racy backstop.
+// A read that fails for a non-absence reason (403, outage) is a hit
+// of kind "read" — without proof the checks cannot promise "no
+// conflict", so Create still does nothing and says why.
+
+// A listed KubuSANStorage, typed down to the two fields the checks
+// read (loose so node:test can feed plain fixtures).
+export interface StorageLike {
+  metadata?: { name?: string };
+  spec?: { vgName?: string };
+}
+
+// One pre-flight hit: which rule tripped plus the full sentence for
+// the alert.
+export interface PreflightHit {
+  kind: "name" | "vg" | "class" | "read";
+  message: string;
+}
+
+export type PreflightVerdict = { ok: true } | { ok: false; hits: PreflightHit[] };
+
+// nameInUseMessage is the single wording for "this name is taken" —
+// both the pre-flight hit and the racy 409 backstop on the create
+// surface it (the backstop must not read like a raw error).
+export function nameInUseMessage(name: string, namespace: string): string {
+  return (
+    `The name “${name}” is already in use by a KubuSANStorage in ${namespace}. ` +
+    "A setup's StorageClasses are named after it, so a separate setup needs a different name (which generates its own class pair). Nothing was created."
+  );
+}
+
+// vgClaimedMessage names the claiming resource (rule 2).
+function vgClaimedMessage(vgName: string, claimant: string, namespace: string): string {
+  return (
+    `Volume group “${vgName}” is already managed by the KubuSANStorage “${claimant}” in ${namespace} — one volume group is served by exactly one resource. ` +
+    "Choose a different volume group or edit that resource. Nothing was created."
+  );
+}
+
+// classConflictMessage reuses #510's diff sentences for rule 3.
+function classConflictMessage(className: string, diffs: string[]): string {
+  return (
+    `The StorageClass “${className}” already exists and differs from what this form writes (${diffs.join("; ")}). ` +
+    "Align it with kubectl (or delete it when no volume uses it), or give this setup a different name, which generates its own classes. Nothing was created."
+  );
+}
+
+// preflightCreate runs the three checks for a would-be submit.
+// `withClasses` is the component's verdict on whether the class step
+// would run at all (checkbox ticked and not an extend-existing-VG
+// flow) — outside that case the form never touches the classes, so
+// divergent ones are no concern here.  listStorages lists the
+// KubuSANStorages of the target namespace; getClass resolves an
+// existing StorageClass or undefined when it is absent (404), and
+// rejects on any real failure.  The returned verdict lists every hit
+// (checks do not short-circuit — the user sees all conflicts at
+// once); ok means the submit may proceed.
+export async function preflightCreate(
+  state: Pick<FormState, "name" | "namespace" | "vgName">,
+  withClasses: boolean,
+  listStorages: () => Promise<StorageLike[]>,
+  getClass: (name: string) => Promise<StorageClassLike | undefined>
+): Promise<PreflightVerdict> {
+  const hits: PreflightHit[] = [];
+  let storages: StorageLike[];
+  try {
+    storages = (await listStorages()) || [];
+  } catch (err) {
+    hits.push({
+      kind: "read",
+      message:
+        `Could not list the KubuSANStorages in ${state.namespace} (${errorDetail(err)}) — name and volume-group conflicts cannot be checked. ` +
+        "Nothing was created; the signed-in user needs kubusanstorages list.",
+    });
+    storages = [];
+  }
+  storages.forEach((s) => {
+    const other = (s && s.metadata && s.metadata.name) || "";
+    if (other === state.name) {
+      hits.push({ kind: "name", message: nameInUseMessage(state.name, state.namespace) });
+    } else if (s && s.spec && s.spec.vgName === state.vgName) {
+      hits.push({ kind: "vg", message: vgClaimedMessage(state.vgName, other, state.namespace) });
+    }
+  });
+  if (withClasses) {
+    const classHits = await Promise.all(
+      storageClassDocs(state.name, state.vgName).map(async (doc): Promise<PreflightHit | undefined> => {
+        const meta = (doc && doc.metadata) || {};
+        const className = String((meta as { name?: unknown }).name || "");
+        let existing: StorageClassLike | undefined;
+        try {
+          existing = await getClass(className);
+        } catch (err) {
+          return {
+            kind: "read",
+            message:
+              `Could not read the StorageClass “${className}” (${errorDetail(err)}) — it cannot be checked against what this form writes. ` +
+              "Nothing was created.",
+          };
+        }
+        if (!existing) {
+          return undefined;
+        }
+        const diffs = storageClassConflicts(existing, doc as StorageClassLike);
+        if (!diffs.length) {
+          // Equivalent: today's silent adoption (#510) stays the path.
+          return undefined;
+        }
+        return { kind: "class", message: classConflictMessage(className, diffs) };
+      })
+    );
+    classHits.forEach((hit) => {
+      if (hit) {
+        hits.push(hit);
+      }
+    });
+  }
+  return hits.length ? { ok: false, hits } : { ok: true };
+}
+
 // CRD validation patterns mirrored from the Go types so the form
 // refuses what the API server would refuse anyway.
 export const WWID_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._:-]*$/;

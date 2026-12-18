@@ -17,11 +17,16 @@ import {
   devicesFrom,
   ensureStorageClasses,
   isAlreadyExists,
+  nameInUseMessage,
+  preflightCreate,
   specFrom,
   storageClassConflicts,
   storageClassDocs,
   validateForm,
   type FormState,
+  type PreflightVerdict,
+  type StorageClassLike,
+  type StorageLike,
 } from "./form.ts";
 
 test("devicesFrom collects selected inventories, keeping the content flag", () => {
@@ -358,4 +363,225 @@ test("classConflictWarning names the classes and the way out (issue #518)", () =
   assert.match(text, /StorageClass names follow this resource's name/);
   assert.match(text, /give it a new name \(which generates its own classes\)/);
   assert.match(text, /delete the old classes with kubectl when no volume uses them anymore/);
+});
+
+// --- Pre-submit conflict checks (issue #520) --------------------------------
+
+// The acceptance fixtures mirror the live repro: a reused name whose
+// old classes still point at test-vg1 while the form writes test-vg2.
+function preflightFixture(over: Partial<FormState> = {}): FormState {
+  return tuningState({
+    name: "kubusan-storage",
+    namespace: "kubusan-system",
+    vgName: "test-vg2",
+    ...over,
+  });
+}
+
+// The class documents a live wizard run wrote for kubusan-storage /
+// test-vg1, exactly as the API server would return them (defaults
+// present, plus a 409-throwing fake create — the #510 backstop the
+// real submit still uses for classes).
+function classesFor(vg: string, mode: string): StorageClassLike {
+  return {
+    provisioner: "kubusan.io",
+    parameters: { lvmVolumeGroup: vg, mode: mode },
+    reclaimPolicy: "Delete",
+  };
+}
+
+// Runs the component's exact submit order over injected fixtures:
+// preflight FIRST, and the writes (CR create, then the #510 class
+// step) only when the verdict is clean.  Every create call is
+// recorded so each error path can assert it stayed at zero.
+async function submitLikeForm(
+  state: FormState,
+  withClasses: boolean,
+  fixtures: {
+    storages?: StorageLike[];
+    classes?: Record<string, StorageClassLike | undefined>;
+    listError?: unknown;
+    classGetError?: unknown;
+  }
+): Promise<{
+  verdict: PreflightVerdict;
+  creates: string[];
+  outcomes: Array<{ name: string; status: string }>;
+}> {
+  const creates: string[] = [];
+  const verdict = await preflightCreate(
+    state,
+    withClasses,
+    () =>
+      fixtures.listError !== undefined
+        ? Promise.reject(fixtures.listError)
+        : Promise.resolve(fixtures.storages || []),
+    (name) =>
+      fixtures.classGetError !== undefined
+        ? Promise.reject(fixtures.classGetError)
+        : Promise.resolve(fixtures.classes ? fixtures.classes[name] : undefined)
+  );
+  if (!verdict.ok) {
+    return { verdict, creates, outcomes: [] };
+  }
+  creates.push(state.name); // the KubuSanStorage create
+  const outcomes = withClasses
+    ? await ensureStorageClasses(
+        storageClassDocs(state.name, state.vgName),
+        (doc) => {
+          const n = String((doc.metadata as { name: string }).name);
+          creates.push(n);
+          return fixtures.classes && fixtures.classes[n]
+            ? Promise.reject({ status: 409, reason: "AlreadyExists" })
+            : Promise.resolve({});
+        },
+        (n) => Promise.resolve(fixtures.classes ? fixtures.classes[n] : undefined)
+      )
+    : [];
+  return { verdict, creates, outcomes };
+}
+
+const bothModes = (vg: string) => ({
+  "kubusan-storage-linear": classesFor(vg, "Linear"),
+  "kubusan-storage-thin": classesFor(vg, "Thin"),
+});
+
+test("(a) an existing name errors with no create call", async () => {
+  const run = await submitLikeForm(
+    preflightFixture(),
+    true,
+    { storages: [{ metadata: { name: "kubusan-storage" }, spec: { vgName: "test-vg1" } }] }
+  );
+  assert.equal(run.verdict.ok, false);
+  const hits = (run.verdict as { hits: Array<{ kind: string; message: string }> }).hits;
+  assert.deepEqual(hits.map((h) => h.kind), ["name"]);
+  assert.match(hits[0].message, /already in use/);
+  assert.match(hits[0].message, /kubusan-storage/);
+  // The 409 backstop uses the SAME sentence (no raw status blob).
+  assert.equal(hits[0].message, nameInUseMessage("kubusan-storage", "kubusan-system"));
+  assert.deepEqual(run.creates, []);
+});
+
+test("(b) a VG claimed by another CR errors naming it, no create", async () => {
+  const run = await submitLikeForm(
+    preflightFixture(),
+    true,
+    { storages: [{ metadata: { name: "old-setup" }, spec: { vgName: "test-vg2" } }] }
+  );
+  assert.equal(run.verdict.ok, false);
+  const hits = (run.verdict as { hits: Array<{ kind: string; message: string }> }).hits;
+  assert.deepEqual(hits.map((h) => h.kind), ["vg"]);
+  assert.match(hits[0].message, /test-vg2/);
+  assert.match(hits[0].message, /old-setup/); // names the claimer
+  assert.match(hits[0].message, /Nothing was created/);
+  assert.deepEqual(run.creates, []);
+});
+
+test("(b') an on-disk VG claimed by NO CR stays legal (docs/1 flow)", async () => {
+  // The inventory may KNOW the VG (that is the extend flow the form
+  // handles separately); preflight only refuses when a CR in the
+  // namespace claims it.  Other CRs with other VGs are no concern.
+  const run = await submitLikeForm(
+    preflightFixture(),
+    true,
+    { storages: [{ metadata: { name: "other-setup" }, spec: { vgName: "different-vg" } }] }
+  );
+  assert.equal(run.verdict.ok, true);
+  assert.deepEqual(run.creates, ["kubusan-storage", "kubusan-storage-linear", "kubusan-storage-thin"]);
+});
+
+test("(b'') the same-name CR is the name hit, never a VG hit too", async () => {
+  const run = await submitLikeForm(
+    preflightFixture({ vgName: "test-vg1" }),
+    false,
+    { storages: [{ metadata: { name: "kubusan-storage" }, spec: { vgName: "test-vg1" } }] }
+  );
+  const hits = (run.verdict as { hits: Array<{ kind: string }> }).hits;
+  assert.deepEqual(hits.map((h) => h.kind), ["name"]);
+  assert.deepEqual(run.creates, []);
+});
+
+test("(c) equivalent existing classes adopt silently — flow unchanged", async () => {
+  // The legal recreate after deleting the CR (issue #510): the
+  // pre-flight stays quiet and the class step adopts on its 409.
+  const run = await submitLikeForm(preflightFixture({ vgName: "test-vg1" }), true, {
+    classes: bothModes("test-vg1"),
+  });
+  assert.equal(run.verdict.ok, true);
+  assert.deepEqual(run.creates, [
+    "kubusan-storage",
+    "kubusan-storage-linear",
+    "kubusan-storage-thin",
+  ]);
+  assert.deepEqual(run.outcomes.map((o) => o.status), ["adopted", "adopted"]);
+});
+
+test("(d) divergent existing classes error BEFORE any create call", async () => {
+  // The live repro: reused-adjacent name, classes still on test-vg1,
+  // form writes test-vg2 — the wizard must NOT create the CR.
+  const run = await submitLikeForm(preflightFixture(), true, {
+    classes: bothModes("test-vg1"),
+  });
+  assert.equal(run.verdict.ok, false);
+  const hits = (run.verdict as { hits: Array<{ kind: string; message: string }> }).hits;
+  assert.deepEqual(hits.map((h) => h.kind), ["class", "class"]);
+  assert.match(hits[0].message, /kubusan-storage-linear/);
+  assert.match(hits[0].message, /lvmVolumeGroup/);
+  assert.match(hits[0].message, /test-vg1/);
+  assert.match(hits[1].message, /kubusan-storage-thin/);
+  assert.deepEqual(run.creates, []); // no CR, no classes
+});
+
+test("(e) a fresh setup flows exactly as before", async () => {
+  const run = await submitLikeForm(preflightFixture(), true, {});
+  assert.equal(run.verdict.ok, true);
+  assert.deepEqual(run.creates, [
+    "kubusan-storage",
+    "kubusan-storage-linear",
+    "kubusan-storage-thin",
+  ]);
+  assert.deepEqual(run.outcomes.map((o) => o.status), ["created", "created"]);
+});
+
+test("unreadable KubuSANStorages are an honest read hit, no create", async () => {
+  const run = await submitLikeForm(preflightFixture(), true, {
+    listError: { message: "forbidden", response: { status: 403 } },
+  });
+  assert.equal(run.verdict.ok, false);
+  const hits = (run.verdict as { hits: Array<{ kind: string; message: string }> }).hits;
+  assert.deepEqual(hits.map((h) => h.kind), ["read"]);
+  assert.match(hits[0].message, /forbidden/);
+  assert.match(hits[0].message, /Nothing was created/);
+  assert.deepEqual(run.creates, []);
+});
+
+test("a StorageClass that cannot be read (403) is a read hit, no create", async () => {
+  const run = await submitLikeForm(preflightFixture(), true, {
+    classGetError: { message: "storageclasses is forbidden", response: { status: 403 } },
+  });
+  assert.equal(run.verdict.ok, false);
+  const hits = (run.verdict as { hits: Array<{ kind: string; message: string }> }).hits;
+  assert.deepEqual(hits.map((h) => h.kind), ["read", "read"]);
+  assert.deepEqual(run.creates, []);
+});
+
+test("without a class step, existing classes are not checked (extend flow)", async () => {
+  // Unticked checkbox or extend-existing-VG: the wizard never
+  // touches the classes, so divergent ones stay today's business-as-
+  // usual (no upfront error).
+  const run = await submitLikeForm(preflightFixture(), false, {
+    classes: bothModes("test-vg1"),
+  });
+  assert.equal(run.verdict.ok, true);
+  assert.deepEqual(run.creates, ["kubusan-storage"]);
+});
+
+test("all hits are reported at once (name and class together)", async () => {
+  const run = await submitLikeForm(preflightFixture(), true, {
+    storages: [{ metadata: { name: "kubusan-storage" }, spec: { vgName: "test-vg1" } }],
+    classes: bothModes("test-vg1"),
+  });
+  const hits = (run.verdict as { hits: Array<{ kind: string }> }).hits;
+  assert.deepEqual(hits.map((h) => h.kind), ["name", "class", "class"]);
+  assert.deepEqual(run.creates, []);
 });
