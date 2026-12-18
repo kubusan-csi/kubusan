@@ -76,13 +76,6 @@ type KubuSanStorageReconciler struct {
 	// (issue #347) on the KubuSanStorage CR that is deleting.
 	Recorder record.EventRecorder
 
-	// DirectClient bypasses the manager cache for the console
-	// integration bookkeeping of issue #469: the release marker on the
-	// operator's own ServiceAccount and the cluster-scoped ConsolePlugin
-	// and Console-operator writes on the last-CR release path.  Tests
-	// may leave it nil, which disables that bookkeeping.
-	DirectClient client.Client
-
 	// expectedNodes lists the nodes the driver's node workload runs
 	// (or is scheduled) on.  Production is scheduledNodes; unit
 	// tests inject the matrix directly.
@@ -95,9 +88,6 @@ func SetUpKubuSanStorageReconciler(mgr ctrl.Manager) error {
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		Recorder:  mgr.GetEventRecorderFor("kubusan-storage-cluster"),
-	}
-	if direct, derr := client.New(mgr.GetConfig(), client.Options{Scheme: config.Scheme}); derr == nil {
-		r.DirectClient = direct
 	}
 	r.expectedNodes = r.scheduledNodes
 
@@ -172,12 +162,10 @@ func (r *KubuSanStorageReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
-	// Console integration (issue #469): an ordinary pass over a live
-	// CR means the product is (again) in use - flip a leftover release
-	// marker back so the enabler re-stands the plugin up.
-	if err := r.reenableConsoleIntegration(ctx); err != nil {
-		return ctrl.Result{}, err
-	}
+	// Console integration: nothing to do here (issue #517 reversed the
+	// marker bookkeeping of issue #469) - the plugin enabler stays
+	// armed as long as the operator runs, live CRs and empty storage
+	// states alike, and retires any leftover marker itself.
 
 	// Direct construction (tests) without an injected expectation:
 	// fall back to the production pod view rather than panic.

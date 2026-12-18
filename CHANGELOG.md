@@ -3,6 +3,25 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+### Fixed
+
+- **The console integration stays armed at zero KubuSANStorage**
+  (issue #517, reversing issue #469): deleting the LAST
+  `KubuSanStorage` CR no longer releases the console plugin. The live
+  v0.25.x UAT rounds confirmed twice that the release-on-last-CR took
+  away exactly the UX needed next — the KubuSAN page and wizard are
+  how a replacement setup gets created, and recovery took a CLI
+  marker deletion plus a rollout restart. Zero CRs is now the normal
+  empty state the page answers with its create CTA; the integration
+  releases only with the operator itself (its shutdown hook, plus the
+  documented manual belt for RBAC-first teardowns). The
+  `kubusan.io/console-integration` marker machinery is retired: a
+  leftover marker from a v0.25.x install — including the
+  install-scoped `released/<uid>` grammar of issue #508 — is ignored
+  and opportunistically cleared by the enabler.
+
 ## v0.25.1 — 2026-12-18
 
 Patch of the 0.25 series; it is the **shippable** artifact of that
