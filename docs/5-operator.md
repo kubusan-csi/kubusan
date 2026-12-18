@@ -487,13 +487,26 @@ the integration **by itself** as part of a proper uninstall. The
 guaranteed mechanism rides on step 1 of the Uninstall walkthrough
 below: deleting the LAST `KubuSanStorage` CR — the one teardown moment
 that always runs while the operator and its RBAC are still alive —
-marks the release on the operator's own ServiceAccount
-(`kubusan.io/console-integration: released`) and removes both
+marks the release on the operator's own ServiceAccount, as
+`kubusan.io/console-integration: released/<install-uid>` where
+`<install-uid>` is the UID of the operator's
+`cluster-controller-manager` Deployment, and removes both
 cluster-visible satellites: the `ConsolePlugin` CR and the `kubusan`
 entry in the console operator's `spec.plugins`. While released, the
 plugin enabler stays down (it even removes a manually re-added
 ConsolePlugin); re-creating a `KubuSanStorage` re-arms it and the
-plugin is back within one pass. A shutdown hook in the operator pod
+plugin is back within one pass. The stamp makes the released state
+**scoped to the install that wrote it** (issue #508): the
+ServiceAccount can outlive an uninstall (the v0.25.0 acceptance round
+found the leftover marker suppressing the wizard on the fresh
+install), but a reinstall recreates the operator Deployment under a
+new UID, so the old marker is a ghost the new install ignores and the
+console integration comes back without any `KubuSanStorage` CR —
+exactly as after a first install. An upgrade rolls the pods under the
+live Deployment, so the UID (and with it a release that is still meant
+to hold) survives it; the pre-#508 bare `released` carries no stamp
+and re-arms once on the first pass after the upgrade.
+A shutdown hook in the operator pod
 catches the teardowns where the RBAC outlives the pod (namespace
 cascade, bare Deployment deletion) — but it is only the belt: a
 teardown that starts at the manifests (`kubectl delete -k` without
@@ -1094,7 +1107,10 @@ they keep running until an administrator removes them. The order:
    integration releases itself (issue #469): the operator removes the
    `ConsolePlugin` CR and its own `spec.plugins` entry at this moment
    and stays down until a new CR re-arms it — see **Removing it**
-   under the console plugin section.
+   under the console plugin section. The release is stamped with the
+   running install's Deployment UID, so a later reinstall never
+   inherits it: after step 2 the console integration is gone but a
+   fresh install starts armed (issue #508).
 
 2. **Subscription and CSV away.** OLM owns the two controller
    Deployments and everything its `permissions`/`clusterPermissions`
