@@ -206,7 +206,8 @@ wait_csv "$prev_csv" 420
 # lockspace stamp with "Invalid host_id 0" - found live in the v0.25.0
 # acceptance round.
 exec_on_host() { # $1 pod, rest: command
-  kubectl -n "$ns" exec "$1" -c manager -- nsenter -a -t 1 -- "$@"
+  local pod="$1"; shift
+  kubectl -n "$ns" exec "$pod" -c manager -- nsenter -a -t 1 -- "$@"
 }
 # Wait for the node executor the same way (status counters, empty-
 # status tolerant, OnDelete-safe).
