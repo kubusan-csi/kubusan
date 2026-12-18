@@ -237,6 +237,18 @@ type TLSOutcome = "written" | "already" | "none";
 // lines underneath them (the console's PatternFly renders both at the
 // same weight by default).
 const boldLabel: React.CSSProperties = { fontWeight: 600 };
+
+// Description paragraphs under a control (UAT round 2, 2026-12-18):
+// the console's default paragraph margins put a blank-line gap ABOVE
+// every description - between a checkbox and its own text, and twice
+// between the two lines of the TLS copy that belong to one checkbox -
+// while the gap BELOW each description is what separates one field
+// from the next and must stay (inside the collapsed tuning section it
+// is the only structure the reader has).  So: hug the control above
+// (2 px), keep a clear break below (12 px); lines belonging to the
+// same description stack descTight against each other.
+const desc: React.CSSProperties = { marginTop: 2, marginBottom: 12 };
+const descTight: React.CSSProperties = { marginTop: 2, marginBottom: 2 };
 const bold = (text: React.ReactNode) => <span style={boldLabel}>{text}</span>;
 
 const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
@@ -608,7 +620,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         isChecked={enableSetup}
         onChange={(_e, checked) => setEnableSetup(checked)}
       />
-      <p>
+      <p style={desc}>
         While ticked (the default) the operator may run
         pvcreate/vgcreate/vgextend on the devices listed below; untick
         to create a strictly read-only declaration.
@@ -623,11 +635,13 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         isDisabled={busy || tlsOnCR}
         onChange={(_e, checked) => setTlsChoice(checked)}
       />
-      {setupTLSCopy(tlsOnCR).map((line) => (
-        <p key={line}>{line}</p>
+      {setupTLSCopy(tlsOnCR).map((line, i, all) => (
+        <p key={line} style={i === all.length - 1 ? desc : descTight}>
+          {line}
+        </p>
       ))}
       {tlsCfgUnreadable ? (
-        <p>
+        <p style={desc}>
           The current KubuSanConfig could not be read, so the box
           cannot show the cluster&rsquo;s present TLS state; submitting
           with it ticked re-reads it and any failure aborts the whole
@@ -642,7 +656,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             isChecked={createClasses}
             onChange={(_e, checked) => setCreateClasses(checked)}
           />
-          <p>
+          <p style={desc}>
             A StorageClass serves exactly one volume group (docs/1), so
             a fresh volume group gets its own pair; the Thin pool
             creates itself on first use. VolumeSnapshotClasses span the
@@ -652,7 +666,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         </>
       ) : null}
       {vgExists ? (
-        <p>
+        <p style={desc}>
           Volume group {vgName} already exists — this onboarding extends
           it; the StorageClasses serving it stay as they are, so no new
           classes are offered.
@@ -660,14 +674,14 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
       ) : null}
 
       <h3>Devices</h3>
-      <p>
+      <p style={desc}>
         Disks that already belong to a volume group are not listed;
         remove the volume group first, or adopt an existing one with
         the documented kubectl flow (docs/1). The inventory fills about
         a minute after the node pods start.
       </p>
       {!loaded && !loadError ? (
-        <p>Loading the device inventory…</p>
+        <p style={desc}>Loading the device inventory…</p>
       ) : null}
       {loadError ? (
         <Alert variant="danger" isInline title="Could not read the device inventory">
@@ -675,7 +689,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         </Alert>
       ) : null}
       {inventoryMissing ? (
-        <p>
+        <p style={desc}>
           No inventorised devices reported yet. The operator builds the
           KubuSanDeviceInventory (&lsquo;kubectl -n {namespace} get
           kdevinv&rsquo;) by itself within a minute of the node pods
@@ -721,7 +735,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           form - the common path above is what the user sees
           first. */}
       <ExpandableSection toggleText="Advanced (tuning)">
-        <p>
+        <p style={desc}>
           Every field below is pre-filled with its default and repeats
           that default in the help text, so leaving a field alone (or
           emptying it) visibly selects the default — and a field at
@@ -738,7 +752,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             value={metadataSize}
             onChange={(_e, value) => setMetadataSize(value)}
           />
-          <p>
+          <p style={desc}>
             The metadata area vgcreate carves out on every device;
             defaults to 64 MiB.  Applies when the volume group is
             created and cannot change afterwards (8–4096).
@@ -750,7 +764,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           isChecked={autoextendDisabled}
           onChange={(_e, checked) => setAutoextendDisabled(checked)}
         />
-        <p>Defaults to off: the watcher keeps thin pools growing on their own.</p>
+        <p style={desc}>Defaults to off: the watcher keeps thin pools growing on their own.</p>
         <FormGroup label={bold("Autoextend check interval (spec.tuning.autoextendInterval)")}>
           <TextInput
             aria-label="autoextend check interval"
@@ -758,7 +772,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             placeholder="30s"
             onChange={(_e, value) => setAutoextendInterval(value)}
           />
-          <p>
+          <p style={desc}>
             How often the watcher evaluates pool usage; defaults to
             30s (a duration like 45s, 2m or 1h30m).
           </p>
@@ -772,7 +786,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             value={autoextendThreshold}
             onChange={(_e, value) => setAutoextendThreshold(value)}
           />
-          <p>
+          <p style={desc}>
             Pool usage percentage at which autoextend fires (1–100);
             defaults to 95.
           </p>
@@ -786,7 +800,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             value={autoextendPercent}
             onChange={(_e, value) => setAutoextendPercent(value)}
           />
-          <p>
+          <p style={desc}>
             How much the pool grows per extension, percent of its
             current size (1–100); defaults to 20.
           </p>
@@ -798,7 +812,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             placeholder="300s"
             onChange={(_e, value) => setHostCmdTimeout(value)}
           />
-          <p>
+          <p style={desc}>
             Upper bound for one host command execution before it is
             killed; defaults to 300s (a duration like 90s or 5m).
           </p>
