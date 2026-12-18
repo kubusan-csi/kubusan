@@ -271,7 +271,10 @@ sha_before="$(kubectl -n "$ns" exec olmu-writer -- cat /data/blob.sha | awk '{pr
 log "data written (sha256 $sha_before)"
 
 # --------------------------------------------------------- upgrade
-kubectl -n "$ns" patch subscription kubusan --type merge -p '{"spec":{"installPlanApproval":"Automatic"}}'
+# group-qualified: on an ACM hub "subscription" alone resolves to
+# apps.open-cluster-management.io (NotFound for OUR subscription -
+# killed a v0.25.0 acceptance run dead on the upgrade step).
+kubectl -n "$ns" patch subscription.operators.coreos.com kubusan --type merge -p '{"spec":{"installPlanApproval":"Automatic"}}'
 new_ip="$(wait_for "installplan for $head_csv" 600 -n "$ns" get installplan -o jsonpath="{.items[?(@.spec.clusterServiceVersionNames[0]=='$head_csv')].metadata.name}")"
 log "upgrade InstallPlan $new_ip appeared"
 wait_csv "$head_csv" 600
