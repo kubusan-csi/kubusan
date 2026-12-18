@@ -87,7 +87,7 @@ type KubuSanStorageSpec struct {
 	VgName string `json:"vgName"`
 
 	// LVM metadata area size per device in MiB (vgcreate
-	// --metadatasize).  The docs/1 Runbook value is the default.
+	// --metadatasize).  Defaults to 64 MiB, the docs/1 Runbook value.
 	// + Should be set from creation and never updated: changing the
 	// + metadata size of an existing VG is a separate pvchange/vgextend
 	// + decision per device.
@@ -175,33 +175,42 @@ type StorageDevice struct {
 // the CR value into the operand workloads, which beats any value set
 // directly on the workloads.  Removing a field re-converges the
 // workloads to their built-in defaults on the next reconcile pass.
+//
+// Every field description names its built-in default (issue #509):
+// the defaults come from the Go code (autoextend.Default* and
+// config.DefaultHostCmdTimeout), and both forms — the generic CRD
+// form and the setup wizard's Advanced (tuning) section — surface
+// this description, so the doc comment is their single source of
+// truth.  Keep the stated default in sync with the constants.
 type StorageTuning struct {
 	// Turn off the node thin-pool autoextend watcher
-	// (KUBUSAN_AUTOEXTEND_DISABLED).
+	// (KUBUSAN_AUTOEXTEND_DISABLED).  Defaults to false: the watcher
+	// runs.
 	// +optional
 	AutoextendDisabled bool `json:"autoextendDisabled,omitempty"`
 
 	// How often the autoextend watcher evaluates pool usage
-	// (KUBUSAN_AUTOEXTEND_INTERVAL, e.g. "2m").
+	// (KUBUSAN_AUTOEXTEND_INTERVAL, e.g. "2m").  Defaults to 30s.
 	// +optional
 	AutoextendInterval *metav1.Duration `json:"autoextendInterval,omitempty"`
 
 	// Pool usage percentage at which autoextend fires
 	// (KUBUSAN_AUTOEXTEND_THRESHOLD, e.g. 95).  Integer on the CR
 	// surface; the KUBUSAN_AUTOEXTEND_THRESHOLD fallback accepts
-	// fractions.
+	// fractions.  Defaults to 95.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self >= 1 && self <= 100"
 	AutoextendThreshold *int32 `json:"autoextendThreshold,omitempty"`
 
 	// By how much (percentage of the pool's current virtual size)
 	// autoextend grows the pool (KUBUSAN_AUTOEXTEND_PERCENT, e.g. 20).
+	// Defaults to 20.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self >= 1 && self <= 100"
 	AutoextendPercent *int32 `json:"autoextendPercent,omitempty"`
 
 	// Upper bound for one host command execution
-	// (KUBUSAN_HOST_CMD_TIMEOUT, e.g. "90s").
+	// (KUBUSAN_HOST_CMD_TIMEOUT, e.g. "90s").  Defaults to 300s.
 	// +optional
 	HostCmdTimeout *metav1.Duration `json:"hostCmdTimeout,omitempty"`
 }

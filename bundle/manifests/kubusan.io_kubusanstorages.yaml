@@ -224,7 +224,7 @@ spec:
                 default: 64
                 description: 'LVM metadata area size per device in MiB (vgcreate
 
-                  --metadatasize).  The docs/1 Runbook value is the default.'
+                  --metadatasize).  Defaults to 64 MiB, the docs/1 Runbook value.'
                 format: int32
                 maximum: 4096
                 minimum: 8
@@ -245,20 +245,24 @@ spec:
                   autoextendDisabled:
                     description: 'Turn off the node thin-pool autoextend watcher
 
-                      (KUBUSAN_AUTOEXTEND_DISABLED).'
+                      (KUBUSAN_AUTOEXTEND_DISABLED).  Defaults to false: the watcher
+
+                      runs.'
                     type: boolean
                   autoextendInterval:
                     description: 'How often the autoextend watcher evaluates pool
                       usage
 
-                      (KUBUSAN_AUTOEXTEND_INTERVAL, e.g. "2m").'
+                      (KUBUSAN_AUTOEXTEND_INTERVAL, e.g. "2m").  Defaults to 30s.'
                     type: string
                   autoextendPercent:
                     description: 'By how much (percentage of the pool''s current
                       virtual size)
 
                       autoextend grows the pool (KUBUSAN_AUTOEXTEND_PERCENT, e.g.
-                      20).'
+                      20).
+
+                      Defaults to 20.'
                     format: int32
                     type: integer
                     x-kubernetes-validations:
@@ -271,7 +275,7 @@ spec:
 
                       surface; the KUBUSAN_AUTOEXTEND_THRESHOLD fallback accepts
 
-                      fractions.'
+                      fractions.  Defaults to 95.'
                     format: int32
                     type: integer
                     x-kubernetes-validations:
@@ -279,7 +283,7 @@ spec:
                   hostCmdTimeout:
                     description: 'Upper bound for one host command execution
 
-                      (KUBUSAN_HOST_CMD_TIMEOUT, e.g. "90s").'
+                      (KUBUSAN_HOST_CMD_TIMEOUT, e.g. "90s").  Defaults to 300s.'
                     type: string
                 type: object
               vgName:

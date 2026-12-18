@@ -1124,7 +1124,7 @@ spec:
       - path: metadataSize
         displayName: Metadata Size
         description: LVM metadata area size per device in MiB (vgcreate --metadatasize).
-          The docs/1 Runbook value is the default.
+          Defaults to 64 MiB, the docs/1 Runbook value.
       - path: tuning
         displayName: Tuning
         description: 'Runtime tuning overrides for the node workloads. These replace

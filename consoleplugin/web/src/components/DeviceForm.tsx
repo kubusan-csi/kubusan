@@ -42,6 +42,30 @@
 // read-only) and the lvmVolumeGroup cross-reference line is gone as
 // redundancy - the StorageClass pairing is this form's own job.
 //
+// Issue #510: the post-CR class step ADOPTS an already-existing
+// StorageClass instead of warning.  A deleted KubuSanStorage keeps
+// its classes by design (docs/5 uninstall order - they may still bind
+// live claims), so re-creating the same setup through the wizard used
+// to end with "StorageClass creation failed — ... already exists"
+// over classes exactly equal to what the wizard would have written.
+// lib/form.ts ensureStorageClasses now reads an AlreadyExists class
+// back and adopts it when provisioner, parameters and effective
+// reclaim policy all match; a genuine difference warns with the
+// naming of every differing field, and any other failure (the 403 a
+// non-admin hits without storageclasses.create) keeps the old,
+// still-correct permission guidance.
+//
+// Issue #509: the generic CRD form is the fallback path, so the
+// wizard must cover the WHOLE user-settable spec surface.  Everything
+// except vgName/devices/enableSetup (covered above) now lives in an
+// "Advanced (tuning)" collapsible: metadataSize plus the five
+// spec.tuning knobs.  Every field is PRE-FILLED with its built-in
+// default (lib/form.ts TUNING_DEFAULTS, mirrored from the Go
+// doc-comment defaults) and its help text names that default, so
+// leaving a field blank is visibly a choice of the default — and
+// specFrom then leaves it out of the CR, keeping the server-side
+// default (and the KUBUSAN_* env fallback behind it) live.
+//
 // Issue #488: the form also offers the NBD data path TLS choice
 // (shape "b" of the issue).  A ticked box folds the KubuSanConfig
 // singleton write into the SAME submit as the storage create - no
@@ -65,6 +89,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  ExpandableSection,
   Form,
   FormGroup,
   Label,
@@ -101,10 +126,14 @@ import {
   DEFAULT_NAMESPACE,
   INVENTORY,
   STORAGE,
+  TUNING_DEFAULTS,
   devicesFrom,
+  ensureStorageClasses,
+  errorDetail,
   specFrom,
   storageClassDocs,
   validateForm,
+  type ClassOutcome,
   type DeviceSelection,
   type FormState,
 } from "../lib/form.ts";
@@ -167,17 +196,6 @@ interface DeviceFormProps {
   callback?: (resource: K8sResourceCommon) => void;
 }
 
-// Flat error text from the SDK request failures (the console proxy
-// surfaces either a message or a raw status response).
-function errorDetail(err: unknown): string {
-  const e = err as { message?: string; response?: unknown };
-  return (
-    (e && e.message) ||
-    (e && e.response !== undefined && String(e.response)) ||
-    String(err)
-  );
-}
-
 // What the submit's TLS step did, for the honest success/failure copy.
 type TLSOutcome = "written" | "already" | "none";
 
@@ -220,7 +238,15 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
 
   const [crName, setCrName] = useState(DEFAULT_CR_NAME);
   const [vgName, setVgName] = useState("");
-  const [metadataSize, setMetadataSize] = useState("");
+  // The tuning fields start at their documented defaults (issue
+  // #509): a visible default plus help text naming it makes "leave it
+  // alone" and "choose the default" the same honest gesture.
+  const [metadataSize, setMetadataSize] = useState<string>(TUNING_DEFAULTS.metadataSize);
+  const [autoextendDisabled, setAutoextendDisabled] = useState<boolean>(TUNING_DEFAULTS.autoextendDisabled);
+  const [autoextendInterval, setAutoextendInterval] = useState<string>(TUNING_DEFAULTS.autoextendInterval);
+  const [autoextendThreshold, setAutoextendThreshold] = useState<string>(TUNING_DEFAULTS.autoextendThreshold);
+  const [autoextendPercent, setAutoextendPercent] = useState<string>(TUNING_DEFAULTS.autoextendPercent);
+  const [hostCmdTimeout, setHostCmdTimeout] = useState<string>(TUNING_DEFAULTS.hostCmdTimeout);
   // Onboarding authorisation defaults ON: the form's whole purpose is
   // the guided create (un-ticking keeps the resource read-only, and
   // nothing mutates without declared devices either way).
@@ -231,8 +257,9 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   >({});
   const [submitError, setSubmitError] = useState("");
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
-  const [createdClasses, setCreatedClasses] = useState(false);
-  const [classError, setClassError] = useState("");
+  // One verdict per generated class (created/adopted/conflict/failed,
+  // issue #510); null while no submit has finished.
+  const [classOutcomes, setClassOutcomes] = useState<ClassOutcome[] | null>(null);
   const [createClasses, setCreateClasses] = useState(true);
   const [busy, setBusy] = useState(false);
   // TLS checkbox (issue #488): null = "follow what the CR shows", so
@@ -261,6 +288,11 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     metadataSize,
     enableSetup,
     devices,
+    autoextendDisabled,
+    autoextendInterval,
+    autoextendThreshold,
+    autoextendPercent,
+    hostCmdTimeout,
   };
 
   function toggleDevice(wwid: string, selected: boolean) {
@@ -342,19 +374,29 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         }).then(
           (obj) => {
             if (!withClasses) {
-              finish(obj, false, "");
+              finish(obj, []);
               return;
             }
             // The CR exists by now; class failures must never hide that.
-            Promise.all(
-              storageClassDocs(state.name, state.vgName).map((doc) =>
-                k8sCreate<K8sResourceCommon>({ model: SC_MODEL, data: doc as K8sResourceCommon })
-              )
+            // An AlreadyExists answer is resolved through a read-back +
+            // equivalence check (issue #510) inside ensureStorageClasses.
+            ensureStorageClasses(
+              storageClassDocs(state.name, state.vgName),
+              (doc) =>
+                k8sCreate<K8sResourceCommon>({
+                  model: SC_MODEL,
+                  data: doc as K8sResourceCommon,
+                }),
+              (name) => k8sGet<K8sResourceCommon>({ model: SC_MODEL, name })
             ).then(
-              () => finish(obj, true, ""),
-              (err: unknown) => {
-                finish(obj, false, errorDetail(err));
-              }
+              (outcomes) => finish(obj, outcomes),
+              // ensureStorageClasses resolves per-class verdicts and
+              // never rejects itself; a rejection here would be a bug
+              // in the wiring, reported the same honest way.
+              (err: unknown) =>
+                finish(obj, [
+                  { name: state.name, status: "failed", detail: errorDetail(err) },
+                ])
             );
           },
           (err: unknown) => {
@@ -381,10 +423,9 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     );
   }
 
-  function finish(obj: K8sResourceCommon, classes: boolean, err: string) {
+  function finish(obj: K8sResourceCommon, outcomes: ClassOutcome[]) {
     setBusy(false);
-    setCreatedClasses(classes);
-    setClassError(err);
+    setClassOutcomes(outcomes);
     setCreated(obj);
     // The console create page navigates back when a callback is
     // supplied; only after the class creations so the page does not
@@ -395,12 +436,21 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   }
 
   if (created) {
-    const scNames = state.name + "-linear and " + state.name + "-thin";
+    const outcomes = classOutcomes || [];
+    const join = (names: string[]) =>
+      names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+    const createdNames = outcomes.filter((o) => o.status === "created").map((o) => o.name);
+    const adoptedNames = outcomes.filter((o) => o.status === "adopted").map((o) => o.name);
+    const conflicts = outcomes.filter((o) => o.status === "conflict");
+    const failures = outcomes.filter((o) => o.status === "failed");
     return (
       <div className="co-create-page">
         <Alert variant="success" isInline title="KubuSanStorage created">
           {`KubuSanStorage ${state.name} created in ${namespace}. `}
-          {createdClasses ? `StorageClasses ${scNames} created. ` : ""}
+          {createdNames.length ? `StorageClasses ${join(createdNames)} created. ` : ""}
+          {adoptedNames.length
+            ? `The already-existing StorageClasses ${join(adoptedNames)} match what this form writes and stay as they are. `
+            : ""}
           {tlsDone === "written"
             ? "NBD data path TLS enabled on the KubuSanConfig “kubusan” — the operator converges the nodes onto the encrypted transport (Secret kubusan-nbd-tls). "
             : tlsDone === "already"
@@ -410,9 +460,23 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             View all KubuSanStorage resources
           </a>
         </Alert>
-        {classError ? (
+        {conflicts.length ? (
+          <Alert
+            variant="warning"
+            isInline
+            title="An existing StorageClass differs from this form's settings"
+            style={{ marginTop: "16px" }}
+          >
+            {`The KubuSanStorage exists; these already-existing classes were kept untouched and NOT overwritten: ` +
+              conflicts.map((o) => `${o.name} (${(o as { detail: string }).detail})`).join("; ") +
+              `. They may serve existing volumes — align them with kubectl or docs/1 only if that is what you want.`}
+          </Alert>
+        ) : null}
+        {failures.length ? (
           <Alert variant="warning" isInline title="StorageClass creation failed" style={{ marginTop: "16px" }}>
-            {`The KubuSanStorage exists, but a StorageClass could not be created (${classError}) — the signed-in user needs storageclasses.create; alternatively apply the classes from docs/1 with kubectl.`}
+            {`The KubuSanStorage exists, but a StorageClass could not be created (${failures
+              .map((o) => `${o.name}: ${(o as { detail: string }).detail}`)
+              .join("; ")}) — the signed-in user needs storageclasses.create; alternatively apply the classes from docs/1 with kubectl.`}
           </Alert>
         ) : null}
       </div>
@@ -440,17 +504,94 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           onChange={(_e, value) => setVgName(value)}
         />
       </FormGroup>
-      <FormGroup label="LVM metadata area size, MiB (optional)">
-        <TextInput
-          aria-label="metadata size in MiB"
-          type="number"
-          min={8}
-          max={4096}
-          placeholder="64"
-          value={metadataSize}
-          onChange={(_e, value) => setMetadataSize(value)}
+      {/* Issue #509: the generic CRD form is the fallback path, so
+          the wizard covers the whole user-settable spec surface.
+          Everything except vgName/devices/enableSetup (handled above)
+          lives here, pre-filled with the documented defaults. */}
+      <ExpandableSection toggleText="Advanced (tuning)">
+        <p>
+          Every field below is pre-filled with its default and repeats
+          that default in the help text, so leaving a field alone (or
+          emptying it) visibly selects the default — and a field at
+          its default is not written to the resource, keeping the
+          operator&rsquo;s built-in default and its documented
+          environment-variable fallback the live definition.
+        </p>
+        <FormGroup label="LVM metadata area size, MiB (spec.metadataSize)">
+          <TextInput
+            aria-label="metadata size in MiB"
+            type="number"
+            min={8}
+            max={4096}
+            value={metadataSize}
+            onChange={(_e, value) => setMetadataSize(value)}
+          />
+          <p>
+            The metadata area vgcreate carves out on every device;
+            defaults to 64 MiB.  Applies when the volume group is
+            created and cannot change afterwards (8–4096).
+          </p>
+        </FormGroup>
+        <Checkbox
+          id="kubusan-autoextend-disabled"
+          label="Turn off the thin-pool autoextend watcher (spec.tuning.autoextendDisabled)"
+          isChecked={autoextendDisabled}
+          onChange={(_e, checked) => setAutoextendDisabled(checked)}
         />
-      </FormGroup>
+        <p>Defaults to off: the watcher keeps thin pools growing on their own.</p>
+        <FormGroup label="Autoextend check interval (spec.tuning.autoextendInterval)">
+          <TextInput
+            aria-label="autoextend check interval"
+            value={autoextendInterval}
+            placeholder="30s"
+            onChange={(_e, value) => setAutoextendInterval(value)}
+          />
+          <p>
+            How often the watcher evaluates pool usage; defaults to
+            30s (a duration like 45s, 2m or 1h30m).
+          </p>
+        </FormGroup>
+        <FormGroup label="Autoextend threshold, percent (spec.tuning.autoextendThreshold)">
+          <TextInput
+            aria-label="autoextend threshold percent"
+            type="number"
+            min={1}
+            max={100}
+            value={autoextendThreshold}
+            onChange={(_e, value) => setAutoextendThreshold(value)}
+          />
+          <p>
+            Pool usage percentage at which autoextend fires (1–100);
+            defaults to 95.
+          </p>
+        </FormGroup>
+        <FormGroup label="Autoextend growth, percent (spec.tuning.autoextendPercent)">
+          <TextInput
+            aria-label="autoextend growth percent"
+            type="number"
+            min={1}
+            max={100}
+            value={autoextendPercent}
+            onChange={(_e, value) => setAutoextendPercent(value)}
+          />
+          <p>
+            How much the pool grows per extension, percent of its
+            current size (1–100); defaults to 20.
+          </p>
+        </FormGroup>
+        <FormGroup label="Host command timeout (spec.tuning.hostCmdTimeout)">
+          <TextInput
+            aria-label="host command timeout"
+            value={hostCmdTimeout}
+            placeholder="300s"
+            onChange={(_e, value) => setHostCmdTimeout(value)}
+          />
+          <p>
+            Upper bound for one host command execution before it is
+            killed; defaults to 300s (a duration like 90s or 5m).
+          </p>
+        </FormGroup>
+      </ExpandableSection>
       <Checkbox
         id="kubusan-enable-setup"
         label="Authorize onboarding actions (spec.enableSetup)"
