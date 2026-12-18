@@ -78,6 +78,18 @@
 // overwritten or flipped off here - that stays the cluster page's
 // confirmed toggle).
 //
+// Issue #520 (v0.25.1 maintainer UAT): the wizard submitted FIRST
+// and reported conflicts AFTER — reusing a resource name whose old
+// setup's classes still pointed at the previous VG CREATED the new
+// CR and only then warned, leaving a half-wired state.  Create now
+// runs lib/form.ts preflightCreate BEFORE any write (name taken /
+// VG claimed by another CR in this namespace / generated classes
+// exist and DIVERGE under #510's equivalence comparison) and shows
+// every hit as one in-place error alert while creating nothing.
+// Equivalent classes stay a silent go-ahead (#510's adoption path,
+// unchanged), and a 409 on the racy create surfaces the same
+// "name already in use" wording as the pre-flight hit.
+//
 // Issue #518 (v0.25.1 console UAT, three polish items): every
 // clickable control LABEL (FormGroup label, Checkbox label) renders
 // bold so it reads apart from the regular-weight help text beneath
@@ -110,6 +122,7 @@ import {
 import {
   k8sCreate,
   k8sGet,
+  k8sListItems,
   k8sUpdate,
   useK8sWatchResource,
   type K8sModel,
@@ -144,12 +157,18 @@ import {
   devicesFrom,
   ensureStorageClasses,
   errorDetail,
+  isAlreadyExists,
+  nameInUseMessage,
+  preflightCreate,
   specFrom,
   storageClassDocs,
   validateForm,
   type ClassOutcome,
   type DeviceSelection,
   type FormState,
+  type PreflightHit,
+  type StorageClassLike,
+  type StorageLike,
 } from "../lib/form.ts";
 
 // The inventory watch: the well-known KubuSanDeviceInventory
@@ -277,6 +296,11 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     Record<string, DeviceSelection>
   >({});
   const [submitError, setSubmitError] = useState("");
+  // Pre-flight hits from the last submit attempt (issue #520); null
+  // while nothing is on file.  Kept apart from submitError (CRD-rule
+  // problems) because the alert tells the user WHICH existing
+  // resources conflict.
+  const [preflightHits, setPreflightHits] = useState<PreflightHit[] | null>(null);
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
   // One verdict per generated class (created/adopted/conflict/failed,
   // issue #510); null while no submit has finished.
@@ -376,69 +400,119 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
       return;
     }
     setSubmitError("");
+    setPreflightHits(null);
     setBusy(true);
     const withClasses = createClasses && !vgExists;
-    // TLS config FIRST: a config failure aborts with NOTHING created
-    // (no half-install), and the storage create's admission checks
-    // stay the user's own either way.
-    writeTLS().then(
-      (tlsOutcome) => {
-        setTlsDone(tlsOutcome);
-        k8sCreate<K8sResourceCommon>({
+    // Issue #520: validate BEFORE any write — the TLS config write
+    // included.  Reads only (LIST of the namespace's
+    // KubuSANStorages, GET of the two generated class names; a 404
+    // class GET means "absent", any other failure becomes an honest
+    // "read" hit).  On any hit: nothing is created, the hits render
+    // in place.
+    preflightCreate(
+      state,
+      withClasses,
+      // k8sListItems takes the namespace through queryParams (the SDK
+      // builds /apis/<group>/<version>/namespaces/<ns>/<plural>); the
+      // intersection lets the SDK's K8sResourceCommon constraint carry
+      // the two fields preflightCreate reads.
+      () =>
+        k8sListItems<K8sResourceCommon & StorageLike>({
           model: STORAGE_MODEL,
-          data: {
-            apiVersion: STORAGE.group + "/" + STORAGE.version,
-            kind: STORAGE.kind,
-            metadata: { name: state.name, namespace },
-            spec: specFrom(state),
-          } as K8sResourceCommon,
-        }).then(
-          (obj) => {
-            if (!withClasses) {
-              finish(obj, []);
-              return;
-            }
-            // The CR exists by now; class failures must never hide that.
-            // An AlreadyExists answer is resolved through a read-back +
-            // equivalence check (issue #510) inside ensureStorageClasses.
-            ensureStorageClasses(
-              storageClassDocs(state.name, state.vgName),
-              (doc) =>
-                k8sCreate<K8sResourceCommon>({
-                  model: SC_MODEL,
-                  data: doc as K8sResourceCommon,
-                }),
-              (name) => k8sGet<K8sResourceCommon>({ model: SC_MODEL, name })
-            ).then(
-              (outcomes) => finish(obj, outcomes),
-              // ensureStorageClasses resolves per-class verdicts and
-              // never rejects itself; a rejection here would be a bug
-              // in the wiring, reported the same honest way.
-              (err: unknown) =>
-                finish(obj, [
-                  { name: state.name, status: "failed", detail: errorDetail(err) },
-                ])
+          queryParams: { ns: namespace },
+        }),
+      (name) =>
+        k8sGet<K8sResourceCommon & StorageClassLike>({ model: SC_MODEL, name }).then(
+          (cls) => cls,
+          (err: unknown) => (isNotFound(err) ? undefined : Promise.reject(err))
+        )
+    ).then(
+      (verdict) => {
+        if (!verdict.ok) {
+          setBusy(false);
+          setPreflightHits(verdict.hits);
+          return;
+        }
+        // TLS config FIRST: a config failure aborts with NOTHING created
+        // (no half-install), and the storage create's admission checks
+        // stay the user's own either way.
+        writeTLS().then(
+          (tlsOutcome) => {
+            setTlsDone(tlsOutcome);
+            k8sCreate<K8sResourceCommon>({
+              model: STORAGE_MODEL,
+              data: {
+                apiVersion: STORAGE.group + "/" + STORAGE.version,
+                kind: STORAGE.kind,
+                metadata: { name: state.name, namespace },
+                spec: specFrom(state),
+              } as K8sResourceCommon,
+            }).then(
+              (obj) => {
+                if (!withClasses) {
+                  finish(obj, []);
+                  return;
+                }
+                // The CR exists by now; class failures must never hide that.
+                // An AlreadyExists answer is resolved through a read-back +
+                // equivalence check (issue #510) inside ensureStorageClasses.
+                ensureStorageClasses(
+                  storageClassDocs(state.name, state.vgName),
+                  (doc) =>
+                    k8sCreate<K8sResourceCommon>({
+                      model: SC_MODEL,
+                      data: doc as K8sResourceCommon,
+                    }),
+                  (name) => k8sGet<K8sResourceCommon>({ model: SC_MODEL, name })
+                ).then(
+                  (outcomes) => finish(obj, outcomes),
+                  // ensureStorageClasses resolves per-class verdicts and
+                  // never rejects itself; a rejection here would be a bug
+                  // in the wiring, reported the same honest way.
+                  (err: unknown) =>
+                    finish(obj, [
+                      { name: state.name, status: "failed", detail: errorDetail(err) },
+                    ])
+                );
+              },
+              (err: unknown) => {
+                setBusy(false);
+                // The pre-flight is not atomic: a create that still
+                // answers AlreadyExists (issue #520) surfaces the SAME
+                // "name already in use" sentence as the pre-flight hit,
+                // never the raw status blob.
+                let detail = isAlreadyExists(err)
+                  ? nameInUseMessage(state.name, namespace)
+                  : errorDetail(err);
+                if (tlsOutcome !== "none") {
+                  // The TLS write survived a failed storage create; say
+                  // so and that a retry re-applies it idempotently.
+                  detail +=
+                    " — the NBD TLS choice is already saved on the KubuSanConfig “kubusan” (harmless without storage; submitting again keeps it).";
+                }
+                setSubmitError(detail);
+              }
             );
           },
           (err: unknown) => {
             setBusy(false);
-            let detail = errorDetail(err);
-            if (tlsOutcome !== "none") {
-              // The TLS write survived a failed storage create; say
-              // so and that a retry re-applies it idempotently.
-              detail +=
-                " — the NBD TLS choice is already saved on the KubuSanConfig “kubusan” (harmless without storage; submitting again keeps it).";
-            }
-            setSubmitError(detail);
+            setSubmitError(
+              "Could not read or write the NBD TLS setting on the KubuSanConfig “kubusan” (" +
+                errorDetail(err) +
+                "). Nothing was created: the TLS choice needs kubusanconfigs get and update (or untick it and submit again)."
+            );
           }
         );
       },
+      // preflightCreate resolves a verdict for every outcome it can
+      // reach — a rejection here would be a wiring bug, reported the
+      // same honest "nothing was created" way.
       (err: unknown) => {
         setBusy(false);
         setSubmitError(
-          "Could not read or write the NBD TLS setting on the KubuSanConfig “kubusan” (" +
+          "The pre-submit conflict check failed (" +
             errorDetail(err) +
-            "). Nothing was created: the TLS choice needs kubusanconfigs get and update (or untick it and submit again)."
+            "). Nothing was created; try again."
         );
       }
     );
@@ -733,6 +807,17 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
       {submitError ? (
         <Alert variant="danger" isInline title="The form has problems">
           {submitError}
+        </Alert>
+      ) : null}
+      {preflightHits ? (
+        <Alert
+          variant="danger"
+          isInline
+          title="Nothing was created — this setup conflicts with existing resources"
+        >
+          {preflightHits.map((hit) => (
+            <p key={hit.kind + ":" + hit.message}>{hit.message}</p>
+          ))}
         </Alert>
       ) : null}
       <Button variant="primary" type="submit" isLoading={busy}>
