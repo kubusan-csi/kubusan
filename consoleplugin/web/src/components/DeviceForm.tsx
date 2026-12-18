@@ -102,6 +102,17 @@
 // /k8s/ns/<ns>/kubusanstorages renders an empty/404 view, live-
 // confirmed on the v0.25.1 console.
 //
+// Issue #527 (v0.25.2 console UAT): Create went through with NO
+// device selected and produced a KubuSanStorage with devices: [] —
+// Setup=True, NoActionsPending, a volume group that is never built
+// and a setup that can never provision.  Before the pre-flight reads
+// (let alone any POST) the submit now runs lib/form.ts
+// deviceRequirementProblem: a volume group the inventory does not
+// report needs at least one device when onboarding is authorised,
+// and cannot be created at all when it is not; zero devices stay
+// legal only for an existing volume group.  A miss renders as an
+// inline error at the Devices section and creates nothing.
+//
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
 // holds no kubeconfig and no RBAC), and the document is created with
@@ -154,6 +165,7 @@ import {
   TUNING_DEFAULTS,
   classConflictWarning,
   crListPath,
+  deviceRequirementProblem,
   devicesFrom,
   ensureStorageClasses,
   errorDetail,
@@ -313,6 +325,12 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   // problems) because the alert tells the user WHICH existing
   // resources conflict.
   const [preflightHits, setPreflightHits] = useState<PreflightHit[] | null>(null);
+  // Whether the last submit attempt tripped the device gate (issue
+  // #527).  The message itself is DERIVED (deviceProblem below), so
+  // selecting a device clears the error without another submit —
+  // this flag only keeps the error from nagging before the first
+  // attempt.
+  const [deviceCheckShown, setDeviceCheckShown] = useState(false);
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
   // One verdict per generated class (created/adopted/conflict/failed,
   // issue #510); null while no submit has finished.
@@ -351,6 +369,10 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     autoextendPercent,
     hostCmdTimeout,
   };
+  // Issue #527: would this setup build its volume group from the
+  // current selection?  Derived, so a later selection change clears
+  // the rendered error by itself.
+  const deviceProblem = deviceRequirementProblem(state, vgExists);
 
   function toggleDevice(wwid: string, selected: boolean) {
     setSelections((prev) => {
@@ -413,6 +435,15 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     }
     setSubmitError("");
     setPreflightHits(null);
+    // Issue #527: a fresh volume group needs devices to be built at
+    // all — gate BEFORE the pre-flight reads, so a miss reaches
+    // neither them nor any POST; the error renders at the Devices
+    // section (where the fix is).
+    if (deviceProblem) {
+      setDeviceCheckShown(true);
+      return;
+    }
+    setDeviceCheckShown(false);
     setBusy(true);
     const withClasses = createClasses && !vgExists;
     // Issue #520: validate BEFORE any write — the TLS config write
@@ -680,6 +711,17 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         the documented kubectl flow (docs/1). The inventory fills about
         a minute after the node pods start.
       </p>
+      {deviceCheckShown && deviceProblem ? (
+        // Issue #527: inline at the section whose checkboxes fix it,
+        // not buried with the other submit alerts.
+        <Alert
+          variant="danger"
+          isInline
+          title="Nothing was created — this setup cannot build its volume group"
+        >
+          {deviceProblem}
+        </Alert>
+      ) : null}
       {!loaded && !loadError ? (
         <p style={desc}>Loading the device inventory…</p>
       ) : null}

@@ -397,6 +397,53 @@ export async function preflightCreate(
   return hits.length ? { ok: false, hits } : { ok: true };
 }
 
+// --- Device requirement for a to-be-built volume group (issue #527) --------
+//
+// The v0.25.2 live UAT let Create through with NO device selected and
+// got a KubuSanStorage with devices: [] — Setup=True,
+// NoActionsPending, and a volume group that is never built: a setup
+// that can NEVER provision (the same dead end the generic CRD form
+// produced in the v0.25.0 round).  An empty device list is only
+// meaningful when the volume group ALREADY exists on the nodes — the
+// resource then merely declares/extends it.  Same discipline as
+// preflightCreate (issue #520): decide BEFORE any write and do
+// nothing on a miss.  Pure and side-effect-free: `vgExists` is the
+// component's inventory-derived fact (the very flag that also hides
+// the StorageClass checkbox), so this gate needs no reads of its own.
+//
+// The rules (issue #527):
+//   * volume group exists (any enableSetup, any device count) ->
+//     fine; zero devices is the legal extension/read-only
+//     declaration;
+//   * volume group fresh, onboarding authorised (enableSetup) -> at
+//     least ONE device, because pvcreate/vgcreate run over exactly
+//     the selected devices and with none the group never appears;
+//   * volume group fresh, onboarding NOT authorised -> error either
+//     way, whatever the count: with enableSetup off the operator
+//     runs nothing, so nothing would ever create the declared group.
+
+export function deviceRequirementProblem(
+  state: Pick<FormState, "vgName" | "enableSetup" | "devices">,
+  vgExists: boolean
+): string | null {
+  if (vgExists) {
+    return null;
+  }
+  if (!state.enableSetup) {
+    return (
+      `The device inventory does not report volume group “${state.vgName}”, and onboarding is not authorized (spec.enableSetup unticked) — nothing would ever create the group, so the resource would only declare a volume group that never appears. ` +
+      "Tick “Authorize onboarding actions” and select at least one device below, or name a volume group the inventory does report. Nothing was created."
+    );
+  }
+  if (!(state.devices || []).length) {
+    return (
+      `The device inventory does not report volume group “${state.vgName}”, so the operator would have to build it — but no device is selected, and the volume group is created (pvcreate/vgcreate) over exactly the selected devices. ` +
+      "Select at least one device below, or name a volume group the inventory does report. Nothing was created."
+    );
+  }
+  return null;
+}
+
 // CRD validation patterns mirrored from the Go types so the form
 // refuses what the API server would refuse anyway.
 export const WWID_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._:-]*$/;
