@@ -78,6 +78,18 @@
 // overwritten or flipped off here - that stays the cluster page's
 // confirmed toggle).
 //
+// Issue #518 (v0.25.1 console UAT, three polish items): every
+// clickable control LABEL (FormGroup label, Checkbox label) renders
+// bold so it reads apart from the regular-weight help text beneath
+// it; the "Advanced (tuning)" collapsible moved from the top of the
+// form to its END - the common path (name, volume group, TLS,
+// devices) is what you see first; and the confirmation alert's
+// "View all KubuSanStorage resources" link now uses the console's
+// custom-resource list route (group~version~plural model reference
+// through lib/form.ts crListPath) - the bare plural
+// /k8s/ns/<ns>/kubusanstorages renders an empty/404 view, live-
+// confirmed on the v0.25.1 console.
+//
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
 // holds no kubeconfig and no RBAC), and the document is created with
@@ -127,6 +139,8 @@ import {
   INVENTORY,
   STORAGE,
   TUNING_DEFAULTS,
+  classConflictWarning,
+  crListPath,
   devicesFrom,
   ensureStorageClasses,
   errorDetail,
@@ -198,6 +212,13 @@ interface DeviceFormProps {
 
 // What the submit's TLS step did, for the honest success/failure copy.
 type TLSOutcome = "written" | "already" | "none";
+
+// Issue #518: clickable control labels (FormGroup/Checkbox) carry
+// this style so they stand apart from the regular-weight description
+// lines underneath them (the console's PatternFly renders both at the
+// same weight by default).
+const boldLabel: React.CSSProperties = { fontWeight: 600 };
+const bold = (text: React.ReactNode) => <span style={boldLabel}>{text}</span>;
 
 const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   const namespace = (props && props.namespace) || DEFAULT_NAMESPACE;
@@ -456,7 +477,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             : tlsDone === "already"
               ? "NBD data path TLS stays enabled cluster-wide (KubuSanConfig “kubusan”). "
               : ""}
-          <a href={`/k8s/ns/${namespace}/${STORAGE.plural}`}>
+          <a href={crListPath(STORAGE, namespace)}>
             View all KubuSanStorage resources
           </a>
         </Alert>
@@ -467,9 +488,12 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             title="An existing StorageClass differs from this form's settings"
             style={{ marginTop: "16px" }}
           >
-            {`The KubuSanStorage exists; these already-existing classes were kept untouched and NOT overwritten: ` +
-              conflicts.map((o) => `${o.name} (${(o as { detail: string }).detail})`).join("; ") +
-              `. They may serve existing volumes — align them with kubectl or docs/1 only if that is what you want.`}
+            {classConflictWarning(
+              conflicts.map((o) => ({
+                name: o.name,
+                detail: (o as { detail: string }).detail,
+              }))
+            )}
           </Alert>
         ) : null}
         {failures.length ? (
@@ -489,14 +513,14 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
 
   const formTab = (
     <Form onSubmit={onSubmit} aria-label="KubuSanStorage create form">
-      <FormGroup label="Name">
+      <FormGroup label={bold("Name")}>
         <TextInput
           aria-label="resource name"
           value={crName}
           onChange={(_e, value) => setCrName(value)}
         />
       </FormGroup>
-      <FormGroup label="Volume group name (spec.vgName) *" isRequired>
+      <FormGroup label={bold("Volume group name (spec.vgName) *")} isRequired>
         <TextInput
           aria-label="volume group name"
           value={vgName}
@@ -504,97 +528,9 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           onChange={(_e, value) => setVgName(value)}
         />
       </FormGroup>
-      {/* Issue #509: the generic CRD form is the fallback path, so
-          the wizard covers the whole user-settable spec surface.
-          Everything except vgName/devices/enableSetup (handled above)
-          lives here, pre-filled with the documented defaults. */}
-      <ExpandableSection toggleText="Advanced (tuning)">
-        <p>
-          Every field below is pre-filled with its default and repeats
-          that default in the help text, so leaving a field alone (or
-          emptying it) visibly selects the default — and a field at
-          its default is not written to the resource, keeping the
-          operator&rsquo;s built-in default and its documented
-          environment-variable fallback the live definition.
-        </p>
-        <FormGroup label="LVM metadata area size, MiB (spec.metadataSize)">
-          <TextInput
-            aria-label="metadata size in MiB"
-            type="number"
-            min={8}
-            max={4096}
-            value={metadataSize}
-            onChange={(_e, value) => setMetadataSize(value)}
-          />
-          <p>
-            The metadata area vgcreate carves out on every device;
-            defaults to 64 MiB.  Applies when the volume group is
-            created and cannot change afterwards (8–4096).
-          </p>
-        </FormGroup>
-        <Checkbox
-          id="kubusan-autoextend-disabled"
-          label="Turn off the thin-pool autoextend watcher (spec.tuning.autoextendDisabled)"
-          isChecked={autoextendDisabled}
-          onChange={(_e, checked) => setAutoextendDisabled(checked)}
-        />
-        <p>Defaults to off: the watcher keeps thin pools growing on their own.</p>
-        <FormGroup label="Autoextend check interval (spec.tuning.autoextendInterval)">
-          <TextInput
-            aria-label="autoextend check interval"
-            value={autoextendInterval}
-            placeholder="30s"
-            onChange={(_e, value) => setAutoextendInterval(value)}
-          />
-          <p>
-            How often the watcher evaluates pool usage; defaults to
-            30s (a duration like 45s, 2m or 1h30m).
-          </p>
-        </FormGroup>
-        <FormGroup label="Autoextend threshold, percent (spec.tuning.autoextendThreshold)">
-          <TextInput
-            aria-label="autoextend threshold percent"
-            type="number"
-            min={1}
-            max={100}
-            value={autoextendThreshold}
-            onChange={(_e, value) => setAutoextendThreshold(value)}
-          />
-          <p>
-            Pool usage percentage at which autoextend fires (1–100);
-            defaults to 95.
-          </p>
-        </FormGroup>
-        <FormGroup label="Autoextend growth, percent (spec.tuning.autoextendPercent)">
-          <TextInput
-            aria-label="autoextend growth percent"
-            type="number"
-            min={1}
-            max={100}
-            value={autoextendPercent}
-            onChange={(_e, value) => setAutoextendPercent(value)}
-          />
-          <p>
-            How much the pool grows per extension, percent of its
-            current size (1–100); defaults to 20.
-          </p>
-        </FormGroup>
-        <FormGroup label="Host command timeout (spec.tuning.hostCmdTimeout)">
-          <TextInput
-            aria-label="host command timeout"
-            value={hostCmdTimeout}
-            placeholder="300s"
-            onChange={(_e, value) => setHostCmdTimeout(value)}
-          />
-          <p>
-            Upper bound for one host command execution before it is
-            killed; defaults to 300s (a duration like 90s or 5m).
-          </p>
-        </FormGroup>
-      </ExpandableSection>
       <Checkbox
         id="kubusan-enable-setup"
-        label="Authorize onboarding actions (spec.enableSetup)"
+        label={bold("Authorize onboarding actions (spec.enableSetup)")}
         isChecked={enableSetup}
         onChange={(_e, checked) => setEnableSetup(checked)}
       />
@@ -605,7 +541,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
       </p>
       <Checkbox
         id="kubusan-nbd-tls"
-        label={SETUP_TLS_LABEL}
+        label={bold(SETUP_TLS_LABEL)}
         isChecked={tlsWanted}
         // A cluster-wide "enabled" is not this wizard's to undo: the
         // dedicated Cluster-settings toggle owns the (disruptive)
@@ -628,7 +564,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         <>
           <Checkbox
             id="kubusan-create-classes"
-            label={`Create the StorageClasses ${crName}-linear and ${crName}-thin for this volume group`}
+            label={bold(`Create the StorageClasses ${crName}-linear and ${crName}-thin for this volume group`)}
             isChecked={createClasses}
             onChange={(_e, checked) => setCreateClasses(checked)}
           />
@@ -680,7 +616,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             <div key={row.wwid}>
               <Checkbox
                 id={`kubusan-device-${row.wwid}`}
-                label={row.label}
+                label={bold(row.label)}
                 isChecked={sel.selected && selectable}
                 isDisabled={!selectable}
                 onChange={(_e, checked) => toggleDevice(row.wwid, checked)}
@@ -692,7 +628,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
                   <div style={{ marginLeft: "24px" }}>
                     <Checkbox
                       id={`kubusan-device-${row.wwid}-allow`}
-                      label="allow overwriting existing data"
+                      label={bold("allow overwriting existing data")}
                       isChecked={sel.allow}
                       onChange={(_e, checked) => toggleAllow(row.wwid, checked)}
                     />
@@ -703,6 +639,97 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           );
         })}
       </div>
+      {/* Issue #509: the generic CRD form is the fallback path, so
+          the wizard covers the whole user-settable spec surface.
+          Everything except vgName/devices/enableSetup (handled above)
+          lives here, pre-filled with the documented defaults.
+          Issue #518: the collapsible sits at the END of the
+          form - the common path above is what the user sees
+          first. */}
+      <ExpandableSection toggleText="Advanced (tuning)">
+        <p>
+          Every field below is pre-filled with its default and repeats
+          that default in the help text, so leaving a field alone (or
+          emptying it) visibly selects the default — and a field at
+          its default is not written to the resource, keeping the
+          operator&rsquo;s built-in default and its documented
+          environment-variable fallback the live definition.
+        </p>
+        <FormGroup label={bold("LVM metadata area size, MiB (spec.metadataSize)")}>
+          <TextInput
+            aria-label="metadata size in MiB"
+            type="number"
+            min={8}
+            max={4096}
+            value={metadataSize}
+            onChange={(_e, value) => setMetadataSize(value)}
+          />
+          <p>
+            The metadata area vgcreate carves out on every device;
+            defaults to 64 MiB.  Applies when the volume group is
+            created and cannot change afterwards (8–4096).
+          </p>
+        </FormGroup>
+        <Checkbox
+          id="kubusan-autoextend-disabled"
+          label={bold("Turn off the thin-pool autoextend watcher (spec.tuning.autoextendDisabled)")}
+          isChecked={autoextendDisabled}
+          onChange={(_e, checked) => setAutoextendDisabled(checked)}
+        />
+        <p>Defaults to off: the watcher keeps thin pools growing on their own.</p>
+        <FormGroup label={bold("Autoextend check interval (spec.tuning.autoextendInterval)")}>
+          <TextInput
+            aria-label="autoextend check interval"
+            value={autoextendInterval}
+            placeholder="30s"
+            onChange={(_e, value) => setAutoextendInterval(value)}
+          />
+          <p>
+            How often the watcher evaluates pool usage; defaults to
+            30s (a duration like 45s, 2m or 1h30m).
+          </p>
+        </FormGroup>
+        <FormGroup label={bold("Autoextend threshold, percent (spec.tuning.autoextendThreshold)")}>
+          <TextInput
+            aria-label="autoextend threshold percent"
+            type="number"
+            min={1}
+            max={100}
+            value={autoextendThreshold}
+            onChange={(_e, value) => setAutoextendThreshold(value)}
+          />
+          <p>
+            Pool usage percentage at which autoextend fires (1–100);
+            defaults to 95.
+          </p>
+        </FormGroup>
+        <FormGroup label={bold("Autoextend growth, percent (spec.tuning.autoextendPercent)")}>
+          <TextInput
+            aria-label="autoextend growth percent"
+            type="number"
+            min={1}
+            max={100}
+            value={autoextendPercent}
+            onChange={(_e, value) => setAutoextendPercent(value)}
+          />
+          <p>
+            How much the pool grows per extension, percent of its
+            current size (1–100); defaults to 20.
+          </p>
+        </FormGroup>
+        <FormGroup label={bold("Host command timeout (spec.tuning.hostCmdTimeout)")}>
+          <TextInput
+            aria-label="host command timeout"
+            value={hostCmdTimeout}
+            placeholder="300s"
+            onChange={(_e, value) => setHostCmdTimeout(value)}
+          />
+          <p>
+            Upper bound for one host command execution before it is
+            killed; defaults to 300s (a duration like 90s or 5m).
+          </p>
+        </FormGroup>
+      </ExpandableSection>
       {submitError ? (
         <Alert variant="danger" isInline title="The form has problems">
           {submitError}

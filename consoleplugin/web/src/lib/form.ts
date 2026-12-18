@@ -28,6 +28,21 @@ export const STORAGE = {
 export const DEFAULT_NAMESPACE = "kubusan-system";
 export const DEFAULT_CR_NAME = "kubusan-storage";
 
+// crListPath builds the console's custom-resource LIST route (issue
+// #518): the console resolves a list page through its
+// group~version~plural model reference - the bare plural
+// (/k8s/ns/<ns>/kubusanstorages) renders an empty/404 view, live-
+// confirmed on the v0.25.1 console.  The overview health popup links
+// (src/overview/healthPopup.tsx) carry the same reference form for
+// the all-namespaces scope; here the create page stays in its own
+// namespace.
+export function crListPath(
+  resource: { group: string; version: string; plural: string },
+  namespace: string
+): string {
+  return `/k8s/ns/${namespace}/${resource.group}~${resource.version}~${resource.plural}`;
+}
+
 // The CSI driver name all created StorageClasses carry.
 export const CSI_DRIVER = "kubusan.io";
 
@@ -213,6 +228,25 @@ export async function ensureStorageClasses(
         return { name, status: "conflict", detail: diffs.join("; ") };
       }
     })
+  );
+}
+
+// classConflictWarning is the confirmation page's conflict-alert body
+// (issue #510; copy extended from live v0.25.1 UAT, issue #518): the
+// differing classes stay untouched because they may still serve live
+// volumes - but their names derive from the resource name 1:1
+// (storageClassDocs), so the wizard can never write a second setup
+// under the same name.  The honest way out is therefore a DIFFERENT
+// resource name, which generates its own class pair, or removing the
+// old classes once no volume uses them.
+export function classConflictWarning(
+  conflicts: Array<{ name: string; detail: string }>
+): string {
+  return (
+    "The KubuSanStorage exists; these already-existing classes were kept untouched and NOT overwritten: " +
+    conflicts.map((o) => `${o.name} (${o.detail})`).join("; ") +
+    ". They may serve existing volumes — align them with kubectl or docs/1 only if that is what you want. " +
+    "StorageClass names follow this resource's name; to create a separate setup, give it a new name (which generates its own classes) or delete the old classes with kubectl when no volume uses them anymore."
   );
 }
 
