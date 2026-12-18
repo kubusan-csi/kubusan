@@ -65,7 +65,23 @@ done
 log() { echo "[olm-upgrade] $*"; }
 fail() { log "FAIL: $*"; exit 1; }
 
-# ---------------------------------------------------------------- guard
+mkdir -p "$log_dir"
+cleanup_resources() {
+  kubectl -n "$ns" delete subscription,installplan,csv --ignore-not-found --all >/dev/null 2>&1 || true
+  kubectl -n "$ns" delete operatorgroup,psm --ignore-not-found --all >/dev/null 2>&1 || true
+  kubectl -n "$catalog_ns" delete catalogsource "$catalog_name" --ignore-not-found >/dev/null 2>&1 || true
+}
+if [ "$teardown" = 1 ]; then
+  cleanup_resources
+  kubectl delete ns "$ns" --ignore-not-found --wait=false
+  log "teardown done"
+  exit 0
+fi
+# ---------------------------------------------------------------- guards
+# Cluster-state and tooling guards run for the UPGRADE run only: --teardown
+# above is unconditional cleanup and needs neither a clean cluster nor
+# opm/podman (the live v0.25.0 round hit exactly this: --teardown after a
+# run died on "cluster already runs a KubuSAN CSIDriver").
 kubectl get csidriver kubusan.io >/dev/null 2>&1 && \
   fail "cluster already runs a KubuSAN CSIDriver - this test must run on a clean cluster (never double-install)"
 kubectl get csv -A --no-headers 2>/dev/null | awk '{print $2}' | grep -q '^kubusan-operator\.' && \
@@ -82,18 +98,6 @@ head_ver="${head_csv#kubusan-operator.}"
 prev_csv="kubusan-operator.${prev_bundle##*:}"
 log "upgrading $prev_csv -> $head_csv (vg=$vg)"
 
-mkdir -p "$log_dir"
-cleanup_resources() {
-  kubectl -n "$ns" delete subscription,installplan,csv --ignore-not-found --all >/dev/null 2>&1 || true
-  kubectl -n "$ns" delete operatorgroup,psm --ignore-not-found --all >/dev/null 2>&1 || true
-  kubectl -n "$catalog_ns" delete catalogsource "$catalog_name" --ignore-not-found >/dev/null 2>&1 || true
-}
-if [ "$teardown" = 1 ]; then
-  cleanup_resources
-  kubectl delete ns "$ns" --ignore-not-found --wait=false
-  log "teardown done"
-  exit 0
-fi
 cleanup_resources  # start from a clean slate for our own resources
 
 # ------------------------------------------------- registry + images
