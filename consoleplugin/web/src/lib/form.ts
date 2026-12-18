@@ -28,19 +28,67 @@ export const STORAGE = {
 export const DEFAULT_NAMESPACE = "kubusan-system";
 export const DEFAULT_CR_NAME = "kubusan-storage";
 
-// crListPath builds the console's custom-resource LIST route (issue
-// #518): the console resolves a list page through its
-// group~version~plural model reference - the bare plural
-// (/k8s/ns/<ns>/kubusanstorages) renders an empty/404 view, live-
-// confirmed on the v0.25.1 console.  The overview health popup links
-// (src/overview/healthPopup.tsx) carry the same reference form for
-// the all-namespaces scope; here the create page stays in its own
-// namespace.
-export function crListPath(
-  resource: { group: string; version: string; plural: string },
-  namespace: string
-): string {
-  return `/k8s/ns/${namespace}/${resource.group}~${resource.version}~${resource.plural}`;
+// --- Operator-context view links (issue #528) ------------------------------
+//
+// Issue #518 replaced the bare plural with the group~version~plural
+// CR LIST route — and that route is dead too on OCP 4.22 (maintainer
+// screenshot: the same empty view as the bare plural ever was).  The
+// console simply serves no stable CR-list route across versions, so
+// the confirmation box now links to the operator's INSTANCES view,
+// which lists the created resource in its operator context and is
+// stable because the ClusterServiceVersion model is built into the
+// console.  <csv> comes from the just-created resource itself: OLM
+// stamps every resource its operator owns with annotation keys of
+// the form operators.coreos.com/<csv>.<namespace>.  Without such a
+// key (a kustomize install runs no OLM to stamp anything) the honest
+// target is the namespace's Installed Operators page.
+
+// The OLM ownership annotation prefix on created resources.
+export const OLM_ANNOTATION_PREFIX = "operators.coreos.com/";
+
+// ownerCSVName defensively extracts the owning ClusterServiceVersion
+// from whatever shape the POST response has: only keys of the exact
+// form operators.coreos.com/<csv>.<namespace> with a non-empty,
+// slash-free csv count.  OLM keeps one key per CSV that ever owned
+// the resource, so an upgraded install can carry several; the link
+// is display-only, so the last key in sort order is the
+// deterministic pick — resolving the currently SERVING csv would
+// need an extra cluster-scoped read the wizard deliberately does not
+// do (and either owning csv's instances view lists the resource).
+export function ownerCSVName(created: unknown, namespace: string): string | undefined {
+  const meta = ((created || {}) as { metadata?: { annotations?: Record<string, unknown> } })
+    .metadata;
+  const annotations = (meta && meta.annotations) || {};
+  const suffix = "." + namespace;
+  const names: string[] = [];
+  Object.keys(annotations).forEach((key) => {
+    if (!key.startsWith(OLM_ANNOTATION_PREFIX) || !key.endsWith(suffix)) {
+      return;
+    }
+    const csv = key.slice(OLM_ANNOTATION_PREFIX.length, key.length - suffix.length);
+    if (csv && csv.indexOf("/") < 0) {
+      names.push(csv);
+    }
+  });
+  names.sort();
+  return names.length ? names[names.length - 1] : undefined;
+}
+
+// operatorInstancesPath is the console's INSTANCES route of one CSV
+// (issue #528): the same group~version~kind model-reference form.
+export function operatorInstancesPath(csv: string, namespace: string): string {
+  return (
+    `/k8s/ns/${namespace}/operators.coreos.com~v1alpha1~ClusterServiceVersion/` +
+    encodeURIComponent(csv) +
+    "/instances"
+  );
+}
+
+// installedOperatorsPath is the fallback when no OLM annotation names
+// an owner (issue #528): the namespace's Installed Operators page,
+// scoped to what is installed there.
+export function installedOperatorsPath(namespace: string): string {
+  return `/operators/${namespace}?installedNamespaces=${encodeURIComponent(namespace)}`;
 }
 
 // The CSI driver name all created StorageClasses carry.

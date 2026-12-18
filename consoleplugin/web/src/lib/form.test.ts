@@ -10,15 +10,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  STORAGE,
   TUNING_DEFAULTS,
   classConflictWarning,
-  crListPath,
   deviceRequirementProblem,
   devicesFrom,
   ensureStorageClasses,
+  installedOperatorsPath,
   isAlreadyExists,
   nameInUseMessage,
+  operatorInstancesPath,
+  ownerCSVName,
   preflightCreate,
   specFrom,
   storageClassConflicts,
@@ -334,14 +335,73 @@ test("ensureStorageClasses reports failure when an AlreadyExists class cannot be
   assert.match((results[0] as { detail: string }).detail, /forbidden/);
 });
 
-test("crListPath builds the console's group~version~plural list route", () => {
-  // Issue #518: the bare plural (/k8s/ns/<ns>/kubusanstorages) is NOT
-  // a console route — custom resources resolve through the
-  // group~version~plural model reference, the form the overview
-  // health popup links carry too.
+// --- Operator-context links (issue #528) -----------------------------------
+//
+// #518's group~version~plural LIST route is dead on OCP 4.22 too
+// (maintainer screenshot, same empty view), so crListPath is gone and
+// the confirmation box links through these instead.
+
+test("(#528) ownerCSVName reads the OLM ownership annotation off the POST response", () => {
+  // The shape OLM stamps on every resource its operator owns.
+  const created = {
+    apiVersion: "kubusan.io/v1alpha1",
+    kind: "KubuSanStorage",
+    metadata: {
+      name: "kubusan-storage",
+      namespace: "kubusan-system",
+      annotations: {
+        "operators.coreos.com/kubusan-operator.v0.25.2.kubusan-system": "",
+      },
+    },
+  };
+  assert.equal(ownerCSVName(created, "kubusan-system"), "kubusan-operator.v0.25.2");
+});
+
+test("(#528) ownerCSVName is defensive: wrong shapes, foreign keys, empty middles", () => {
+  assert.equal(ownerCSVName(undefined, "ns"), undefined);
+  assert.equal(ownerCSVName(null, "ns"), undefined);
+  assert.equal(ownerCSVName({}, "ns"), undefined);
+  assert.equal(ownerCSVName({ metadata: {} }, "ns"), undefined);
+  assert.equal(ownerCSVName({ metadata: { annotations: null } }, "ns"), undefined);
   assert.equal(
-    crListPath(STORAGE, "kubusan-system"),
-    "/k8s/ns/kubusan-system/kubusan.io~v1alpha1~kubusanstorages"
+    ownerCSVName({ metadata: { annotations: { "kubectl.kubernetes.io/last-applied-configuration": "{}" } } }, "ns"),
+    undefined,
+    "foreign annotation keys are ignored"
+  );
+  assert.equal(
+    ownerCSVName({ metadata: { annotations: { "operators.coreos.com/kubusan.v1.other-ns": "" } } }, "ns"),
+    undefined,
+    "a key for another namespace is not this resource's owner"
+  );
+  assert.equal(
+    ownerCSVName({ metadata: { annotations: { "operators.coreos.com/.ns": "" } } }, "ns"),
+    undefined,
+    "an empty csv name is malformed, not an owner"
+  );
+});
+
+test("(#528) ownerCSVName picks deterministically when an upgrade left several keys", () => {
+  // OLM keeps one key per CSV that ever owned the resource; the link
+  // is display-only, so the sorted-last key is the documented pick.
+  const created = {
+    metadata: {
+      annotations: {
+        "operators.coreos.com/kubusan.v0.25.1.kubusan-system": "",
+        "operators.coreos.com/kubusan.v0.25.2.kubusan-system": "",
+      },
+    },
+  };
+  assert.equal(ownerCSVName(created, "kubusan-system"), "kubusan.v0.25.2");
+});
+
+test("(#528) the instances route and the Installed-Operators fallback", () => {
+  assert.equal(
+    operatorInstancesPath("kubusan-operator.v0.25.2", "kubusan-system"),
+    "/k8s/ns/kubusan-system/operators.coreos.com~v1alpha1~ClusterServiceVersion/kubusan-operator.v0.25.2/instances"
+  );
+  assert.equal(
+    installedOperatorsPath("kubusan-system"),
+    "/operators/kubusan-system?installedNamespaces=kubusan-system"
   );
 });
 

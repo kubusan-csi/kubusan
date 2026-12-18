@@ -97,8 +97,8 @@
 // form to its END - the common path (name, volume group, TLS,
 // devices) is what you see first; and the confirmation alert's
 // "View all KubuSanStorage resources" link now uses the console's
-// custom-resource list route (group~version~plural model reference
-// through lib/form.ts crListPath) - the bare plural
+// custom-resource list route (group~version~plural model reference;
+// a route since superseded by issue #528 below) - the bare plural
 // /k8s/ns/<ns>/kubusanstorages renders an empty/404 view, live-
 // confirmed on the v0.25.1 console.
 //
@@ -112,6 +112,18 @@
 // and cannot be created at all when it is not; zero devices stay
 // legal only for an existing volume group.  A miss renders as an
 // inline error at the Devices section and creates nothing.
+//
+// Issue #528 (v0.25.2 console UAT): #518's replacement link is dead
+// too — /k8s/ns/<ns>/kubusan.io~v1alpha1~kubusanstorages does not
+// exist on this OCP 4.22 console either (maintainer-verified with
+// the same empty-view screenshot), and the console serves no stable
+// CR-list route across versions.  The confirmation box now links to
+// the operator's INSTANCES view
+// (/k8s/ns/<ns>/operators.coreos.com~v1alpha1~ClusterServiceVersion/
+// <csv>/instances), taking <csv> from the created resource's OLM
+// ownership annotation (lib/form.ts ownerCSVName), and falls back to
+// the namespace's Installed Operators page when no annotation names
+// an owner (kustomize installs).
 //
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
@@ -164,13 +176,15 @@ import {
   STORAGE,
   TUNING_DEFAULTS,
   classConflictWarning,
-  crListPath,
   deviceRequirementProblem,
   devicesFrom,
   ensureStorageClasses,
   errorDetail,
+  installedOperatorsPath,
   isAlreadyExists,
   nameInUseMessage,
+  operatorInstancesPath,
+  ownerCSVName,
   preflightCreate,
   specFrom,
   storageClassDocs,
@@ -575,6 +589,12 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
 
   if (created) {
     const outcomes = classOutcomes || [];
+    // Issue #528: the operator's INSTANCES view needs the owning
+    // CSV, read off the POST response's OLM annotations; a kustomize
+    // install stamps none, and then the Installed Operators page of
+    // the namespace is the honest target.  No CR-list route — the
+    // console has no stable one (the live repro behind #528).
+    const createdCsv = ownerCSVName(created, namespace);
     const join = (names: string[]) =>
       names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
     const createdNames = outcomes.filter((o) => o.status === "created").map((o) => o.name);
@@ -594,8 +614,16 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             : tlsDone === "already"
               ? "NBD data path TLS stays enabled cluster-wide (KubuSanConfig “kubusan”). "
               : ""}
-          <a href={crListPath(STORAGE, namespace)}>
-            View all KubuSanStorage resources
+          <a
+            href={
+              createdCsv
+                ? operatorInstancesPath(createdCsv, namespace)
+                : installedOperatorsPath(namespace)
+            }
+          >
+            {createdCsv
+              ? "View the operator's instances in this namespace"
+              : "Open the Installed Operators page for this namespace"}
           </a>
         </Alert>
         {conflicts.length ? (
