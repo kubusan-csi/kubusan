@@ -196,36 +196,40 @@ kubectl -n "$ns" patch installplan "$ip" --type merge -p '{"spec":{"approved":tr
 wait_csv "$prev_csv" 420
 
 # ----------------------------------------- ensure the target VG exists
-# The operand bootstraps its DaemonSets asynchronously after the CSV
-# reaches Succeeded; wait until lockd is ready on every node before
-# the first exec.  Polling the status counters, not `rollout status`:
-# the lockd DS uses the OnDelete strategy, which rollout rejects.
+# The VG is created the way the product creates it (docs/1, the
+# storage-setup executor): inside a node-controller-manager pod,
+# nsenter'd into the HOST namespaces - that is the only context with
+# the reserved sanlock host_id (the node daemon writes the host's
+# /etc/lvm/lvmlocal.conf from the kubusan-host-ids ConfigMap) and the
+# host's lvmlockd client path.  The lockd container's own /etc/lvm
+# carries no host_id (template only), so exec'ing lvm there fails the
+# lockspace stamp with "Invalid host_id 0" - found live in the v0.25.0
+# acceptance round.
+exec_on_host() { # $1 pod, rest: command
+  kubectl -n "$ns" exec "$1" -c manager -- nsenter -a -t 1 -- "$@"
+}
+# Wait for the node executor the same way (status counters, empty-
+# status tolerant, OnDelete-safe).
 waited=0
 while [ "$waited" -lt 300 ]; do
-  # Command substitution, not read: the DS exists seconds after the CSV
-  # succeeds but its .status is still {} - jsonpath prints NOTHING then,
-  # a read over the empty stream hits EOF and returns non-zero, which
-  # set -e turns into a silent exit one line after the CSV succeeded.
-  vals="$(kubectl -n "$ns" get ds kubusan-lockd \
+  vals="$(kubectl -n "$ns" get ds node-controller-manager \
     -o jsonpath='{.status.numberReady} {.status.desiredNumberScheduled}' 2>/dev/null || true)"
   ready="${vals%% *}"; desired="${vals##* }"
-  # per field, not "$ready $desired": a digit-plus-space string always
-  # matches *[!0-9]* (the space is the non-digit), which once reset a
-  # perfectly good "3 3" to 0/0 for the whole window.
   case "$ready" in ""|*[!0-9]*) ready=0 ;; esac
   case "$desired" in ""|*[!0-9]*) desired=0 ;; esac
   [ "$desired" -gt 0 ] && [ "$ready" -ge "$desired" ] && break
   sleep 10; waited=$((waited + 10))
 done
 [ "$desired" -gt 0 ] && [ "$ready" -ge "$desired" ] \
-  || fail "operand lockd daemonset never became ready ($ready/$desired)"
-if ! kubectl -n "$ns" exec -c lockd ds/kubusan-lockd -- lvm vgs "$vg" >/dev/null 2>&1; then
-  log "VG $vg missing - creating it on $vgdevice through the operand's lockd pod"
+  || fail "operand node executor never became ready ($ready/$desired)"
+ncm_pod="$(kubectl -n "$ns" get pods --no-headers \
+  -o custom-columns=:metadata.name | grep node-controller-manager | head -1)"
+[ -n "$ncm_pod" ] || fail "no node-controller-manager pod to drive the VG"
+if ! exec_on_host "$ncm_pod" lvm vgs "$vg" >>"$log_dir/vgcreate.log" 2>&1; then
+  log "VG $vg missing - creating it on $vgdevice through the operand's node executor"
   # use_lvmlockd=1 mirrors the storage-setup executor's canonical
-  # vgcreate config (docs/1, docs/5); the container's stock lvm.conf
-  # defaults to 0 and rejects --shared without it.
-  kubectl -n "$ns" exec -c lockd ds/kubusan-lockd -- \
-    lvm vgcreate --config "global { use_lvmlockd = 1 }" \
+  # vgcreate config (docs/1, docs/5).
+  exec_on_host "$ncm_pod" lvm vgcreate --config "global { use_lvmlockd = 1 }" \
     --devicesfile "$vg" --shared "$vg" "$vgdevice" \
     >>"$log_dir/vgcreate.log" 2>&1 \
     || fail "vgcreate $vg on $vgdevice failed (see $log_dir/vgcreate.log)"
