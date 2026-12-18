@@ -277,7 +277,30 @@ log "data written (sha256 $sha_before)"
 kubectl -n "$ns" patch subscription.operators.coreos.com kubusan --type merge -p '{"spec":{"installPlanApproval":"Automatic"}}'
 new_ip="$(wait_for "installplan for $head_csv" 600 -n "$ns" get installplan -o jsonpath="{.items[?(@.spec.clusterServiceVersionNames[0]=='$head_csv')].metadata.name}")"
 log "upgrade InstallPlan $new_ip appeared"
-wait_csv "$head_csv" 600
+# approve explicitly: the InstallPlan inherits the approval policy from
+# BEFORE the Automatic flip and OLM does not re-approve a pending
+# Manual plan afterwards (found live: the v0.25.0 round sat on
+# approved=false with the subscription already Automatic).  The patch
+# is a no-op on auto-approved plans.
+kubectl -n "$ns" patch installplan "$new_ip" --type merge -p '{"spec":{"approved":true}}' \
+  >/dev/null || fail "approving the upgrade InstallPlan failed"
+# rc-bundles (KSAN_OPERAND_IMAGE): the operand pins its node DaemonSets
+# to the tag EMBEDDED in its image, overridden only by the
+# RELATED_IMAGE_KUBUSAN env OLM injects from the CSV's relatedImages -
+# which release bundles never need (tag parity) and which generate-bundle
+# does not emit.  A test bundle built against a differently-taged image
+# therefore sends the nodes to a nonexistent tag (ErrImagePull, live in
+# the v0.25.0 round).  Lab shim: stamp the env onto the head CSV and
+# let OLM propagate it.
+if [ -n "${KSAN_OPERAND_IMAGE:-}" ]; then
+  log "stamping RELATED_IMAGE_KUBUSAN=$KSAN_OPERAND_IMAGE onto $head_csv"
+  kubectl -n "$ns" wait csv "$head_csv" --for=jsonpath='{.status.phase}'=Installing --timeout=300s >/dev/null 2>&1 \
+    || true  # Installing or already past; the patch works in either
+  kubectl -n "$ns" patch csv "$head_csv" --type=json -p \
+    "[{\"op\":\"add\",\"path\":\"/spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-\",\"value\":{\"name\":\"RELATED_IMAGE_KUBUSAN\",\"value\":\"$KSAN_OPERAND_IMAGE\"}}]" \
+    >/dev/null || fail "stamping RELATED_IMAGE_KUBUSAN onto $head_csv failed"
+fi
+wait_csv "$head_csv" 900
 img="$(kubectl -n "$ns" get deploy cluster-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || \
        kubectl -n "$ns" get deploy -o jsonpath='{.items[0].spec.template.spec.containers[0].image}')"
 log "operator deployment now on image: $img"
