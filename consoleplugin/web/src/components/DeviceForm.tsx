@@ -42,6 +42,19 @@
 // read-only) and the lvmVolumeGroup cross-reference line is gone as
 // redundancy - the StorageClass pairing is this form's own job.
 //
+// Issue #510: the post-CR class step ADOPTS an already-existing
+// StorageClass instead of warning.  A deleted KubuSanStorage keeps
+// its classes by design (docs/5 uninstall order - they may still bind
+// live claims), so re-creating the same setup through the wizard used
+// to end with "StorageClass creation failed — ... already exists"
+// over classes exactly equal to what the wizard would have written.
+// lib/form.ts ensureStorageClasses now reads an AlreadyExists class
+// back and adopts it when provisioner, parameters and effective
+// reclaim policy all match; a genuine difference warns with the
+// naming of every differing field, and any other failure (the 403 a
+// non-admin hits without storageclasses.create) keeps the old,
+// still-correct permission guidance.
+//
 // Issue #488: the form also offers the NBD data path TLS choice
 // (shape "b" of the issue).  A ticked box folds the KubuSanConfig
 // singleton write into the SAME submit as the storage create - no
@@ -102,9 +115,12 @@ import {
   INVENTORY,
   STORAGE,
   devicesFrom,
+  ensureStorageClasses,
+  errorDetail,
   specFrom,
   storageClassDocs,
   validateForm,
+  type ClassOutcome,
   type DeviceSelection,
   type FormState,
 } from "../lib/form.ts";
@@ -167,17 +183,6 @@ interface DeviceFormProps {
   callback?: (resource: K8sResourceCommon) => void;
 }
 
-// Flat error text from the SDK request failures (the console proxy
-// surfaces either a message or a raw status response).
-function errorDetail(err: unknown): string {
-  const e = err as { message?: string; response?: unknown };
-  return (
-    (e && e.message) ||
-    (e && e.response !== undefined && String(e.response)) ||
-    String(err)
-  );
-}
-
 // What the submit's TLS step did, for the honest success/failure copy.
 type TLSOutcome = "written" | "already" | "none";
 
@@ -231,8 +236,9 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   >({});
   const [submitError, setSubmitError] = useState("");
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
-  const [createdClasses, setCreatedClasses] = useState(false);
-  const [classError, setClassError] = useState("");
+  // One verdict per generated class (created/adopted/conflict/failed,
+  // issue #510); null while no submit has finished.
+  const [classOutcomes, setClassOutcomes] = useState<ClassOutcome[] | null>(null);
   const [createClasses, setCreateClasses] = useState(true);
   const [busy, setBusy] = useState(false);
   // TLS checkbox (issue #488): null = "follow what the CR shows", so
@@ -342,19 +348,29 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         }).then(
           (obj) => {
             if (!withClasses) {
-              finish(obj, false, "");
+              finish(obj, []);
               return;
             }
             // The CR exists by now; class failures must never hide that.
-            Promise.all(
-              storageClassDocs(state.name, state.vgName).map((doc) =>
-                k8sCreate<K8sResourceCommon>({ model: SC_MODEL, data: doc as K8sResourceCommon })
-              )
+            // An AlreadyExists answer is resolved through a read-back +
+            // equivalence check (issue #510) inside ensureStorageClasses.
+            ensureStorageClasses(
+              storageClassDocs(state.name, state.vgName),
+              (doc) =>
+                k8sCreate<K8sResourceCommon>({
+                  model: SC_MODEL,
+                  data: doc as K8sResourceCommon,
+                }),
+              (name) => k8sGet<K8sResourceCommon>({ model: SC_MODEL, name })
             ).then(
-              () => finish(obj, true, ""),
-              (err: unknown) => {
-                finish(obj, false, errorDetail(err));
-              }
+              (outcomes) => finish(obj, outcomes),
+              // ensureStorageClasses resolves per-class verdicts and
+              // never rejects itself; a rejection here would be a bug
+              // in the wiring, reported the same honest way.
+              (err: unknown) =>
+                finish(obj, [
+                  { name: state.name, status: "failed", detail: errorDetail(err) },
+                ])
             );
           },
           (err: unknown) => {
@@ -381,10 +397,9 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     );
   }
 
-  function finish(obj: K8sResourceCommon, classes: boolean, err: string) {
+  function finish(obj: K8sResourceCommon, outcomes: ClassOutcome[]) {
     setBusy(false);
-    setCreatedClasses(classes);
-    setClassError(err);
+    setClassOutcomes(outcomes);
     setCreated(obj);
     // The console create page navigates back when a callback is
     // supplied; only after the class creations so the page does not
@@ -395,12 +410,21 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   }
 
   if (created) {
-    const scNames = state.name + "-linear and " + state.name + "-thin";
+    const outcomes = classOutcomes || [];
+    const join = (names: string[]) =>
+      names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+    const createdNames = outcomes.filter((o) => o.status === "created").map((o) => o.name);
+    const adoptedNames = outcomes.filter((o) => o.status === "adopted").map((o) => o.name);
+    const conflicts = outcomes.filter((o) => o.status === "conflict");
+    const failures = outcomes.filter((o) => o.status === "failed");
     return (
       <div className="co-create-page">
         <Alert variant="success" isInline title="KubuSanStorage created">
           {`KubuSanStorage ${state.name} created in ${namespace}. `}
-          {createdClasses ? `StorageClasses ${scNames} created. ` : ""}
+          {createdNames.length ? `StorageClasses ${join(createdNames)} created. ` : ""}
+          {adoptedNames.length
+            ? `The already-existing StorageClasses ${join(adoptedNames)} match what this form writes and stay as they are. `
+            : ""}
           {tlsDone === "written"
             ? "NBD data path TLS enabled on the KubuSanConfig “kubusan” — the operator converges the nodes onto the encrypted transport (Secret kubusan-nbd-tls). "
             : tlsDone === "already"
@@ -410,9 +434,23 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             View all KubuSanStorage resources
           </a>
         </Alert>
-        {classError ? (
+        {conflicts.length ? (
+          <Alert
+            variant="warning"
+            isInline
+            title="An existing StorageClass differs from this form's settings"
+            style={{ marginTop: "16px" }}
+          >
+            {`The KubuSanStorage exists; these already-existing classes were kept untouched and NOT overwritten: ` +
+              conflicts.map((o) => `${o.name} (${(o as { detail: string }).detail})`).join("; ") +
+              `. They may serve existing volumes — align them with kubectl or docs/1 only if that is what you want.`}
+          </Alert>
+        ) : null}
+        {failures.length ? (
           <Alert variant="warning" isInline title="StorageClass creation failed" style={{ marginTop: "16px" }}>
-            {`The KubuSanStorage exists, but a StorageClass could not be created (${classError}) — the signed-in user needs storageclasses.create; alternatively apply the classes from docs/1 with kubectl.`}
+            {`The KubuSanStorage exists, but a StorageClass could not be created (${failures
+              .map((o) => `${o.name}: ${(o as { detail: string }).detail}`)
+              .join("; ")}) — the signed-in user needs storageclasses.create; alternatively apply the classes from docs/1 with kubectl.`}
           </Alert>
         ) : null}
       </div>

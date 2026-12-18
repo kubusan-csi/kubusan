@@ -53,6 +53,169 @@ export function storageClassDocs(
   }));
 }
 
+// errorDetail flattens the SDK request failures to text (the console
+// proxy surfaces either a message or a raw status response).
+export function errorDetail(err: unknown): string {
+  const e = err as { message?: string; response?: unknown };
+  return (
+    (e && e.message) ||
+    (e && e.response !== undefined && String(e.response)) ||
+    String(err)
+  );
+}
+
+// --- StorageClass adoption (issue #510) ------------------------------------
+//
+// A deleted KubuSanStorage deliberately leaves its generated
+// StorageClasses behind (the uninstall order in docs/5 — the classes
+// may still bind live claims), so re-creating the SAME setup through
+// the wizard used to end with "StorageClass creation failed — ...
+// already exists" even though the existing classes were exactly the
+// ones the wizard would have written.  That warning is honest but
+// misleading, so the post-CR step now ADOPTS an already-existing
+// class: a create that answers AlreadyExists triggers a read-back and
+// an equivalence check, and only a genuine difference (or a failure
+// that is not "already exists", like the missing storageclasses.create
+// right a non-admin hits) warns.  Equivalence covers the three fields
+// that define what the class does to a PVC: provisioner, parameters
+// and the effective reclaim policy.  allowVolumeExpansion is not part
+// of the check — the issue scopes the adoption to
+// provisioner/parameters/reclaim policy, and a stored class the user
+// hand-tuned on that one flag still serves the same volumes; the
+// wizard never edits a class it adopted either way.
+
+// The wizard's class documents never spell out reclaimPolicy, so the
+// API server's default is their effective policy (and every stored
+// class carries the field explicitly).
+export const DEFAULT_RECLAIM_POLICY = "Delete";
+
+// The three compared fields of a StorageClass (typed loosely so
+// node:test can feed plain fixtures without the console SDK).
+export interface StorageClassLike {
+  provisioner?: string;
+  parameters?: Record<string, string>;
+  reclaimPolicy?: string;
+}
+
+// isAlreadyExists recognises the API server's 409 "the object you
+// want already exists" answer in the shapes the console SDK request
+// failures take (a typed status/reason, a nested response object, or
+// the flattened status string).  Anything else — 403, timeouts — is
+// NOT adoption material and stays a failure.
+export function isAlreadyExists(err: unknown): boolean {
+  const e = err as {
+    status?: number;
+    reason?: string;
+    message?: string;
+    response?: { status?: number; reason?: string } | string;
+  };
+  if (!e) {
+    return false;
+  }
+  if (typeof e === "string") {
+    return /already exists/i.test(e);
+  }
+  if (e.status === 409 || e.reason === "AlreadyExists") {
+    return true;
+  }
+  const r = e.response;
+  if (r && typeof r === "object" && (r.status === 409 || r.reason === "AlreadyExists")) {
+    return true;
+  }
+  const text = (e.message || (typeof r === "string" ? r : "")) || "";
+  return /already exists/i.test(text);
+}
+
+// storageClassConflicts lists, in human words, why `existing` is NOT
+// the class `desired` describes; an empty list means the wizard may
+// adopt the existing class without any behaviour change.
+export function storageClassConflicts(
+  existing: StorageClassLike | undefined,
+  desired: StorageClassLike
+): string[] {
+  const diffs: string[] = [];
+  const wantProv = desired.provisioner || "";
+  const haveProv = (existing && existing.provisioner) || "";
+  if (haveProv !== wantProv) {
+    diffs.push(`provisioner is “${haveProv}”, this form writes “${wantProv}”`);
+  }
+  const want = (desired && desired.parameters) || {};
+  const have = (existing && existing.parameters) || {};
+  const keys = Object.keys(want)
+    .concat(Object.keys(have).filter((k) => !(k in want)))
+    .sort();
+  keys.forEach((k) => {
+    if (have[k] === want[k]) {
+      return;
+    }
+    if (have[k] === undefined) {
+      diffs.push(`parameter “${k}” is absent, this form sets it to “${want[k]}”`);
+    } else if (want[k] === undefined) {
+      diffs.push(`parameter “${k}” is set to “${have[k]}”, this form does not set it`);
+    } else {
+      diffs.push(`parameter “${k}” is “${have[k]}”, this form writes “${want[k]}”`);
+    }
+  });
+  const wantPolicy = (desired && desired.reclaimPolicy) || DEFAULT_RECLAIM_POLICY;
+  const havePolicy = (existing && existing.reclaimPolicy) || DEFAULT_RECLAIM_POLICY;
+  if (havePolicy !== wantPolicy) {
+    diffs.push(`reclaim policy is “${havePolicy}”, this form writes “${wantPolicy}”`);
+  }
+  return diffs;
+}
+
+// One class's verdict in the post-CR step: created now, adopted from
+// an equivalent existing object, conflicting (with what differs), or
+// failed for a non-existence reason (with the raw detail).
+export type ClassOutcome =
+  | { name: string; status: "created" }
+  | { name: string; status: "adopted" }
+  | { name: string; status: "conflict"; detail: string }
+  | { name: string; status: "failed"; detail: string };
+
+// ensureStorageClasses creates every class document; an AlreadyExists
+// answer reads the live class back and adopts it when equivalent
+// (issue #510).  create/get are injected so node:test can run the
+// whole decision chain without the console SDK; the component wires
+// them to k8sCreate/k8sGet.
+export async function ensureStorageClasses(
+  docs: Array<{ [key: string]: unknown }>,
+  create: (doc: { [key: string]: unknown }) => Promise<unknown>,
+  get: (name: string) => Promise<unknown>
+): Promise<ClassOutcome[]> {
+  return Promise.all(
+    docs.map(async (doc): Promise<ClassOutcome> => {
+      const meta = (doc && doc.metadata) || {};
+      const name = String((meta as { name?: unknown }).name || "");
+      try {
+        await create(doc);
+        return { name, status: "created" };
+      } catch (err) {
+        if (!isAlreadyExists(err)) {
+          return { name, status: "failed", detail: errorDetail(err) };
+        }
+        let existing: StorageClassLike;
+        try {
+          existing = (await get(name)) as StorageClassLike;
+        } catch (readErr) {
+          // Cannot prove equivalence — be honest that nothing was
+          // verified instead of silently claiming adoption.
+          return {
+            name,
+            status: "failed",
+            detail: errorDetail(err) + " (reading it back failed too: " + errorDetail(readErr) + ")",
+          };
+        }
+        const diffs = storageClassConflicts(existing, doc as StorageClassLike);
+        if (!diffs.length) {
+          return { name, status: "adopted" };
+        }
+        return { name, status: "conflict", detail: diffs.join("; ") };
+      }
+    })
+  );
+}
+
 // CRD validation patterns mirrored from the Go types so the form
 // refuses what the API server would refuse anyway.
 export const WWID_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._:-]*$/;
