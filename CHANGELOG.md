@@ -3,6 +3,27 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.25.4 — 2026-12-18
+
+Fourth patch of the 0.25 series: the last two wizard findings of the
+live UAT rounds.
+
+### Fixed
+
+- **Create requires a device when the volume group still has to be
+  built** (issue #527): a fresh volume group plus the onboarding
+  authorization needs at least one device, and a fresh volume group
+  without the authorization is refused at any device count — both
+  otherwise produced a setup nothing can ever provision. An EXISTING
+  volume group keeps the zero-device declaration legal. The gate
+  runs before any request and names itself under the Devices section.
+- **Confirmation link lands on the operator's Instances view**
+  (issue #528): the CR list route of the previous fix is not a
+  console route on OCP 4.22 either (live-verified). The link now
+  opens the managing ClusterServiceVersion's instances page, derived
+  from the created resource's OLM ownership annotation, with an
+  honest fallback to the namespace's Installed Operators page.
+
 ## v0.25.3 — 2026-12-18
 
 Third patch of the 0.25 series: one console polish fix, no behavior
