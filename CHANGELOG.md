@@ -3,7 +3,45 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## v0.25.0 — 2026-12-17
+## v0.25.1 — 2026-12-18
+
+Patch of the 0.25 series; it is the **shippable** artifact of that
+round: v0.25.0 was tagged and its image published, but no bundle ever
+reached Quay or OperatorHub, so this cut keeps `replaces:
+kubusan-operator.v0.24.1` (an edge to 0.25.0 would strand catalogs on
+a never-published bundle) and carries everything from the v0.25.0
+section below plus the console-UAT round of the same day:
+
+### Fixed
+
+- **OperatorHub installs pre-select `kubusan-system`** (issue #485):
+  the CSV now carries `operatorframework.io/suggested-namespace`;
+  OwnNamespace-only alone left the console namespace dropdown empty
+  with a manual "Create Project".
+- **The console-integration "released" marker is install-scoped**
+  (issue #508): it now stamps the identity of the running install, so
+  a leftover marker from an uninstalled release can no longer hold a
+  fresh install's console integration down until an admin hand-creates
+  a KubuSANStorage CR.
+- **The setup wizard adopts equivalent StorageClasses** (issue #510):
+  recreating a setup whose generated classes still exist no longer
+  warns "creation failed"; genuine parameter conflicts name the
+  diverging fields.
+
+### Changed
+
+- **The setup wizard shows the tuning knobs again** (issue #509): an
+  "Advanced (tuning)" section pre-fills metadataSize and the
+  `spec.tuning` knobs with their defaults and states each default in
+  the help text; only deviations are written to the CR. The CRD field
+  descriptions name the defaults too (single source).
+- **relatedImages parity is proven, not assumed** (issue #506): every
+  generated bundle - final or prerelease - carries the operand
+  `relatedImages` entry, pinned by generator selftest and a
+  committed-CSV test; the rc-bundle image-parity gap that bit the lab
+  during this round cannot silently return.
+
+
 
 v0.24.0 and v0.24.1 shipped without sections here (their auto-generated
 GitHub release notes remain accurate); this entry covers v0.25.0 only.
