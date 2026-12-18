@@ -291,11 +291,12 @@ kubectl -n "$ns" patch installplan "$new_ip" --type merge -p '{"spec":{"approved
 # rc-bundles (KSAN_OPERAND_IMAGE): the operand pins its node DaemonSets
 # to the tag EMBEDDED in its image, overridden only by the
 # RELATED_IMAGE_KUBUSAN env OLM injects from the CSV's relatedImages -
-# which release bundles never need (tag parity) and which generate-bundle
-# does not emit.  A test bundle built against a differently-taged image
-# therefore sends the nodes to a nonexistent tag (ErrImagePull, live in
-# the v0.25.0 round).  Lab shim: stamp the env onto the head CSV and
-# let OLM propagate it.
+# which the generator now emits for EVERY cut (issue #506, after the
+# v0.25.0-rc1 round sent the nodes to a nonexistent embedded tag).  A
+# head bundle built from the current tree therefore needs no shim; this
+# stays only for pre-#506 bundles still sitting in a lab catalog, and
+# stamping a value the CSV already injects is a harmless duplicate
+# (last env entry wins).
 if [ -n "${KSAN_OPERAND_IMAGE:-}" ]; then
   log "stamping RELATED_IMAGE_KUBUSAN=$KSAN_OPERAND_IMAGE onto $head_csv"
   kubectl -n "$ns" wait csv "$head_csv" --for=jsonpath='{.status.phase}'=Installing --timeout=300s >/dev/null 2>&1 \

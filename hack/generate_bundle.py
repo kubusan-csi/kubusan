@@ -651,6 +651,21 @@ def build_csv(args, split, permissions, cluster_permissions):
             # image without label surgery (issue #226).  An admin override
             # goes through the Subscription's spec.config.env, which wins
             # over this injected default.
+            #
+            # Emission is UNCONDITIONAL - final and prerelease cuts alike
+            # (issue #506).  The operand re-renders its node DaemonSets
+            # from the manifests embedded in its image, so the tag there
+            # is whatever was baked in at build time and this entry is the
+            # ONLY channel that gets --image onto the nodes.  The old
+            # mental model - "release bundles never need it: operand tag ==
+            # bundle tag == CSV image, all one cut" - broke silently on
+            # v0.25.0-rc1: the CSV reported Succeeded while every node pod
+            # ErrImagePulled the embedded tag, which a prerelease cut never
+            # pushes.  Never guard this on the version or on --image
+            # differing from the cut tag; hack/test_generate_bundle.py and
+            # internal/operator/csvpolicy pin that every generated CSV
+            # carries the entry, always the same reference as the pinned
+            # container images and the containerImage annotation below.
             "relatedImages": [
                 {"name": "kubusan", "image": args.image},
             ],
