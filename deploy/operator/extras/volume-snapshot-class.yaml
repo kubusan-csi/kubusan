@@ -11,5 +11,5 @@ metadata:
     snapshot.storage.kubernetes.io/is-default-class: 'true'
   labels:
     app.kubernetes.io/name: kubusan
-    app.kubernetes.io/version: v0.25.5
+    app.kubernetes.io/version: v0.25.6
   name: kubusan.io
