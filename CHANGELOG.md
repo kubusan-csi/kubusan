@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.25.6 — 2026-12-19
+
+Sixth patch of the 0.25 series: the console dashboard for hub
+installs, and one wizard layout fix.
+
+### Added
+
+- **Operator installs ship the console dashboard** (issue #495):
+  Observe → Dashboards gains the KubuSAN panels from an OperatorHub
+  install - the ConfigMap was previously a manifest-only optional
+  step. The operand now owns it the same way it owns the console
+  plugin: kept current while the operator runs, removed when the
+  operator is uninstalled, untouched on plain Kubernetes.
+
+### Fixed
+
+- **Wizard spacing, for real** (maintainer UAT on v0.25.5): every
+  description at the top of the setup wizard followed a blank line
+  because the form's grid gap sat between control and text. Each
+  logical field is now one grid slot: the help text hugs its control,
+  multi-line copy stays tight, and the blank line separates fields
+  only.
+
 ## v0.25.5 — 2026-12-19
 
 Fifth patch of the 0.25 series: one console-integration fix, no
