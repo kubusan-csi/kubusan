@@ -15,7 +15,7 @@ import {
   deviceRequirementProblem,
   devicesFrom,
   ensureStorageClasses,
-  installedOperatorsPath,
+  owningCsvName,
   isAlreadyExists,
   nameInUseMessage,
   operatorInstancesPath,
@@ -394,14 +394,35 @@ test("(#528) ownerCSVName picks deterministically when an upgrade left several k
   assert.equal(ownerCSVName(created, "kubusan-system"), "kubusan.v0.25.2");
 });
 
-test("(#528) the instances route and the Installed-Operators fallback", () => {
+test("(#528) the instances route", () => {
   assert.equal(
     operatorInstancesPath("kubusan-operator.v0.25.2", "kubusan-system"),
     "/k8s/ns/kubusan-system/operators.coreos.com~v1alpha1~ClusterServiceVersion/kubusan-operator.v0.25.2/instances"
   );
+});
+
+test("(#528 re-test) owningCsvName finds the CSV that owns kubusanstorages", () => {
+  const owns = (name: string) => ({
+    metadata: { name },
+    spec: { customresourcedefinitions: { owned: [{ name: "kubusanstorages.kubusan.io" }] } },
+  });
   assert.equal(
-    installedOperatorsPath("kubusan-system"),
-    "/operators/kubusan-system?installedNamespaces=kubusan-system"
+    owningCsvName([
+      { metadata: { name: "some-other-operator.v1.0.0" }, spec: { customresourcedefinitions: { owned: [{ name: "widgets.example.io" }] } } },
+      owns("kubusan-operator.v0.25.6"),
+    ]),
+    "kubusan-operator.v0.25.6"
+  );
+  assert.equal(
+    owningCsvName([owns("kubusan-operator.v0.25.5"), owns("kubusan-operator.v0.25.6")]),
+    "kubusan-operator.v0.25.6",
+    "a re-install leaves the higher version sorted last (same rule as ownerCSVName)"
+  );
+  assert.equal(owningCsvName([]), undefined, "no CSVs (kustomize install) - no link");
+  assert.equal(
+    owningCsvName([{ metadata: { name: "broken" } }, { metadata: { name: "no-structs" } }]),
+    undefined,
+    "CSVs without the owned-CRD structure are not owners"
   );
 });
 

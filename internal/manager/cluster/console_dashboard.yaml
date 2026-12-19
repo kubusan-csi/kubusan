@@ -44,17 +44,18 @@ data:
               "id": 1,
               "type": "table",
               "title": "Volume group capacity",
-              "description": "Requires KubuSanStorage resources - the kubusan_storage_vg_* gauges describe volume groups onboarded by this driver; a VG used without one deliberately produces nothing here (the inventory panels still list its disks).",
+              "description": "Requires KubuSanStorage resources - the kubusan_storage_vg_* gauges describe volume groups onboarded by this driver; a VG used without one deliberately produces nothing here (the inventory panels still list its disks). One row per managed volume group.",
               "span": 6,
               "styles": [
+                { "pattern": "vg", "type": "string", "alias": "Volume group" },
                 { "pattern": "Value #A", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Total" },
                 { "pattern": "Value #B", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Used" },
                 { "pattern": "Value #C", "type": "number", "unit": "percentunit", "decimals": 0, "alias": "Used %" }
               ],
               "targets": [
-                { "expr": "sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "instant": true, "refId": "A" },
-                { "expr": "sum(kubusan_storage_vg_size_bytes) - sum(kubusan_storage_vg_free_bytes)", "format": "time_series", "instant": true, "refId": "B" },
-                { "expr": "1 - sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "instant": true, "refId": "C" }
+                { "expr": "sum by (storage, vg) (kubusan_storage_vg_size_bytes)", "format": "time_series", "instant": true, "refId": "A" },
+                { "expr": "sum by (storage, vg) (kubusan_storage_vg_size_bytes) - sum by (storage, vg) (kubusan_storage_vg_free_bytes)", "format": "time_series", "instant": true, "refId": "B" },
+                { "expr": "1 - sum by (storage, vg) (kubusan_storage_vg_free_bytes) / sum by (storage, vg) (kubusan_storage_vg_size_bytes)", "format": "time_series", "instant": true, "refId": "C" }
               ]
             },
             {
@@ -76,10 +77,10 @@ data:
             {
               "id": 13,
               "type": "graph",
-              "title": "Volume group fill (free vs used, over time)",
+              "title": "Volume group fill (used share per volume group)",
               "description": "Managed volume groups only - a series appears once a KubuSanStorage resource exists for the group.",
               "span": 12,
-              "stack": true,
+              "stack": false,
               "nullPointMode": "null as zero",
               "lines": false,
               "fill": 100,
@@ -91,8 +92,7 @@ data:
               "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
               "tooltip": { "shared": true, "sort": 0, "value_type": "individual" },
               "targets": [
-                { "expr": "1 - sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "used", "refId": "A" },
-                { "expr": "sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "free", "refId": "B" }
+                { "expr": "kubusan_storage_vg_used_percent * 0.01", "format": "time_series", "legendFormat": "{{vg}} used", "refId": "A" }
               ]
             }
           ]

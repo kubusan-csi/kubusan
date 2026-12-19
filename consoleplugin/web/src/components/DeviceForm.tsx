@@ -113,17 +113,22 @@
 // legal only for an existing volume group.  A miss renders as an
 // inline error at the Devices section and creates nothing.
 //
-// Issue #528 (v0.25.2 console UAT): #518's replacement link is dead
-// too — /k8s/ns/<ns>/kubusan.io~v1alpha1~kubusanstorages does not
-// exist on this OCP 4.22 console either (maintainer-verified with
-// the same empty-view screenshot), and the console serves no stable
-// CR-list route across versions.  The confirmation box now links to
-// the operator's INSTANCES view
+// Issue #528 (v0.25.2 console UAT, reopened after the v0.25.6
+// re-test): #518's replacement link is dead too
+// (/k8s/ns/<ns>/kubusan.io~v1alpha1~kubusanstorages does not exist
+// on this OCP 4.22 console either), AND the #528 mechanism never
+// fires: OLM stamps no ownership annotation on instance CRs a user
+// creates (live check 2026-12-19: a wizard-created
+// kubusan-storage2 carries no annotations at all), so the box took
+// the /operators/<ns>?... fallback — which the OCP 4.22 console
+// serves no route for either (maintainer-reported dead link).  The
+// confirmation box now resolves the owning CSV from the namespace's
+// ClusterServiceVersion list (the CSV owning
+// kubusanstorages.kubusan.io) and links its INSTANCES view
 // (/k8s/ns/<ns>/operators.coreos.com~v1alpha1~ClusterServiceVersion/
-// <csv>/instances), taking <csv> from the created resource's OLM
-// ownership annotation (lib/form.ts ownerCSVName), and falls back to
-// the namespace's Installed Operators page when no annotation names
-// an owner (kustomize installs).
+// <csv>/instances); when no CSV can be read (kustomize install, or
+// a user without CSV rights) the box names the console menu instead
+// of shipping a deep link that may not exist.
 //
 // Security: the inventory is read through the console proxy with the
 // signed-in user's token (SDK hooks; the plugin deployment itself
@@ -180,7 +185,7 @@ import {
   devicesFrom,
   ensureStorageClasses,
   errorDetail,
-  installedOperatorsPath,
+  owningCsvName,
   isAlreadyExists,
   nameInUseMessage,
   operatorInstancesPath,
@@ -215,6 +220,20 @@ const STORAGE_MODEL: K8sModel = {
 // in the storage.k8s.io group - omitting apiGroup makes the console
 // proxy build a core /api/ path and the create 404s; user-reported
 // after the v0.22.2-rc1 test).
+// The OLM CSV list of the driver namespace (#528 re-test): the CSV
+// that owns kubusanstorages.kubusan.io is the operator the created
+// resource belongs to; its INSTANCES view is the one console route
+// the confirmation box can trust.
+const CSV_MODEL: K8sModel = {
+  abbr: "CSV",
+  kind: "ClusterServiceVersion",
+  label: "ClusterServiceVersion",
+  labelPlural: "ClusterServiceVersions",
+  plural: "clusterserviceversions",
+  apiGroup: "operators.coreos.com",
+  apiVersion: "v1alpha1",
+};
+
 const SC_MODEL: K8sModel = {
   abbr: "SC",
   kind: "StorageClass",
@@ -358,6 +377,10 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   // attempt.
   const [deviceCheckShown, setDeviceCheckShown] = useState(false);
   const [created, setCreated] = useState<K8sResourceCommon | null>(null);
+  // #528 re-test: the owning CSV, resolved after the create (the
+  // annotation path stays as a free fast lane, but OLM does not
+  // stamp instances - see the header comment).
+  const [resolvedCsv, setResolvedCsv] = useState<string | undefined>(undefined);
   // One verdict per generated class (created/adopted/conflict/failed,
   // issue #510); null while no submit has finished.
   const [classOutcomes, setClassOutcomes] = useState<ClassOutcome[] | null>(null);
@@ -591,6 +614,16 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     setBusy(false);
     setClassOutcomes(outcomes);
     setCreated(obj);
+    // Resolve the operator's CSV for the instances link (#528
+    // re-test).  A failure to list CSVs (kustomize install, rights)
+    // is expected and silent: the box then names the console menu.
+    k8sListItems<K8sResourceCommon>({
+      model: CSV_MODEL,
+      queryParams: { ns: namespace },
+    }).then(
+      (csvs) => setResolvedCsv(owningCsvName(csvs)),
+      () => undefined
+    );
     // The console create page navigates back when a callback is
     // supplied; only after the class creations so the page does not
     // disappear mid-chain.
@@ -606,7 +639,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     // install stamps none, and then the Installed Operators page of
     // the namespace is the honest target.  No CR-list route — the
     // console has no stable one (the live repro behind #528).
-    const createdCsv = ownerCSVName(created, namespace);
+    const createdCsv = ownerCSVName(created, namespace) || resolvedCsv;
     const join = (names: string[]) =>
       names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
     const createdNames = outcomes.filter((o) => o.status === "created").map((o) => o.name);
@@ -626,17 +659,13 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
             : tlsDone === "already"
               ? "NBD data path TLS stays enabled cluster-wide (KubuSanConfig “kubusan”). "
               : ""}
-          <a
-            href={
-              createdCsv
-                ? operatorInstancesPath(createdCsv, namespace)
-                : installedOperatorsPath(namespace)
-            }
-          >
-            {createdCsv
-              ? "View the operator's instances in this namespace"
-              : "Open the Installed Operators page for this namespace"}
-          </a>
+          {createdCsv ? (
+            <a href={operatorInstancesPath(createdCsv, namespace)}>
+              View the operator's instances in this namespace
+            </a>
+          ) : (
+            " Open Operators → Installed Operators in the console menu to watch the operator converge the volume group."
+          )}
         </Alert>
         {conflicts.length ? (
           <Alert
@@ -753,7 +782,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
       ) : null}
 
       <Field>
-        <h3>Devices</h3>
+        <h3 style={boldLabel}>Devices</h3>
         <p style={descFlat}>
           Disks that already belong to a volume group are not listed;
           remove the volume group first, or adopt an existing one with
