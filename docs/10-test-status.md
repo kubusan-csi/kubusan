@@ -405,6 +405,40 @@ fixed:
 Effectively the rc9 lineage stands at **39/39**. Run logs:
 `~/tmp/kubusan/skipclosure.log`, `~/tmp/kubusan/nbdexport2.log`.
 
+## Latest acceptance — v0.25.x patch line (2026-12-18/19, console UAT on the lab index)
+
+**Verdict: GREEN (scoped: console/operator surface; the data path is
+byte-identical to v0.25.0, whose upgrade proof above keeps standing).**
+Three maintainer click-through rounds on the ocp4bm trio against the
+private lab catalog index (bundles on quay.io, operands on ghcr - the
+same pull chain OperatorHub uses). The patch line changed wizard
+assets/logic, the console enabler and the uninstall guard only.
+
+Live-confirmed during the rounds (OLM install via OperatorHub with the
+kubusan-catalog source):
+* install page pre-selects the recommended namespace (the #507 fix);
+* setup wizard: TLS lines, device classes, StorageClass adoption both
+  branches - an equivalent existing generated SC adopts silently
+  (#510), a diverging one is refused by the new preflight BEFORE
+  anything is created (#520);
+* deleting the LAST KubuSANStorage keeps the wizard (the reversed
+  #517 semantics) - verified without any CLI after-help;
+* the Advanced (tuning) section pre-fills every default and only
+  deviations reach the CR (#509).
+
+Findings filed from the rounds and fixed on the patch line: #518
+(label emphasis, tuning at the end; spacing follow-up #521/#525),
+#520 (preflight), #527 (Create is gated when a fresh volume group
+would start without a single device), #528 (the confirmation link
+opens the managing CSV's Instances view - the CR-list route proved
+absent on OCP 4.22), #531 (console activation now waits for a Ready
+plugin backend instead of listing a still-pulling pod; fix #532).
+
+The v0.25.5 round (fresh install through the lab index, exercising
+the #532 activation gate: the nav item must appear only once the
+backend answers) runs on 2026-12-19; its evidence lands in this
+section.
+
 ## Latest full acceptance — v0.22.1 (2026-12-14, image v0.22.1-rc1)
 
 **Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh
