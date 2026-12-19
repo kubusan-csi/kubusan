@@ -305,3 +305,30 @@ func TestNewCmdSetsWaitDelay(t *testing.T) {
 		t.Errorf("cmd.Env lacks LC_ALL=C: %v", cmd.Env)
 	}
 }
+
+func TestVgNotFoundText(t *testing.T) {
+	gone := []string{
+		`  Volume group "test-vg1" not found`,
+		`  Volume group "test-vg1" not found\n  Cannot process volume group test-vg1`,
+		`  Devices file "test-vg1" not found`,
+		`failed to find volume group "x"`,
+		"COULD NOT READ VG: Volume group not found",
+	}
+	for _, s := range gone {
+		if !VgNotFoundText(s) {
+			t.Errorf("must classify as definitively gone: %q", s)
+		}
+	}
+	other := []string{
+		`  Cannot read volume group metadata`,             // exists, unreadable
+		`  Can't open dev /dev/sdd: Input/output error`,   // device trouble
+		`exec: "lvm": executable file not found in $PATH`, // says nothing about the VG
+		`Global lock failed: error -218`,                  // poison, not absence
+		`  logical volume not found`,                      // an LV, not a VG
+	}
+	for _, s := range other {
+		if VgNotFoundText(s) {
+			t.Errorf("must NOT classify as definitively gone: %q", s)
+		}
+	}
+}

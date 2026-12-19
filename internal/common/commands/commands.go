@@ -1523,6 +1523,27 @@ func excerptOneLine(out []byte) string {
 	return joined
 }
 
+// VgNotFoundText reports whether an LVM answer says a volume group (or
+// its per-VG devices file) is DEFINITIVELY absent, as opposed to the
+// VG existing while an I/O, device or daemon error makes it unreadable
+// right now.  The classification is what lets the lease keeper and the
+// setup executor tell a stale per-VG devices file (a ghost VG whose
+// metadata a re-used LUN no longer carries - issue #491) from a LUN
+// still settling, where "unknown" must stay retryable.  The matched
+// spellings are lvm2's own ("Volume group "x" not found", "Devices
+// file "x" not found", verified on lvm 2.03.38+); an exec-level "not
+// found" (no lvm binary) deliberately does NOT match, since it says
+// nothing about the VG.
+func VgNotFoundText(s string) bool {
+	lower := strings.ToLower(s)
+	if !strings.Contains(lower, "not found") && !strings.Contains(lower, "failed to find") {
+		return false
+	}
+	return strings.Contains(lower, "volume group") ||
+		strings.Contains(lower, "devices file") ||
+		strings.Contains(lower, "devicesfile")
+}
+
 // LvmDevicesFiles lists the VG names that have a per-VG devices file on
 // the host (/etc/lvm/devices/<vg>, the files every "--devicesfile <vg>"
 // command of the driver requires; see LvmDevicesFilePresent for the

@@ -361,3 +361,85 @@ func TestKeeperSweepsLoopRelicsBeforeItsLvmVerbs(t *testing.T) {
 		}
 	}
 }
+
+// errorCounter captures Error-level log lines (the give-up on a stale
+// devices file must surface exactly once, not once per pass).
+type errorCounter struct{ errs int }
+
+func (e *errorCounter) Init(logr.RuntimeInfo)                  {}
+func (e *errorCounter) Enabled(int) bool                       { return true }
+func (e *errorCounter) Info(int, string, ...interface{})       {}
+func (e *errorCounter) Error(error, string, ...interface{})    { e.errs++ }
+func (e *errorCounter) WithValues(...interface{}) logr.LogSink { return e }
+func (e *errorCounter) WithName(string) logr.LogSink           { return e }
+
+// Issue #491: a devices file whose VG answers "not found" every pass
+// is a ghost (removed shared VG on a re-used LUN).  The keeper retries
+// it while the streak is short (a settling LUN may spell the same
+// thing briefly), then gives up EXACTLY once - dropping it from the
+// pending count so the walk can end - and never issues commands
+// against it.
+func TestKeeperGivesUpStaleGhostDevicesFile(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"ghost-vg"}
+	f.sharedErr = map[string]error{"ghost-vg": errors.New(`could not read VG ghost-vg: Volume group "ghost-vg" not found`)}
+
+	counter := &errorCounter{}
+	logs := logr.New(counter)
+	k := f.keeper()
+	for pass := 1; pass < leaseKeeperNotFoundGiveUp; pass++ {
+		if pending := k.pass(logs); pending != 1 {
+			t.Fatalf("pass %d: a short not-found streak must stay pending, got %d", pass, pending)
+		}
+	}
+	if counter.errs != 0 {
+		t.Fatalf("no give-up Warning before the bound, got %d", counter.errs)
+	}
+	if pending := k.pass(logs); pending != 0 {
+		t.Fatalf("the give-up pass must drop the ghost from pending, got %d", pending)
+	}
+	if counter.errs != 1 {
+		t.Fatalf("the give-up must log exactly one Error, got %d", counter.errs)
+	}
+	if pending := k.pass(logs); pending != 0 || counter.errs != 1 {
+		t.Fatalf("after giving up: silent and unpending, got pending=%d errs=%d", pending, counter.errs)
+	}
+	if len(f.rec.lockSpaces) != 0 || len(f.rec.lockStarts) != 0 {
+		t.Fatalf("no command may run against the ghost: %v %v", f.rec.lockSpaces, f.rec.lockStarts)
+	}
+}
+
+// A readable pass breaks the consecutive streak: the ghost verdict
+// requires UNINTERRUPTED not-founds, so a VG that flaps stays fully
+// retryable (the give-up never fires mid-flap).
+func TestKeeperNotFoundStreakResetsOnReadable(t *testing.T) {
+	f := newKeeperFixture()
+	f.vgs = []string{"flaky-vg"}
+	notFound := errors.New(`could not read VG flaky-vg: Volume group "flaky-vg" not found`)
+	f.sharedErr = map[string]error{"flaky-vg": notFound}
+
+	counter := &errorCounter{}
+	logs := logr.New(counter)
+	k := f.keeper()
+	for pass := 1; pass < leaseKeeperNotFoundGiveUp-1; pass++ {
+		if pending := k.pass(logs); pending != 1 {
+			t.Fatalf("pass %d must be pending, got %d", pass, pending)
+		}
+	}
+	// The VG becomes readable once: streak resets, and the walk keeps
+	// retrying it from zero afterwards.
+	delete(f.sharedErr, "flaky-vg")
+	f.shared["flaky-vg"] = true
+	if pending := k.pass(logs); pending != 0 {
+		t.Fatalf("a readable VG must not be pending, got %d", pending)
+	}
+	f.sharedErr = map[string]error{"flaky-vg": notFound}
+	for pass := 1; pass <= leaseKeeperNotFoundGiveUp-1; pass++ {
+		if pending := k.pass(logs); pending != 1 {
+			t.Fatalf("after the reset, pass %d must retry as pending, got %d", pass, pending)
+		}
+	}
+	if counter.errs != 0 {
+		t.Fatalf("an interrupted streak never gives up, got %d Warnings", counter.errs)
+	}
+}

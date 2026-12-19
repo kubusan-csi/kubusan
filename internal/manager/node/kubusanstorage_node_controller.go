@@ -12,6 +12,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -106,6 +107,20 @@ type KubuSanStorageNodeReconciler struct {
 	lvmUnscoped   func(args ...string) (commands.Output, error)
 	runHost       func(args ...string) (commands.Output, error)
 	importDevices func(vgName string) (commands.Output, error)
+
+	// Recorder emits the StaleLockspace* events of the issue #491
+	// self-heal on the CR; nil is tolerated like the other node
+	// helpers'.
+	Recorder record.EventRecorder
+
+	// Stale-lockspace self-heal seams (issue #491, stalelock.go);
+	// production is lvmlockctlInfoDump / vgReadGoneViaLvm /
+	// clearStaleGhostVG / restartKubusanLockStack, unit tests inject
+	// canned verdicts.
+	lockspaceDump func() (string, error)
+	vgReadGone    func(vgName string) (bool, error)
+	clearStaleVG  func(vgName string) error
+	restartLocks  func() (bool, error)
 }
 
 func SetUpKubuSanStorageNodeReconciler(mgr ctrl.Manager) error {
@@ -117,6 +132,12 @@ func SetUpKubuSanStorageNodeReconciler(mgr ctrl.Manager) error {
 		lvmUnscoped:   commands.LvmUnscoped,
 		runHost:       commands.RunOnHost,
 		importDevices: commands.LvmImportDevices,
+		Recorder:      mgr.GetEventRecorderFor("kubusan-storage-node"),
+		// issue #491 self-heal (stalelock.go).
+		lockspaceDump: lvmlockctlInfoDump,
+		vgReadGone:    vgReadGoneViaLvm,
+		clearStaleVG:  clearStaleGhostVG,
+		restartLocks:  restartKubusanLockStack,
 	}
 	r.probe = r.hostProbe
 

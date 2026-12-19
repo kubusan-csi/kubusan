@@ -140,6 +140,20 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 	logger := log.FromContext(ctx)
 	vg := cr.Spec.VgName
 
+	// Pre-flight (issue #491): a stale lockspace from an earlier
+	// cluster/install on a re-used LUN poisons lvmlockd's global lock
+	// the moment these verbs wipe the old VG header, and then EVERY
+	// pvcreate/vgcreate/vgextend dies with "Global lock failed: error
+	// -218" forever.  Clearing the ghosts before the first verb keeps
+	// the poison from happening at all; verbs that hit it anyway heal
+	// and retry through runSetupVerb.  Safety and bounding: see
+	// stalelock.go.
+	if cleared, blocked := r.healStaleLockspaces(cr, logger, false); blocked != "" {
+		logger.Info("stale-lockspace pre-flight: "+blocked, "vg", vg)
+	} else if len(cleared) > 0 {
+		logger.Info("stale-lockspace pre-flight cleared ghost lockspaces", "vgs", strings.Join(cleared, ","))
+	}
+
 	declared := storageplan.Declared(cr)
 	paths := make(map[string]string, len(declared))
 	pathFor := func(wwid string) (string, error) {
@@ -183,7 +197,7 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 				args = append(args, "-ff", "-y")
 			}
 			args = append(args, path)
-			if out, err := r.lvm(args...); err != nil {
+			if out, err := r.runSetupVerb(ctx, cr, args...); err != nil {
 				return fail(a, fmt.Errorf("%s", commandLineOutput(out, err)))
 			}
 			logger.Info("storage setup: pvcreate done", "vg", vg, "wwid", a.WWID, "force", a.Force)
@@ -204,7 +218,7 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 				}
 				devs = append(devs, p)
 			}
-			if out, err := r.lvm(slices.Concat(
+			if out, err := r.runSetupVerb(ctx, cr, slices.Concat(
 				[]string{"vgcreate", devicesFileFlag, vg,
 					"--metadatasize", fmt.Sprintf("%dM", cr.Spec.MetadataSize),
 					"--shared", vg},
@@ -224,7 +238,7 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 			if err != nil {
 				return fail(a, err)
 			}
-			if out, err := r.lvm("vgextend", devicesFileFlag, vg, vg, path); err != nil && !alreadyDone(out) {
+			if out, err := r.runSetupVerb(ctx, cr, "vgextend", devicesFileFlag, vg, vg, path); err != nil && !alreadyDone(out) {
 				return fail(a, fmt.Errorf("%s", commandLineOutput(out, err)))
 			}
 			logger.Info("storage setup: vgextend done", "vg", vg, "wwid", a.WWID)
@@ -286,7 +300,7 @@ func (r *KubuSanStorageNodeReconciler) bootstrapVGCreate(ctx context.Context, cr
 		args = append(args, "-f", "-y")
 	}
 	args = append(args, path)
-	if out, err := r.lvm(args...); err != nil && !alreadyDone(out) {
+	if out, err := r.runSetupVerb(ctx, cr, args...); err != nil && !alreadyDone(out) {
 		return fail(a, fmt.Errorf("%s", commandLineOutput(out, err)))
 	}
 	// Same devices-file follow-up as the regular vgcreate: this
