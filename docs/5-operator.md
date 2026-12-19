@@ -134,7 +134,7 @@ CI `bundle` job fails on drift).
 | `VolumeSnapshotClass` `kubusan.io` | cluster | created only while the external-snapshotter CRDs exist; otherwise deferred with a log line and retried — it appears within one pass (≤ 60 s) after the CRDs arrive |
 | ClusterRole `aggregate-kubusan-view` | cluster | aggregated `view`-aggregator storage view role |
 | PriorityClass `kubusan-node-critical` | cluster | the node workloads' pod templates reference it and kubelet/cluster-autoscaler take it seriously: below the 1e9 user ceiling, above every default workload class (system-node-critical is reserved for kube-system, so it cannot be used). Applied **before** the DaemonSets — pods referencing a missing class are rejected |
-| privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive |
+| privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive. The operand RBAC pins namespaces get+patch to the two shipped install names (`KSA-14`), so on a differently-named namespace the platform's 403 is the *correct* answer: the pass degrades — one log line plus a Warning event `ForeignInstallNamespace` on the operator Deployment — every other operand still deploys, and the namespace's label policy stays the administrator's (issue #497) |
 | privileged **SCC** `kubusan-node` (OpenShift only) | cluster | KubuSAN's **own** privileged SCC (`deploy/kubernetes/scc/scc.yaml`), created where the `security.openshift.io` API exists and skipped everywhere else; its users list gains the two **node** service accounts (`node-controller-manager`, `csi-node-plugin`) — the same kind of change `oc adm policy add-scc-to-user` makes, so the principals show up where admins expect them. The operator never edits the built-in `privileged` SCC (issue #318): its `escalate` is pinned to `kubusan-node`, and the built-ins stay exactly as the platform shipped them. The two CSV service accounts are deliberately *not* granted: their pods are restricted and must be admitted by restricted-v2 |
 | `StorageClass`es you declare | cluster | only what the optional `kubusan-storageclasses` ConfigMap in the install namespace declares — see [Operator-managed storage classes](#operator-managed-storage-classes) below; absent ConfigMap, the operator creates none |
 
@@ -817,13 +817,21 @@ semantics around that flow:
   `WATCH_NAMESPACE`-scoped workloads live (install mode OwnNamespace
   only, so the console pre-selects the operator's own namespace — see
   "How it works" for why AllNamespaces would contradict the RBAC).
-* The namespace needs **no labels**. The only cluster where it needs an
-  administrator's hand is one whose Pod-security policy enforces
-  baseline/restricted by default even on unlabeled namespaces — such a
-  policy rejects the operator's own pod before it could label anything,
-  and it is right to do so; label the namespace privileged (or use your
-  policy's exception mechanism) and the install proceeds normally. The
-  operator keeps the labels converged level-triggered afterwards
+* The namespace needs **no labels** — as long as its name is one of
+  the two the operand RBAC pins (`kubusan-system`, `kubusan-storage`).
+  Any other name (OLM lets the install pick one, #485) makes the
+  platform deny the operator the namespace labels with a 403; the
+  operand then converges **degraded**: every object except the PSA
+  labels is kept converged, and the log line plus the Warning event
+  `ForeignInstallNamespace` on the operator Deployment say so —
+  pre-label the namespace privileged yourself (issue #497). The only
+  cluster where even a pinned namespace needs an administrator's hand
+  is one whose Pod-security policy enforces baseline/restricted by
+  default even on unlabeled namespaces — such a policy rejects the
+  operator's own pod before it could label anything, and it is right
+  to do so; label the namespace privileged (or use your policy's
+  exception mechanism) and the install proceeds normally. The operator
+  keeps the labels converged level-triggered afterwards
   (covering label loss and reinstalls).
 * The catalog index *references* the bundle, it does not embed it: OLM
   unpacks the bundle at resolve time, so the node running the catalog's
@@ -918,10 +926,15 @@ the image-based index of Step 1A is the preferred path on OpenShift.
     onto `openshift-storage` is **withdrawn** — re-privileging a
     namespace other products may share was never KubuSAN's business,
     and its label policy is its owner's again (PSA hygiene).
-  * an installation that deliberately stays on its own namespace name
-    adds that name to the `namespaces` `resourceNames` of
-    `deploy/kubernetes/rbac/operand_bootstrap.yaml` (or the CSV) —
-    the pin covers exactly the shipped install shapes, as before.
+  * an installation that deliberately picks a different namespace name
+    still converges: the reconciler degrades the label step on the
+    platform's 403 (log line + Warning event `ForeignInstallNamespace`,
+    every other operand deployed — issue #497), so the namespace's
+    privileged PSA labels are the administrator's to provide. Add the
+    name to the `namespaces` `resourceNames` of
+    `deploy/kubernetes/rbac/operand_bootstrap.yaml` (or the CSV) to
+    have the operator manage them level-triggered as it does for the
+    two shipped install shapes.
 * **Immutable-field drift** (a DaemonSet `.spec.selector` or
   `CSIDriver.spec.attachRequired` changing across releases) cannot be
   updated in place. The reconciler logs `operand drift touches an
@@ -1322,6 +1335,7 @@ kubectl -n kubusan-system logs deploy/cluster-controller-manager | grep operand-
 | `external-snapshotter CRDs are not installed yet; deferring the VolumeSnapshotClass (retried next pass)` | Harmless while the cluster has no snapshot CRDs; install them (docs/1) and the class appears within 60 s |
 | `added privileged PSA labels` / `created the operator-owned node SCC with the driver service accounts granted` / `granted the node SCC to the driver service accounts` | The namespace/SCC bootstrap ran — expected on fresh clusters; a `granted` line reappearing means something removed the grants |
 | `ensuring namespace "…" PSA labels: namespace "…" did not accept label …: a cluster policy must be vetoing Pod security labels` | The label patch succeeded (or was silently stripped) but the labels do not stick — a cluster-policy webhook or default is overriding namespace Pod-security settings. The pass aborts before any privileged operand is created and retries every 10 s; an administrator must allow privileged Pods in this namespace (or exempt the operand pods) per their policy |
+| `install namespace is foreign; privileged PSA labels are the administrator's responsibility` (+ Warning event `ForeignInstallNamespace` on the operator Deployment) | The install namespace is a third name — the `KSA-14`-pinned operand RBAC (or the cluster's PSA admission) denies its labels with a 403. A permanent platform verdict, not a fault: the pass continues, every other operand converges, and the node workloads run wherever the namespace's own Pod-security policy admits them. Pre-label the namespace privileged, or pin its name into the operand RBAC (issue #497) |
 | `operand pass incomplete, retrying early` | One or more steps failed; the wrapped errors name them. The next pass runs after 10 s — fix the cause and everything converges without a restart |
 | `operand drift touches an immutable field; ...` | Manual delete of that operand, see Upgrading |
 

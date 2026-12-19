@@ -13,10 +13,13 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -98,6 +101,21 @@ const (
 	csiDriverKind           = "CSIDriver"
 	privilegedPSALabelValue = "privileged"
 
+	// operatorDeploymentName is the operator Deployment of every
+	// install shape (deploy/kubernetes/manager/cluster.yaml, and the
+	// CSV deployment generated from it).  A degraded pass reports
+	// itself as a Warning event on THIS object (warnForeignNamespace):
+	// it is namespaced — client-go parks events for cluster-scoped
+	// objects like a Namespace in `default`, where the operand
+	// identity has no events grant — and it exists by definition in
+	// the install namespace, because its own pod runs the code.
+	operatorDeploymentName = "cluster-controller-manager"
+
+	// foreignInstallNamespaceReason tags the Warning event of a pass
+	// that had to give up on the install namespace's PSA labels
+	// (errNamespacePSADenied, issue #497).
+	foreignInstallNamespaceReason = "ForeignInstallNamespace"
+
 	// lockdDaemonSetName and nodeDaemonSetName are the two operands
 	// whose apply ORDER is security-relevant: the dedicated lock-manager
 	// DaemonSet must cover a node BEFORE the
@@ -117,6 +135,20 @@ const (
 	// "was this pod built from the spec we manage?".
 	lockdTemplateHashAnnotation = "kubusan.io/lockd-template-hash"
 )
+
+// errNamespacePSADenied wraps the Forbidden answers ensureNamespace can
+// get on the install namespace.  Both sources mean the same thing: the
+// KSA-14-pinned rules (deploy/kubernetes/rbac/operand_bootstrap.yaml:
+// namespaces get+patch for the two shipped install names only) and a
+// cluster PSA policy refusing privileged label values (the
+// pod-security admission webhook denies with 403).  A namespace the
+// platform will not let us even read or relabel is NOT ours — its
+// label policy is the administrator's, exactly what KSA-14 demands we
+// leave alone, and no retry changes a permanent RBAC or policy verdict.
+// Reconcile therefore degrades on this sentinel instead of aborting
+// the pass forever (issue #497); #485 (OwnNamespace) makes "some other
+// name" the normal OLM case.
+var errNamespacePSADenied = errors.New("install namespace is foreign")
 
 // ReconcileInterval is the cadence of a successful pass; RetryInterval the
 // faster cadence after a failed one (a missing snapshot CRD or a lagging
@@ -191,6 +223,11 @@ type Reconciler struct {
 	Interval time.Duration
 	// Manifests is the desired operand set; nil means the embedded one.
 	Manifests []*unstructured.Unstructured
+	// Recorder reports degraded passes as Kubernetes events (issue
+	// #497: a Forbidden on the install namespace's PSA labels must be
+	// visible without log-grepping).  Nil-tolerant: tests construct
+	// bare Reconcilers.
+	Recorder record.EventRecorder
 }
 
 var (
@@ -228,6 +265,7 @@ func SetUpOperandReconciler(mgr ctrl.Manager) error {
 		APIPresence: disc,
 		Namespace:   config.Namespace,
 		Manifests:   objs,
+		Recorder:    mgr.GetEventRecorderFor("kubusan-operand-reconciler"),
 	})
 }
 
@@ -282,10 +320,31 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 
 	var errs []error
 	if err := r.ensureNamespace(ctx); err != nil {
-		// Without the privileged PSA labels the privileged node pods -
-		// the operand DaemonSets - are rejected at admission, so the rest
-		// of the pass cannot succeed; report and retry.
-		return fmt.Errorf("ensuring namespace %q PSA labels: %w", r.Namespace, err)
+		if errors.Is(err, errNamespacePSADenied) {
+			// The install namespace is FOREIGN (see the sentinel): a
+			// permanent 403 from RBAC or PSA policy on its labels, not
+			// a transient fault the next pass can fix.  Aborting here
+			// would deadlock exactly the OLM installs #485 made
+			// possible — no DaemonSets ever, 10 s retry forever — so
+			// degrade instead: one log line, one Warning event (the
+			// recorder aggregates the per-pass repeats into a growing
+			// count), and the rest of the pass continues.  Nothing is
+			// swept under the rug: if the namespace really enforces
+			// restricted, the privileged operand pods deny at their
+			// OWN admission, visibly on the workloads, and the event
+			// has already named the admin's responsibility (issue #497).
+			logger.Error(nil, "install namespace is foreign; privileged PSA labels are the administrator's responsibility",
+				"namespace", r.Namespace, "denied", err)
+			r.warnForeignNamespace(err)
+		} else {
+			// Without the privileged PSA labels the privileged node pods -
+			// the operand DaemonSets - are rejected at admission, so the rest
+			// of the pass cannot succeed; report and retry.  This is the
+			// OUR-namespace path: the namespace missing, a transient read
+			// failure, or a policy webhook stripping the labels after a
+			// patch that succeeded (ensureNamespace's read-back).
+			return fmt.Errorf("ensuring namespace %q PSA labels: %w", r.Namespace, err)
+		}
 	}
 	if err := r.ensureNodeSCC(ctx); err != nil {
 		// Same reasoning: pods created now would fail SCC admission and
@@ -743,10 +802,18 @@ func rank(kind string) int {
 // admission-denied DaemonSet pods.  Such a cluster does need an
 // administrator's hand (or an audit-only exception) — that is cluster
 // policy, not something the operator may overrule.
+//
+// A Forbidden on the Get or the Patch is the one denial that must NOT
+// fail the pass: it says the namespace is foreign (errNamespacePSADenied,
+// issue #497), where "fail" means the 10 s retry loop that never
+// converges — see Reconcile's degrade branch.
 func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 	ns := &unstructured.Unstructured{}
 	ns.SetGroupVersionKind(coreNamespaceGVK())
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: r.Namespace}, ns); err != nil {
+		if apierrors.IsForbidden(err) {
+			return fmt.Errorf("%w: %w", errNamespacePSADenied, err)
+		}
 		return err
 	}
 	labels := ns.GetLabels()
@@ -779,6 +846,11 @@ func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 	}
 	ns.SetLabels(labels)
 	if err := r.Client.Patch(ctx, ns, patch); err != nil {
+		if apierrors.IsForbidden(err) {
+			// RBAC mid-pass verdict or a PSA admission deny on the
+			// label values — permanent, see errNamespacePSADenied.
+			return fmt.Errorf("%w: %w", errNamespacePSADenied, err)
+		}
 		return err
 	}
 	fresh := &unstructured.Unstructured{}
@@ -797,6 +869,28 @@ func (r *Reconciler) ensureNamespace(ctx context.Context) error {
 	}
 	log.FromContext(ctx).Info("added privileged PSA labels", "namespace", r.Namespace)
 	return nil
+}
+
+// warnForeignNamespace reports the degraded PSA step of a pass on a
+// foreign install namespace as one Warning event (issue #497).  The
+// reference object is the operator's own Deployment — deliberately NOT
+// the Namespace: client-go places events for cluster-scoped objects in
+// the `default` namespace, where no KubuSAN identity may create events,
+// while the manager Role/CSV permissions grant events create+patch in
+// the install namespace itself, and the Deployment is what an admin
+// inspecting the install describes first.  The recorder aggregates
+// identical repeats, so the per-pass emission stays one event with a
+// growing count.
+func (r *Reconciler) warnForeignNamespace(cause error) {
+	if r.Recorder == nil {
+		return
+	}
+	r.Recorder.Eventf(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Namespace: r.Namespace,
+		Name:      operatorDeploymentName,
+	}}, corev1.EventTypeWarning, foreignInstallNamespaceReason,
+		"install namespace %q is foreign; privileged PSA labels are the administrator's responsibility: %v",
+		r.Namespace, cause)
 }
 
 // ensureNodeSCC owns the operator's own kubusan-node SCC

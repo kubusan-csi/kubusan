@@ -25,12 +25,14 @@ import (
 	"kubusan.io/kubusan/internal/operator/operands"
 )
 
-func hasKind(obj client.Object, kind string) bool {
-	if obj.GetObjectKind().GroupVersionKind().Kind == kind {
+// isDaemonSet matches the untyped objects the reconciler applies
+// through both typed and unstructured paths.
+func isDaemonSet(obj client.Object) bool {
+	if obj.GetObjectKind().GroupVersionKind().Kind == "DaemonSet" {
 		return true
 	}
 	u, ok := obj.(*unstructured.Unstructured)
-	return ok && u.GetKind() == kind
+	return ok && u.GetKind() == "DaemonSet"
 }
 
 // TestOrderPSALabelsBeforeDaemonSets intercepts every DaemonSet create and
@@ -46,7 +48,7 @@ func TestOrderPSALabelsBeforeDaemonSets(t *testing.T) {
 		WithObjects(&ns).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if hasKind(obj, "DaemonSet") {
+				if isDaemonSet(obj) {
 					got := &corev1.Namespace{}
 					if err := c.Get(ctx, client.ObjectKey{Name: testNamespace}, got); err != nil {
 						return err
@@ -84,7 +86,7 @@ func TestOrderPriorityClassBeforeDaemonSets(t *testing.T) {
 		WithObjects(&ns, sccObject()).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if hasKind(obj, "DaemonSet") {
+				if isDaemonSet(obj) {
 					pc := &schedulingv1.PriorityClass{}
 					if err := c.Get(ctx, client.ObjectKey{Name: "kubusan-node-critical"}, pc); err != nil {
 						return fmt.Errorf("DaemonSet %q created before the PriorityClass existed: %w",
@@ -135,7 +137,7 @@ func TestNamespaceLabelsVetoedByPolicy(t *testing.T) {
 				return nil
 			},
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if hasKind(obj, "DaemonSet") {
+				if isDaemonSet(obj) {
 					workloadsCreated++
 				}
 				return c.Create(ctx, obj, opts...)
