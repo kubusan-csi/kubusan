@@ -1424,6 +1424,14 @@ then bind *your* Prometheus service account to the
 recording-rule table in docs/5, "Metrics".
 
 **Console dashboard (OpenShift, optional).**
+Operator (OLM) installs deliver the dashboard by themselves: the
+cluster controller manager's console dashboard enabler creates and
+maintains the `kubusan-dashboards` ConfigMap in
+`openshift-config-managed` (issue #495), so Observe → Dashboards
+shows the KubuSAN panels without any manual step (the kustomize path
+runs the same manager and converges the same way).  The manual apply
+stays documented as the idempotent equivalent - the same object, and
+the enabler converges on exactly these bytes:
 `kubectl apply -f deploy/kubernetes/metrics/dashboard.yaml` puts the
 stock VG/iostat/LUN dashboard into Observe → Dashboards; the schema
 constraints are in docs/5, "Metrics" ("Console dashboard").  The two

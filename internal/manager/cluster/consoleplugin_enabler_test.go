@@ -633,15 +633,23 @@ func TestConsolePluginEnablerReleaseOnShutdown(t *testing.T) {
 		return c.Get(context.Background(), client.ObjectKey{Name: consolePluginCRName}, cr)
 	}
 
-	t.Run("deleted operator deployment releases both satellites", func(t *testing.T) {
+	t.Run("deleted operator deployment releases the plugin, the activation entry and the dashboard", func(t *testing.T) {
 		e, c := newEnabler(t, fakeConsoleAPI{present: true},
 			consolePluginCRObj(config.Namespace),
+			dashboardConfigMapObj(t),
 			consoleOperatorCR("kubevirt-plugin", consolePluginCRName, "acm"))
 
 		e.releaseOnShutdown(logr.Discard())
 
 		if err := getPluginErr(c); !apierrors.IsNotFound(err) {
 			t.Fatalf("ConsolePlugin after release: %v, want NotFound", err)
+		}
+		// Issue #495: the dashboard ConfigMap is the integration's
+		// other out-of-namespace satellite and rides the same release -
+		// a released integration never leaves Dashboards advertising a
+		// gone product.
+		if _, err := getDashboardConfigMap(t, c); !apierrors.IsNotFound(err) {
+			t.Fatalf("dashboard ConfigMap after release: %v, want NotFound", err)
 		}
 		if got := getConsolePlugins(t, c); !slices.Equal(got, []string{"kubevirt-plugin", "acm"}) {
 			t.Fatalf("spec.plugins = %v, want the foreign entries in their original order", got)
@@ -667,6 +675,7 @@ func TestConsolePluginEnablerReleaseOnShutdown(t *testing.T) {
 	t.Run("live operator deployment keeps the integration (rollout)", func(t *testing.T) {
 		e, c := newEnabler(t, fakeConsoleAPI{present: true},
 			consolePluginCRObj(config.Namespace),
+			dashboardConfigMapObj(t),
 			consoleOperatorCR(consolePluginCRName),
 			operatorDeployment())
 
@@ -675,6 +684,9 @@ func TestConsolePluginEnablerReleaseOnShutdown(t *testing.T) {
 		if err := getPluginErr(c); err != nil {
 			t.Fatalf("ConsolePlugin after rollout shutdown: %v, want it kept", err)
 		}
+		if _, err := getDashboardConfigMap(t, c); err != nil {
+			t.Fatalf("dashboard ConfigMap after rollout shutdown: %v, want it kept", err)
+		}
 		if got := getConsolePlugins(t, c); !slices.Equal(got, []string{consolePluginCRName}) {
 			t.Fatalf("spec.plugins = %v, want untouched", got)
 		}
@@ -682,12 +694,16 @@ func TestConsolePluginEnablerReleaseOnShutdown(t *testing.T) {
 
 	t.Run("console API absent means nothing to release", func(t *testing.T) {
 		e, c := newEnabler(t, fakeConsoleAPI{present: false},
-			consolePluginCRObj(config.Namespace))
+			consolePluginCRObj(config.Namespace),
+			dashboardConfigMapObj(t))
 
 		e.releaseOnShutdown(logr.Discard())
 
 		if err := getPluginErr(c); err != nil {
 			t.Fatalf("ConsolePlugin on a plain-Kubernetes shutdown: %v, want untouched", err)
+		}
+		if _, err := getDashboardConfigMap(t, c); err != nil {
+			t.Fatalf("dashboard ConfigMap on a plain-Kubernetes shutdown: %v, want untouched", err)
 		}
 	})
 

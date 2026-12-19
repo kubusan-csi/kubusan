@@ -98,6 +98,10 @@ func RunClusterControllers() error {
 		// the device inventory, issue #356); self-disables where the
 		// console.openshift.io API is absent.
 		clustercontrollers.SetUpConsolePluginEnabler,
+		// KubuSAN console dashboard ConfigMap in
+		// openshift-config-managed (issue #495); same console-API gate
+		// as the plugin enabler, released with it on shutdown.
+		clustercontrollers.SetUpConsoleDashboardEnabler,
 	})
 }
 

@@ -689,8 +689,8 @@ func (e *ConsolePluginEnabler) releaseOnShutdown(logger logr.Logger) {
 	}
 	if err := releaseConsoleIntegration(ctx, e.Client, logger); err != nil {
 		logger.Error(err, "console plugin release on shutdown failed; "+
-			"remove the ConsolePlugin and the console operator spec.plugins entry manually "+
-			"(docs/5-operator.md, Uninstall)")
+			"remove the ConsolePlugin, the dashboard ConfigMap and the console operator "+
+			"spec.plugins entry manually (docs/5-operator.md, Uninstall)")
 	}
 }
 
@@ -734,15 +734,16 @@ func clearStaleConsoleIntegrationMarker(ctx context.Context, cl client.Client, n
 		"value", value)
 }
 
-// releaseConsoleIntegration deletes the ConsolePlugin CR and removes
-// the plugin name from the Console operator's spec.plugins activation
-// list. Both steps treat "already gone" as success - the end state is
-// what counts - and the activation write keeps the surgical patch
-// discipline of ensureEnabledInConsole: only our own name leaves the
-// list, foreign entries and their order survive untouched. On clusters
-// without the console.openshift.io API every write reads as "nothing
-// to release" (NoKindMatch), which keeps this callable from the
-// storage-side teardown without a discovery round trip.
+// releaseConsoleIntegration deletes the ConsolePlugin CR and the
+// console dashboard ConfigMap and removes the plugin name from the
+// Console operator's spec.plugins activation list. All steps treat
+// "already gone" as success - the end state is what counts - and the
+// activation write keeps the surgical patch discipline of
+// ensureEnabledInConsole: only our own name leaves the list, foreign
+// entries and their order survive untouched. On clusters without the
+// console.openshift.io API every write reads as "nothing to release"
+// (NoKindMatch), which keeps this callable from the storage-side
+// teardown without a discovery round trip.
 func releaseConsoleIntegration(ctx context.Context, cl client.Client, logger logr.Logger) error {
 	cr := &unstructured.Unstructured{}
 	cr.SetAPIVersion(consoleAPIGroupVersion)
@@ -750,6 +751,22 @@ func releaseConsoleIntegration(ctx context.Context, cl client.Client, logger log
 	cr.SetName(consolePluginCRName)
 	if err := cl.Delete(ctx, cr); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 		return fmt.Errorf("deleting ConsolePlugin %s: %w", consolePluginCRName, err)
+	}
+	// The dashboard ConfigMap is the console integration's other
+	// out-of-namespace satellite (issue #495): the dashboard enabler
+	// creates it wherever the console API exists, so releasing the
+	// integration removes it here too - a released integration must
+	// not leave Observe -> Dashboards advertising a product that is no
+	// longer installed (docs/5 "Removing it" carried this as deliberate
+	// admin cleanup precisely because nothing created it either; now
+	// the same owner creates and releases it). The core v1 ConfigMap
+	// always resolves, so "already gone" is NotFound, as everywhere.
+	dashboard := &corev1.ConfigMap{}
+	dashboard.SetNamespace(consoleDashboardNamespace)
+	dashboard.SetName(consoleDashboardConfigMapName)
+	if err := cl.Delete(ctx, dashboard); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("deleting dashboard ConfigMap %s/%s: %w",
+			consoleDashboardNamespace, consoleDashboardConfigMapName, err)
 	}
 
 	console := &unstructured.Unstructured{}
@@ -785,7 +802,8 @@ func releaseConsoleIntegration(ctx context.Context, cl client.Client, logger log
 		return fmt.Errorf("removing %q from spec.plugins of %s %s: %w",
 			consolePluginCRName, consoleOperatorAPIVersion, consoleOperatorCRName, err)
 	}
-	logger.Info("released console plugin: deleted ConsolePlugin CR and removed name from console operator spec.plugins",
+	logger.Info("released console plugin: deleted ConsolePlugin CR and dashboard ConfigMap, "+
+		"removed name from console operator spec.plugins",
 		"plugin", consolePluginCRName)
 	return nil
 }

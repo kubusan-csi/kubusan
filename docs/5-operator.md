@@ -489,7 +489,8 @@ armed — zero `KubuSanStorage` CRs is a normal empty state that the
 KubuSAN page answers with its create-storage CTA, so an admin who
 deleted the last setup builds the next one from the console alone.
 Releasing belongs to operator removal: the enabler's shutdown hook
-deregisters the integration (deletes the `ConsolePlugin` CR, drops
+deregisters the integration (deletes the `ConsolePlugin` CR and the
+`kubusan-dashboards` dashboard ConfigMap — issue #495 — and drops
 the `kubusan` entry from the console operator's `spec.plugins`)
 whenever its own `cluster-controller-manager` Deployment is deleted
 or terminating and the RBAC outlives the pod — namespace cascade, an
@@ -511,6 +512,7 @@ oc get consoles.operator.openshift.io cluster -o json \
   | jq '{spec:{plugins:[.spec.plugins[]? | select(. != "kubusan")]}}' \
   | oc patch consoles.operator.openshift.io cluster --type=merge --patch-file=/dev/stdin
 kubectl delete consoleplugin kubusan --ignore-not-found
+kubectl delete configmap kubusan-dashboards -n openshift-config-managed --ignore-not-found
 kubectl -n kubusan-system delete deployment kubusan-console-plugin
 kubectl -n kubusan-system delete service kubusan-console-plugin
 kubectl -n kubusan-system delete serviceaccount console-plugin
@@ -778,15 +780,27 @@ columns, per-LUN utilization/await/throughput) as a ConfigMap labelled
 `console.openshift.io/dashboard=true` in `openshift-config-managed` —
 the mechanism the built-in console aggregates into **Observe →
 Dashboards** on every cluster, no plugin or extra operator involved.
-Apply it once per cluster (`kubectl apply -f` from this repo, or
-`kubectl apply -f https://raw.githubusercontent.com/kubusan-csi/kubusan/main/deploy/kubernetes/metrics/dashboard.yaml`).
-The operand reconciler deliberately does NOT apply it: RBAC cannot
-scope a ConfigMap create to one namespace, and the driver stays
-least-privileged.  Its panels query the default `prometheus` data
-source, which is the platform Prometheus holding these series.  The
-JSON must stay in the console's legacy dashboard schema (rows; panel
-types `graph`/`singlestat`/`table` only — Grafana 8+ types such as
-`timeseries` render as nothing, silently).
+The cluster controller manager's *console dashboard enabler*
+(`internal/manager/cluster/console_dashboard.go`) applies and maintains
+it on **both** install paths (issue #495 — before that this ConfigMap
+was manifest-only and OperatorHub installs showed an empty Dashboards
+page): server-side apply under field manager `kubusan-console-
+dashboard` every five minutes, discovery-gated on
+`console.openshift.io/v1` exactly like the plugin enabler, and released
+with the plugin on shutdown (**Removing it** above).  The grant is a
+ClusterRole rule on `configmaps` because RBAC cannot scope a ConfigMap
+create to one namespace — deliberately broad, and the enabler writes
+exactly the one object `openshift-config-managed/kubusan-dashboards`
+with it.  This file stays the canonical content: a manual
+`kubectl apply -f` remains the idempotent equivalent (the enabler
+converges on the same bytes), and the operator's embedded copy
+(`internal/manager/cluster/console_dashboard.yaml`) is byte-compared
+against this file in CI (`hack/check-console-dashboard.sh` — edit
+here, refresh there, commit together).  The panels query the default
+`prometheus` data source, which is the platform Prometheus holding
+these series.  The JSON must stay in the console's legacy dashboard
+schema (rows; panel types `graph`/`singlestat`/`table` only — Grafana
+8+ types such as `timeseries` render as nothing, silently).
 
 ## Install from a subscription
 
@@ -1138,6 +1152,7 @@ they keep running until an administrator removes them. The order:
 
    ```console
    kubectl get consoleplugin kubusan --ignore-not-found        # must print nothing
+   kubectl get configmap kubusan-dashboards -n openshift-config-managed --ignore-not-found  # must print nothing (#495)
    oc get consoles.operator.openshift.io cluster -o jsonpath='{.spec.plugins}' \
      | grep -c kubusan || true                                 # must print 0
    ```
@@ -1204,12 +1219,16 @@ it holds nothing else; if it hangs on `kubusan.io/finalizer`, step 1
 was incomplete — the gotchas section below names the recovery.
 
 The console dashboard ConfigMap (`kubusan-dashboards` in
-`openshift-config-managed`, see **Console dashboard**) is deliberately
-admin-applied — RBAC cannot scope a ConfigMap create to one namespace,
-so the operator never owns it. It therefore survives every teardown
-including the shutdown release above; if it was ever applied, remove
-it too, or the Metrics → dashboards dropdown keeps advertising a
-product that is no longer installed:
+`openshift-config-managed`, see **Console dashboard**) is a console
+integration satellite: since issue #495 the operator creates it, and
+the shutdown release above removes it together with the ConsolePlugin.
+The one honest release gap applies to it too — a teardown that starts
+at the manifests (`kubectl delete -k`) deletes the operator's RBAC
+before its Deployment and leaves the hook nothing to write with — so
+verify it is gone after the teardown and, if it survived (or predates
+#495 and was admin-applied), remove it as well, or the Metrics →
+dashboards dropdown keeps advertising a product that is no longer
+installed:
 
 ```console
 kubectl delete configmap kubusan-dashboards -n openshift-config-managed --ignore-not-found

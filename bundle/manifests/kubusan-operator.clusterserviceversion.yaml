@@ -696,10 +696,22 @@ spec:
           apiGroups:
           - ''
           resources:
+          - configmaps
+          verbs:
+          - create
+          - delete
+          - get
+          - list
+          - patch
+          - update
+        - &id017
+          apiGroups:
+          - ''
+          resources:
           - nodes
           verbs:
           - get
-        - &id017
+        - &id018
           apiGroups:
           - ''
           resources:
@@ -709,7 +721,7 @@ spec:
           verbs:
           - get
           - list
-        - &id018
+        - &id019
           apiGroups:
           - console.openshift.io
           resources:
@@ -718,7 +730,7 @@ spec:
           - create
           - delete
           - patch
-        - &id019
+        - &id020
           apiGroups:
           - kubusan.io
           resources:
@@ -727,7 +739,7 @@ spec:
           - get
           - list
           - watch
-        - &id020
+        - &id021
           apiGroups:
           - kubusan.io
           resources:
@@ -736,7 +748,7 @@ spec:
           - get
           - patch
           - update
-        - &id021
+        - &id022
           apiGroups:
           - operator.openshift.io
           resources:
@@ -744,7 +756,7 @@ spec:
           verbs:
           - get
           - patch
-        - &id022
+        - &id023
           apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -1057,7 +1069,7 @@ spec:
           - patch
       - serviceAccountName: csi-node-plugin
         rules:
-        - &id023
+        - &id024
           apiGroups:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
@@ -1077,6 +1089,7 @@ spec:
         - *id021
         - *id022
         - *id023
+        - *id024
   customresourcedefinitions:
     owned:
     - name: kubusanstorages.kubusan.io
@@ -1197,11 +1210,11 @@ spec:
         description: Last observed facts about the managed volume group itself;
           absent until some node reports seeing it.
       resources:
-      - &id024
+      - &id025
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id025
+      - &id026
         name: node-controller-manager
         version: v1
         kind: DaemonSet
@@ -1250,8 +1263,8 @@ spec:
           reflects; the GUI uses it to tell "accepted" from "not yet picked up"
           (60 s operand pass, no watch).
       resources:
-      - *id024
       - *id025
+      - *id026
     - name: kubusandeviceinventories.kubusan.io
       version: v1alpha1
       kind: KubuSanDeviceInventory
@@ -1285,8 +1298,8 @@ spec:
         description: Per-node scans, one entry per node that runs the operator's
           node workload. Each node-controller-manager writes only its own entry.
       resources:
-      - *id024
       - *id025
+      - *id026
     - name: linearlvs.kubusan.io
       version: v1alpha1
       kind: LinearLv
@@ -1363,8 +1376,8 @@ spec:
         description: The size the executor actually observed on the LV when it
           completed the observed generation (0 until LVMComplete).
       resources:
-      - *id024
       - *id025
+      - *id026
     - name: nbdexports.kubusan.io
       version: v1alpha1
       kind: NBDExport
@@ -1403,8 +1416,8 @@ spec:
         description: NBD URI for connecting to the NBD export, using IP address.
           write-once when Conditions["Available"] is first set
       resources:
-      - *id024
       - *id025
+      - *id026
     - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
@@ -1466,8 +1479,8 @@ spec:
         displayName: Size Bytes
         description: The size of the snapshot, immutable once set.
       resources:
-      - *id024
       - *id025
+      - *id026
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -1506,8 +1519,8 @@ spec:
         description: The status of each LVM thin LV that currently exists in the
           LVM thin pool LV.
       resources:
-      - *id024
       - *id025
+      - *id026
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -1591,8 +1604,8 @@ spec:
         displayName: Size Bytes
         description: Reflects the current size of the volume.
       resources:
-      - *id024
       - *id025
+      - *id026
     required: []
   apiservicedefinitions:
     owned: []
