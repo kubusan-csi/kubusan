@@ -434,10 +434,17 @@ opens the managing CSV's Instances view - the CR-list route proved
 absent on OCP 4.22), #531 (console activation now waits for a Ready
 plugin backend instead of listing a still-pulling pod; fix #532).
 
-The v0.25.5 round (fresh install through the lab index, exercising
-the #532 activation gate: the nav item must appear only once the
-backend answers) runs on 2026-12-19; its evidence lands in this
-section.
+**v0.25.5 fresh-install round (2026-12-19, the #532 activation gate).**
+Wiped trio, installed v0.25.5 from the lab index at 12:09:54 while
+measuring the two timestamps the fix orders: the plugin Deployment
+went Ready at 12:13:18 (3.5-minute cold pull of the 374 MB image),
+the Console operator's spec.plugins gained `kubusan` only at 12:14:02
+- 44 s later, on the enabler's next pass - where v0.25.4 had appended
+immediately and logged one console connection-refused every 15 s for
+the whole window. The console logged ZERO refused entries since the
+install (the v0.25.4 rounds logged 25+ per round); the CSV reached
+Succeeded with the wizard serving 200 from inside the pod and from
+the console pod.
 
 ## Latest full acceptance — v0.22.1 (2026-12-14, image v0.22.1-rc1)
 
