@@ -264,17 +264,29 @@ type TLSOutcome = "written" | "already" | "none";
 // same weight by default).
 const boldLabel: React.CSSProperties = { fontWeight: 600 };
 
-// Description paragraphs under a control (UAT round 2, 2026-12-18):
-// the console's default paragraph margins put a blank-line gap ABOVE
-// every description - between a checkbox and its own text, and twice
-// between the two lines of the TLS copy that belong to one checkbox -
-// while the gap BELOW each description is what separates one field
-// from the next and must stay (inside the collapsed tuning section it
-// is the only structure the reader has).  So: hug the control above
-// (2 px), keep a clear break below (12 px); lines belonging to the
-// same description stack descTight against each other.
+// Description paragraphs.  Two layouts coexist in this form and need
+// different treatments:
+//
+// (a) The top of the form stacks controls as DIRECT children of
+//     <Form>.  PF6's Form is a CSS grid whose row-gap (the
+//     group-to-group spacer, ~24 px) is what the maintainer reads as
+//     the blank line between fields - and #525's per-paragraph margins
+//     could not remove it, because a grid gap sits BETWEEN items:
+//     control and description were separate items, so every
+//     description followed a blank line.  The fix is structural: one
+//     <Field> wrapper per logical field (control + its paragraphs),
+//     so the grid gap falls between fields only and the stack inside
+//     a Field is flat (2 px between the control and its copy, and
+//     between consecutive lines of one description).
+// (b) Inside the collapsed Advanced (tuning) section the content is
+//     plain block flow - there the description's own margins are the
+//     ONLY separator, which is exactly why #525's look reads well
+//     there (maintainer-confirmed on v0.25.5) and must not change.
 const desc: React.CSSProperties = { marginTop: 2, marginBottom: 12 };
-const descTight: React.CSSProperties = { marginTop: 2, marginBottom: 2 };
+const descFlat: React.CSSProperties = { margin: 0 };
+const Field: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>{children}</div>
+);
 const bold = (text: React.ReactNode) => <span style={boldLabel}>{text}</span>;
 
 const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
@@ -665,25 +677,39 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           onChange={(_e, value) => setCrName(value)}
         />
       </FormGroup>
-      <FormGroup label={bold("Volume group name (spec.vgName) *")} isRequired>
-        <TextInput
-          aria-label="volume group name"
-          value={vgName}
-          placeholder="kubusan-vg"
-          onChange={(_e, value) => setVgName(value)}
-        />
-      </FormGroup>
+      <Field>
+        <FormGroup label={bold("Volume group name (spec.vgName) *")} isRequired>
+          <TextInput
+            aria-label="volume group name"
+            value={vgName}
+            placeholder="kubusan-vg"
+            onChange={(_e, value) => setVgName(value)}
+          />
+        </FormGroup>
+        {vgExists ? (
+          // The notice describes THIS field, so it sits inside the
+          // field block - not several fields down.
+          <p style={descFlat}>
+            Volume group {vgName} already exists — this onboarding
+            extends it; the StorageClasses serving it stay as they
+            are, so no new classes are offered.
+          </p>
+        ) : null}
+      </Field>
+      <Field>
       <Checkbox
         id="kubusan-enable-setup"
         label={bold("Authorize onboarding actions (spec.enableSetup)")}
         isChecked={enableSetup}
         onChange={(_e, checked) => setEnableSetup(checked)}
       />
-      <p style={desc}>
+      <p style={descFlat}>
         While ticked (the default) the operator may run
         pvcreate/vgcreate/vgextend on the devices listed below; untick
         to create a strictly read-only declaration.
       </p>
+      </Field>
+      <Field>
       <Checkbox
         id="kubusan-nbd-tls"
         label={bold(SETUP_TLS_LABEL)}
@@ -694,51 +720,47 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         isDisabled={busy || tlsOnCR}
         onChange={(_e, checked) => setTlsChoice(checked)}
       />
-      {setupTLSCopy(tlsOnCR).map((line, i, all) => (
-        <p key={line} style={i === all.length - 1 ? desc : descTight}>
+      {setupTLSCopy(tlsOnCR).map((line) => (
+        <p key={line} style={descFlat}>
           {line}
         </p>
       ))}
       {tlsCfgUnreadable ? (
-        <p style={desc}>
+        <p style={descFlat}>
           The current KubuSanConfig could not be read, so the box
           cannot show the cluster&rsquo;s present TLS state; submitting
           with it ticked re-reads it and any failure aborts the whole
           create.
         </p>
       ) : null}
+      </Field>
       {vgName && !vgExists ? (
-        <>
+        <Field>
           <Checkbox
             id="kubusan-create-classes"
             label={bold(`Create the StorageClasses ${crName}-linear and ${crName}-thin for this volume group`)}
             isChecked={createClasses}
             onChange={(_e, checked) => setCreateClasses(checked)}
           />
-          <p style={desc}>
+          <p style={descFlat}>
             A StorageClass serves exactly one volume group (docs/1), so
             a fresh volume group gets its own pair; the Thin pool
             creates itself on first use. VolumeSnapshotClasses span the
             whole driver and stay untouched. Class creation runs with
             the signed-in user's permission (storageclasses.create).
           </p>
-        </>
-      ) : null}
-      {vgExists ? (
-        <p style={desc}>
-          Volume group {vgName} already exists — this onboarding extends
-          it; the StorageClasses serving it stay as they are, so no new
-          classes are offered.
-        </p>
+        </Field>
       ) : null}
 
-      <h3>Devices</h3>
-      <p style={desc}>
-        Disks that already belong to a volume group are not listed;
-        remove the volume group first, or adopt an existing one with
-        the documented kubectl flow (docs/1). The inventory fills about
-        a minute after the node pods start.
-      </p>
+      <Field>
+        <h3>Devices</h3>
+        <p style={descFlat}>
+          Disks that already belong to a volume group are not listed;
+          remove the volume group first, or adopt an existing one with
+          the documented kubectl flow (docs/1). The inventory fills
+          about a minute after the node pods start.
+        </p>
+      </Field>
       {deviceCheckShown && deviceProblem ? (
         // Issue #527: inline at the section whose checkboxes fix it,
         // not buried with the other submit alerts.
@@ -750,8 +772,9 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           {deviceProblem}
         </Alert>
       ) : null}
+      <Field>
       {!loaded && !loadError ? (
-        <p style={desc}>Loading the device inventory…</p>
+        <p style={descFlat}>Loading the device inventory…</p>
       ) : null}
       {loadError ? (
         <Alert variant="danger" isInline title="Could not read the device inventory">
@@ -759,7 +782,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
         </Alert>
       ) : null}
       {inventoryMissing ? (
-        <p style={desc}>
+        <p style={descFlat}>
           No inventorised devices reported yet. The operator builds the
           KubuSanDeviceInventory (&lsquo;kubectl -n {namespace} get
           kdevinv&rsquo;) by itself within a minute of the node pods
@@ -797,6 +820,7 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           );
         })}
       </div>
+      </Field>
       {/* Issue #509: the generic CRD form is the fallback path, so
           the wizard covers the whole user-settable spec surface.
           Everything except vgName/devices/enableSetup (handled above)
