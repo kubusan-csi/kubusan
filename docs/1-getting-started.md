@@ -416,7 +416,7 @@ The difference is who owns and maintains the Kubernetes objects:
 
 | Path | Good fit for | What you apply |
 |---|---|---|
-| **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace (create it however — no labels needed, the operator patches the privileged PSA labels itself), then OperatorGroup + Subscription — nothing else; the full procedure is [Step 1A](#step-1a--install-with-the-operator-openshift--olm) below |
+| **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace (create it however — `kubusan-system` needs no labels, the operator patches the privileged PSA labels itself; any other name converges degraded, you pre-label it — issue #497), then OperatorGroup + Subscription — nothing else; the full procedure is [Step 1A](#step-1a--install-with-the-operator-openshift--olm) below |
 | **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (volume-only), `deploy/snapshots` (adds the snapshot feature, issue #323) or `deploy/openshift`, which adds the OpenShift SCC and rides the snapshot feature; the full procedure is [Step 1B](#step-1b--install-without-an-operator-kustomize) below |
 
 **CAUTION: While KubuSAN is pre-1.0 (ie. a version string
