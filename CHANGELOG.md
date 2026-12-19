@@ -3,6 +3,21 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.25.5 — 2026-12-19
+
+Fifth patch of the 0.25 series: one console-integration fix, no
+behavior change otherwise.
+
+### Fixed
+
+- **The console plugin now activates only once it answers** (issue
+  #531): a fresh install registered the plugin with the console while
+  the plugin pod was still pulling its image, so the console listed a
+  plugin "without status" (and logged connection-refused every 15 s)
+  for the whole pull window - maintainer-observed twice. The
+  registration now waits for a Ready replica, so the KubuSAN nav item
+  appears exactly when the wizard behind it works.
+
 ## v0.25.4 — 2026-12-18
 
 Fourth patch of the 0.25 series: the last two wizard findings of the
