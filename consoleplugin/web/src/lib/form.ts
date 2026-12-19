@@ -84,11 +84,28 @@ export function operatorInstancesPath(csv: string, namespace: string): string {
   );
 }
 
-// installedOperatorsPath is the fallback when no OLM annotation names
-// an owner (issue #528): the namespace's Installed Operators page,
-// scoped to what is installed there.
-export function installedOperatorsPath(namespace: string): string {
-  return `/operators/${namespace}?installedNamespaces=${encodeURIComponent(namespace)}`;
+// owningCsvName picks the operator CSV that OWNS our storage CRD
+// out of a namespace's ClusterServiceVersion list (issue #528
+// re-test: OLM stamps no ownership annotation on user-created
+// instances, so the #528 annotation fast path never fires; the CSV
+// list is the remaining OLM-sourced truth, and the confirmation box
+// names the console menu when even that cannot be read).  The
+// sorted-last pick matches ownerCSVName's documented upgrade rule:
+// one CSV per namespace ever owns the CRD, and a re-install leaves
+// the higher version sorted last.
+export function owningCsvName(
+  csvs: { metadata?: { name?: string }; spec?: { customresourcedefinitions?: { owned?: { name?: string }[] } } }[]
+): string | undefined {
+  const names = csvs
+    .filter((csv) =>
+      (csv?.spec?.customresourcedefinitions?.owned || []).some(
+        (owned) => owned?.name === "kubusanstorages.kubusan.io"
+      )
+    )
+    .map((csv) => csv?.metadata?.name)
+    .filter((name): name is string => Boolean(name));
+  names.sort();
+  return names.length ? names[names.length - 1] : undefined;
 }
 
 // The CSI driver name all created StorageClasses carry.
