@@ -61,6 +61,21 @@ const (
 
 	// leaseKeeperQuietPasses consecutive clean passes end the walk.
 	leaseKeeperQuietPasses = 3
+
+	// leaseKeeperNotFoundGiveUp bounds how often one VG may answer
+	// "not found" in a row before the walk stops re-trying it (issue
+	// #491).  The devices files are the keeper's only VG discovery, so
+	// a file whose VG reads definitively absent is a GHOST - the
+	// leftover of a removed shared VG on a LUN that got re-used - and
+	// every re-lock through its stale dm-table refreshes the sanlock
+	// lease that poisons lvmlockd's global lock (the lab evidence in
+	// the issue: cmd_acquire forever).  They cannot come back on their
+	// own; only deleting the stale /etc/lvm/devices/<vg> ends it, so
+	// after this many not-founds the keeper drops the VG from the walk
+	// and logs the cure once.  Reads that merely FAIL (a LUN still
+	// settling) do not feed this counter - "unknown" stays retryable
+	// like always.
+	leaseKeeperNotFoundGiveUp = 5
 )
 
 // leaseKeeper walks the node's shared VGs and re-takes the leases of
@@ -103,6 +118,12 @@ type leaseKeeper struct {
 	interval    time.Duration
 	window      time.Duration
 	quietPasses int
+
+	// notFoundStreak counts consecutive definitive "not found" answers
+	// per VG for the leaseKeeperNotFoundGiveUp bound (issue #491);
+	// VGs that reached the bound are dropped from the walk and logged
+	// once.  nil selects lazy-initialization in pass.
+	notFoundStreak map[string]int
 }
 
 func newLeaseKeeper() *leaseKeeper {
@@ -199,6 +220,9 @@ func (k *leaseKeeper) pass(logger logr.Logger) int {
 	if k.lvSuperblockGone == nil {
 		k.lvSuperblockGone = commands.LvmThinPoolSuperblockGone
 	}
+	if k.notFoundStreak == nil {
+		k.notFoundStreak = map[string]int{}
+	}
 
 	vgs, err := k.devicesFiles()
 	if err != nil {
@@ -208,8 +232,29 @@ func (k *leaseKeeper) pass(logger logr.Logger) int {
 
 	pending := 0
 	for _, vg := range vgs {
+		// Issue #491: a devices file whose VG answers "not found"
+		// every single time is a ghost (removed shared VG on a
+		// re-used LUN); it cannot come back, and every further
+		// re-lock attempt refreshes the dead lease that poisons the
+		// global lock.  Give up on it (once, loudly) after a bounded
+		// streak of consecutive not-founds; everything else -
+		// including a mere read error while the LUN settles - stays
+		// retryable exactly like before.
+		if k.notFoundStreak[vg] >= leaseKeeperNotFoundGiveUp {
+			continue // already given up on this ghost, silently
+		}
 		shared, err := k.vgIsShared(vg)
 		if err != nil {
+			if commands.VgNotFoundText(err.Error()) {
+				k.notFoundStreak[vg]++
+			} else {
+				k.notFoundStreak[vg] = 0
+			}
+			if k.notFoundStreak[vg] == leaseKeeperNotFoundGiveUp {
+				logger.Error(nil, "VG keeps answering 'not found' during lease re-acquisition: its devices file is stale (the VG was removed, likely from a re-used LUN - issue #491); every further lock-start through it refreshes a dead lease and can poison lvmlockd's global lock; delete /etc/lvm/devices/<vg> on this node if this VG is gone for good - dropping it from this walk",
+					"vg", vg, "consecutiveNotFound", k.notFoundStreak[vg])
+				continue // the give-up pass itself does not count as pending
+			}
 			// Unknown (VG not visible yet - the LUN may still be
 			// settling after a lockd restart) counts as pending: the
 			// leases cannot be verified before the VG can be read.
@@ -218,6 +263,7 @@ func (k *leaseKeeper) pass(logger logr.Logger) int {
 			pending++
 			continue
 		}
+		k.notFoundStreak[vg] = 0
 		if !shared {
 			continue
 		}

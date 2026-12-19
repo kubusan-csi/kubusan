@@ -1522,6 +1522,33 @@ nothing here is a host configuration task any more.
   node start, re-verified every pass (see the volume-group section).
 * **Devices file.** `vgimportdevices` for VGs created without one
   (see above).
+* **Stale lockspaces on re-used LUNs.** If a LUN previously held a
+  shared VG of an earlier cluster/install, its ghost lockspace can
+  poison lvmlockd's *global* lock the moment setup wipes the old VG
+  header: afterwards every `pvcreate`/`vgcreate`/`vgextend` answers
+  `Global lock failed: error -218` and no retry heals it (upstream
+  pattern RH#1271299/#1271291; issue #491). The setup executor sweeps
+  and clears such ghosts itself - before the first verb, and again
+  whenever a verb hits the `-218` class: a registered VG is cleared
+  (`lvmlockctl --kill --force`, stale `/etc/lvm/devices/<vg>` removed,
+  leftover `<vg>-lvmlock` dm device removed) only when its metadata
+  reads definitively not-found on that node **and** no fresh node
+  report in the CR status still sees it - a lock any live node holds
+  is never touched (Warning event `StaleLockspaceRefused` instead).
+  Normal event `StaleLockspaceCleared` names each cleared ghost,
+  `StaleLockspaceClearFailed` a failing cure, and if the daemon is
+  still poisoned after the sweep the executor restarts the
+  *KubuSAN-managed* lock stack once (`StaleLockspaceLockStackRestarted`,
+  host-managed daemons are only reported); the failed action then
+  carries the full manual cure (`lvmlockctl --kill --force <vg>`,
+  `rm /etc/lvm/devices/<vg>`, `dmsetup remove <vg>-lvmlock`, restart
+  the `kubusan-lockd` pod) in `status.setupError` and retries on the
+  next pass. Inspect what the daemon knows with `oc -n kubusan-system
+  exec ds/kubusan-lockd -c lockd -- lvmlockctl --info`. The lease
+  keeper likewise stops re-locking a ghost - a devices file whose VG
+  answers "not found" five times in a row is dropped from the walk
+  with one logged Warning naming it, instead of refreshing the dead
+  lease forever.
 * **Privileged namespace, SCC grants, missing operands.** The
   operand reconciler lives in the `cluster-controller-manager` that
   **both** paths deploy (it is registered unconditionally,
