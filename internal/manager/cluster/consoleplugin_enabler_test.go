@@ -91,6 +91,19 @@ func operatorDeployment() *appsv1.Deployment {
 // as unstructured aliases so the fake client can serve it without a
 // vendored openshift/api dependency (same pattern as the SCC helper in
 // internal/operator/operands/reconciler_test.go).
+// pluginDeployment is the enabler's own plugin Deployment with an
+// optional Ready-replica count - the readiness gate of issue #531
+// reads exactly this status.
+func pluginDeployment(ready int32) *appsv1.Deployment {
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consolePluginComponentName,
+			Namespace: config.Namespace,
+		},
+		Status: appsv1.DeploymentStatus{ReadyReplicas: ready},
+	}
+}
+
 func consoleOperatorTypes() {
 	config.Scheme.AddKnownTypeWithName(
 		schema.GroupVersionKind{Group: "operator.openshift.io", Version: "v1", Kind: "Console"},
@@ -387,7 +400,7 @@ func TestConsolePluginEnablerAppendsToConsoleOperatorPlugins(t *testing.T) {
 	var consolePatches int
 	c := crfake.NewClientBuilder().
 		WithScheme(config.Scheme).
-		WithObjects(operatorDeployment(), seed).
+		WithObjects(operatorDeployment(), pluginDeployment(1), seed).
 		WithInterceptorFuncs(countConsolePatches(&consolePatches)).
 		Build()
 	e := &ConsolePluginEnabler{
@@ -428,6 +441,102 @@ func TestConsolePluginEnablerAppendsToConsoleOperatorPlugins(t *testing.T) {
 	}
 	if lt, _, _ := unstructured.NestedString(console.Object, "spec", "logLevel"); lt != "Normal" {
 		t.Fatalf("spec.logLevel = %q, want the untouched Normal (merge patch scope)", lt)
+	}
+}
+
+//nolint:paralleltest // config.Scheme registration in consoleOperatorTypes is process-global
+func TestConsolePluginEnablerDefersActivationUntilBackendServing(t *testing.T) {
+	consoleOperatorTypes()
+	// Issue #531: a fresh install pulls the plugin image for minutes;
+	// appending the name while the backend cannot answer hands the
+	// console a dead plugin to show (and log about) until the pod
+	// serves.  The pass ensures the objects, does NOT activate, and
+	// flags activation pending so Start ticks at the retry interval.
+	var consolePatches int
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithStatusSubresource(&appsv1.Deployment{}).
+		WithObjects(operatorDeployment(), pluginDeployment(0),
+			consoleOperatorCR("open-cost")).
+		WithInterceptorFuncs(countConsolePatches(&consolePatches)).
+		Build()
+	e := &ConsolePluginEnabler{
+		Client:      c,
+		APIPresence: fakeConsoleAPI{present: true},
+		Namespace:   config.Namespace,
+	}
+	ctx := context.Background()
+
+	applied, err := e.pass(ctx)
+	if err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	if !applied {
+		t.Fatal("pass reported the console API absent although it was present")
+	}
+	if consolePatches != 0 {
+		t.Fatalf("console operator patches = %d, want 0 (activation deferred while unready)", consolePatches)
+	}
+	if got := getConsolePlugins(t, c); !slices.Equal(got, []string{"open-cost"}) {
+		t.Fatalf("spec.plugins = %v, want the foreign list untouched", got)
+	}
+	if !e.activationPending {
+		t.Fatal("activationPending = false, want true so Start retries at the short interval")
+	}
+	// The object set itself IS ensured even while activation waits -
+	// that is what makes the backend Ready in the first place.
+	dep := &appsv1.Deployment{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: consolePluginComponentName}, dep); err != nil {
+		t.Fatalf("plugin Deployment must be ensured while activation waits: %v", err)
+	}
+
+	// The pod comes Ready: the next pass activates, clears the flag,
+	// and only then patches the console config.
+	dep.Status.ReadyReplicas = 1
+	if err := c.Status().Update(ctx, dep); err != nil {
+		t.Fatalf("marking plugin Deployment Ready: %v", err)
+	}
+	if _, err := e.pass(ctx); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if got := getConsolePlugins(t, c); !slices.Equal(got, []string{"open-cost", "kubusan"}) {
+		t.Fatalf("spec.plugins after the backend went Ready = %v, want kubusan appended", got)
+	}
+	if consolePatches != 1 {
+		t.Fatalf("console operator patches = %d, want exactly the one activation append", consolePatches)
+	}
+	if e.activationPending {
+		t.Fatal("activationPending = true after activating, want false (idle at the pass interval)")
+	}
+}
+
+//nolint:paralleltest // config.Scheme registration in consoleOperatorTypes is process-global
+func TestConsolePluginEnablerGateSkipsWhenAlreadyEnabled(t *testing.T) {
+	consoleOperatorTypes()
+	// Once the name is in the list, the gate is irrelevant - upgrade
+	// rollouts restart the pod WITHOUT un-listing (the console polls
+	// back to 200 on its own).  An enabled console plus an unready
+	// backend must produce no patch, no error and no pending flag.
+	var consolePatches int
+	c := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(operatorDeployment(), pluginDeployment(0),
+			consoleOperatorCR("kubusan")).
+		WithInterceptorFuncs(countConsolePatches(&consolePatches)).
+		Build()
+	e := &ConsolePluginEnabler{
+		Client:      c,
+		APIPresence: fakeConsoleAPI{present: true},
+		Namespace:   config.Namespace,
+	}
+	if _, err := e.pass(context.Background()); err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	if consolePatches != 0 {
+		t.Fatalf("console operator patches = %d, want 0 (already enabled)", consolePatches)
+	}
+	if e.activationPending {
+		t.Fatal("activationPending = true with the name already present, want false")
 	}
 }
 
@@ -632,6 +741,7 @@ func TestConsolePluginEnablerIgnoresAndClearsStaleReleaseMarker(t *testing.T) {
 			c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
 				marker(leftover),
 				operatorDeployment(),
+				pluginDeployment(1),
 				consoleOperatorCR("kubevirt-plugin"),
 			).Build()
 			e := &ConsolePluginEnabler{Client: c, APIPresence: fakeConsoleAPI{present: true}, Namespace: config.Namespace}

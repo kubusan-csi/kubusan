@@ -202,6 +202,15 @@ type ConsolePluginEnabler struct {
 	// notice to one line per process (Start drives pass serially from
 	// a single goroutine, so no synchronisation is needed).
 	consoleCRMissingLogged bool
+	// activationPending reports that the object set is applied but
+	// the console activation is deferred because the plugin backend
+	// does not serve yet (issue #531).  Start ticks at the retry
+	// interval while it is set - no error, just no idle 5-minute
+	// sleep in front of a cold image pull.
+	activationPending bool
+	// activationWaitLogged keeps the deferral notice to one line per
+	// wait episode so the minutes of a cold pull stay readable.
+	activationWaitLogged bool
 }
 
 var _ interface {
@@ -252,6 +261,14 @@ func (e *ConsolePluginEnabler) Start(ctx context.Context) error {
 				skipLogged = true
 			}
 			interval = consolePluginPassInterval
+		case applied && e.activationPending:
+			// Fresh-install window (issue #531): the objects
+			// are applied, only the activation waits for the
+			// backend to serve.  Tick at the retry interval
+			// to append the name on the first pass that sees
+			// a Ready replica - and keep it out of the error
+			// log: deferring is the healthy state here.
+			interval = consolePluginRetryInterval
 		default:
 			skipLogged = false
 			interval = consolePluginPassInterval
@@ -331,9 +348,38 @@ func (e *ConsolePluginEnabler) pass(ctx context.Context) (bool, error) {
 // (and the other owner's own reconcile) re-converge, so no extra
 // machinery is warranted.
 //
+// The append is readiness-gated (issue #531): a fresh install pulls
+// the plugin image for minutes (measured 2m32s for 374 MB), and the
+// console fetches /plugin-manifest.json the moment the name lands -
+// every fetch before the pod serves is a visible "plugin without
+// status" window in the UI.  Listing the plugin only once the
+// Deployment reports a Ready replica makes the KubuSAN nav item
+// appear exactly when the wizard behind it works.  Once the name IS
+// present (upgrade rollouts, pod restarts) there is no re-gating and
+// no un-listing: the console polls back to 200 on its own.
+//
 // The CR is CVO-managed and may be absent (non-OCP clusters where
 // the discovery gate still passed): that reads as "plugin stays
-// disabled" — one log line, never a create, never an error.
+// disabled" — one log line, never a create, never an error, and
+// never a pending fast-retry either.
+// backendServing reports whether the plugin Deployment has at least
+// one Ready replica - its readiness probe is a TLS GET against the
+// plugin port, so Ready means the manifest endpoint answers.  A
+// missing Deployment reads as "not serving, no error": the SSA earlier
+// in the same pass has just created it.
+func (e *ConsolePluginEnabler) backendServing(ctx context.Context) (bool, error) {
+	dep := &appsv1.Deployment{}
+	key := client.ObjectKey{Namespace: e.Namespace, Name: consolePluginComponentName}
+	if err := e.Client.Get(ctx, key, dep); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading plugin Deployment %s/%s for activation gating: %w",
+			e.Namespace, consolePluginComponentName, err)
+	}
+	return dep.Status.ReadyReplicas >= 1, nil
+}
+
 func (e *ConsolePluginEnabler) ensureEnabledInConsole(ctx context.Context) error {
 	logger := log.FromContext(ctx)
 	console := &unstructured.Unstructured{}
@@ -358,8 +404,27 @@ func (e *ConsolePluginEnabler) ensureEnabledInConsole(ctx context.Context) error
 			consoleOperatorKind, consoleOperatorCRName, err)
 	}
 	if slices.Contains(plugins, consolePluginCRName) {
+		e.activationPending = false
 		return nil
 	}
+	// Issue #531: do not activate a backend that cannot serve yet -
+	// see the function doc for the measured fresh-install window this
+	// closes.  The flag hands the faster cadence to Start.
+	serving, err := e.backendServing(ctx)
+	if err != nil {
+		return err
+	}
+	if !serving {
+		e.activationPending = true
+		if !e.activationWaitLogged {
+			logger.Info("plugin backend not serving yet; console activation deferred",
+				"deployment", consolePluginComponentName)
+			e.activationWaitLogged = true
+		}
+		return nil
+	}
+	e.activationPending = false
+	e.activationWaitLogged = false
 	updated := append(plugins, consolePluginCRName)
 	original := console.DeepCopy()
 	if err := unstructured.SetNestedStringSlice(console.Object, updated, "spec", "plugins"); err != nil {
