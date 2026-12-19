@@ -405,7 +405,7 @@ fixed:
 Effectively the rc9 lineage stands at **39/39**. Run logs:
 `~/tmp/kubusan/skipclosure.log`, `~/tmp/kubusan/nbdexport2.log`.
 
-## Latest acceptance — v0.25.x patch line (2026-12-18/19, console UAT on the lab index)
+## Latest acceptance — v0.25.x patch line (2026-12-18 through 2026-12-19, console UAT on the lab index)
 
 **Verdict: GREEN (scoped: console/operator surface; the data path is
 byte-identical to v0.25.0, whose upgrade proof above keeps standing).**
