@@ -183,6 +183,15 @@ jobs:
           # normalisation.
           ./hack/check-console-plugin-dist.sh
 
+      - name: Embedded console dashboard must match the canonical manifest
+        run: |
+          # The console dashboard enabler ships
+          # internal/manager/cluster/console_dashboard.yaml because
+          # go:embed cannot reach ../deploy (issue #495); its object
+          # body must stay byte-identical to
+          # deploy/kubernetes/metrics/dashboard.yaml.
+          ./hack/check-console-dashboard.sh
+
   # Offline selftests for the shell/python test machinery itself: they
   # need no cluster and no build, but their bugs caused real red tests
   # lately (relay truncation, console parsing), so they get a CI gate.

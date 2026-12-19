@@ -37,10 +37,15 @@
 # stacked capacity band draws its series in `targets` order (first
 # target at the bottom), hence used before free there.
 #
-# Apply once per cluster (NOT part of the kustomization, and the
-# operand reconciler deliberately does not write to
-# openshift-config-managed: RBAC cannot scope a ConfigMap create to
-# one namespace, and the driver stays least-privileged):
+# Canonical source of the dashboard object (issue #495): the cluster
+# controller manager's console dashboard enabler applies and maintains
+# this ConfigMap on every install path (its embedded copy
+# internal/manager/cluster/console_dashboard.yaml is byte-compared
+# against this file by hack/check-console-dashboard.sh - edit here,
+# refresh there, commit together).  A manual apply stays the
+# idempotent equivalent for clusters without the manager and the belt
+# for the manifest-teardown release gap (docs/5-operator.md, "Removing
+# it").  NOT part of the kustomization:
 #
 #     kubectl apply -f deploy/kubernetes/metrics/dashboard.yaml
 apiVersion: v1

@@ -1,0 +1,269 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Operator-embedded copy of the KubuSAN console dashboard (issue #495).
+#
+# Canonical source: deploy/kubernetes/metrics/dashboard.yaml - the
+# console mechanism, the legacy-Grafana-schema constraints and the
+# apply notes live in that file's header; read it before touching the
+# JSON below.  go:embed cannot reach ../deploy, so this file carries
+# the ConfigMap the operator's console dashboard enabler applies
+# (console_dashboard.go): everything from the `apiVersion:` line down
+# is byte-identical to the canonical file.  hack/check-console-
+# dashboard.sh enforces the match (CI's console-plugin job; locally:
+# make console-dashboard-check).  Edit the canonical file first, then
+# refresh this copy: replace everything below this header with the
+# canonical file from its `apiVersion:` line to EOF, run the check,
+# commit both files together.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubusan-dashboards
+  namespace: openshift-config-managed
+  labels:
+    console.openshift.io/dashboard: "true"
+data:
+  kubusan.json: |
+    {
+      "annotations": { "list": [] },
+      "editable": true,
+      "refresh": "1m",
+      "schemaVersion": 16,
+      "tags": ["kubusan"],
+      "time": { "from": "now-6h", "to": "now" },
+      "timezone": "utc",
+      "title": "KubuSAN Storage",
+      "rows": [
+        {
+          "title": "Capacity",
+          "height": "300px",
+          "collapse": false,
+          "showTitle": true,
+          "panels": [
+            {
+              "id": 1,
+              "type": "table",
+              "title": "Volume group capacity",
+              "description": "Requires KubuSanStorage resources - the kubusan_storage_vg_* gauges describe volume groups onboarded by this driver; a VG used without one deliberately produces nothing here (the inventory panels still list its disks).",
+              "span": 6,
+              "styles": [
+                { "pattern": "Value #A", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Total" },
+                { "pattern": "Value #B", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Used" },
+                { "pattern": "Value #C", "type": "number", "unit": "percentunit", "decimals": 0, "alias": "Used %" }
+              ],
+              "targets": [
+                { "expr": "sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "instant": true, "refId": "A" },
+                { "expr": "sum(kubusan_storage_vg_size_bytes) - sum(kubusan_storage_vg_free_bytes)", "format": "time_series", "instant": true, "refId": "B" },
+                { "expr": "1 - sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "instant": true, "refId": "C" }
+              ]
+            },
+            {
+              "id": 3,
+              "type": "table",
+              "title": "Shared LUNs (seen by >1 node)",
+              "span": 6,
+              "styles": [
+                { "pattern": "vg", "type": "string", "alias": "Volume group" },
+                { "pattern": "wwid", "type": "string", "alias": "LUN (canonical id)" },
+                { "pattern": "Value #B", "type": "number", "unit": "short", "decimals": 0, "alias": "Nodes" },
+                { "pattern": "Value #A", "type": "number", "unit": "bytes", "decimals": 0, "alias": "Size" }
+              ],
+              "targets": [
+                { "expr": "max by (vg, wwid) (kubusan_inventory_device_size_bytes and on (wwid) (kubusan_inventory_device_seen_on_nodes > 1))", "format": "time_series", "instant": true, "refId": "A" },
+                { "expr": "max by (vg, wwid) (kubusan_inventory_device_seen_on_nodes > 1)", "format": "time_series", "instant": true, "refId": "B" }
+              ]
+            },
+            {
+              "id": 13,
+              "type": "graph",
+              "title": "Volume group fill (free vs used, over time)",
+              "description": "Managed volume groups only - a series appears once a KubuSanStorage resource exists for the group.",
+              "span": 12,
+              "stack": true,
+              "nullPointMode": "null as zero",
+              "lines": false,
+              "fill": 100,
+              "linewidth": 0,
+              "yaxes": [
+                { "format": "percentunit", "label": null, "logBase": 1, "max": 1, "min": 0, "show": false },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 0, "value_type": "individual" },
+              "targets": [
+                { "expr": "1 - sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "used", "refId": "A" },
+                { "expr": "sum(kubusan_storage_vg_free_bytes) / sum(kubusan_storage_vg_size_bytes)", "format": "time_series", "legendFormat": "free", "refId": "B" }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Per node",
+          "height": "250px",
+          "collapse": false,
+          "showTitle": true,
+          "panels": [
+            {
+              "id": 5,
+              "type": "graph",
+              "title": "Read throughput",
+              "span": 6,
+              "nullPointMode": "null as zero",
+              "lines": true,
+              "fill": 1,
+              "linewidth": 1,
+              "yaxes": [
+                { "format": "bps", "label": null, "logBase": 1, "max": null, "min": 0, "show": true },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
+              "targets": [
+                { "expr": "kubusan:node_disk_read_kbytes_per_second * 1024", "format": "time_series", "legendFormat": "{{node}}", "refId": "A" }
+              ]
+            },
+            {
+              "id": 6,
+              "type": "graph",
+              "title": "Write throughput",
+              "span": 6,
+              "nullPointMode": "null as zero",
+              "lines": true,
+              "fill": 1,
+              "linewidth": 1,
+              "yaxes": [
+                { "format": "bps", "label": null, "logBase": 1, "max": null, "min": 0, "show": true },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
+              "targets": [
+                { "expr": "kubusan:node_disk_write_kbytes_per_second * 1024", "format": "time_series", "legendFormat": "{{node}}", "refId": "A" }
+              ]
+            },
+            {
+              "id": 7,
+              "type": "graph",
+              "title": "Total throughput",
+              "span": 6,
+              "nullPointMode": "null as zero",
+              "lines": true,
+              "fill": 1,
+              "linewidth": 1,
+              "yaxes": [
+                { "format": "Bps", "label": null, "logBase": 1, "max": null, "min": 0, "show": true },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
+              "targets": [
+                { "expr": "kubusan:node_disk_megabytes_per_second * 1000000", "format": "time_series", "legendFormat": "{{node}}", "refId": "A" }
+              ]
+            },
+            {
+              "id": 8,
+              "type": "graph",
+              "title": "Utilization",
+              "span": 6,
+              "nullPointMode": "null as zero",
+              "lines": true,
+              "fill": 1,
+              "linewidth": 1,
+              "yaxes": [
+                { "format": "percentunit", "label": null, "logBase": 1, "max": 1, "min": 0, "show": true },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
+              "targets": [
+                { "expr": "kubusan:node_disk_max_percent_busy * 0.01", "format": "time_series", "legendFormat": "{{node}}", "refId": "A" }
+              ]
+            },
+            {
+              "id": 9,
+              "type": "graph",
+              "title": "Await",
+              "span": 6,
+              "nullPointMode": "null as zero",
+              "lines": true,
+              "fill": 1,
+              "linewidth": 1,
+              "yaxes": [
+                { "format": "ms", "label": null, "logBase": 1, "max": null, "min": 0, "show": true },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
+              "targets": [
+                { "expr": "kubusan:node_disk_await_milliseconds", "format": "time_series", "legendFormat": "{{node}}", "refId": "A" }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Per LUN",
+          "height": "250px",
+          "collapse": false,
+          "showTitle": true,
+          "panels": [
+            {
+              "id": 10,
+              "type": "graph",
+              "title": "Utilization",
+              "span": 6,
+              "nullPointMode": "null as zero",
+              "lines": true,
+              "fill": 1,
+              "linewidth": 1,
+              "yaxes": [
+                { "format": "percentunit", "label": null, "logBase": 1, "max": 1, "min": 0, "show": true },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
+              "targets": [
+                { "expr": "(kubusan:disk_percent_busy{wwid!=\"\"} and on (wwid) (kubusan_inventory_device_size_bytes > 0)) * 0.01", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
+              ]
+            },
+            {
+              "id": 11,
+              "type": "graph",
+              "title": "Await",
+              "span": 6,
+              "nullPointMode": "null as zero",
+              "lines": true,
+              "fill": 1,
+              "linewidth": 1,
+              "yaxes": [
+                { "format": "ms", "label": null, "logBase": 1, "max": null, "min": 0, "show": true },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
+              "targets": [
+                { "expr": "kubusan:disk_await_milliseconds{wwid!=\"\"} and on (wwid) (kubusan_inventory_device_size_bytes > 0)", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
+              ]
+            },
+            {
+              "id": 12,
+              "type": "graph",
+              "title": "Throughput",
+              "span": 6,
+              "nullPointMode": "null as zero",
+              "lines": true,
+              "fill": 1,
+              "linewidth": 1,
+              "yaxes": [
+                { "format": "Bps", "label": null, "logBase": 1, "max": null, "min": 0, "show": true },
+                { "format": "short", "label": null, "logBase": 1, "max": null, "min": null, "show": false }
+              ],
+              "legend": { "show": true, "min": false, "max": false, "avg": false, "current": false, "total": false, "values": false },
+              "tooltip": { "shared": true, "sort": 2, "value_type": "individual" },
+              "targets": [
+                { "expr": "(kubusan:disk_megabytes_per_second{wwid!=\"\"} and on (wwid) (kubusan_inventory_device_size_bytes > 0)) * 1000000", "format": "time_series", "legendFormat": "{{node}}/{{device}}", "refId": "A" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
