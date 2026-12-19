@@ -3,6 +3,36 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.25.7 — 2026-12-19
+
+Seventh patch of the 0.25 series: wizard polish from the maintainer's
+live click-through, plus two operator robustness fixes.
+
+### Fixed
+
+- **Post-create link works again**: the confirmation box's link went
+  to a console route OCP 4.22 does not serve. The box now resolves
+  the operator's ClusterServiceVersion from the namespace and links
+  its instances view; where that is unreadable (kustomize installs)
+  it names the console menu instead of a dead link (issue #528).
+- **"Devices" section heading renders bold** like every field label
+  (the console's global styles flattened it) (issue #542).
+- **Console dashboard per volume group**: the capacity table reports
+  one row per managed volume group, and the fill graph shows one
+  used-share area per group - previously several volume groups were
+  summed into one figure (issue #541).
+- **Foreign install namespaces no longer deadlock the operand**: a
+  Forbidden on the install namespace's PSA labels (the operand's RBAC
+  is pinned to the two supported namespaces) now degrades with one
+  warning event and continues deploying everything else instead of
+  retrying the aborted pass forever (issue #497).
+- **Stale sanlock lockspaces self-heal**: a reused LUN carrying lock
+  registrations of a dead cluster made every setup verb fail with
+  "Global lock failed: error -218" indefinitely. Ghost lockspaces
+  (metadata gone here, unseen by every fresh node report) are now
+  cleared automatically, with events; live or unknown locks are never
+  touched (issue #491).
+
 ## v0.25.6 — 2026-12-19
 
 Sixth patch of the 0.25 series: the console dashboard for hub
