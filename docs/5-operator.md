@@ -8,7 +8,7 @@ is published on **OperatorHub** (package `kubusan-operator`, channel
 redhat-operators`). A self-hosted catalog remains documented for
 disconnected clusters and for riding a release newer than the
 aggregated OCP catalog (see "Install from a subscription" and
-docs/1 Step 1A). The maintainer history of the listing is at the
+docs/1 Steps 1A/1B). The maintainer history of the listing is at the
 bottom.
 
 Component versions: bundle package `kubusan-operator`,
@@ -814,8 +814,8 @@ self-hosted-catalog route for disconnected or must-be-current clusters
 (the catalog recipe with its registry and push-credential traps),
 namespace, OperatorGroup + Subscription,
 and the verification block — is part of the linear install flow in
-[docs/1-getting-started.md](1-getting-started.md#step-1a--install-with-the-operator-openshift--olm)
-(Step 1A). Nothing else is applied by hand; this section keeps the
+[docs/1-getting-started.md](1-getting-started.md#step-1a--install-from-operatorhub-openshift--olm)
+(Steps 1A/1B). Nothing else is applied by hand; this section keeps the
 semantics around that flow:
 
 * The install is **per namespace**: the OperatorGroup's single target
@@ -852,7 +852,7 @@ semantics around that flow:
 
 A configMap-served CatalogSource without any image push also works —
 its layout quirks are under "Full OLM install from a catalog" below;
-the image-based index of Step 1A is the preferred path on OpenShift.
+the image-based index of Step 1B is the preferred path on OpenShift.
 
 ## Upgrading
 
@@ -923,7 +923,7 @@ the image-based index of Step 1A is the preferred path on OpenShift.
   * convergence into the new namespace is a **deliberate new
     install**, not an in-place rename: apply the new overlay (one
     `kubectl apply -k deploy/openshift`, namespace included), verify
-    it the way docs/1 Step 1B verifies, then delete the old
+    it the way docs/1 Step 1C verifies, then delete the old
     namespace's resources after the teardown — the Uninstall
     walkthrough below, read with `-n openshift-storage`. Do not run
     the two installs against one volume group at the same time;
@@ -1004,7 +1004,7 @@ check. The community-operators
 copy of such a release inherits the edge - docs/6 Step 4 needs no
 manual CSV surgery.
 
-To serve the upgrade, rebuild the docs/1 Step 1A index so it carries
+To serve the upgrade, rebuild the docs/1 Step 1B index so it carries
 **both** versions, and repoint the CatalogSource.  An index must
 resolve the replaces chain **completely**: `opm index add` rejects a
 bundle whose `spec.replaces` target is absent ("replaces nonexistent
@@ -1016,7 +1016,7 @@ need every chained predecessor in the index, down to the first
 release without `spec.replaces` (as of v0.17.4: v0.17.2, v0.17.3).
 
 ```console
-# resolve each bundle to its digest (same recipe as docs/1 Step 1A)
+# resolve each bundle to its digest (same recipe as docs/1 Step 1B)
 podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.2
 BUNDLE_V0172=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.2 --format '{{.Digest}}')
 podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.17.3

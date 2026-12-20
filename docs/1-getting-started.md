@@ -16,12 +16,13 @@ Reference material follows after the steps.
 
 **Contents**
 
-- [Quickstart — one block per step](#quickstart--one-block-per-step)
 - [Prerequisites](#prerequisites)
+- [Quickstart — one block per step](#quickstart--one-block-per-step)
 - [Choosing an installation path](#choosing-an-installation-path)
 - [Step 1 — Install the driver](#step-1--install-the-driver)
-  - [Step 1A — Install with the operator (OpenShift / OLM)](#step-1a--install-with-the-operator-openshift--olm)
-  - [Step 1B — Install without an operator (kustomize)](#step-1b--install-without-an-operator-kustomize)
+  - [Step 1A — Install from OperatorHub (OpenShift / OLM)](#step-1a--install-from-operatorhub-openshift--olm)
+  - [Step 1B — Install the operator through a catalog you serve](#step-1b--install-the-operator-through-a-catalog-you-serve)
+  - [Step 1C — Install without an operator (kustomize)](#step-1c--install-without-an-operator-kustomize)
 - [Step 2 — Create the shared volume group](#step-2--create-the-shared-volume-group)
 - [Step 3 — Create a StorageClass](#step-3--create-a-storageclass)
 - [Step 4 — First volume](#step-4--first-volume-1)
@@ -35,300 +36,6 @@ Reference material follows after the steps.
 - [Tuning](#tuning)
 - [Keeping a Retain volume](#keeping-a-retain-volume)
 - [Recovering a volume pinned to a dead node (forced takeover)](#recovering-a-volume-pinned-to-a-dead-node-forced-takeover)
-
-## Quickstart — one block per step
-
-The shortest complete route to a first volume, for those who want to
-run it now: copy-paste the blocks in order, from a machine with `oc`
-(or `kubectl`) logged in to the target cluster (Step 1A's OperatorHub
-route needs no local tooling at all; `podman` only for the self-hosted
-catalog path). It assumes the [Prerequisites](#prerequisites) below are
-met — read them, and the detail steps these blocks distill, before
-anything beyond a lab depends on this run. The placeholders:
-`<any-node-that-sees-the-lun>`, `/dev/<your-lun>`, and `REGISTRY`
-(here: the cluster's internal one).
-
-**Step 1 is an either/or: use *either* Step 1A (operator/OLM) *or*
-Step 1B (kustomize) — never both on one cluster.** Both deploy the
-same workloads; only who owns and maintains the objects differs.
-Whichever you ran, the guide continues with the same Step 2.
-
-### Step 1A — Install the operator (OperatorHub, or your own catalog)
-
-**Shortest route: OperatorHub.** KubuSAN is listed there (package
-`kubusan-operator`, channel `stable`). In the console: **OperatorHub →
-search "KubuSAN" → Install → Installation Mode "A single namespace" →
-create `kubusan-system`** — the operator patches the privileged PSA
-labels onto the namespace itself. The same install as two YAML applies:
-
-```console
-kubectl apply -f - <<EOF
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: kubusan-system
-EOF
-kubectl apply -f - <<EOF
-apiVersion: operators.coreos.com/v1
-kind: OperatorGroup
-metadata:
-  name: kubusan-operator-group
-  namespace: kubusan-system
-spec:
-  targetNamespaces:
-    - kubusan-system
----
-apiVersion: operators.coreos.com/v1alpha1
-kind: Subscription
-metadata:
-  name: kubusan-operator
-  namespace: kubusan-system
-spec:
-  channel: stable
-  name: kubusan-operator
-  source: redhat-operators                # OLM's aggregated OperatorHub catalog
-  sourceNamespace: openshift-marketplace
-  installPlanApproval: Automatic
-EOF
-# verify: the CSV reads Succeeded, then all pods Ready (about a minute)
-kubectl -n kubusan-system get csv
-kubectl -n kubusan-system get pods
-```
-
-**When OperatorHub is not the right source** — a disconnected cluster,
-or one that must run the newest KubuSAN release now (the aggregated
-catalog OCP ships is release-pinned and lags new releases by design) —
-serve a **self-hosted catalog** with the one script that does every
-step (build the index image, push, print the ready `CatalogSource`
-patch):
-
-```console
-hack/build-catalog-index.sh \
-    --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<digest> \
-    --tag v0.25.7
-```
-
-Then apply the OperatorGroup/Subscription block above with
-`source: kubusan-catalog` (the CatalogSource name the script prints,
-serving from `openshift-marketplace`).
-
-The manual catalog recipe — every wall the script encodes, step by
-step; still the route for a multi-version `replaces` chain, which the
-script does not build (and which you need only to upgrade from an
-older self-hosted index, not for a first install):
-
-```console
-# install opm (one-off, no cluster access needed)
-mkdir -p ~/bin
-curl -sL -o ~/bin/opm https://github.com/operator-framework/operator-registry/releases/download/v1.74.0/linux-amd64-opm
-chmod +x ~/bin/opm
-export PATH="$HOME/bin:$PATH"
-# resolve the public bundle to its digest (docker works where it reads podman)
-podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.25.8
-BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.25.8 --format '{{.Digest}}')
-# serve from the cluster's internal registry (any registry you can push to works - see detail Step 1A.3)
-oc new-project kubusan-catalog 2>/dev/null || true
-oc registry login
-export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
-oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift-marketplace -n kubusan-catalog
-# the index must carry the COMPLETE replaces chain: releases from
-# v0.17.3 up reference their predecessor (spec.replaces), and opm only
-# places a bundle in the channel once every edge resolves - it refuses
-# a dangling edge, and with --permissive it silently drops the bundle
-# (OLM would then report "no operators found").  Chain predecessors of
-# the current release, oldest first (v0.17.2 carries no edge):
-CHAIN=""
-for v in v0.24.0; do   # chain predecessors of ${BUNDLE}, oldest first
-  podman pull "quay.io/kubusan-csi/kubusan-operator-bundle:$v"
-  ENTRY="quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect "quay.io/kubusan-csi/kubusan-operator-bundle:$v" --format '{{.Digest}}')"
-  CHAIN="${CHAIN:+$CHAIN,}$ENTRY"
-done
-# build the catalog index and push it (add --skip-tls-verify when a
-# bundle lives on the cluster's internal registry: its serving cert is
-# signed by the cluster CA, which opm does not trust from this host)
-opm index add --bundles "${CHAIN},${BUNDLE}" --generate
-# Two caveats learned the hard way (lab run 2026-12-17):
-# * The published v0.23.0/v0.23.1 bundle images still carry the stale
-#   package annotation kubusan-csi (fixed for the catalog copies only,
-#   issue #437), so opm refuses them ("must belong to exactly one
-#   package") - they cannot be chain members for 0.24.x indexes.
-# * If nothing is installed yet, skip the chain entirely and index the
-#   current bundle alone in semver mode; plain replaces mode would
-#   reject it ("replaces nonexistent bundle"):
-#     opm index add --bundles "${BUNDLE}" --mode=semver --generate
-sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
-podman build -t "${REGISTRY}/kubusan-catalog-index:v0.25.8" -f index.Dockerfile .
-podman push "${REGISTRY}/kubusan-catalog-index:v0.25.8"
-# serve the index (the namespace is load-bearing: openshift-marketplace)
-kubectl apply -f - <<EOF
-apiVersion: operators.coreos.com/v1alpha1
-kind: CatalogSource
-metadata:
-  name: kubusan-catalog
-  namespace: openshift-marketplace
-spec:
-  displayName: KubuSAN (beta)
-  publisher: kubusan-csi
-  sourceType: grpc
-  image: ${REGISTRY}/kubusan-catalog-index:v0.25.8
-EOF
-# wait for the catalog to resolve
-kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s
-# the driver namespace: plain is right, the operator labels it itself
-kubectl apply -f - <<EOF
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: kubusan-system
-EOF
-# start the operator; from its pod being up it deploys everything else
-kubectl apply -f - <<EOF
-apiVersion: operators.coreos.com/v1
-kind: OperatorGroup
-metadata:
-  name: kubusan-operator-group
-  namespace: kubusan-system
-spec:
-  targetNamespaces:
-    - kubusan-system
----
-apiVersion: operators.coreos.com/v1alpha1
-kind: Subscription
-metadata:
-  name: kubusan-operator
-  namespace: kubusan-system
-spec:
-  channel: stable
-  name: kubusan-operator              # the package name (NOT the CatalogSource's)
-  source: kubusan-catalog
-  sourceNamespace: openshift-marketplace
-  startingCSV: kubusan-operator.v0.25.8
-  installPlanApproval: Automatic
-EOF
-# verify: the CSV reads Succeeded, then all pods Ready (about a minute)
-kubectl -n kubusan-system get csv
-kubectl -n kubusan-system get pods
-```
-
-### Step 1B — Kustomize install instead of the operator
-
-The same workloads without OLM — you own and update the objects
-yourself (re-apply the same command on every release). Pick the block
-that matches your platform. On OpenShift this path installs into
-KubuSAN's **own** `kubusan-storage` namespace — the overlay creates it
-pre-labelled privileged and ships KubuSAN's own privileged SCC
-(`kubusan-node` — the built-in `privileged` constraint stays
-untouched, issue #318); the shared `openshift-storage` namespace is no
-longer touched at all (issue #319):
-
-```console
-kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.25.8"
-```
-
-On plain Kubernetes one apply is all — it creates its own
-`kubusan-system` namespace, and as the **volume-only** base it needs
-no external-snapshotter CRDs (issue #323):
-
-```console
-kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.25.8"
-```
-
-Snapshot and clone support on plain Kubernetes is opt-in: with the
-snapshot CRDs in place (OpenShift ships them; upstream's
-external-snapshotter installs them — commands in Step 1B), apply the
-snapshot tree instead, the same install plus the default
-`VolumeSnapshotClass` and the `csi-snapshotter` sidecar:
-
-```console
-kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/snapshots?ref=v0.22.1"
-```
-
-Verify either way — all pods Ready after about a minute (in
-`kubusan-storage` for the OpenShift overlay, `kubusan-system` for
-plain Kubernetes), driver registered:
-
-```console
-kubectl get csidriver kubusan.io
-```
-
-### Step 2 — Shared volume group
-
-One node that sees the LUN creates it — the VG lives on the shared
-disk, every other node picks it up without any manual step. SSH
-closed? `oc debug node/<node>` + `chroot /host` gives the same shell
-for the `lvm vgcreate` below. Prefer to let the driver do it? The
-storage onboarding wizard (a `KubuSanStorage` CR) discovers the LUNs,
-checks every node's view, and runs these commands for you — see
-"Step 2 alternative" in the Step 2 detail section.
-
-```console
-ssh core@<any-node-that-sees-the-lun> 'sudo lvm vgcreate --config "global { use_lvmlockd = 1 }" --devicesfile kubusan-vg --metadatasize 64M --shared kubusan-vg /dev/<your-lun>'
-```
-
-### Step 3 — StorageClass
-
-The VG name is Step 2's; optional defaults for virtualization or the
-whole cluster follow in detail Step 3.
-
-```console
-kubectl apply -f - <<EOF
-apiVersion: storage.k8s.io/v1
-kind: StorageClass
-metadata:
-  annotations:
-    cdi.kubevirt.io/clone-strategy: csi-clone
-  name: kubusan-csi
-provisioner: kubusan.io
-parameters:
-  lvmVolumeGroup: kubusan-vg
-allowVolumeExpansion: true
-EOF
-# OpenShift Virtualization only - teach CDI about this volume type (detail Step 3 explains the sets)
-kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
-```
-
-### Step 4 — First volume
-
-```console
-kubectl apply -f - <<EOF
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: my-pvc
-spec:
-  storageClassName: kubusan-csi
-  volumeMode: Block
-  resources:
-    requests:
-      storage: 100Gi
-  accessModes:
-    - ReadWriteOnce
-EOF
-kubectl get pvc my-pvc   # STATUS Bound within a few seconds
-```
-
-### Step 5 — Verify every node (optional)
-
-From a checkout of this release. The preflight belongs in the driver's
-namespace from Step 1: `kubusan-system` on the operator and plain-
-Kubernetes paths, `kubusan-storage` on the OpenShift overlay. The
-grant comes **before** the apply — without it (OpenShift) every
-preflight pod creation is rejected (reasons and the QUORUM table:
-detail Step 5).
-
-```console
-NS=kubusan-system   # OpenShift overlay path (Step 1B): kubusan-storage
-oc adm policy add-scc-to-user privileged -z storage-preflight -n "$NS"   # OpenShift only
-kubectl -n "$NS" apply -k deploy/kubernetes/preflight   # edit --vg in preflight-daemonset.yaml first
-KUBUSAN_PREFLIGHT_NS="$NS" tests/preflight/preflight.sh collect   # QUORUM table; reports under ./preflight-report-<time>/
-```
-
-Teardown only when done reading — objects first, revoke second:
-
-```console
-kubectl -n "$NS" delete -k deploy/kubernetes/preflight
-oc adm policy remove-scc-from-user privileged -z storage-preflight -n "$NS"
-```
 
 ## Prerequisites
 
@@ -433,7 +140,7 @@ Without these CRDs the driver works fine for volumes; the default
 path the operator defers it with a clear log line and creates it
 within a minute once the CRDs arrive ([docs/5-operator.md](5-operator.md)).
 On the kustomize path the class is part of the snapshot tree
-(`deploy/snapshots`, Step 1B) — apply that tree instead of the plain
+(`deploy/snapshots`, Step 1C) — apply that tree instead of the plain
 base, or re-apply it as a superset once the CRDs exist.
 
 **NBD data port.** The cross-node NBD data port (TCP 10809 on the
@@ -453,6 +160,306 @@ below; if your CNI enforces cross-node host traffic without the
 host-network namespace selector, apply the additive `nbd-allow.yaml`
 companion with your node subnets.
 
+
+## Quickstart — one block per step
+
+The shortest complete route to a first volume, for those who want to
+run it now: copy-paste the blocks in order, from a machine with `oc`
+(or `kubectl`) logged in to the target cluster (Step 1A's OperatorHub
+route needs no local tooling at all; `podman` only for the self-hosted
+catalog path). It assumes the [Prerequisites](#prerequisites) above are
+met — read them, and the detail steps these blocks distill, before
+anything beyond a lab depends on this run. The placeholders:
+`<any-node-that-sees-the-lun>`, `/dev/<your-lun>`, and `REGISTRY`
+(here: the cluster's internal one).
+
+**Step 1 is an either/or: use *either* an operator path — Step 1A
+(OperatorHub) or Step 1B (your own catalog) — *or* Step 1C
+(kustomize); never an operator *and* a kustomize install on one
+cluster.** All deploy the same workloads; only who owns and maintains
+the objects differs (and who supplies the package: OperatorHub's
+catalog in 1A, your own in 1B). Whichever you ran, the guide continues
+with the same Step 2.
+
+### Step 1A — OperatorHub install (shortest)
+
+**Shortest route: OperatorHub.** KubuSAN is listed there (package
+`kubusan-operator`, channel `stable`). In the console: **OperatorHub →
+search "KubuSAN" → Install → Installation Mode "A single namespace" →
+create `kubusan-system`** — the operator patches the privileged PSA
+labels onto the namespace itself. The same install as two YAML applies:
+
+```console
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubusan-system
+EOF
+kubectl apply -f - <<EOF
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kubusan-operator-group
+  namespace: kubusan-system
+spec:
+  targetNamespaces:
+    - kubusan-system
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: kubusan-operator
+  namespace: kubusan-system
+spec:
+  channel: stable
+  name: kubusan-operator
+  source: redhat-operators                # OLM's aggregated OperatorHub catalog
+  sourceNamespace: openshift-marketplace
+  installPlanApproval: Automatic
+EOF
+# verify: the CSV reads Succeeded, then all pods Ready (about a minute)
+kubectl -n kubusan-system get csv
+kubectl -n kubusan-system get pods
+```
+
+### Step 1B — Your own catalog (disconnected or must-be-current clusters)
+
+OperatorHub is not the right source when the cluster is disconnected,
+or when it must run the newest KubuSAN release now (the aggregated
+catalog OCP ships is release-pinned and lags new releases by design).
+Then serve a **self-hosted catalog** — the one script that does every
+step (build the index image, push, print the ready `CatalogSource`
+patch):
+
+```console
+hack/build-catalog-index.sh \
+    --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<digest> \
+    --tag v0.25.7
+```
+
+Then apply the OperatorGroup/Subscription block from Step 1A with
+`source: kubusan-catalog` (the CatalogSource name the script prints,
+serving from `openshift-marketplace`).
+
+The manual catalog recipe — every wall the script encodes, step by
+step; still the route for a multi-version `replaces` chain, which the
+script does not build (and which you need only to upgrade from an
+older self-hosted index, not for a first install):
+
+```console
+# install opm (one-off, no cluster access needed)
+mkdir -p ~/bin
+curl -sL -o ~/bin/opm https://github.com/operator-framework/operator-registry/releases/download/v1.74.0/linux-amd64-opm
+chmod +x ~/bin/opm
+export PATH="$HOME/bin:$PATH"
+# resolve the public bundle to its digest (docker works where it reads podman)
+podman pull quay.io/kubusan-csi/kubusan-operator-bundle:v0.25.8
+BUNDLE=quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect quay.io/kubusan-csi/kubusan-operator-bundle:v0.25.8 --format '{{.Digest}}')
+# serve from the cluster's internal registry (any registry you can push to works - see detail Step 1B.3)
+oc new-project kubusan-catalog 2>/dev/null || true
+oc registry login
+export REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')/kubusan-catalog
+oc policy add-role-to-group system:image-puller system:serviceaccounts:openshift-marketplace -n kubusan-catalog
+# the index must carry the COMPLETE replaces chain: releases from
+# v0.17.3 up reference their predecessor (spec.replaces), and opm only
+# places a bundle in the channel once every edge resolves - it refuses
+# a dangling edge, and with --permissive it silently drops the bundle
+# (OLM would then report "no operators found").  Chain predecessors of
+# the current release, oldest first (v0.17.2 carries no edge):
+CHAIN=""
+for v in v0.24.0; do   # chain predecessors of ${BUNDLE}, oldest first
+  podman pull "quay.io/kubusan-csi/kubusan-operator-bundle:$v"
+  ENTRY="quay.io/kubusan-csi/kubusan-operator-bundle@$(podman inspect "quay.io/kubusan-csi/kubusan-operator-bundle:$v" --format '{{.Digest}}')"
+  CHAIN="${CHAIN:+$CHAIN,}$ENTRY"
+done
+# build the catalog index and push it (add --skip-tls-verify when a
+# bundle lives on the cluster's internal registry: its serving cert is
+# signed by the cluster CA, which opm does not trust from this host)
+opm index add --bundles "${CHAIN},${BUNDLE}" --generate
+# Two caveats learned the hard way (lab run 2026-12-17):
+# * The published v0.23.0/v0.23.1 bundle images still carry the stale
+#   package annotation kubusan-csi (fixed for the catalog copies only,
+#   issue #437), so opm refuses them ("must belong to exactly one
+#   package") - they cannot be chain members for 0.24.x indexes.
+# * If nothing is installed yet, skip the chain entirely and index the
+#   current bundle alone in semver mode; plain replaces mode would
+#   reject it ("replaces nonexistent bundle"):
+#     opm index add --bundles "${BUNDLE}" --mode=semver --generate
+sed -i 's|^FROM .*|FROM quay.io/operator-framework/opm:v1.74.0|' index.Dockerfile
+podman build -t "${REGISTRY}/kubusan-catalog-index:v0.25.8" -f index.Dockerfile .
+podman push "${REGISTRY}/kubusan-catalog-index:v0.25.8"
+# serve the index (the namespace is load-bearing: openshift-marketplace)
+kubectl apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: kubusan-catalog
+  namespace: openshift-marketplace
+spec:
+  displayName: KubuSAN (beta)
+  publisher: kubusan-csi
+  sourceType: grpc
+  image: ${REGISTRY}/kubusan-catalog-index:v0.25.8
+EOF
+# wait for the catalog to resolve
+kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s
+# the driver namespace: plain is right, the operator labels it itself
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubusan-system
+EOF
+# start the operator; from its pod being up it deploys everything else
+kubectl apply -f - <<EOF
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kubusan-operator-group
+  namespace: kubusan-system
+spec:
+  targetNamespaces:
+    - kubusan-system
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: kubusan-operator
+  namespace: kubusan-system
+spec:
+  channel: stable
+  name: kubusan-operator              # the package name (NOT the CatalogSource's)
+  source: kubusan-catalog
+  sourceNamespace: openshift-marketplace
+  startingCSV: kubusan-operator.v0.25.8
+  installPlanApproval: Automatic
+EOF
+# verify: the CSV reads Succeeded, then all pods Ready (about a minute)
+kubectl -n kubusan-system get csv
+kubectl -n kubusan-system get pods
+```
+
+### Step 1C — Kustomize install instead of the operator
+
+The same workloads without OLM — you own and update the objects
+yourself (re-apply the same command on every release). Pick the block
+that matches your platform. On OpenShift this path installs into
+KubuSAN's **own** `kubusan-storage` namespace — the overlay creates it
+pre-labelled privileged and ships KubuSAN's own privileged SCC
+(`kubusan-node` — the built-in `privileged` constraint stays
+untouched, issue #318); the shared `openshift-storage` namespace is no
+longer touched at all (issue #319):
+
+```console
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/openshift?ref=v0.25.8"
+```
+
+On plain Kubernetes one apply is all — it creates its own
+`kubusan-system` namespace, and as the **volume-only** base it needs
+no external-snapshotter CRDs (issue #323):
+
+```console
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/kubernetes?ref=v0.25.8"
+```
+
+Snapshot and clone support on plain Kubernetes is opt-in: with the
+snapshot CRDs in place (OpenShift ships them; upstream's
+external-snapshotter installs them — commands in detail Step 1C), apply the
+snapshot tree instead, the same install plus the default
+`VolumeSnapshotClass` and the `csi-snapshotter` sidecar:
+
+```console
+kubectl apply -k "https://github.com/kubusan-csi/kubusan//deploy/snapshots?ref=v0.22.1"
+```
+
+Verify either way — all pods Ready after about a minute (in
+`kubusan-storage` for the OpenShift overlay, `kubusan-system` for
+plain Kubernetes), driver registered:
+
+```console
+kubectl get csidriver kubusan.io
+```
+
+### Step 2 — Shared volume group
+
+One node that sees the LUN creates it — the VG lives on the shared
+disk, every other node picks it up without any manual step. SSH
+closed? `oc debug node/<node>` + `chroot /host` gives the same shell
+for the `lvm vgcreate` below. Prefer to let the driver do it? The
+storage onboarding wizard (a `KubuSanStorage` CR) discovers the LUNs,
+checks every node's view, and runs these commands for you — see
+"Step 2 alternative" in the Step 2 detail section.
+
+```console
+ssh core@<any-node-that-sees-the-lun> 'sudo lvm vgcreate --config "global { use_lvmlockd = 1 }" --devicesfile kubusan-vg --metadatasize 64M --shared kubusan-vg /dev/<your-lun>'
+```
+
+### Step 3 — StorageClass
+
+The VG name is Step 2's; optional defaults for virtualization or the
+whole cluster follow in detail Step 3.
+
+```console
+kubectl apply -f - <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  annotations:
+    cdi.kubevirt.io/clone-strategy: csi-clone
+  name: kubusan-csi
+provisioner: kubusan.io
+parameters:
+  lvmVolumeGroup: kubusan-vg
+allowVolumeExpansion: true
+EOF
+# OpenShift Virtualization only - teach CDI about this volume type (detail Step 3 explains the sets)
+kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
+```
+
+### Step 4 — First volume
+
+```console
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: my-pvc
+spec:
+  storageClassName: kubusan-csi
+  volumeMode: Block
+  resources:
+    requests:
+      storage: 100Gi
+  accessModes:
+    - ReadWriteOnce
+EOF
+kubectl get pvc my-pvc   # STATUS Bound within a few seconds
+```
+
+### Step 5 — Verify every node (optional)
+
+From a checkout of this release. The preflight belongs in the driver's
+namespace from Step 1: `kubusan-system` on the operator and plain-
+Kubernetes paths, `kubusan-storage` on the OpenShift overlay. The
+grant comes **before** the apply — without it (OpenShift) every
+preflight pod creation is rejected (reasons and the QUORUM table:
+detail Step 5).
+
+```console
+NS=kubusan-system   # OpenShift overlay path (Step 1C): kubusan-storage
+oc adm policy add-scc-to-user privileged -z storage-preflight -n "$NS"   # OpenShift only
+kubectl -n "$NS" apply -k deploy/kubernetes/preflight   # edit --vg in preflight-daemonset.yaml first
+KUBUSAN_PREFLIGHT_NS="$NS" tests/preflight/preflight.sh collect   # QUORUM table; reports under ./preflight-report-<time>/
+```
+
+Teardown only when done reading — objects first, revoke second:
+
+```console
+kubectl -n "$NS" delete -k deploy/kubernetes/preflight
+oc adm policy remove-scc-from-user privileged -z storage-preflight -n "$NS"
+```
+
 ## Choosing an installation path
 
 Both paths deploy the identical workloads (two controller Deployments,
@@ -463,8 +470,8 @@ The difference is who owns and maintains the Kubernetes objects:
 
 | Path | Good fit for | What you apply |
 |---|---|---|
-| **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace (create it however — `kubusan-system` needs no labels, the operator patches the privileged PSA labels itself; any other name converges degraded, you pre-label it — issue #497), then OperatorGroup + Subscription — nothing else; the full procedure is [Step 1A](#step-1a--install-with-the-operator-openshift--olm) below |
-| **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (volume-only), `deploy/snapshots` (adds the snapshot feature, issue #323) or `deploy/openshift`, which adds the OpenShift SCC and rides the snapshot feature; the full procedure is [Step 1B](#step-1b--install-without-an-operator-kustomize) below |
+| **Operator (OLM)** | OpenShift/OLM clusters; lifecycle upgrades; the operator keeps every operand converged (`kubusan.io/managed=true`) | Namespace (create it however — `kubusan-system` needs no labels, the operator patches the privileged PSA labels itself; any other name converges degraded, you pre-label it — issue #497), then OperatorGroup + Subscription — nothing else; the full procedure is [Step 1A](#step-1a--install-from-operatorhub-openshift--olm) / [Step 1B](#step-1b--install-the-operator-through-a-catalog-you-serve) below |
+| **kustomize (no operator)** | plain Kubernetes; GitOps; "plain manifests are my lifecycle" | `kubectl apply -k` against `deploy/kubernetes` (volume-only), `deploy/snapshots` (adds the snapshot feature, issue #323) or `deploy/openshift`, which adds the OpenShift SCC and rides the snapshot feature; the full procedure is [Step 1C](#step-1c--install-without-an-operator-kustomize) below |
 
 **CAUTION: While KubuSAN is pre-1.0 (ie. a version string
   v0._minor_._patch_, beta line since v0.17.0-beta), there will be
@@ -543,7 +550,7 @@ Every command from here on that addresses the driver's namespace shows
 as `-n kubusan-storage` (the shared sections repeat the reminder
 where its commands live).
 
-### Step 1A — Install with the operator (OpenShift / OLM)
+### Step 1A — Install from OperatorHub (OpenShift / OLM)
 
 The operator deploys and keeps every operand converged; its semantics
 (what it creates, adoption, upgrades) are [docs/5-operator.md](5-operator.md).
@@ -554,15 +561,26 @@ cluster and a container tool (`podman` below — substitute `docker`
 where it reads `podman`).
 
 The operator **is listed on OperatorHub** — package `kubusan-operator`,
-channel `stable`; the Quickstart's Step 1A shows that shortest route
-(console OperatorHub, or a Subscription with `source:
-redhat-operators`). The procedure below exists for the two cases that
-route cannot serve: a **disconnected cluster** (the listing is simply
-unreachable), and any cluster that must run the **newest** KubuSAN
-release — the aggregated catalog OCP ships is release-pinned and lags
-new releases by design. There, `source`/`sourceNamespace` in the
-Subscription point at a catalog you serve yourself: steps 1-6 build
-and serve it, steps 7-9 install.
+channel `stable`. The Quickstart's Step 1A block is the complete
+install: the console path (OperatorHub → search "KubuSAN" → Install
+into `kubusan-system`), or the same as two YAML applies with
+`source: redhat-operators`. The namespace needs no pre-labeling (the
+operator patches the privileged PSA labels itself; step 7 of Step 1B
+covers the one policy that forbids even that), and the verification
+block of step 9 holds identically for this route.
+
+Two cases cannot use the hub route, and [Step 1B](#step-1b--install-the-operator-through-a-catalog-you-serve)
+serves them: a **disconnected cluster** (OperatorHub is unreachable),
+and any cluster that must run the **newest** KubuSAN release — the
+aggregated catalog OCP ships is release-pinned and lags new releases
+by design.
+
+### Step 1B — Install the operator through a catalog you serve
+
+For the two cases above: `source`/`sourceNamespace` in the
+Subscription then point at a catalog you serve yourself — steps 1-6
+build and serve it, steps 7-9 install (identical to Step 1A's install
+besides the `source`).
 
 > **The namespace trap, stated once:** create the `CatalogSource`
 > **in the `openshift-marketplace` namespace**. OLM resolves a
@@ -724,7 +742,7 @@ and serve it, steps 7-9 install.
    kubectl -n openshift-marketplace wait catalogsource/kubusan-catalog \
        --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=180s
    catalogsource.operators.coreos.com/kubusan-catalog condition met
-   kubectl get packagemanifest kubusan-csi -n openshift-marketplace -o jsonpath='{.status.defaultChannel}'
+   kubectl get packagemanifest kubusan-operator -n openshift-marketplace -o jsonpath='{.status.defaultChannel}'
    stable
    ```
 
@@ -788,12 +806,12 @@ spec:
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
 metadata:
-  name: kubusan-csi
+  name: kubusan-operator
   namespace: kubusan-system
 spec:
   channel: stable
-  name: kubusan-csi
-  source: kubusan-catalog               # name of your CatalogSource; redhat-operators once listed
+  name: kubusan-operator                # the package name (NOT the CatalogSource's)
+  source: kubusan-catalog               # name of your CatalogSource; Step 1A uses redhat-operators
   sourceNamespace: openshift-marketplace  # OLM resolves catalogs here
   startingCSV: kubusan-operator.v0.25.8
   installPlanApproval: Automatic
@@ -824,7 +842,7 @@ pods of that release, harmless to keep, safe for an administrator to
 remove.) Continue with Step 2 — the shared volume group and the LUNs
 behind it are all that remain before the first volume.
 
-### Step 1B — Install without an operator (kustomize)
+### Step 1C — Install without an operator (kustomize)
 
 For plain Kubernetes — `kubectl apply -k` against the release
 kustomization (creates its own plain `kubusan-system` namespace — no
@@ -1320,7 +1338,7 @@ time** — pass `-n` with the driver's own namespace: `kubusan-system`
 on the operator and plain-kustomize paths, `kubusan-storage` on the
 OpenShift overlay. The manifests deliberately carry no
 `metadata.namespace` (issue #328), so without `-n` your `oc`/`kubectl`
-context would decide — `kubusan-catalog` after Step 1A, `default`,
+context would decide — `kubusan-catalog` after Step 1B, `default`,
 anywhere — which is exactly what the explicit `-n` rules out. The
 namespace itself is **not created here** — it is the driver's own, put
 there by Step 1; applying into a namespace that does not exist fails
@@ -1643,7 +1661,7 @@ per path:
    enough (Step 1A above).
 4. **Getting a release newer than the OperatorHub catalog ships** (and
    every disconnected cluster): serve the bundle through your own
-   CatalogSource — Step 1A above.
+   CatalogSource — Step 1B above.
 5. **Watchdog fencing is deliberately off.** The lock pod runs sanlock
    with `-w 0` (no wdmd, no `/dev/watchdog`), matching what earlier
    documentation ran with `use_watchdog = 0`. Consequence, stated
