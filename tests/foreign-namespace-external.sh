@@ -97,6 +97,14 @@ other_kubusan_install() { # another KubuSAN driver/OLM install outside $FNS
         | grep -v "^${FNS}$" | grep -q .
 }
 
+# Aggregated count of the degraded-pass Warning event (the recorder
+# bumps .count per identical repeat; see warnForeignNamespace).
+foreign_event_count() {
+    k -n "$FNS" get events --field-selector reason=ForeignInstallNamespace \
+        -o jsonpath='{.items[*].count}' 2>/dev/null \
+        | awk '{ for (i = 1; i <= NF; i++) s += $i } END { print s + 0 }'
+}
+
 require_prereqs() {
     command -v kubectl >/dev/null || die "kubectl not in PATH"
     k get nodes >/dev/null 2>&1 || die "cluster unreachable with KUBECONFIG=$K"
@@ -113,7 +121,7 @@ require_prereqs() {
         || die "CatalogSource $CATALOG is not READY (state=${st:-?})"
     local cat
     cat=$(k -n "$CATALOG_NS" get packagemanifest "$OPERATOR_PKG" \
-        -o jsonpath='{.status.catalogName}' 2>/dev/null || true)
+        -o jsonpath='{.status.catalogSource}' 2>/dev/null || true)
     [[ "$cat" == "$CATALOG" ]] \
         || die "packagemanifest $OPERATOR_PKG does not come from $CATALOG (got '${cat:-absent}')"
     local ch
@@ -123,12 +131,18 @@ require_prereqs() {
 
     # Never double-install: no KubuSAN may own this cluster besides the
     # one this script is about to create.
-    k get csidriver kubusan.io >/dev/null 2>&1 \
-        && die "cluster already runs a KubuSAN CSIDriver — undeploy the existing install first (never double-install)"
-    k get csv -A --no-headers 2>/dev/null | grep -q 'kubusan-operator' \
-        && die "kubusan CSVs already installed — tear them down first (cleanup subcommand)"
-    other_kubusan_install \
-        && die "KubuSAN driver pods run outside $FNS — the manifest driver (or another install) owns this cluster"
+    # NOTE: plain `A && die` would leave this function returning 1 in the
+    # GOOD case (A false) and errexit would kill the caller silently.
+    if k get csidriver kubusan.io >/dev/null 2>&1; then
+        die "cluster already runs a KubuSAN CSIDriver — undeploy the existing install first (never double-install)"
+    fi
+    if k get csv -A --no-headers 2>/dev/null | grep -q 'kubusan-operator'; then
+        die "kubusan CSVs already installed — tear them down first (cleanup subcommand)"
+    fi
+    if other_kubusan_install; then
+        die "KubuSAN driver pods run outside $FNS — the manifest driver (or another install) owns this cluster"
+    fi
+    return 0
 }
 
 # --- helpers ----------------------------------------------------------------------
@@ -254,24 +268,30 @@ EOF
 
     # (c) cadence check over a quiet window: the pre-fix signature is
     # the early-retry error loop (~10 s) with the PSA-labels message.
+    # Positive proof of the healthy 60 s cadence: the recorder
+    # aggregates the identical ForeignInstallNamespace warning per pass
+    # (warnForeignNamespace), so its COUNT must grow across the window
+    # (there is deliberately no per-pass log line).
     log "(c) sampling the operator log for ${WINDOW}s (no 10 s retry loop, 60 s cadence)"
+    local logs early c0 c1 restarts total=0 r
+    c0=$(foreign_event_count)
     sleep "$WINDOW"
-    local logs early warn restarts total=0 r
+    c1=$(foreign_event_count)
     logs=$(k -n "$FNS" logs "deploy/$OPERATOR_DEPLOY" --all-containers --since="${WINDOW}s" 2>/dev/null || true)
-    grep -E "ensuring namespace .* PSA labels" <<<"$logs" \
+    grep -E "ensuring namespace .* PSA labels" <<<"$logs" >/dev/null \
         && die "(c) hard PSA-labels failure still in the log — the operand is stuck on the foreign namespace"
     early=$(grep -c "operand pass incomplete, retrying early" <<<"$logs" || true)
     (( early <= MAX_EARLY )) \
         || die "(c) $early 'operand pass incomplete, retrying early' lines in ${WINDOW}s — retry-loop signature of issue #497"
-    warn=$(grep -c "install namespace is foreign" <<<"$logs" || true)
-    (( warn >= 1 )) \
-        || die "(c) no degraded-pass log line within ${WINDOW}s — the operand reconciler is not running its 60 s passes"
+    (( c1 > c0 )) \
+        || die "(c) ForeignInstallNamespace event count stuck at $c0 over ${WINDOW}s — the reconciler is not running its 60 s degraded passes"
+    log "(c) ForeignInstallNamespace count $c0 -> $c1 over ${WINDOW}s (60 s cadence, no retry storm)"
     restarts=$(k -n "$FNS" get pods -l "app.kubernetes.io/name=kubusan" \
         -o jsonpath='{.items[*].status.containerStatuses[*].restartCount}' 2>/dev/null || true)
     for r in $restarts; do total=$((total + r)); done
     (( total <= 2 )) \
         || die "(c) the operator pods restarted $total times during the window — crash loop, not a degraded pass"
-    log "(c) cadence clean: $early early-retries, $warn degraded-pass lines, $total restarts in ${WINDOW}s"
+    log "(c) cadence clean: $early early-retries, event count $c0 -> $c1, $total restarts in ${WINDOW}s"
 
     # (d) the operand did not touch the namespace's PSA labels.
     local enforce
