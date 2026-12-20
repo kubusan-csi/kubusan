@@ -183,8 +183,10 @@ device_wwid() { # <node> — the canonical storage id the CR stores
 spare_pv_vg() { # <node>
     # Unscoped scan on purpose (commands.LvmUnscoped posture): the
     # device may belong to no devices file at all.
+    # pvs reports a missing PV as a "Failed to find physical volume"
+    # sentence ON STDOUT; only VG-shaped words count as an owner.
     host_exec "$1" "lvm pvs --config 'global { use_lvmlockd = 0 } devices { use_devicesfile = 0 }' --noheadings --separator , -o vg_name $DEV" 2>/dev/null \
-        | head -1 | tr -d ' '
+        | head -1 | tr -d ' ' | grep -E '^[A-Za-z0-9._+-]+$' || true
 }
 
 require_prereqs() {
@@ -222,7 +224,9 @@ require_prereqs() {
     # Ghost/target must not already be live VGs somewhere (this test
     # never removes a live VG).
     for n in $(ready_nodes); do
-        vg_readable_here "$n" "$TARGET" && die "VG $TARGET already exists on $n — pick another KSAN_TARGET_VG"
+        if vg_readable_here "$n" "$TARGET"; then
+            die "VG $TARGET already exists on $n — pick another KSAN_TARGET_VG"
+        fi
     done
 }
 
@@ -230,13 +234,32 @@ require_prereqs() {
 
 clear_lockspace_everywhere() { # <vg> — the issue's per-node cure verbs,
     # idempotent everywhere (mirrors clearStaleGhostVG in stalelock.go).
-    local n p
+    # The live-verified recipe (2026-12-20): lvmlockctl --drop <vg>
+    # --stderr.  NOT --kill --force: that --force TAKES an argument
+    # (0|1), swallows the VG name and exits 0 while the lockspace stays
+    # registered.  Then dmsetup remove of the dm-ESCAPED carrier name
+    # (lvm2 turns '-' into '--': ghostsrc-vg -> ghostsrc--vg-lvmlock),
+    # and only after the ghost is purged the stale devices file — wipe
+    # gate last of all (the caller's wipe_spare).
+    local n vg="$1" esc p
+    esc=${vg//-/--}
     for n in $(ready_nodes); do
+        # Drop the registration in the daemon's own namespaces (the
+        # KubuSAN pair runs lvmlockd --foreground; no daemon there
+        # means nothing registered, tolerate it).
+        on_host "$n" "pid=\$(pgrep -f 'lvmlockd --foreground' | head -1); if [ -n \"\$pid\" ]; then nsenter -t \"\$pid\" --mount --net lvmlockctl --drop $vg --stderr; fi; true" >/dev/null 2>&1 || true
+        # Same verb through the lockd container as belt-and-braces
+        # (covers a host-managed daemon the pgrep pattern misses).
         p=$(lockd_pod "$n" || true)
         if [[ -n "$p" ]]; then
-            k -n "$NS" exec "$p" -c lockd -- lvmlockctl --kill --force "$1" >/dev/null 2>&1 || true
+            k -n "$NS" exec "$p" -c lockd -- lvmlockctl --drop "$vg" --stderr >/dev/null 2>&1 || true
         fi
-        on_host "$n" "rm -f /etc/lvm/devices/$1; dmsetup remove $1-lvmlock 2>/dev/null; true" >/dev/null 2>&1 || true
+        # The dm carrier: escaped spelling first (the real device for
+        # hyphenated VG names), raw second; both tolerate gone-by-now.
+        on_host "$n" "dmsetup remove ${esc}-lvmlock 2>/dev/null; dmsetup remove ${vg}-lvmlock 2>/dev/null; true" >/dev/null 2>&1 || true
+        # Food source last: never delete the devices file of a ghost
+        # that is still registered or still holds its carrier.
+        on_host "$n" "rm -f /etc/lvm/devices/$vg" >/dev/null 2>&1 || true
     done
 }
 
@@ -327,7 +350,9 @@ prepare() {
     # The ghost truth: gone from LVM metadata everywhere, still
     # registered in at least the executor's reach.
     for n in $(ready_nodes); do
-        vg_readable_here "$n" "$GHOST" && die "$GHOST still reads as a VG on $n after the wipe — ghost not manufactured"
+        if vg_readable_here "$n" "$GHOST"; then
+            die "$GHOST still reads as a VG on $n after the wipe — ghost not manufactured"
+        fi
     done
     reg=0
     for n in $(ready_nodes); do
@@ -356,6 +381,16 @@ probe_prefix_block() { # run the UNTOUCHED canonical bootstrap vgcreate
     elif grep -Eq "Global lock failed|error -218|invalid lockspace" <<<"$out"; then
         PROVEN_BLOCK=yes
         log "probe blocked with '$(head -1 <<<"$out")' — the pre-fix wedge is PROVEN on this cluster"
+    elif grep -Eq "Can't open .* exclusively|Error opening device" <<<"$out"; then
+        # Same wedge, one layer down: the ghost's -lvmlock dm carrier is
+        # alive and holds the LUN exclusively, so no verb can even read
+        # the device.  The fix's cure verbs (lvmlockctl --drop, dmsetup
+        # remove of the dm-escaped <vg>-lvmlock carrier) target exactly
+        # this state, so a ghost that blocks ANY vgcreate on the LUN is
+        # faithful; only the lvm2 layer that notices first differs from
+        # the incident's -218 wording.
+        PROVEN_BLOCK=yes
+        log "probe blocked by the ghost's live dm carrier ('$(head -1 <<<"$out")') — pre-fix wedge PROVEN (exclusive-open layer)"
     else
         die "probe vgcreate failed with an unexpected error (ghost not faithful?): $(head -3 <<<"$out" | tr '\n' ' ')"
     fi

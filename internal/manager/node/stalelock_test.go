@@ -15,6 +15,7 @@ import (
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/commands"
 	"kubusan.io/kubusan/internal/manager/common/storageplan"
+	"kubusan.io/kubusan/internal/testutil/fakeexec"
 )
 
 // The issue #491 self-heal is tested through the reconciler's command
@@ -346,14 +347,18 @@ func TestSetupManagedNameGhostSafety(t *testing.T) {
 
 // Cleanup failure -> bounded retries WITH events: exactly one clear
 // attempt per ghost per heal (pre-flight + triggered = 2 per pass),
-// a Warning event per failure, the -218 message carrying the manual
-// cure - and a second pass that behaves identically (level-triggered,
-// still bounded).
+// a Warning event per failure, the -218 message carrying the failed
+// verdict and the cure - and a second pass that behaves identically
+// (level-triggered, still bounded).  No restart here: the dump also
+// lists kubusan-vg READABLE on this node, a forbidden verdict that
+// forbids the lock-stack restart (it would take that live VG's
+// lockspace down too); the failed clear alone escalating is the next
+// test.
 func TestSetupStaleGhostClearFailureBounded(t *testing.T) {
 	f := &staleGhostFixture{
 		dump:     ghostDump,
 		goneHere: map[string]bool{"test-vg1": true},
-		clearErr: errors.New("lvmlockctl --kill --force test-vg1: connection refused"),
+		clearErr: errors.New("lvmlockctl --drop test-vg1: connection refused"),
 		lvmErrs: []string{
 			"  Global lock failed: error -218", "  Global lock failed: error -218",
 			"  Global lock failed: error -218", "  Global lock failed: error -218",
@@ -371,14 +376,14 @@ func TestSetupStaleGhostClearFailureBounded(t *testing.T) {
 		t.Errorf("bounded: one attempt per heal (pre-flight + triggered), got %v", f.clearCalls)
 	}
 	if f.restarts != 0 {
-		t.Errorf("no lock-stack restart when nothing was cleared: %d", f.restarts)
+		t.Errorf("no lock-stack restart while the readable kubusan-vg forbids it: %d", f.restarts)
 	}
 	events := strings.Join(f.events(), "\n")
 	if strings.Count(events, "Warning StaleLockspaceClearFailed") != 2 {
 		t.Errorf("one Warning per failed attempt expected:\n%s", events)
 	}
-	if !strings.Contains(msg, "lvmlockctl --kill --force") || !strings.Contains(msg, "issue #491") {
-		t.Errorf("the failure must carry the manual cure per the issue, got %q", msg)
+	if !strings.Contains(msg, "lvmlockctl --drop") || !strings.Contains(msg, "issue #491") {
+		t.Errorf("the failure must carry the failed-clear verdict and the cure per the issue, got %q", msg)
 	}
 	// Second pass (the reconcile loop's retry): same bound, no drift.
 	if msg2 := r.runSetupActions(context.Background(), cr, vgCreateActions()); msg2 == "" {
@@ -386,6 +391,44 @@ func TestSetupStaleGhostClearFailureBounded(t *testing.T) {
 	}
 	if len(f.clearCalls) != 4 {
 		t.Errorf("second pass must stay bounded the same way, got %v", f.clearCalls)
+	}
+	if f.restarts != 0 {
+		t.Errorf("second pass stays forbidden too, got %d restarts", f.restarts)
+	}
+}
+
+// The incident's exact shape end-to-end (real dump strings, hyphenated
+// ghost): the clear "succeeds" but the post-verification inside
+// clearStaleGhostVG catches the daemon still listing the ghost and
+// returns an error - a FAILED clear is no forbidden verdict, so the
+// pass must still escalate exactly once to a lock-stack restart
+// (before the fix this state wedged forever).
+func TestSetupFalseSuccessClearStillEscalates(t *testing.T) {
+	f := &staleGhostFixture{
+		dump:     "VG ghostsrc-vg lock_type=sanlock ABCdef-uuid\n LS sanlock lvm_ghostsrc-vg\n",
+		goneHere: map[string]bool{"ghostsrc-vg": true},
+		clearErr: errors.New("lvmlockd still lists the lockspace ghostsrc-vg after the clear commands answered success: the ghost is not gone"),
+		lvmErrs:  []string{"  Global lock failed: error -218", "  Global lock failed: error -218"},
+	}
+	r := f.reconciler()
+	cr := setupCR(v1alpha1.StorageDevice{WWID: "6001405aaaa"})
+	cr.Status.Nodes = freshNodes(v1alpha1.NodeStorageState{Name: "n1"})
+
+	msg := r.runSetupActions(context.Background(), cr, vgCreateActions())
+	if msg == "" {
+		t.Fatal("a ghost that survives the clear must fail the pass")
+	}
+	if f.restarts != 1 {
+		t.Errorf("the false-success clear must escalate exactly once, got %d", f.restarts)
+	}
+	if !strings.Contains(msg, "restarted the KubuSAN lock stack") ||
+		!strings.Contains(msg, "still lists the lockspace ghostsrc-vg") {
+		t.Errorf("failure must report the escalation AND which ghost resisted, got %q", msg)
+	}
+	events := strings.Join(f.events(), "\n")
+	if !strings.Contains(events, "Warning StaleLockspaceClearFailed") ||
+		!strings.Contains(events, "Normal StaleLockspaceLockStackRestarted") {
+		t.Errorf("failed-clear Warning plus restart event expected:\n%s", events)
 	}
 }
 
@@ -494,5 +537,165 @@ func TestSetupManagedNameGhostClearedWhenUnseen(t *testing.T) {
 	}
 	if strings.Join(f.clearCalls, ",") != "kubusan-vg,test-vg1" {
 		t.Errorf("expected both ghosts cleared, got %v", f.clearCalls)
+	}
+}
+
+// --- clearStaleGhostVG: the real command shape and the post-verification ---
+//
+// Fixtures mirror the strings seen on the real daemon on 2026-12-20
+// (issue #491 follow-up): hyphenated ghost VG "ghostsrc-vg" whose dm
+// carrier answers under the dm-escaped name "ghostsrc--vg-lvmlock",
+// and the false-success clear that exited 0 on every verb while the
+// lockspace stayed registered.  Command capture runs the production
+// invocation path against fakeexec's stub PATH; the two post-verify
+// probes are the package seams (staleLockspaceVerifyDump /
+// staleLockspaceCarrierGone).  No t.Parallel: fakeexec edits the
+// process environment.
+
+// clearGhostSeams plants an lvmlockd pid for findLockDaemonPID and
+// clean answers for both post-verification probes; each test
+// overrides what it needs.
+func clearGhostSeams(t *testing.T) {
+	t.Helper()
+	oldProc := hostProcRoot
+	hostProcRoot = writeFakeProc(t, "4711", "lvmlockd", "--foreground", "--pid-file", "/run/lvmlockd.pid")
+	t.Cleanup(func() { hostProcRoot = oldProc })
+
+	oldDump := staleLockspaceVerifyDump
+	staleLockspaceVerifyDump = func() (string, error) { return "", nil }
+	t.Cleanup(func() { staleLockspaceVerifyDump = oldDump })
+
+	oldCarrier := staleLockspaceCarrierGone
+	staleLockspaceCarrierGone = func(string) bool { return true }
+	t.Cleanup(func() { staleLockspaceCarrierGone = oldCarrier })
+}
+
+func TestClearStaleGhostVGWorkingRecipe(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvmlockctl", 0, "")
+	fake.Add("rm", 0, "")
+	fake.Add("dmsetup", 0, "")
+	clearGhostSeams(t)
+
+	if err := clearStaleGhostVG("ghostsrc-vg"); err != nil {
+		t.Fatalf("a fully working clear must succeed, got %v", err)
+	}
+
+	lvm := fake.Calls("lvmlockctl")
+	if len(lvm) != 1 || strings.Join(lvm[0], " ") != "--drop ghostsrc-vg --stderr" {
+		t.Errorf("the registration must be dropped with 'lvmlockctl --drop <vg> --stderr', got %v", lvm)
+	}
+	// The old false-success shape (--force swallowing the VG name)
+	// must be gone from every recorded invocation, wrappers included.
+	if all := strings.Join(fake.AllCalls(), "\n"); strings.Contains(all, "--force") || strings.Contains(all, "--kill") {
+		t.Errorf("--kill/--force must never run again:\n%s", all)
+	}
+
+	// The dm carrier: escaped spelling first (the real device name for
+	// a hyphenated VG), raw second as a harmless second attempt.
+	dm := fake.Calls("dmsetup")
+	if len(dm) != 2 ||
+		strings.Join(dm[0], " ") != "remove ghostsrc--vg-lvmlock" ||
+		strings.Join(dm[1], " ") != "remove ghostsrc-vg-lvmlock" {
+		t.Errorf("escaped carrier name must be removed (raw as belt-and-braces), got %v", dm)
+	}
+
+	rm := fake.Calls("rm")
+	if len(rm) != 1 || strings.Join(rm[0], " ") != "-f /etc/lvm/devices/ghostsrc-vg" {
+		t.Errorf("stale devices file must be removed, got %v", rm)
+	}
+
+	// The purge order the ghost contract demands: drop before the dm
+	// remove before the devices file.
+	all := fake.AllCalls()
+	idx := func(needle string) int {
+		for i, c := range all {
+			if strings.Contains(c, needle) {
+				return i
+			}
+		}
+		return -1
+	}
+	drop, remove, devices := idx("lvmlockctl --drop"), idx("dmsetup remove ghostsrc--vg-lvmlock"), idx("rm -f /etc/lvm/devices/ghostsrc-vg")
+	if drop < 0 || remove < 0 || devices < 0 || !(drop < remove && remove < devices) {
+		t.Errorf("order must be drop(%d) -> dm remove(%d) -> devices file(%d): %v", drop, remove, devices, all)
+	}
+}
+
+// The false-success regression guard: every clear command exits 0 and
+// the real incident dump STILL names the ghost - clearStaleGhostVG
+// must return an error so healStaleLockspaces' bounded retry and the
+// lock-stack restart escalation take over (the wedge that persisted
+// through 13 "successful" clears).
+func TestClearStaleGhostVGFalseSuccessRegression(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvmlockctl", 0, "") // the daemon "accepts" the drop...
+	fake.Add("rm", 0, "")
+	fake.Add("dmsetup", 0, "") // ... and dmsetup "removes" cleanly...
+	clearGhostSeams(t)
+	staleLockspaceVerifyDump = func() (string, error) {
+		// ... but the real daemon re-answers with the ghost still
+		// registered (verified live: --kill --force exited 0, --info
+		// still listed it).
+		return "VG ghostsrc-vg lock_type=sanlock ABCdef-uuid\n LS sanlock lvm_ghostsrc-vg\n", nil
+	}
+
+	err := clearStaleGhostVG("ghostsrc-vg")
+	if err == nil || !strings.Contains(err.Error(), "still lists the lockspace ghostsrc-vg") {
+		t.Fatalf("a dump that still names the ghost after 'successful' clears must be an error, got %v", err)
+	}
+}
+
+// An unanswerable post-verification (the dump query itself fails) is
+// an unknown, not a success.
+func TestClearStaleGhostVGUnverifiableIsError(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvmlockctl", 0, "")
+	fake.Add("rm", 0, "")
+	fake.Add("dmsetup", 0, "")
+	clearGhostSeams(t)
+	staleLockspaceVerifyDump = func() (string, error) {
+		return "", errors.New("could not query the lvmlockd daemon: connection refused")
+	}
+
+	if err := clearStaleGhostVG("ghostsrc-vg"); err == nil ||
+		!strings.Contains(err.Error(), "could not re-check the registered lockspaces") {
+		t.Fatalf("a failed re-check must not pass as a cleared ghost, got %v", err)
+	}
+}
+
+// The dm counterpart of the false success: DmsetupRemoveIdempotent
+// swallows "No such device or address" (exit-code blindness), but the
+// carrier still answers dmsetup info - residual, reported as error.
+func TestClearStaleGhostVGDmCarrierResidual(t *testing.T) {
+	fake := fakeexec.New(t)
+	fake.Add("lvmlockctl", 0, "")
+	fake.Add("rm", 0, "")
+	fake.AddWithStderr("dmsetup", 1, "", "No such device or address: ghostsrc-vg-lvmlock.") // idempotent-swallowed
+	clearGhostSeams(t)
+	// The escaped carrier survives every remove attempt (the incident
+	// state: the un-escaped name removed "successfully" nothing).
+	staleLockspaceCarrierGone = func(dmName string) bool {
+		return dmName != "ghostsrc--vg-lvmlock"
+	}
+
+	err := clearStaleGhostVG("ghostsrc-vg")
+	if err == nil || !strings.Contains(err.Error(), "ghostsrc--vg-lvmlock is still present") {
+		t.Fatalf("a carrier that outlives the removes must be reported, got %v", err)
+	}
+}
+
+// A VG name without hyphens has exactly one carrier spelling - the
+// raw and the escaped candidate must not double-remove it.
+func TestStaleLockDmNames(t *testing.T) {
+	if got := staleLockDmNames("testvg"); strings.Join(got, ",") != "testvg-lvmlock" {
+		t.Errorf("plain name: got %v", got)
+	}
+	// The incident names, dm-escaped as LVM really carves them.
+	if got := staleLockDmNames("ghostsrc-vg"); strings.Join(got, ",") != "ghostsrc--vg-lvmlock,ghostsrc-vg-lvmlock" {
+		t.Errorf("ghostsrc-vg: got %v", got)
+	}
+	if got := staleLockDmNames("test-vg1"); strings.Join(got, ",") != "test--vg1-lvmlock,test-vg1-lvmlock" {
+		t.Errorf("test-vg1: got %v", got)
 	}
 }
