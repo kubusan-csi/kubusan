@@ -148,7 +148,7 @@ func (r *KubuSanStorageNodeReconciler) runSetupActions(ctx context.Context, cr *
 	// the poison from happening at all; verbs that hit it anyway heal
 	// and retry through runSetupVerb.  Safety and bounding: see
 	// stalelock.go.
-	if cleared, blocked := r.healStaleLockspaces(cr, logger, false); blocked != "" {
+	if cleared, blocked, _ := r.healStaleLockspaces(cr, logger, false); blocked != "" {
 		logger.Info("stale-lockspace pre-flight: "+blocked, "vg", vg)
 	} else if len(cleared) > 0 {
 		logger.Info("stale-lockspace pre-flight cleared ghost lockspaces", "vgs", strings.Join(cleared, ","))
