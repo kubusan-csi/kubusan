@@ -173,6 +173,56 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.25.8 (2026-12-20, image v0.25.8-rc1)
+
+**Verdict: GREEN with one failure root-caused and re-verified green on
+re-runs.** Full canon on the ocp4bm trio — `tests/run.sh --use
+external ... suite` (39 tests: pod suite + all `tests/t/vm-*.sh`; CNV
+on the masters, shared-LUN VGs `test-vg1`/`test-vg2`, spare LUN
+`/dev/sdf`), against image
+`.../kubusan-catalog/kubusan:v0.25.8-rc1` — whose driver binary is
+exactly the merged `#546` tree (only docs commits landed on main after
+the build, none touch Go or manifests). First run: **38 PASS / 1 FAIL
+/ 0 SKIP**.
+
+* `csi-sanity` hung >15 min in the spec `Controller Service
+  CreateVolume should create volume from an existing source volume`.
+  Root cause (live evidence in the issue): a late `lvcreate` retry
+  RECREATED the volume's thin pool at 18:05:06 after the spec
+  cleanup's `lvremove`s at 18:05:05; the deletion flow's finalizer
+  tail then removed that pool too, and the Volume CR the provisioner
+  recreated at 18:05:06 waits forever for an LV neither path re-issues
+  (node watcher: `lvs` exit 5 `Failed to find logical volume`,
+  `reconcile waiting for Watch ... waiting for thin LV creation`).
+  This is the #463 wedge family's next sub-case — #464's bounded
+  requeue does not cover a create/delete interleave — filed as
+  **#548**. Re-verified on the same image after clearing the wedge's
+  remnants (stuck Volume CR + three orphan thin-pool LVs): ginkgo
+  **66 passed / 0 failed (271 s)** standalone, then the full harness
+  test **PASS (370 s, 1 succeeded)**.
+
+Same-day live scenario rounds (the two `tests/*-external.sh` runners
+merged with `#546`):
+
+* `stale-lockspace-external.sh` (#491): ghost lockspace manufactured
+  on the spare LUN (LVM label destroyed under a live sanlock lease);
+  probe proved the pre-fix wedge (dead dm carrier holds the LUN
+  exclusively); with this release's fixed `clearStaleGhostVG` the
+  driver self-healed ~13 s after CR creation and onboarded the
+  VG — **PASS**. The live run is also what FOUND the false-success
+  clear bug (`lvmlockctl --force` swallowing the VG name, unescaped
+  dm name, no post-verification) — fixed in `#546` with regression
+  tests.
+* `foreign-namespace-external.sh` (#497) against the shipped v0.25.7
+  bundle: operator Available in a foreign namespace, aggregated
+  `ForeignInstallNamespace` Warning growing 1→4 over 180 s (healthy
+  60 s pass cadence), zero early-retries, SCC/DaemonSets converged,
+  PSA labels untouched — **PASS**.
+
+Unit/lint: `go build/vet`, `go test ./internal/...` (envtest) and
+`make lint` green on the merged tree; the new heal-regression fixtures
+mirror the real daemon outputs captured live (issue #541 family).
+
 ## Latest acceptance — v0.25.0 (2026-12-18, targeted: upgrade proof + console UAT)
 
 **Verdict: GREEN (scoped).** v0.25.0's content is operator, bundle,
