@@ -1,13 +1,17 @@
 # KubuSAN operator (OLM / OperatorHub)
 
-Status: **installable** — a subscription-only install converges to a
-fully working driver with no manual object application (validated
-end-to-end on a 3-node OCP 4.22 cluster). The OperatorHub listing is
-the remaining step; until it is live you subscribe through your own
-catalog (see "Install from a subscription" below). The remaining
-OperatorHub-PR tasks are listed at the bottom for maintainers.
+Status: **installable and listed** — a subscription-only install
+converges to a fully working driver with no manual object application
+(validated end-to-end on a 3-node OCP 4.22 cluster), and the operator
+is published on **OperatorHub** (package `kubusan-operator`, channel
+`stable`; console OperatorHub, or Subscription `source:
+redhat-operators`). A self-hosted catalog remains documented for
+disconnected clusters and for riding a release newer than the
+aggregated OCP catalog (see "Install from a subscription" and
+docs/1 Step 1A). The maintainer history of the listing is at the
+bottom.
 
-Component versions: bundle package `kubusan-csi`,
+Component versions: bundle package `kubusan-operator`,
 channel `stable`, CSV `kubusan-operator.v0.25.7`; operand image
 `ghcr.io/kubusan-csi/kubusan:v0.25.7`; CSV `minKubeVersion` 1.31.
 The operand automation described here (the operand reconciler) landed
@@ -804,9 +808,11 @@ schema (rows; panel types `graph`/`singlestat`/`table` only — Grafana
 
 ## Install from a subscription
 
-The complete operator install — serving the package yourself while the
-OperatorHub listing is pending (the catalog recipe with its registry
-and push-credential traps), namespace, OperatorGroup + Subscription,
+The complete operator install — the OperatorHub route (console or a
+`redhat-operators` Subscription, Quickstart Step 1A) and the
+self-hosted-catalog route for disconnected or must-be-current clusters
+(the catalog recipe with its registry and push-credential traps),
+namespace, OperatorGroup + Subscription,
 and the verification block — is part of the linear install flow in
 [docs/1-getting-started.md](1-getting-started.md#step-1a--install-with-the-operator-openshift--olm)
 (Step 1A). Nothing else is applied by hand; this section keeps the
@@ -1452,8 +1458,8 @@ CSV to `Succeeded`; applying `deploy/operator/extras/daemonsets.yaml`
 into the install namespace then gave a fully functional driver
 (`tests/lab/smoke.sh` green). *That last applying step is what the
 operand reconciler does by itself today; what is still current is the
-catalog serving below — it is the "manual bundle loading" path while
-the OperatorHub listing is pending.* Quirks found with OLM v0.46:
+catalog serving below — the fallback for disconnected clusters and for
+releases newer than the OperatorHub catalog ships.* Quirks found with OLM v0.46:
 
 * `CatalogSource` is `operators.coreos.com/v1alpha1` (not `v1`).
 * `sourceType` is lowercase `configmap`, and the configMap uses the
@@ -1501,7 +1507,13 @@ Upgrades"** of the capability ladder:
   flip `capabilities: Seamless Upgrades` happens in the release PR
   that carries a green run of this test.
 
-## Remaining until an OperatorHub PR
+## The OperatorHub listing — maintainer history
+
+**Done: the listing is live** (package `kubusan-operator`, channel
+`stable`; the hub PR chain landed December 2026). The task list below
+is kept as the maintainer record — every item remains the standing
+obligation behind the listing (maintainer responsiveness, icon
+provenance, upgrade proof), not a to-do.
 
 Estimates assume one maintainer familiar with this doc.  The ordered
 end-to-end procedure (history purge → visibility flip → Quay → PRs)

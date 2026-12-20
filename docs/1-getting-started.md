@@ -40,8 +40,9 @@ Reference material follows after the steps.
 
 The shortest complete route to a first volume, for those who want to
 run it now: copy-paste the blocks in order, from a machine with `oc`
-(or `kubectl`) logged in to the target cluster and `podman` available
-for Step 1A. It assumes the [Prerequisites](#prerequisites) below are
+(or `kubectl`) logged in to the target cluster (Step 1A's OperatorHub
+route needs no local tooling at all; `podman` only for the self-hosted
+catalog path). It assumes the [Prerequisites](#prerequisites) below are
 met — read them, and the detail steps these blocks distill, before
 anything beyond a lab depends on this run. The placeholders:
 `<any-node-that-sees-the-lun>`, `/dev/<your-lun>`, and `REGISTRY`
@@ -52,7 +53,69 @@ Step 1B (kustomize) — never both on one cluster.** Both deploy the
 same workloads; only who owns and maintains the objects differs.
 Whichever you ran, the guide continues with the same Step 2.
 
-### Step 1A — Catalog and operator
+### Step 1A — Install the operator (OperatorHub, or your own catalog)
+
+**Shortest route: OperatorHub.** KubuSAN is listed there (package
+`kubusan-operator`, channel `stable`). In the console: **OperatorHub →
+search "KubuSAN" → Install → Installation Mode "A single namespace" →
+create `kubusan-system`** — the operator patches the privileged PSA
+labels onto the namespace itself. The same install as two YAML applies:
+
+```console
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubusan-system
+EOF
+kubectl apply -f - <<EOF
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kubusan-operator-group
+  namespace: kubusan-system
+spec:
+  targetNamespaces:
+    - kubusan-system
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: kubusan-operator
+  namespace: kubusan-system
+spec:
+  channel: stable
+  name: kubusan-operator
+  source: redhat-operators                # OLM's aggregated OperatorHub catalog
+  sourceNamespace: openshift-marketplace
+  installPlanApproval: Automatic
+EOF
+# verify: the CSV reads Succeeded, then all pods Ready (about a minute)
+kubectl -n kubusan-system get csv
+kubectl -n kubusan-system get pods
+```
+
+**When OperatorHub is not the right source** — a disconnected cluster,
+or one that must run the newest KubuSAN release now (the aggregated
+catalog OCP ships is release-pinned and lags new releases by design) —
+serve a **self-hosted catalog** with the one script that does every
+step (build the index image, push, print the ready `CatalogSource`
+patch):
+
+```console
+hack/build-catalog-index.sh \
+    --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<digest> \
+    --tag v0.25.7
+```
+
+Then apply the OperatorGroup/Subscription block above with
+`source: kubusan-catalog` (the CatalogSource name the script prints,
+serving from `openshift-marketplace`).
+
+The manual catalog recipe — every wall the script encodes, step by
+step; still the route for a multi-version `replaces` chain, which the
+script does not build (and which you need only to upgrade from an
+older self-hosted index, not for a first install):
 
 ```console
 # install opm (one-off, no cluster access needed)
@@ -132,11 +195,11 @@ spec:
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
 metadata:
-  name: kubusan-csi
+  name: kubusan-operator
   namespace: kubusan-system
 spec:
   channel: stable
-  name: kubusan-csi
+  name: kubusan-operator              # the package name (NOT the CatalogSource's)
   source: kubusan-catalog
   sourceNamespace: openshift-marketplace
   startingCSV: kubusan-operator.v0.25.7
@@ -145,22 +208,6 @@ EOF
 # verify: the CSV reads Succeeded, then all pods Ready (about a minute)
 kubectl -n kubusan-system get csv
 kubectl -n kubusan-system get pods
-```
-
-The whole recipe above is automated by `hack/build-catalog-index.sh`,
-and **every release refreshes the index with it** — the OCP-shipped
-`community-operators` catalog is release-pinned and lags the hub by
-design, so this custom catalog is how the lab sees new releases at all
-(release-runbook entry: docs/6-public-migration.md, Step 3). The script
-indexes the digest-pinned bundle in semver mode, rewrites the pinned
-`FROM` base, builds, pushes and prints the ready `oc patch` command;
-building a full `replaces`-mode chain over several versions still
-follows the manual steps above:
-
-```console
-hack/build-catalog-index.sh \
-    --bundles quay.io/kubusan-csi/kubusan-operator-bundle@sha256:<digest> \
-    --tag v0.24.1
 ```
 
 ### Step 1B — Kustomize install instead of the operator
@@ -506,12 +553,16 @@ Do them on a machine with `kubectl` (or `oc`) logged in to the target
 cluster and a container tool (`podman` below — substitute `docker`
 where it reads `podman`).
 
-The operator is **not yet listed on OperatorHub**, so until the listing
-is live (remaining steps: [docs/5-operator.md](5-operator.md),
-"Remaining until an OperatorHub PR") `source`/`sourceNamespace` in the
-Subscription must point at a catalog you serve yourself: steps 1-6
-build and serve it, steps 7-9 install. Once the listing is live, skip
-steps 1-6 and use `source: redhat-operators`.
+The operator **is listed on OperatorHub** — package `kubusan-operator`,
+channel `stable`; the Quickstart's Step 1A shows that shortest route
+(console OperatorHub, or a Subscription with `source:
+redhat-operators`). The procedure below exists for the two cases that
+route cannot serve: a **disconnected cluster** (the listing is simply
+unreachable), and any cluster that must run the **newest** KubuSAN
+release — the aggregated catalog OCP ships is release-pinned and lags
+new releases by design. There, `source`/`sourceNamespace` in the
+Subscription point at a catalog you serve yourself: steps 1-6 build
+and serve it, steps 7-9 install.
 
 > **The namespace trap, stated once:** create the `CatalogSource`
 > **in the `openshift-marketplace` namespace**. OLM resolves a
@@ -684,9 +735,10 @@ steps 1-6 and use `source: redhat-operators`.
    step 3.
 
 Then point the Subscription below at `source: kubusan-catalog`,
-`sourceNamespace: openshift-marketplace`. Once the OperatorHub listing
-is live, use `source: redhat-operators` /
-`sourceNamespace: openshift-marketplace` instead. (A configMap-served
+`sourceNamespace: openshift-marketplace`. (On a cluster where the
+OperatorHub listing is reachable and current, the Subscription instead
+uses `source: redhat-operators` — the Quickstart's Step 1A — and needs
+none of steps 1-6.) (A configMap-served
 CatalogSource without any image push also works — the layout quirks it
 needs are recorded in [docs/5-operator.md](5-operator.md), "Full OLM
 install from a catalog"; the image-based index above is the preferred
@@ -1589,9 +1641,9 @@ per path:
    policy, and the operator will not (cannot) overrule it; everywhere
    else — stock OpenShift, stock Kubernetes — a plain namespace is
    enough (Step 1A above).
-4. **Getting the bundle while the OperatorHub listing is pending:**
-   serve it through your own CatalogSource — Step 1A above (or wait
-   for the listing; [docs/5-operator.md](5-operator.md)).
+4. **Getting a release newer than the OperatorHub catalog ships** (and
+   every disconnected cluster): serve the bundle through your own
+   CatalogSource — Step 1A above.
 5. **Watchdog fencing is deliberately off.** The lock pod runs sanlock
    with `-w 0` (no wdmd, no `/dev/watchdog`), matching what earlier
    documentation ran with `use_watchdog = 0`. Consequence, stated
