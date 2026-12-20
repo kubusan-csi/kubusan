@@ -50,9 +50,9 @@ One install path, end to end in execution order, in
 
 1. **Install the driver** — with the operator on OpenShift/OLM
    (Step 1A: straight from **OperatorHub** in the console, or as two
-   YAML applies; a self-served catalog remains documented for
-   disconnected clusters) or plain kustomize (Step 1B, one `kubectl
-   apply -k`).
+   YAML applies; Step 1B: the same operator through a self-served
+   catalog, for disconnected or must-be-current clusters) or plain
+   kustomize (Step 1C, one `kubectl apply -k`).
 2. **Create the storage** — on OpenShift the **storage onboarding
    wizard** does this end to end: the console form (Operators →
    KubuSAN → Create KubuSanStorage) lists the shared LUNs the fleet

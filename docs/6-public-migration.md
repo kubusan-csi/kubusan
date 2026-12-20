@@ -211,7 +211,7 @@ curl -sI -H "Authorization: Bearer ${TOKEN}" \
   index tag) and patch the `kubusan-catalog` CatalogSource to the
   printed ref — the lab then sees the release immediately instead of
   waiting on the OCP-pinned `community-operators` catalog, which
-  deliberately lags the hub (docs/1-getting-started.md, Step 1A):
+  deliberately lags the hub (docs/1-getting-started.md, Step 1B):
 
   ```console
   hack/build-catalog-index.sh \
