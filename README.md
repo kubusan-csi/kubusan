@@ -49,13 +49,18 @@ One install path, end to end in execution order, in
 [docs/1-getting-started.md](docs/1-getting-started.md):
 
 1. **Install the driver** — with the operator on OpenShift/OLM
-   (Step 1A, including how to serve the package while the OperatorHub
-   listing is pending) or plain kustomize (Step 1B, one `kubectl
+   (Step 1A: straight from **OperatorHub** in the console, or as two
+   YAML applies; a self-served catalog remains documented for
+   disconnected clusters) or plain kustomize (Step 1B, one `kubectl
    apply -k`).
-2. **Create the shared volume group** on the SAN LUN(s) — the one
-   piece of LVM handwork.
-3. **Create a StorageClass**, provision a **first volume**, and
-   optionally **verify every node** with the storage preflight.
+2. **Create the storage** — on OpenShift the **storage onboarding
+   wizard** does this end to end: the console form (Operators →
+   KubuSAN → Create KubuSanStorage) lists the shared LUNs the fleet
+   auto-inventorised and creates the volume group *and* its two
+   StorageClasses (`<name>-thin`, `<name>-linear`) from checkboxes;
+   the kubectl CR path (Steps 2 and 3) does the same without a
+   console. Then provision a **first volume**, and optionally
+   **verify every node** with the storage preflight (Step 5).
 
 The prerequisites in the same document tell you what the cluster and
 the LUNs must provide before Step 1 (they include presenting the
