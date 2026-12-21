@@ -107,7 +107,47 @@ cleanup_resources() {
 }
 if [ "$teardown" = 1 ]; then
   cleanup_resources
+  # --teardown must leave the cluster exactly as the clean-cluster guard
+  # below demands (issue #586, hit twice live in the v0.25.10 round): OLM
+  # keeps CRDs when the CSV goes, kubusan.io CR finalizers block the
+  # namespace once the operator is dead (and a stuck customresourcecleanup
+  # finalizer can block a CRD itself), and Released PVs outlive their
+  # driver.  Node-level state (VG, LVM metadata) is deliberately NOT
+  # touched: runs reuse the VG; full disk wipes stay manual per docs/1.
+  kubectl delete sc kubusan-olm-test --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
+  kubectl delete volumesnapshotclass kubusan.io --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
+  kubectl delete priorityclass kubusan-node-critical --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
+  crds="$(kubectl get crd --no-headers 2>/dev/null | awk '$1 ~ /\.kubusan\.io$/ {print $1}')"
+  if [ -n "$crds" ]; then
+    # Deleting the CRD takes its CRs with it - that is what unblocks the
+    # namespace finalizer.  A CRD stuck Terminating on the apiextensions
+    # cleanup finalizer gets its finalizer dropped explicitly.
+    # shellcheck disable=SC2086
+    kubectl delete crd $crds --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    for _ in $(seq 1 12); do
+      stuck="$(kubectl get crd --no-headers 2>/dev/null | awk '$1 ~ /\.kubusan\.io$/ {print $1}')"
+      [ -z "$stuck" ] && break
+      for c in $stuck; do
+        kubectl patch crd "$c" -p '{"metadata":{"finalizers":null}}' --type=merge >/dev/null 2>&1 || true
+      done
+      sleep 5
+    done
+  fi
+  kubectl delete csidriver kubusan.io --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
   kubectl delete ns "$ns" --ignore-not-found --wait=false
+  for _ in $(seq 1 60); do
+    kubectl get ns "$ns" >/dev/null 2>&1 || break
+    sleep 5
+  done
+  if kubectl get ns "$ns" >/dev/null 2>&1; then
+    log "WARN: namespace $ns still terminating: $(kubectl get ns "$ns" -o jsonpath='{.status.conditions[*].type}' 2>/dev/null)"
+  fi
+  # Released PVs whose deleter died with the operator would pollute the
+  # next acceptance run.
+  kubectl get pv -o 'jsonpath={range .items[?(@.spec.csi.driver=="kubusan.io")]}{.metadata.name}{"\n"}{end}' 2>/dev/null |
+  while read -r pvname; do
+    [ -n "$pvname" ] && kubectl delete pv "$pvname" --force --grace-period=0 >/dev/null 2>&1 || true
+  done
   log "teardown done"
   exit 0
 fi
@@ -293,14 +333,56 @@ done
 ncm_pod="$(kubectl -n "$ns" get pods --no-headers \
   -o custom-columns=:metadata.name | grep node-controller-manager | head -1)"
 [ -n "$ncm_pod" ] || fail "no node-controller-manager pod to drive the VG"
-if ! exec_on_host "$ncm_pod" lvm vgs "$vg" >>"$log_dir/vgcreate.log" 2>&1; then
+# The driver canon (docs/1) registers the VG through a VG-scoped devices
+# file (--devicesfile <vg> on every LVM command) - a plain vgs consults
+# only system.devices and is BLIND to such a VG (issue #587: run D saw
+# "not found" while the VG was alive and its LVs active, then vgcreate
+# re-wrote the PV header under it).  Check both views.
+vg_present() {
+  exec_on_host "$ncm_pod" lvm vgs "$vg" >>"$log_dir/vgcreate.log" 2>&1 ||
+    exec_on_host "$ncm_pod" lvm vgs --devicesfile "$vg" "$vg" >>"$log_dir/vgcreate.log" 2>&1
+}
+if ! vg_present; then
   log "VG $vg missing - creating it on $vgdevice through the operand's node executor"
-  # use_lvmlockd=1 mirrors the storage-setup executor's canonical
-  # vgcreate config (docs/1, docs/5).
-  exec_on_host "$ncm_pod" lvm vgcreate --config "global { use_lvmlockd = 1 }" \
-    --devicesfile "$vg" --shared "$vg" "$vgdevice" \
+  # vgcreate's sanlock lockspace start needs lvmlockd on THIS node -
+  # CSV Succeeded and executor-ready do not prove that (issue #587 race:
+  # "Cannot access VG ... requires lvmlockd").
+  ncm_node="$(kubectl -n "$ns" get pod "$ncm_pod" -o jsonpath='{.spec.nodeName}')"
+  lockd_pod="$(kubectl -n "$ns" get pods --no-headers \
+    -o custom-columns=:metadata.name,:spec.nodeName | awk -v n="$ncm_node" '$2==n {print $1}' \
+    | grep kubusan-lockd | head -1)"
+  [ -n "$lockd_pod" ] || fail "no kubusan-lockd pod on node $ncm_node to start the VG lockspace"
+  kubectl -n "$ns" wait "pod/$lockd_pod" --for=condition=Ready --timeout=180s \
     >>"$log_dir/vgcreate.log" 2>&1 \
-    || fail "vgcreate $vg on $vgdevice failed (see $log_dir/vgcreate.log)"
+    || fail "kubusan-lockd pod $lockd_pod not ready (lvmlockd needed for the VG lockspace)"
+  # a stale /dev/<vg> node from a removed VG makes vgcreate refuse with
+  # "already exists in filesystem" (issue #587); only drop it while no VG
+  # is visible by either view.
+  exec_on_host "$ncm_pod" sh -c "lvm vgs \"$vg\" >/dev/null 2>&1 || rm -rf \"/dev/$vg\"" \
+    >>"$log_dir/vgcreate.log" 2>&1 || true
+  # use_lvmlockd=1 mirrors the storage-setup executor's canonical
+  # vgcreate config (docs/1, docs/5).  A failed lockspace start can leave
+  # a FULLY CREATED VG behind - re-check and treat that as success rather
+  # than creating over it (issue #587).
+  vgcreate_ok=0
+  for _attempt in 1 2 3; do
+    if exec_on_host "$ncm_pod" lvm vgcreate --config "global { use_lvmlockd = 1 }" \
+        --devicesfile "$vg" --shared "$vg" "$vgdevice" \
+        >>"$log_dir/vgcreate.log" 2>&1; then
+      vgcreate_ok=1; break
+    fi
+    if vg_present; then
+      vgcreate_ok=1
+      log "vgcreate exited non-zero but the VG is registered (lockspace start lag)"
+      break
+    fi
+    sleep 15
+  done
+  [ "$vgcreate_ok" = 1 ] || fail "vgcreate $vg on $vgdevice failed (see $log_dir/vgcreate.log)"
+  # start the lockspace deterministically (the driver repeats this on its
+  # own; --lock-start on a running lockspace is a no-op).
+  exec_on_host "$ncm_pod" lvm vgchange --devicesfile "$vg" --lock-start "$vg" \
+    >>"$log_dir/vgcreate.log" 2>&1 || true
   log "VG $vg created"
 fi
 
@@ -421,17 +503,25 @@ until olm_verify_operand_inventory "$ns" >"$log_dir/inventory-check.log" 2>&1; d
 done
 [ "$waited" -gt 0 ] && log "operand inventory reconciled after ${waited}s of roll-out"
 
-# 1e. runtime proof: operand Pod imageIDs resolve to a digest, consistently
-#     across the fleet once the roll-out completed.  Capture that digest for
-#     the new-volume image pin below.  Same deadline-poll as 1d: pods still
-#     cycling keep old imageIDs in their status.
+# 1e. runtime proof: operand Pod imageIDs resolve to the INTENDED digest.
+#     The expectation comes from the REGISTRY, never from sampling the
+#     fleet: kubusan-labelled Pods also carry the CSI sidecar containers,
+#     and their imageIDs mixed into `sort -u | head -1` can make a sidecar
+#     digest the "expected" one (issue #589, live: every one of the 14
+#     operand containers ran the pinned rc1 digest while the expectation
+#     was csi-node-driver-registrar's).  podman's pull digest IS what CRI-O
+#     records as imageID (both containers/image, verified live: pull digest
+#     == every Pod imageID, while the tag's INDEX digest differs), so the
+#     registry derivation is exactly comparable.  Same deadline-poll as 1d:
+#     pods still cycling keep old imageIDs in their status.
+$podman pull "$operand_image" >/dev/null \
+  || fail "pulling $operand_image for the digest derivation failed"
+operand_digest="$($podman inspect "$operand_image" --format '{{.Digest}}')"
+[ -n "$operand_digest" ] || fail "no digest for $operand_image"
+log "intended operand digest: $operand_digest (registry-derived)"
 waited=0
-until
-  operand_digest="$(kubectl -n "$ns" get pods -l app.kubernetes.io/name=kubusan \
-    -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{@.imageID}{"\n"}{end}{end}' 2>/dev/null \
-    | { grep -o 'sha256:[0-9a-f]*' || true; } | sort -u | head -1)"
-  olm_verify_operand_imageids "$ns" "$operand_image" "${operand_digest:-}" >"$log_dir/imageids-check.log" 2>&1
-do
+until olm_verify_operand_imageids "$ns" "$operand_image" "$operand_digest" \
+    >"$log_dir/imageids-check.log" 2>&1; do
   [ "$waited" -lt 420 ] || \
     fail "operand Pod imageIDs still not resolved to the intended digest after ${waited}s: $(tr '\n' ';' <"$log_dir/imageids-check.log")"
   sleep 10; waited=$(( waited + 10 ))
