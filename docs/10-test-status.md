@@ -173,6 +173,69 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.25.10 (2026-12-21, image v0.25.10-rc1)
+
+**Verdict: GREEN.** Full OLM lifecycle canon on the ocp4bm trio:
+`tests/olm-upgrade.sh` upgraded a from-scratch v0.25.9 install to the
+digest-pinned candidate bundle
+`quay.io/kubusan-csi/kubusan-operator-bundle:v0.25.10-rc1`
+(`sha256:4dd49bd2…`, external pin per issue #583) and PASSed every
+phase: install provenance (CSV from the test CatalogSource only),
+upgrade InstallPlan and CSV Succeeded, the whole operand fleet
+converged within 60 s to exactly the registry-derived operand digest
+`sha256:181690d9…` (1e), old-volume integrity across the upgrade
+(2a), and a fresh provision/attach/write/delete round-trip whose
+serving node was digest-pinned to the post-upgrade operand (2b).
+**PHASE 3 negative control**: pinning a node DaemonSet back to
+v0.25.9 made the verifier fail exactly as required — the green verdict
+is machine-proven fail-able. Afterwards `--teardown` removed the
+install as the exact inverse of the install (CSIDriver, CRDs, SCs,
+PVs, VolumeAttachments, CSVs, namespace all gone, verified API- and
+node-side), down to raw LUNs.
+
+The tested tree is byte-identical outside `tests/` to `v0.25.10-rc1`
+(`git diff v0.25.10-rc1..HEAD` touches only the runner); everything
+the release adds on top of the v0.25.8 full-suite image
+(`v0.25.8-rc1`, PASS 2026-12-20 above) is product code with its own
+live or CI evidence in this round:
+
+* **#551 (bundle)**: the shipped `v0.25.10-rc1` bundle carries an
+  explicit `RELATED_IMAGE_KUBUSAN` env entry on the operator
+  container (`ghcr.io/kubusan-csi/kubusan:v0.25.10-rc1`) plus
+  `relatedImages` — read directly out of the Quay bundle image.
+* **#555 (NBD TLS status)**: flipping `KubuSanConfig/kubusan
+  spec.nbdTLS: enabled` live produced the key-material Secret, the
+  TLS-carrying `node-controller-manager` template
+  (`KUBUSAN_NBD_TLS`, qemu `tls-creds`/`tls-authz`), then
+  `NBDTLSApplied=True` → `NBDTLSReady=True` → `effectiveNBDTLS=enabled`
+  with `observedGeneration=1` — every stamp AFTER rollout evidence,
+  the exact contract the fix introduced. The preserve-the-template
+  branches (Secret/injection failure) are unit-covered in CI.
+* **#568 (abandoned-CR contract)**: full scenario live — deleting a
+  Retain PV keeps the Volume CR and its LVs
+  (`RetainedByPvObservation`); a CR whose binding intent cannot be
+  proven (annotation chain removed, absence record aged) fired
+  `AbandonedVolumeCrIntentUnproven` and the sweep left CR, LVs and
+  data untouched (report-only); `kubusan.io/pv-observation=admin`
+  re-armed reclamation and the CR was reclaimed on the next sweep.
+* **#562/#563 (verdict truth)**: embodied by this very canon — the
+  eligibility engine, identity-checked deploy readiness, strict
+  post-upgrade verification and the negative control all ran green
+  (PHASE 3 above proves the rejection path).
+* **#570 (CDI StorageProfiles)**: shipped since v0.25.9, unchanged in
+  this release.
+
+The round also found and fixed nine defects **in the runner itself**
+(issues #580, #582, #584, #586, #587, #589, #590, #591, #593 — PRs
+#581, #583, #585, #588, #592, #594): locale-dependent log stamps,
+digest/transport mismatches, immediate snapshots racing the operand
+roll-out (CSV Succeeded ≠ templates rolled out), sidecar digests
+poisoning expectation pools, and an incomplete teardown. Each failure
+was root-caused with live evidence to the runner, never to the
+product; runs through the fixed canon are what the PASS above rests
+on. Unit/lint: `go build/vet`, envtest and `make lint` green on the
+merged tree via CI.
+
 ## Latest full acceptance — v0.25.8 (2026-12-20, image v0.25.8-rc1)
 
 **Verdict: GREEN with one failure root-caused and re-verified green on
