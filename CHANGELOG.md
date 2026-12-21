@@ -3,6 +3,51 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.25.9 — 2026-12-21
+
+Urgent virtualization patch: KubuSAN now works with OpenShift
+Virtualization out of the box.
+
+### Fixed
+
+- **VM boot images import by themselves again**: CDI creates an empty
+  StorageProfile for drivers it does not recognise, so the golden-image
+  DataVolumes (RHEL, Fedora, CentOS, Ubuntu) could not resolve their
+  access modes - every import failed with `ErrClaimNotValid` and a
+  fresh KubuSAN + OpenShift Virtualization install could not create a
+  single VM from a boot source. The operator now merges KubuSAN's
+  claim property sets into the StorageProfile of every class it
+  serves; the first (default) entry is ReadWriteMany/Block, so new VM
+  volumes no longer land on RWO, and administrator-added entries are
+  preserved (uninstall leaves the profiles, they stay CDI's objects)
+  (issue #570).
+
+### Testing
+
+- The clone/snapshot isolation checks in the suite were inert (`! cmp`
+  under `errexit` can never fail); the shared `assert_differ` accepts
+  only a real difference, with an offline selftest and a CI gate
+  (issue #559).
+
+## v0.25.8 — 2026-12-20
+
+Eighth patch of the 0.25 series - the OperatorHub listing went live
+with it, and the install docs lead with it.
+
+### Fixed
+
+- **Stale sanlock lockspaces self-heal for real**: the previous heal
+  swallowed the VG name (`lvmlockctl --force` takes an argument, not
+  a flag), used an unescaped dm carrier name and never verified the
+  result. Clearing now runs `--drop`, escapes the dm name
+  (`-` to `--`) and post-verifies, so escalation fires exactly when
+  clearing did not happen; a reused LUN holding a dead lease is
+  onboarded without operator hands-on (issue #491).
+- **Docs**: the OperatorHub install path leads Getting Started (the
+  listing is live), with Step 1A/1B/1C for hub / own catalog /
+  kustomize and the Prerequisites block before the Quickstart
+  (issues #547, #550).
+
 ## v0.25.7 — 2026-12-19
 
 Seventh patch of the 0.25 series: wizard polish from the maintainer's
