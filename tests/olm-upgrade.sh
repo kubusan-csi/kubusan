@@ -408,18 +408,34 @@ olm_verify_operand_images "$ns" "$operand_image" \
   || fail "one or more operand containers are not on the intended image $operand_image"
 
 # 1d. the canonical operand inventory exists, is reconciled (observedGeneration
-#     >= generation) and fully ready.
-olm_verify_operand_inventory "$ns" \
-  || fail "operand inventory is missing, not reconciled or not fully rolled out"
+#     >= generation) and fully ready.  CSV Succeeded does NOT mean the operand
+#     roll-out finished -- the operator rewrites its operand DaemonSet
+#     templates right after its own startup -- so poll to a deadline instead
+#     of racing it (live in the v0.25.10-rc1 round: this snapshot saw
+#     updated=1/3 mid-rollout and failed a correct artifact).
+waited=0
+until olm_verify_operand_inventory "$ns" >"$log_dir/inventory-check.log" 2>&1; do
+  [ "$waited" -lt 420 ] || \
+    fail "operand inventory still not fully rolled out after ${waited}s: $(tr '\n' ';' <"$log_dir/inventory-check.log")"
+  sleep 10; waited=$(( waited + 10 ))
+done
+[ "$waited" -gt 0 ] && log "operand inventory reconciled after ${waited}s of roll-out"
 
 # 1e. runtime proof: operand Pod imageIDs resolve to a digest, consistently
 #     across the fleet once the roll-out completed.  Capture that digest for
-#     the new-volume image pin below.
-operand_digest="$(kubectl -n "$ns" get pods -l app.kubernetes.io/name=kubusan \
-  -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{@.imageID}{"\n"}{end}{end}' 2>/dev/null \
-  | { grep -o 'sha256:[0-9a-f]*' || true; } | sort -u | head -1)"
-olm_verify_operand_imageids "$ns" "$operand_image" "${operand_digest:-}" \
-  || fail "operand Pod imageIDs are not resolved to the intended digest"
+#     the new-volume image pin below.  Same deadline-poll as 1d: pods still
+#     cycling keep old imageIDs in their status.
+waited=0
+until
+  operand_digest="$(kubectl -n "$ns" get pods -l app.kubernetes.io/name=kubusan \
+    -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{@.imageID}{"\n"}{end}{end}' 2>/dev/null \
+    | { grep -o 'sha256:[0-9a-f]*' || true; } | sort -u | head -1)"
+  olm_verify_operand_imageids "$ns" "$operand_image" "${operand_digest:-}" >"$log_dir/imageids-check.log" 2>&1
+do
+  [ "$waited" -lt 420 ] || \
+    fail "operand Pod imageIDs still not resolved to the intended digest after ${waited}s: $(tr '\n' ';' <"$log_dir/imageids-check.log")"
+  sleep 10; waited=$(( waited + 10 ))
+done
 log "operand imageIDs resolved to digest ${operand_digest:-<none>}"
 
 # ================================================================ PHASE 2
