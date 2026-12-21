@@ -71,7 +71,14 @@ while [ $# -gt 0 ]; do
     # internal registry rejects opm's anonymous resolver
     # KSAN_OLM_BUNDLE_DIGEST (env): exact candidate bundle digest; the catalog
     #   source is pinned to it and the pushed head bundle's digest is asserted
-    #   equal (issue #563 - provable artifact, not a mutable tag)
+    #   equal (issue #563 - provable artifact, not a mutable tag).  Combined
+    #   with KSAN_HEAD_REF the pin applies to the EXTERNAL artifact instead
+    #   (issue #582: the internal registry 401s anonymous digest pulls, and
+    #   push re-serializes manifests per transport, so a digest is only the
+    #   digest of the transport that served it).
+    #   The digest must be the one the containers/image resolver sees: take it
+    #   from `podman inspect <ref> --format '{{.Digest}}'` right after a pull
+    #   of that ref.
     # KSAN_OLM_NEGATIVE_CONTROL=1 (env): after a PASS, pin one node DaemonSet to
     #   the previous image (KSAN_OLM_OLD_IMAGE, default prev tag) and assert the
     #   verifier REJECTS it - the live negative-control (issue #563)
@@ -157,11 +164,28 @@ head_ref="${KSAN_HEAD_REF:-$reg/kubusan-operator-bundle:head-$head_ver}"
 # specific artifact instead of a mutable tag (the lab catalog is semver-mode
 # with a two-bundle chain and cannot by itself prove the OperatorHub graph).
 if [ -n "${KSAN_OLM_BUNDLE_DIGEST:-}" ]; then
-  head_digest="$($podman inspect "$reg/kubusan-operator-bundle:head-$head_ver" --format '{{.Digest}}')"
-  [ "$head_digest" = "$KSAN_OLM_BUNDLE_DIGEST" ] || \
-    fail "pushed head bundle digest ($head_digest) != KSAN_OLM_BUNDLE_DIGEST ($KSAN_OLM_BUNDLE_DIGEST)"
-  head_ref="$reg/kubusan-operator-bundle@${KSAN_OLM_BUNDLE_DIGEST}"
-  log "head bundle pinned to exact digest $KSAN_OLM_BUNDLE_DIGEST"
+  if [ -n "${KSAN_HEAD_REF:-}" ]; then
+    # External head (issue #582): the internal registry rejects the anonymous
+    # DIGEST pulls opm performs, and `podman push` re-serializes the manifest
+    # per transport -- a digest is only THE DIGEST of the transport that served
+    # it.  Pin the external artifact instead: pull it, take the digest of the
+    # pulled manifest (the form the containers/image resolvers see) and index
+    # the pinned digest of the external ref.  A divergence between the external
+    # head and the repo bundle stays loudly caught by the PHASE 1b CSV-target
+    # check (deployed CSV vs the candidate bundle on disk).
+    $podman pull "$KSAN_HEAD_REF" >/dev/null || fail "pull KSAN_HEAD_REF ($KSAN_HEAD_REF) failed"
+    head_digest="$($podman inspect "$KSAN_HEAD_REF" --format '{{.Digest}}')"
+    [ "$head_digest" = "$KSAN_OLM_BUNDLE_DIGEST" ] || \
+      fail "KSAN_HEAD_REF digest ($head_digest) != KSAN_OLM_BUNDLE_DIGEST ($KSAN_OLM_BUNDLE_DIGEST)"
+    head_ref="${KSAN_HEAD_REF}@${KSAN_OLM_BUNDLE_DIGEST}"
+    log "head bundle pinned to exact digest $KSAN_OLM_BUNDLE_DIGEST (external $KSAN_HEAD_REF)"
+  else
+    head_digest="$($podman inspect "$reg/kubusan-operator-bundle:head-$head_ver" --format '{{.Digest}}')"
+    [ "$head_digest" = "$KSAN_OLM_BUNDLE_DIGEST" ] || \
+      fail "pushed head bundle digest ($head_digest) != KSAN_OLM_BUNDLE_DIGEST ($KSAN_OLM_BUNDLE_DIGEST)"
+    head_ref="$reg/kubusan-operator-bundle@${KSAN_OLM_BUNDLE_DIGEST}"
+    log "head bundle pinned to exact digest $KSAN_OLM_BUNDLE_DIGEST"
+  fi
 fi
 log "prev=$prev_ref head=$head_ref"
 
