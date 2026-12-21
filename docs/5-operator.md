@@ -1118,8 +1118,22 @@ every marked workload container that ships the driver image (the
 sidecar, `lockd`) at that reference — every pass, like any other
 drift. Sidecars from other registries are never touched.
 
-On an OLM install, set it through the Subscription (its `config.env`
-wins over the `relatedImages` default OLM injects):
+An OLM bundle carries the variable itself: the generator writes
+`RELATED_IMAGE_KUBUSAN` with the release reference onto the
+`cluster-controller-manager` deployment's `manager` container — the
+only CSV workload that reads it (the reconciler registers only in the
+cluster-controller-manager flavor). `spec.relatedImages` stays in the
+CSV, but as **catalog metadata** for mirroring and discovery tooling
+only: OLM does *not* inject environment variables from it (issue
+#551 — the pre-fix assumption is why RC bundles through v0.25.9
+reported a Succeeded CSV while node workloads stayed on the tag
+embedded in the image).
+
+To override on an OLM install, set the variable through the
+Subscription; OLM merges `config.env` after the CSV's own entries, so
+the Subscription value wins (last entry wins in the env merge). That
+override path remains supported; its live confirmation on top of the
+explicit CSV entry is deferred to the issue #551 live acceptance run:
 
 ```yaml
 spec:

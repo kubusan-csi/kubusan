@@ -243,9 +243,12 @@ func SetUpOperandReconciler(mgr ctrl.Manager) error {
 		return err
 	}
 	// Emergency/dev images become a supported state without label
-	// surgery (issue #226): RELATED_IMAGE_KUBUSAN, set by OLM from the
-	// CSV's relatedImages or directly on the operator deployment,
-	// redirects the operand image used for the marked workloads.
+	// surgery (issue #226): RELATED_IMAGE_KUBUSAN - written by the
+	// bundle generator onto this Deployment with the release
+	// reference, overridable through the Subscription or directly on
+	// the Deployment (OLM injects nothing from the CSV's relatedImages,
+	// which is catalog metadata only, issue #551) - redirects the
+	// operand image used for the marked workloads.
 	if err := applyOperandImageOverride(objs); err != nil {
 		return err
 	}
