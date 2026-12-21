@@ -107,6 +107,12 @@ cleanup_resources() {
 }
 if [ "$teardown" = 1 ]; then
   cleanup_resources
+  # A writer pod stuck at the kubelet (Error phase once its CSI mount's
+  # driver is gone) keeps the namespace GC hanging forever -
+  # "unexpected items still remain ... Resource=pods" (issue #591, live
+  # in the v0.25.10 round).  Force-delete pods; teardown is destructive
+  # by design.
+  kubectl -n "$ns" delete pods --all --force --grace-period=0 --wait=false >/dev/null 2>&1 || true
   # --teardown must leave the cluster exactly as the clean-cluster guard
   # below demands (issue #586, hit twice live in the v0.25.10 round): OLM
   # keeps CRDs when the CSV goes, kubusan.io CR finalizers block the
@@ -134,6 +140,14 @@ if [ "$teardown" = 1 ]; then
     done
   fi
   kubectl delete csidriver kubusan.io --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
+  # VolumeAttachments of the dead driver never release their finalizer
+  # (issue #591): drop it, then remove the object.
+  kubectl get volumeattachments.storage.k8s.io \
+    -o 'jsonpath={range .items[?(@.spec.attacherName=="kubusan.io")]}{.metadata.name}{"\n"}{end}' 2>/dev/null |
+  while read -r vaname; do
+    kubectl patch "volumeattachment.storage.k8s.io/$vaname" -p '{"metadata":{"finalizers":null}}' --type=merge >/dev/null 2>&1 || true
+    kubectl delete "volumeattachment.storage.k8s.io/$vaname" --wait=false >/dev/null 2>&1 || true
+  done
   kubectl delete ns "$ns" --ignore-not-found --wait=false
   for _ in $(seq 1 60); do
     kubectl get ns "$ns" >/dev/null 2>&1 || break
@@ -485,9 +499,18 @@ operand_image="$(olm_verify_csv_target "$ns" "$head_csv" \
 log "intended operand reference: $operand_image"
 
 # 1c. every controller/operand container (containers AND initContainers) is on
-#     the intended resolved reference.
-olm_verify_operand_images "$ns" "$operand_image" \
-  || fail "one or more operand containers are not on the intended image $operand_image"
+#     the intended resolved reference.  Same roll-out window as 1d/1e: the
+#     operator rewrites its operand templates right after its own startup,
+#     so a snapshot here can catch a DS still carrying the previous image
+#     (issue #590, live in run F: node-controller-manager template read
+#     v0.25.9 seconds before the operator flipped it).  Poll to a deadline;
+#     operands that never converge still fail at the deadline.
+waited=0
+until olm_verify_operand_images "$ns" "$operand_image" >"$log_dir/images-check.log" 2>&1; do
+  [ "$waited" -lt 420 ] || \
+    fail "operand containers still not on the intended image $operand_image after ${waited}s: $(tr '\n' ';' <"$log_dir/images-check.log")"
+  sleep 10; waited=$(( waited + 10 ))
+done
 
 # 1d. the canonical operand inventory exists, is reconciled (observedGeneration
 #     >= generation) and fully ready.  CSV Succeeded does NOT mean the operand
