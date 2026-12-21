@@ -113,7 +113,8 @@ ksan-stage() {
             fi
         fi
 
-        printf "\033[36m--- [%6.1f] %s\033[0m\n" "$( __elapsed )" "${text}"
+        # Locale-pinned float stamp (issue #580, see tests/lib/logs.sh).
+        LC_ALL=C printf "\033[36m--- [%6.1f] %s\033[0m\n" "$( __elapsed )" "${text}"
     )
 }
 

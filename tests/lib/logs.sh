@@ -4,11 +4,22 @@
 # private definitions
 
 # Usage: __elapsed
+# Always emits a DOT decimal (integer printf only -- locale-safe).
 __elapsed() {
     local delta
     delta=$(( $( date +%s%N ) - start_time ))
     printf '%d.%09d' $(( delta / 10**9 )) $(( delta % 10**9 ))
 }
+
+# The '%6.1f' conversions below take __elapsed's dot-decimal string, but
+# bash parses float arguments per the active numeric locale: on a
+# comma-decimal machine ("0.001..." invalid number) printf returns 1 and
+# the stamp degrades to "0,0".  Under the runner's `set -o errexit` that
+# turned every failure, cancel and release verdict into an abort with
+# rc 1 -- the issue #562 verdict codes (78/80/130) and the crash-guard
+# infra verdict (3) could never fire (issue #580).  Pin the locale of
+# exactly these printf calls with LC_ALL (not LC_NUMERIC, which an
+# exported LC_ALL -- the common desktop export -- would override).
 
 # Usage: __big_log <color> <format> <args...>
 __big_log() {
@@ -16,14 +27,14 @@ __big_log() {
     text="$( printf "${@:2}" )"
     term_cols="$( tput cols 2> /dev/null )" || term_cols=80
     sep_len="$(( term_cols - ${#text} - 16 ))"
-    printf "\033[%sm--- [%6.1f] %s " "$1" "$( __elapsed )" "${text}"
+    LC_ALL=C printf "\033[%sm--- [%6.1f] %s " "$1" "$( __elapsed )" "${text}"
     printf '%*s\033[0m\n' "$(( sep_len < 0 ? 0 : sep_len ))" '' | tr ' ' -
 }
 
 # Usage: __log <color> <format> <args...>
 __log() {
     # shellcheck disable=SC2059
-    printf "\033[%sm--- [%6.1f] %s\033[0m\n" \
+    LC_ALL=C printf "\033[%sm--- [%6.1f] %s\033[0m\n" \
         "$1" "$( __elapsed )" "$( printf "${@:2}" )"
 }
 

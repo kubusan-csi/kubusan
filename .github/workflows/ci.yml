@@ -263,6 +263,12 @@ jobs:
       - name: OLM verify selftest
         run: bash tests/lib/olm_verify_test.sh
 
+      # Log stamping locale tests (issue #580: on comma-decimal locales the
+      # unpinned float printf returned 1 and, under errexit, aborted every
+      # failure/cancel/verdict path with rc 1 instead of reporting 3/78/130).
+      - name: Log stamping locale selftest
+        run: bash tests/lib/logs_test.sh
+
   # The suite tree (tests/t) is bash sourced by tests/run.sh; lint it
   # with shellcheck at --severity=warning.  That is the level the
   # existing files (vm-*.sh pattern) were already clean at, and this
