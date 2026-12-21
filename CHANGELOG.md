@@ -3,7 +3,12 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## v0.25.10 — 2026-12-21
+
+Data-integrity and status-truth release: an unobserved Retain volume
+can no longer be reclaimed, the NBD TLS status reports what was
+actually deployed, and an OLM install finally learns the operand image
+from the CSV itself.
 
 ### Fixed
 
@@ -22,6 +27,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   warns `AbandonedVolumeCrIntentUnproven` until an operator recreates
   the PV to keep or sets `kubusan.io/pv-observation=admin` to reclaim
   (docs/1, "Keeping a Retain volume") (issue #568).
+- **The CSV delivers the operand image to the operator**: the bundle
+  generator relied on OLM turning `spec.relatedImages` into a
+  `RELATED_IMAGE_KUBUSAN` environment variable - OLM treats that field
+  as catalog metadata and never injects it, so an OLM install only
+  found the operand through the image baked into the operator binary.
+  The generator now writes an explicit `RELATED_IMAGE_KUBUSAN` env
+  entry onto the operator container alongside the `relatedImages`
+  metadata (live-verified in the shipped bundle), pinned by generator
+  tests that check the env, not just the spelling (issue #551).
+- **NBD TLS status reports the transport, not the wish**:
+  `status.effectiveNBDTLS` was stamped from the resolved gate before
+  anything was applied, a Secret failure applied the plaintext node
+  template while status said Enabled, and a transient discovery or
+  config read failure converged an enabled install toward plaintext.
+  The status is now written at the end of the operand pass from what
+  the pass actually achieved - `NBDTLSApplied` tracks the node pod
+  template, `NBDTLSReady` the DaemonSet rollout evidence, and
+  `effectiveNBDTLS` says `enabled` only with current proof; a failing
+  pass preserves the last confirmed transport instead of reverting to
+  plaintext (issue #555).
+
+### Testing
+
+- **An OLM upgrade verdict now means the operands serve storage**:
+  `tests/olm-upgrade.sh` verifies the deployed artifact fleet against
+  the candidate (registry-derived digest, deadline-polled roll-out,
+  serving-node digest pin), proves old and new volume round-trips
+  across the upgrade, and carries a planted negative control - a
+  forced stale node DaemonSet the verifier must reject - so a green
+  PASS is machine-proven to be fail-able. Suite verdicts went through
+  the same lens: one eligibility engine, identity-checked deploy
+  readiness, honest release verdicts (issues #562, #563; the round
+  also surfaced and fixed nine runner sampling/timing defects
+  #580-#593 along the way).
 
 ## v0.25.9 — 2026-12-21
 
