@@ -29,10 +29,22 @@
 # lockd" canon, which also side-steps the host_id trap (the operand
 # has reserved its ids and written lvmlocal.conf by then).
 #
-# Exit 0 = PASS: prev CSV Succeeded, data written, upgrade approved
-# and new CSV Succeeded, operand deployment on the head image, volume
-# still Bound and readable with the same checksum.  Verdict goes into
-# docs/10-test-status.md like any other lab test.
+# Exit 0 = PASS (strict, issue #563): prev CSV Succeeded, data written,
+# upgrade approved and new CSV Succeeded AND the deployed artifact verified
+# against the CANDIDATE bundle BEFORE any data is read (PHASE 1): the
+# subscription installed the head CSV from our catalog, the deployed CSV
+# matches the candidate (name/version/replaces + RELATED_IMAGE_KUBUSAN),
+# every controller/operand container is on the intended resolved image, the
+# operand inventory is reconciled and fully ready, and operand Pod imageIDs
+# resolve to the intended digest.  Only then PHASE 2 reads data: the old
+# volume still Bound and readable with the same checksum, and a NEW volume
+# provisioned/attached/written/deleted ON the post-upgrade operands (the
+# serving operand image is pinned before the write).  An opt-in PHASE 3
+# (KSAN_OLM_NEGATIVE_CONTROL=1) forces one node DaemonSet back to the previous
+# image and asserts the verifier REJECTS it.  Verdict goes into
+# docs/10-test-status.md like any other lab test.  The verification logic
+# lives in tests/lib/olm-verify.sh and is unit-tested offline by
+# tests/lib/olm_verify_test.sh (CI Shell selftests job).
 
 set -euo pipefail
 
@@ -57,6 +69,14 @@ while [ $# -gt 0 ]; do
     --teardown) teardown=1; shift ;;
     # KSAN_HEAD_REF (env): bundle ref opm should index for HEAD, when the
     # internal registry rejects opm's anonymous resolver
+    # KSAN_OLM_BUNDLE_DIGEST (env): exact candidate bundle digest; the catalog
+    #   source is pinned to it and the pushed head bundle's digest is asserted
+    #   equal (issue #563 - provable artifact, not a mutable tag)
+    # KSAN_OLM_NEGATIVE_CONTROL=1 (env): after a PASS, pin one node DaemonSet to
+    #   the previous image (KSAN_OLM_OLD_IMAGE, default prev tag) and assert the
+    #   verifier REJECTS it - the live negative-control (issue #563)
+    # KSAN_OPERAND_IMAGE (env): pre-#551 shim only; refused if the candidate CSV
+    #   already ships RELATED_IMAGE_KUBUSAN (issue #551/#563)
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -64,6 +84,13 @@ done
 
 log() { echo "[olm-upgrade] $*"; }
 fail() { log "FAIL: $*"; exit 1; }
+
+# Strict post-upgrade verification helpers (issue #563): source-safe function
+# library shared with the offline selftest tests/lib/olm_verify_test.sh.
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/olm-verify.sh
+# shellcheck disable=SC1091
+. "${script_dir}/lib/olm-verify.sh"
 
 mkdir -p "$log_dir"
 cleanup_resources() {
@@ -124,6 +151,18 @@ $podman push --tls-verify=false --authfile "$log_dir/dockerconfig.json" \
 $podman pull "$prev_bundle" >/dev/null || fail "pull $prev_bundle failed"
 prev_ref="$prev_bundle@$($podman inspect "$prev_bundle" --format '{{.Digest}}')"
 head_ref="${KSAN_HEAD_REF:-$reg/kubusan-operator-bundle:head-$head_ver}"
+# Exact-bundle digest pinning (issue #563): when KSAN_OLM_BUNDLE_DIGEST is set
+# the catalog graph must reference that exact digest, and the pushed head
+# bundle must BE it.  This is what lets the run tie the running operator to a
+# specific artifact instead of a mutable tag (the lab catalog is semver-mode
+# with a two-bundle chain and cannot by itself prove the OperatorHub graph).
+if [ -n "${KSAN_OLM_BUNDLE_DIGEST:-}" ]; then
+  head_digest="$($podman inspect "$reg/kubusan-operator-bundle:head-$head_ver" --format '{{.Digest}}')"
+  [ "$head_digest" = "$KSAN_OLM_BUNDLE_DIGEST" ] || \
+    fail "pushed head bundle digest ($head_digest) != KSAN_OLM_BUNDLE_DIGEST ($KSAN_OLM_BUNDLE_DIGEST)"
+  head_ref="$reg/kubusan-operator-bundle@${KSAN_OLM_BUNDLE_DIGEST}"
+  log "head bundle pinned to exact digest $KSAN_OLM_BUNDLE_DIGEST"
+fi
 log "prev=$prev_ref head=$head_ref"
 
 # one index carrying BOTH bundles (replaces edges resolve inside it)
@@ -288,20 +327,23 @@ log "upgrade InstallPlan $new_ip appeared"
 # is a no-op on auto-approved plans.
 kubectl -n "$ns" patch installplan "$new_ip" --type merge -p '{"spec":{"approved":true}}' \
   >/dev/null || fail "approving the upgrade InstallPlan failed"
-# rc-bundles (KSAN_OPERAND_IMAGE): the operand pins its node DaemonSets
-# to the tag EMBEDDED in its image, overridden only by the
-# RELATED_IMAGE_KUBUSAN env the generator now writes EXPLICITLY onto the
-# CSV's cluster-controller-manager manager container.  OLM never injects
-# that variable from the CSV's relatedImages - catalog metadata only
-# (issue #551; the #506 round added the relatedImages entry after the
-# v0.25.0-rc1 node ErrImagePulls, but that entry alone never reached the
-# deployment env).  A head bundle built from the current tree therefore
-# needs no shim; this stays until the live acceptance run for #551 -
-# pre-#551 bundles (everything through v0.25.9) still need it, and
-# stamping a value next to the CSV's own entry is a harmless duplicate
-# (last env entry wins).
+# rc-bundles (KSAN_OPERAND_IMAGE) shim POLICY (issue #551/#563): the operand
+# pins its node DaemonSets to the tag EMBEDDED in its image, overridden only
+# by an explicit RELATED_IMAGE_KUBUSAN env on the CSV's manager container
+# (OLM never injects it from relatedImages - catalog metadata only; issue
+# #551, #506).  Since PR #575 the generator writes that env onto the CSV, so
+# a candidate that ALREADY carries RELATED_IMAGE_KUBUSAN must NOT be shimmed:
+# stamping a second value next to the CSV's own entry would mask exactly the
+# mismatch #563 must catch (last env entry wins).  Refuse the shim then; keep
+# it only for genuinely pre-#551 candidate bundles.
+bundle_related_env="$(olm__bundle_field \
+  "$repo_root/bundle/manifests/kubusan-operator.clusterserviceversion.yaml" related_env)"
 if [ -n "${KSAN_OPERAND_IMAGE:-}" ]; then
-  log "stamping RELATED_IMAGE_KUBUSAN=$KSAN_OPERAND_IMAGE onto $head_csv"
+  if [ -n "$bundle_related_env" ]; then
+    log "NOTE: candidate CSV already ships RELATED_IMAGE_KUBUSAN=$bundle_related_env"
+    fail "refusing to apply the KSAN_OPERAND_IMAGE shim onto a CSV that already carries RELATED_IMAGE_KUBUSAN (issue #551/#563); unset KSAN_OPERAND_IMAGE"
+  fi
+  log "candidate carries no RELATED_IMAGE_KUBUSAN (pre-#551 bundle) - shim: stamping $KSAN_OPERAND_IMAGE onto $head_csv"
   kubectl -n "$ns" wait csv "$head_csv" --for=jsonpath='{.status.phase}'=Installing --timeout=300s >/dev/null 2>&1 \
     || true  # Installing or already past; the patch works in either
   kubectl -n "$ns" patch csv "$head_csv" --type=json -p \
@@ -309,11 +351,57 @@ if [ -n "${KSAN_OPERAND_IMAGE:-}" ]; then
     >/dev/null || fail "stamping RELATED_IMAGE_KUBUSAN onto $head_csv failed"
 fi
 wait_csv "$head_csv" 900
-img="$(kubectl -n "$ns" get deploy cluster-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || \
-       kubectl -n "$ns" get deploy -o jsonpath='{.items[0].spec.template.spec.containers[0].image}')"
-log "operator deployment now on image: $img"
 
-# -------------------------------------------------- verify the data
+# ================================================================ PHASE 1
+# Strict artifact verification - ORDER ENFORCEMENT (issue #563): every image /
+# inventory / generation / provenance assertion runs HERE, BEFORE any data
+# checksum.  Reading old data is meaningless while OLD operands still serve
+# the volume, so a failure in this phase aborts before the data checks can
+# report a false PASS.
+log "PHASE 1: verifying the deployed artifact matches the candidate (pre-data)"
+
+# 1a. provenance: the installed CSV came from OUR catalog graph edge (the
+#     lab catalog is a semver two-bundle chain and cannot prove the
+#     OperatorHub graph on its own).
+olm_verify_subscription_source "$ns" "$catalog_name" "$catalog_ns" "$head_csv" \
+  || fail "subscription did not install $head_csv from the $catalog_ns/$catalog_name catalog"
+
+# 1b. deployed CSV == candidate artifact (name/version/replaces + the
+#     RELATED_IMAGE_KUBUSAN the operand will actually run); echoes the ref.
+operand_image="$(olm_verify_csv_target "$ns" "$head_csv" \
+  "$repo_root/bundle/manifests/kubusan-operator.clusterserviceversion.yaml")" \
+  || fail "deployed CSV does not match the candidate bundle"
+# A pre-#551 candidate without the env resolves its operand ref through the
+# shim applied above; fall back to it when the CSV carried nothing.
+[ -n "$operand_image" ] || operand_image="${KSAN_OPERAND_IMAGE:-}"
+[ -n "$operand_image" ] || \
+  fail "no resolvable operand reference (candidate CSV carries neither RELATED_IMAGE_KUBUSAN nor relatedImages, and no KSAN_OPERAND_IMAGE)"
+log "intended operand reference: $operand_image"
+
+# 1c. every controller/operand container (containers AND initContainers) is on
+#     the intended resolved reference.
+olm_verify_operand_images "$ns" "$operand_image" \
+  || fail "one or more operand containers are not on the intended image $operand_image"
+
+# 1d. the canonical operand inventory exists, is reconciled (observedGeneration
+#     >= generation) and fully ready.
+olm_verify_operand_inventory "$ns" \
+  || fail "operand inventory is missing, not reconciled or not fully rolled out"
+
+# 1e. runtime proof: operand Pod imageIDs resolve to a digest, consistently
+#     across the fleet once the roll-out completed.  Capture that digest for
+#     the new-volume image pin below.
+operand_digest="$(kubectl -n "$ns" get pods -l app.kubernetes.io/name=kubusan \
+  -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{@.imageID}{"\n"}{end}{end}' 2>/dev/null \
+  | { grep -o 'sha256:[0-9a-f]*' || true; } | sort -u | head -1)"
+olm_verify_operand_imageids "$ns" "$operand_image" "${operand_digest:-}" \
+  || fail "operand Pod imageIDs are not resolved to the intended digest"
+log "operand imageIDs resolved to digest ${operand_digest:-<none>}"
+
+# ================================================================ PHASE 2
+# Data, ON THE NEW operands.  2a: the pre-upgrade volume is re-read through a
+# fresh attach (served by the now-verified operands) and must be identical.
+log "PHASE 2a: old-volume integrity across the upgrade"
 kubectl -n "$ns" delete pod olmu-writer --grace-period=0 --force >/dev/null 2>&1 || true
 kubectl apply -f - <<EOF
 apiVersion: v1
@@ -331,6 +419,80 @@ kubectl -n "$ns" wait pod/olmu-reader --for=condition=Ready --timeout=300s
 sha_after="$(kubectl -n "$ns" exec olmu-reader -- sha256sum /data/blob | awk '{print $1}')"
 kubectl -n "$ns" delete pod olmu-reader >/dev/null 2>&1 || true
 [ "$sha_before" = "$sha_after" ] || fail "checksum changed across the upgrade ($sha_before -> $sha_after)"
+log "old volume intact ($sha_after)"
 
-log "PASS: $prev_csv -> $head_csv, data intact, operator on $img"
+# 2b. post-upgrade provision / attach / write / delete on the NEW operands.
+#     The serving operand image is PINNED (asserted) BEFORE the write, so a
+#     write "succeeding" on an old operand cannot pass.
+log "PHASE 2b: new-volume provision/attach/write/delete on the post-upgrade operands"
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: olmu-new, namespace: $ns}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: kubusan-olm-test
+  resources: {requests: {storage: 1Gi}}
+EOF
+kubectl -n "$ns" wait pvc/olmu-new --for=jsonpath='{.status.phase}'=Bound --timeout=180s \
+  || fail "post-upgrade provision failed (olmu-new never Bound)"
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata: {name: olmu-new-writer, namespace: $ns}
+spec:
+  containers:
+  - name: w
+    image: quay.io/fedora/fedora-minimal:43
+    command: ["/bin/sh", "-c", "echo kubusan-olm-verify > /data/probe; sha256sum /data/probe > /data/probe.sha; sleep 3600"]
+    volumeMounts: [{name: d, mountPath: /data}]
+  volumes: [{name: d, persistentVolumeClaim: {claimName: olmu-new}}]
+EOF
+kubectl -n "$ns" wait pod/olmu-new-writer --for=condition=Ready --timeout=300s \
+  || fail "post-upgrade attach failed (olmu-new-writer never Ready)"
+# Pin the SERVING operand before trusting the write: the node the writer landed
+# on must serve the volume through a csi-node-plugin running the post-upgrade
+# image AND digest.
+writer_node="$(kubectl -n "$ns" get pod olmu-new-writer -o jsonpath='{.spec.nodeName}')"
+serving_plugin="$(kubectl -n "$ns" get pods -l app.kubernetes.io/name=kubusan \
+  --field-selector "spec.nodeName=$writer_node" \
+  -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[0].image}{"\n"}{end}' 2>/dev/null \
+  | awk '/csi-node-plugin/{print $2; exit}')"
+[ "$serving_plugin" = "$operand_image" ] || \
+  fail "serving csi-node-plugin on $writer_node runs '$serving_plugin', not the post-upgrade '$operand_image'"
+serving_digest="$(kubectl -n "$ns" get pods -l app.kubernetes.io/name=kubusan \
+  --field-selector "spec.nodeName=$writer_node" \
+  -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{@.imageID}{"\n"}{end}{end}' 2>/dev/null \
+  | { grep -o 'sha256:[0-9a-f]*' || true; } | sort -u | head -1)"
+if [ -n "$operand_digest" ] && [ -n "$serving_digest" ] && [ "$serving_digest" != "$operand_digest" ]; then
+  fail "serving operand digest $serving_digest != post-upgrade digest $operand_digest"
+fi
+kubectl -n "$ns" exec olmu-new-writer -- cat /data/probe | grep -q 'kubusan-olm-verify' \
+  || fail "post-upgrade write did not land on the new volume"
+new_sha="$(kubectl -n "$ns" exec olmu-new-writer -- cat /data/probe.sha | awk '{print $1}')"
+log "new volume written on the post-upgrade operand ($new_sha) - deleting"
+kubectl -n "$ns" delete pod olmu-new-writer --wait=true >/dev/null 2>&1 || true
+kubectl -n "$ns" delete pvc olmu-new --wait=true >/dev/null 2>&1 \
+  || fail "post-upgrade delete failed (pvc olmu-new stuck)"
+log "new volume provision/attach/write/delete OK"
+
+# ================================================================ PHASE 3
+# Negative control (opt-in, KSAN_OLM_NEGATIVE_CONTROL=1): prove the verifier
+# FAILS when the CSV reports Succeeded but one node DaemonSet is pinned back to
+# the previous image.  The comparison logic is proven offline in
+# tests/lib/olm_verify_test.sh; this is the live execution.  It runs LAST so it
+# can never disturb the data results above.
+if [ "${KSAN_OLM_NEGATIVE_CONTROL:-0}" = 1 ]; then
+  log "PHASE 3: negative control - pin a node DaemonSet to the previous image; verifier MUST fail"
+  old_operand="${KSAN_OLM_OLD_IMAGE:-ghcr.io/kubusan-csi/kubusan:${prev_bundle##*:}}"
+  log "forcing daemonset csi-node-plugin onto $old_operand"
+  if olm_negative_control_stale_daemonset "$ns" csi-node-plugin "$old_operand" "$operand_image"; then
+    log "negative control OK: the verifier rejected the stale DaemonSet"
+  else
+    fail "negative control FAILED: the verifier PASSED a DaemonSet stuck on $old_operand (verification not strict)"
+  fi
+fi
+
+log "PASS: $prev_csv -> $head_csv"
+log "  operand=$operand_image digest=${operand_digest:-<none>}; old volume intact; new volume OK on post-upgrade operands"
 log "leaving resources in place; re-run with --teardown to remove them"

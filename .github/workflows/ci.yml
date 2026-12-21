@@ -257,6 +257,12 @@ jobs:
       - name: Workload readiness predicate unit tests
         run: bash tests/lib/workload-ready_test.sh
 
+      # Strict OLM post-upgrade verifier unit tests against a fake-kubectl
+      # stub (issue #563: the upgrade test only LOGGED the image; the verifier
+      # must REJECT a stale operand / mismatched inventory, not pass it).
+      - name: OLM verify selftest
+        run: bash tests/lib/olm_verify_test.sh
+
   # The suite tree (tests/t) is bash sourced by tests/run.sh; lint it
   # with shellcheck at --severity=warning.  That is the level the
   # existing files (vm-*.sh pattern) were already clean at, and this
