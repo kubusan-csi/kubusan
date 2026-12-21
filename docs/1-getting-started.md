@@ -1225,6 +1225,17 @@ CDI consults the profile for StorageClasses that have one.
 If you are using OpenShift Virtualization, you must also patch the corresponding
 `StorageProfile` as follows:
 
+Running the operator? It maintains these profiles for you (issue
+#570): every operand pass converges the `StorageProfile` of every
+KubuSAN `StorageClass` to the four claim property sets the driver
+serves, pinning the **first** set to `ReadWriteMany`/`Block` so VMs
+and DataVolumes that omit `accessModes`/`volumeMode` default to the
+shared-Block path, and preserving any additional administrator
+entries behind the canonical four
+([docs/5, CDI StorageProfiles](5-operator.md#cdi-storageprofiles-for-kubusan-storageclasses)).
+The patch below stays the full explanation of what the profile does —
+and the manual path for installs without the operator.
+
 ```console
 kubectl patch storageprofile kubusan-csi --type=merge -p '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteMany"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Block"}, {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}], "cloneStrategy": "csi-clone"}}'
 ```

@@ -1,0 +1,71 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: storageprofiles.cdi.kubevirt.io
+spec:
+  group: cdi.kubevirt.io
+  names:
+    kind: StorageProfile
+    listKind: StorageProfileList
+    plural: storageprofiles
+    singular: storageprofile
+    shortNames:
+      - sp
+  scope: Cluster
+  versions:
+    - name: v1beta1
+      served: true
+      storage: true
+      # The real CDI CRD has a status subresource; so does this
+      # stand-in, because issue #570's whole auto-created shape lives
+      # in status (provisioner, reason UnrecognizedProvisioner) and
+      # the tests must prove a spec merge cannot disturb it.
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          # Minimal stand-in for the CDI CRD: the operand reconciler
+          # only needs the API group/version/resource and the fields
+          # the merge reads (claimPropertySets entries) or must prove
+          # it leaves alone (vendor, cloneStrategy,
+          # volumeModeAccessModes, status).  Preserving unknown
+          # fields mirrors CDI's real tolerance of entry extensions.
+          x-kubernetes-preserve-unknown-fields: true
+          properties:
+            spec:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true
+              properties:
+                storageClassName:
+                  type: string
+                cloneStrategy:
+                  type: string
+                vendor:
+                  type: string
+                claimPropertySets:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      accessModes:
+                        type: array
+                        items:
+                          type: string
+                      volumeMode:
+                        type: string
+                      cloneStrategy:
+                        type: string
+                      vendors:
+                        type: array
+                        items:
+                          type: string
+                      volumeModeAccessModes:
+                        type: array
+                        items:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true

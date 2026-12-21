@@ -30,5 +30,10 @@
 // ConfigMap in the driver namespace (storageclasses.go, docs/5
 // "Operator-managed storage classes"): the one cluster object class a
 // released CSV cannot carry, folded into the same create/adopt/update
-// contract so an upgrade re-creates a deleted class.
+// contract so an upgrade re-creates a deleted class.  Where the CDI
+// (OpenShift Virtualization) API exists, it additionally converges the
+// StorageProfile of every StorageClass the driver serves so
+// DataVolumes resolve their access modes (storageprofiles.go, docs/5
+// "CDI StorageProfiles for KubuSAN StorageClasses", issue #570) -
+// merged into CDI's objects, never owned or deleted by this operator.
 package operands

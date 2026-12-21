@@ -58,6 +58,30 @@ rules:
   - apiGroups: [storage.k8s.io]
     resources: [storageclasses]
     verbs: [get, list, watch, create, update, patch]
+  # storageprofiles (cdi.kubevirt.io): the CDI StorageProfile of every
+  # StorageClass this driver serves, merged to the canonical claim
+  # property sets (storageprofiles.go, issue #570 — golden-image
+  # DataVolumes resolve accessModes/volumeMode from the profile, and
+  # CDI's auto-created empty one failed every import).  Cluster-scoped
+  # like storageclasses, so the grant lives here too — and
+  # deliberately NOT as a kubebuilder marker: markers generate into
+  # kubusan-manager-role, which the node-controller-manager service
+  # account is bound to as well, and the most exposed identity in the
+  # fleet (it runs on every storage node) must not hold create/patch
+  # on a cluster-wide virtualization resource it never touches.
+  # This role is bound to cluster-controller-manager only.
+  #
+  # Verb set exactly as the merge needs it: get/list/watch read,
+  # create covers a class older than CDI's own auto-creation, patch is
+  # the only write (the merge appends/reorders entries and can never
+  # replace the object — no update).  No delete and no
+  # resourceNames: profiles are CDI's objects named after every class
+  # an administrator creates, so no static name set exists (same
+  # reasoning as storageclasses above), and cleanup is CDI's job —
+  # uninstall deliberately leaves profiles behind.
+  - apiGroups: [cdi.kubevirt.io]
+    resources: [storageprofiles]
+    verbs: [get, list, watch, create, patch]
   # volumesnapshotclasses: the operand set ships exactly one default
   # class, kubusan.io, named after the driver.  Same collection-verb
   # split as csidrivers above.
