@@ -363,28 +363,27 @@ __external_install() {
     fi
 
     __log_cyan "Waiting for KubuSAN workloads to be ready..."
-    # Poll the workload status numbers instead of using kubectl wait:
-    # during a re-deploy `wait pod --all` fails on the pods the rollout
-    # deletes underneath it, and some clusters (OpenShift) do not
-    # populate the DaemonSet Ready condition at all.  The gate is crash-
-    # loop aware (ksan-poll-manager-stable): a manager container that
-    # restarts while we wait fails it instead of flapping through Ready
-    # (regression #397).
-    if ! ksan-poll-manager-stable 5 60 '
-        ready=true  nds=0  ndep=0
-        for ds in $(kubectl get --namespace kubusan-system daemonset --output=name); do
-            read -r desired curready <<< "$(kubectl get --namespace kubusan-system "$ds" --output=jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")"
-            [[ -n "${desired:-}" && "$desired" == "$curready" ]] || ready=false
-            nds=$((nds + 1))
-        done
-        for dep in $(kubectl get --namespace kubusan-system deployment --output=name); do
-            read -r replicas available updated <<< "$(kubectl get --namespace kubusan-system "$dep" --output=jsonpath="{.status.replicas} {.status.availableReplicas} {.status.updatedReplicas}")"
-            [[ -n "${available:-}" && "$available" == "$updated" && "$available" == "$replicas" ]] || ready=false
-            ndep=$((ndep + 1))
-        done
-        $ready && [[ $nds -gt 0 && $ndep -gt 0 ]]
-    '; then
-        __log_red "KubuSAN workloads not ready (crash loops are reported above); current state:"
+    # Identity-checked readiness gate (issue #562): instead of counting
+    # positive status numbers of whatever DaemonSets/Deployments exist
+    # (any stray or partial workload mix satisfied that, and it said
+    # nothing about the controllers having observed their specs), the
+    # single predicate ksan_kubusan_ready enumerates the operand
+    # identities this install tree creates and requires each of them:
+    # existence through checked API reads, observedGeneration >=
+    # generation, and actual Ready counts meeting the desired ones --
+    # plus the kubusan.io registration on every node's CSINode. Still
+    # crash-loop aware via ksan-poll-manager-stable (regression #397);
+    # an unreadable API is now an infra error (exit 3), never "ready".
+    local gate_rc=0
+    ksan-poll-manager-stable 5 60 'ksan_kubusan_ready >/dev/null 2>&1' || gate_rc="$?"
+    if (( gate_rc != 0 )); then
+        case "${gate_rc}" in
+        1) __log_red "KubuSAN manager containers crash-looped while waiting!" ;;
+        3) __log_red "KubuSAN readiness cannot be verified: the cluster API did not answer the checked reads!" ;;
+        *) __log_red "KubuSAN workloads not ready within the deadline!" ;;
+        esac
+        __log_red "Current readiness verdicts and pod state:"
+        ksan_kubusan_ready || true
         kubectl get pods --namespace kubusan-system --output wide || true
         return 1
     fi

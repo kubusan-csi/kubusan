@@ -17,8 +17,11 @@
 #   4. collect a diagnostics log archive (cluster state and workload
 #      logs via kubectl only; node-level LVM state only when the
 #      deployer provides node SSH access),
-#   5. print a human-readable summary and exit non-zero iff a test
-#      failed.
+#   5. print a human-readable summary and end with the shared release
+#      verdict (tests/lib/eligibility.sh, issue #562): 0 only for a
+#      completed, passing run; 1 on failures; 78 when nothing completed
+#      (all-skipped / unmet KSAN_ACCEPT_MIN_COMPLETED); 80 on an
+#      infrastructure failure (deploy phase); 130 when canceled.
 #
 # The whole run is designed for stdin-free unattended execution.
 
@@ -97,21 +100,12 @@ __suite_record() {
     __suite_write_junit
 }
 
-# Usage: __suite_check_eligibility <test-file>
-# Evaluate the declarative attributes at the top of a test file
-# (ksan-supported-modes and ksan-requires-*), mirroring the
-# ksan-supported-modes check of the classic per-test mode. Exit code 0:
-# the test can run; 77: the test must be skipped (reason on stderr);
-# any other code: broken attribute line (a harness error worth failing
-# on rather than silently running or skipping an unintended test).
-__suite_check_eligibility() {
-    local __attrs __line
-    __attrs="$( grep -E '^(ksan-supported-modes|ksan-requires-[a-z0-9-]+)( |$)' "$1" || true )"
-    while IFS= read -r __line; do
-        [[ -n "${__line}" ]] || continue
-        ( eval "${__line}" ) || return "$?"
-    done <<< "${__attrs}"
-}
+# The test-eligibility check lives in the shared engine
+# ksan_test_eligible (tests/lib/eligibility.sh, issue #562) -- the
+# classic per-test runner uses the very same function. Exit code 0:
+# the test can run; 77: skip (reason on stderr); any other code:
+# broken attribute line (a harness error worth failing on rather than
+# silently running or skipping an unintended test).
 
 # Usage: __suite_dump <name> <kubectl args...>
 # Dump the output of one kubectl command to the state directory of the
@@ -296,7 +290,8 @@ __suite_clean_leftovers() {
 
 # Usage: __suite_run
 # The suite driver, called by run.sh for the 'suite' verb. Never
-# returns: exits with 0 iff no test failed.
+# returns: exits with the shared release verdict (see the header of
+# this file and tests/lib/eligibility.sh, issue #562).
 __suite_run() {
     junit_file="${artifacts_dir}/junit.xml"
     archive_file="${artifacts_dir}/kubusan-suite-diagnostics.tar.gz"
@@ -328,7 +323,9 @@ __suite_run() {
             "suite deployment failed (exit code ${__deploy_rc}); see console output"
         __suite_collect_artifacts
         __suite_print_summary
-        exit 1
+        # Infrastructure failure: an explicit verdict distinct from a
+        # test failure (issue #562).
+        exit "${KSAN_VERDICT_INFRA_ERROR}"
     fi
 
     __log_cyan 'Suite: cluster ready (%d node(s)%s).' "${#NODES[@]}" \
@@ -368,7 +365,7 @@ __suite_run() {
             "${test_name}" "$(( test_i + 1 ))" "${#tests[@]}"
 
         set +o errexit
-        __reason="$( __suite_check_eligibility "${test_resolved}" 2>&1 )"
+        __reason="$( ksan_test_eligible "${test_resolved}" 2>&1 )"
         __exit_code="$?"
         set -o errexit
 
@@ -439,5 +436,40 @@ __suite_run() {
     __suite_collect_artifacts
     __suite_print_summary
 
-    exit "$(( __failed > 0 ))"
+    # ---- release verdict (issue #562) ----------------------------------
+    # The shared verdict (tests/lib/eligibility.sh): a canceled run
+    # exits 130 and an all-skipped selection (or an unmet
+    # KSAN_ACCEPT_MIN_COMPLETED minimum) exits 78 -- both used to end
+    # this suite with 0, because cancellation was recorded as a plain
+    # skip and the old tail was `exit $(( __failed > 0 ))`.
+    local __num_passed=0 __num_skipped=0 __num_canceled=0 __j
+    for (( __j = 0; __j < ${#suite_names[@]}; ++__j )); do
+        case "${suite_statuses[__j]}" in
+        pass) : $(( ++__num_passed )) ;;
+        skip)
+            : $(( ++__num_skipped ))
+            if [[ "${suite_details[__j]}" = canceled ]]; then
+                : $(( ++__num_canceled ))
+            fi
+            ;;
+        esac
+    done
+
+    local __verdict
+    __verdict="$( ksan_release_verdict "${__num_passed}" "${__failed}" \
+        "${__num_skipped}" "${__num_canceled}" )"
+    case "${__verdict}" in
+    "${KSAN_VERDICT_NOTHING_COMPLETED}")
+        if (( __num_passed == 0 )); then
+            __log_red 'Release verdict: every selected test was skipped (nothing completed). This is not a pass; set KSAN_ALLOW_ALL_SKIPPED=1 for deliberately empty selections.'
+        else
+            __log_red 'Release verdict: only %d tests completed, below the KSAN_ACCEPT_MIN_COMPLETED=%s acceptance minimum.' \
+                "${__num_passed}" "${KSAN_ACCEPT_MIN_COMPLETED}"
+        fi
+        ;;
+    "${KSAN_VERDICT_CANCELED}")
+        __log_yellow 'Release verdict: the run was canceled (SIGINT/SIGTERM); %d test(s) did not reach a verdict.' "${__num_canceled}"
+        ;;
+    esac
+    exit "${__verdict}"
 }

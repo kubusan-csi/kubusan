@@ -244,6 +244,19 @@ jobs:
       - name: Pod assertion helper selftest
         run: bash tests/lib/assert_differ_test.sh
 
+      # Eligibility engine and release-verdict unit tests (issue #562:
+      # skip/cancel/acceptance must never leave a green release verdict
+      # behind, and one engine decides for both runners).
+      - name: Eligibility and release-verdict unit tests
+        run: bash tests/lib/eligibility_test.sh
+
+      # Identity-checked workload readiness predicate unit tests against
+      # a fake-kubectl stub (issue #562: fail-closed readiness -- API
+      # errors, missing operands, stale generations, Ready counts and
+      # CSINode registration).
+      - name: Workload readiness predicate unit tests
+        run: bash tests/lib/workload-ready_test.sh
+
   # The suite tree (tests/t) is bash sourced by tests/run.sh; lint it
   # with shellcheck at --severity=warning.  That is the level the
   # existing files (vm-*.sh pattern) were already clean at, and this
