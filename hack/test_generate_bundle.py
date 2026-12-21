@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Generator invariants for the OLM bundle CSV (issue #506).
+"""Generator invariants for the OLM bundle CSV (issues #506 and #551).
 
 The v0.25.0 acceptance round proved the hard way what a generated CSV
-without relatedImages does: the operand re-renders its node DaemonSets
-from the manifests embedded in its image, so every node pod pulled the
-tag baked in at build time - for the v0.25.0-rc1 bundle that was a
-release tag that never existed on ghcr - while OLM happily reported the
-CSV Succeeded.  The only channel that gets --image onto the nodes is
-the RELATED_IMAGE_KUBUSAN env OLM injects from the CSV's relatedImages
-(internal/operator/operands/imageoverride.go), so relatedImages
-emission must be unconditional for EVERY generated bundle, final or
-prerelease, and must name the same reference as the pinned deployment
-containers and the containerImage annotation.
+without the operand-image channel does: the operand re-renders its node
+DaemonSets from the manifests embedded in its image, so every node pod
+pulled the tag baked in at build time - for the v0.25.0-rc1 bundle that
+was a release tag that never existed on ghcr - while OLM happily
+reported the CSV Succeeded.  The channel that gets --image onto the
+nodes is the RELATED_IMAGE_KUBUSAN environment variable the generator
+writes EXPLICITLY onto the reading container (the cluster controller
+manager, internal/operator/operands/imageoverride.go): OLM does NOT
+inject RELATED_IMAGE_* variables from spec.relatedImages, which is
+catalog metadata for mirroring/discovery tooling only (issue #551 -
+until the fix, even the "green" #506 tests passed while the committed
+CSV carried no env entry anywhere).  Both the relatedImages entry and
+the explicit env entry must therefore be emitted for EVERY generated
+bundle, final or prerelease, and must name the same reference as the
+pinned deployment containers and the containerImage annotation.
 
 These tests run the real generator over a synthetic render once as a
 final and once as a prerelease cut and pin that invariant.  The
@@ -149,16 +154,61 @@ class RelatedImagesTest(unittest.TestCase):
                     "relatedImages must carry exactly the --image "
                     "reference under the name kubusan")
 
-    def test_entry_name_derives_the_operand_override_env(self):
-        # OLM derives the env name as RELATED_IMAGE_<NAME uppercased>;
-        # the operand reconciler reads exactly that (the Go-side pin is
-        # operands.OperandImageOverrideEnv in the csvpolicy test).
+    def container_env(self, csv_obj, deployment, container):
+        """Env entries of one install-strategy container; fails if the
+        deployment or container is not in the CSV at all."""
+        for dep in csv_obj["spec"]["install"]["spec"]["deployments"]:
+            if dep["name"] != deployment:
+                continue
+            for c in dep["spec"]["template"]["spec"]["containers"]:
+                if c["name"] == container:
+                    return c.get("env") or []
+        self.fail(f"{deployment}/{container} missing from the generated CSV")
+
+    def test_relatedimages_entry_name_stays_kubusan(self):
+        # relatedImages is catalog metadata (mirroring/discovery), and
+        # "kubusan" is the name the mirroring convention and the
+        # explicit RELATED_IMAGE_KUBUSAN env entry line up with; the
+        # operand reconciler reads exactly that env name (the Go-side
+        # pin is operands.OperandImageOverrideEnv in the csvpolicy
+        # test).
         for label, csv_obj in self.csvs.items():
             with self.subTest(cut=label):
                 names = [e["name"] for e in csv_obj["spec"]["relatedImages"]]
+                self.assertEqual(names, ["kubusan"])
+
+    def test_operand_image_env_on_consuming_container(self):
+        # The actual delivery channel (issue #551): OLM never injects
+        # RELATED_IMAGE_* from relatedImages, so the generator must
+        # write RELATED_IMAGE_KUBUSAN explicitly onto every container
+        # that reads it - the cluster controller manager's "manager"
+        # container (operands.SetUpOperandReconciler registers only in
+        # the cluster-controller-manager flavor).  A generator
+        # regression dropping the entry strands node workloads on the
+        # embedded tag while the CSV reports Succeeded (issue #506).
+        for label, (_, image) in CUTS.items():
+            with self.subTest(cut=label):
+                entries = [e for e in self.container_env(
+                               self.csvs[label],
+                               "cluster-controller-manager", "manager")
+                           if e.get("name") == "RELATED_IMAGE_KUBUSAN"]
                 self.assertEqual(
-                    ["RELATED_IMAGE_" + n.upper() for n in names],
-                    ["RELATED_IMAGE_KUBUSAN"])
+                    entries,
+                    [{"name": "RELATED_IMAGE_KUBUSAN", "value": image}],
+                    "the consuming container must carry exactly one "
+                    "RELATED_IMAGE_KUBUSAN equal to the --image "
+                    "reference the CSV pins")
+
+    def test_non_reading_containers_stay_free_of_the_env(self):
+        # One entry per READER, no spraying (issue #551 acceptance):
+        # containers that do not read the override must not carry it,
+        # or a future consumer's absence would hide in the noise.
+        for label, csv_obj in self.csvs.items():
+            with self.subTest(cut=label):
+                env = self.container_env(csv_obj, "cluster-controller-manager",
+                                         "csi-provisioner")
+                self.assertNotIn("RELATED_IMAGE_KUBUSAN",
+                                 [e.get("name") for e in env])
 
     def test_annotation_matches_the_related_image(self):
         # docs/6 operand-mirror rule: the containerImage annotation and
@@ -170,10 +220,11 @@ class RelatedImagesTest(unittest.TestCase):
                 self.assertEqual(annotation, related)
 
     def test_pinned_deployment_images_match_the_related_image(self):
-        # The invariant from the issue, on generated bundles: the kubusan
-        # relatedImages entry equals the deployment container images, so
-        # OLM's injected RELATED_IMAGE_KUBUSAN can never contradict what
-        # the install Deployments run.
+        # The invariant from the issue, on generated bundles: the
+        # kubusan relatedImages entry, the explicit env entry and the
+        # deployment container images name the same reference, so the
+        # operand redirect can never contradict what the install
+        # Deployments run.
         for label, (_, image) in CUTS.items():
             with self.subTest(cut=label):
                 images = self.driver_images(self.csvs[label])

@@ -576,6 +576,59 @@ def clean_extra(obj):
     return obj
 
 
+# The operand reconciler (internal/operator/operands/imageoverride.go)
+# redirects every operand container image built from this repository
+# from the operator-environment variable RELATED_IMAGE_KUBUSAN.  OLM
+# does NOT inject RELATED_IMAGE_<NAME> variables into the deployment
+# env from spec.relatedImages - that field is catalog metadata for
+# mirroring and discovery tooling only (issue #551, after the v0.25.x
+# RC bundles silently stranded node workloads on the tag embedded in
+# the image).  So the generator writes the variable EXPLICITLY onto
+# every container that reads it.  Readers are exactly the flavors that
+# register operands.SetUpOperandReconciler (internal/manager/manager.go
+# -> RunClusterControllers, cmd/main.go): the cluster controller
+# manager.  The csi-controller-plugin deployment runs the CSI driver,
+# which never reads the variable, and the node DaemonSets are what the
+# override REDIRECTS, not what reads it.
+OPERAND_IMAGE_ENV = "RELATED_IMAGE_KUBUSAN"
+OPERAND_IMAGE_ENV_READERS = {
+    # CSV install-strategy deployment name -> reading container name
+    "cluster-controller-manager": "manager",
+}
+
+
+def inject_operand_image_env(split, image):
+    """Write OPERAND_IMAGE_ENV = image onto every reading container in
+    the CSV's install strategy (idempotent on the rendered manifests,
+    which carry no such entry) and fail hard when a reader is missing:
+    a rename would otherwise silently drop the only channel that gets
+    --image onto the nodes - issue #506's failure mode again."""
+    missing = dict(OPERAND_IMAGE_ENV_READERS)
+    for dep in split["deployments"]:
+        name = dep["metadata"]["name"]
+        container_name = OPERAND_IMAGE_ENV_READERS.get(name)
+        if container_name is None:
+            continue
+        for c in (dep["spec"]["template"]["spec"].get("containers") or []) + \
+                (dep["spec"]["template"]["spec"].get("initContainers") or []):
+            if c.get("name") != container_name:
+                continue
+            del missing[name]
+            env = c.setdefault("env", [])
+            if any(e.get("name") == OPERAND_IMAGE_ENV for e in env):
+                sys.exit(f"ERROR: {name}/{container_name} already sets "
+                         f"{OPERAND_IMAGE_ENV} in deploy/kubernetes; the "
+                         "generator owns this variable - the CSV must carry "
+                         "the resolved release reference (issue #551)")
+            env.append({"name": OPERAND_IMAGE_ENV, "value": image})
+            env.sort(key=lambda e: e["name"])
+    if missing:
+        sys.exit("ERROR: CSV install strategy is missing the container(s) "
+                 f"that read {OPERAND_IMAGE_ENV}: "
+                 + ", ".join(f"{d}/{c}" for d, c in sorted(missing.items()))
+                 + " (issue #551)")
+
+
 def build_csv(args, split, permissions, cluster_permissions):
     owned = []
     for crd in sorted(split["crds"], key=owned_sort_key):
@@ -645,27 +698,44 @@ def build_csv(args, split, permissions, cluster_permissions):
             # catalog would fail resolution on a replaces target the
             # catalog does not carry.
             **({"replaces": args.replaces} if args.replaces else {}),
-            # OLM injects one RELATED_IMAGE_<NAME> environment variable per
-            # entry into the CSV's own operator deployment; the operand
-            # reconciler reads RELATED_IMAGE_KUBUSAN to redirect the operand
-            # image without label surgery (issue #226).  An admin override
-            # goes through the Subscription's spec.config.env, which wins
-            # over this injected default.
+            # spec.relatedImages is CATALOG METADATA: mirroring and
+            # discovery tooling reads it to know which images a bundle
+            # needs (and OperatorHub shows it); OLM does NOT inject an
+            # environment variable per entry into the operator
+            # deployment (issue #551 - the original #226/#506 comment
+            # here assumed exactly that and no CSV ever carried the
+            # env, so RC bundles stranded node workloads on the tag
+            # embedded in the image).  What actually delivers the
+            # operand image is the explicit RELATED_IMAGE_KUBUSAN env
+            # entry inject_operand_image_env() writes onto the reading
+            # container(s) in the install strategy below.  The entry
+            # stays: it keeps mirror tooling pointed at the same
+            # reference the CSV runs, and the docs/6 operand-mirror
+            # rule pins all names of the reference together.
             #
-            # Emission is UNCONDITIONAL - final and prerelease cuts alike
-            # (issue #506).  The operand re-renders its node DaemonSets
-            # from the manifests embedded in its image, so the tag there
-            # is whatever was baked in at build time and this entry is the
-            # ONLY channel that gets --image onto the nodes.  The old
-            # mental model - "release bundles never need it: operand tag ==
-            # bundle tag == CSV image, all one cut" - broke silently on
-            # v0.25.0-rc1: the CSV reported Succeeded while every node pod
-            # ErrImagePulled the embedded tag, which a prerelease cut never
-            # pushes.  Never guard this on the version or on --image
-            # differing from the cut tag; hack/test_generate_bundle.py and
+            # An admin operand override remains possible and wins:
+            # a Subscription's spec.config.env entry for the same
+            # variable is appended after this one by OLM (last env
+            # entry wins), see docs/5 "Overriding the operand image".
+            # Live confirmation of that precedence is deferred to the
+            # issue #551 live acceptance run.
+            #
+            # Emission is UNCONDITIONAL - final and prerelease cuts
+            # alike (issue #506).  The operand re-renders its node
+            # DaemonSets from the manifests embedded in its image, so
+            # the tag there is whatever was baked in at build time and
+            # the env entry is the ONLY channel that gets --image onto
+            # the nodes.  The old mental model - "release bundles never
+            # need it: operand tag == bundle tag == CSV image, all one
+            # cut" - broke silently on v0.25.0-rc1: the CSV reported
+            # Succeeded while every node pod ErrImagePulled the
+            # embedded tag, which a prerelease cut never pushes.  Never
+            # guard this on the version or on --image differing from
+            # the cut tag; hack/test_generate_bundle.py and
             # internal/operator/csvpolicy pin that every generated CSV
-            # carries the entry, always the same reference as the pinned
-            # container images and the containerImage annotation below.
+            # carries both the relatedImages entry and the explicit env
+            # entry, always the same reference as the pinned container
+            # images and the containerImage annotation below.
             "relatedImages": [
                 {"name": "kubusan", "image": args.image},
             ],
@@ -800,6 +870,10 @@ def main():
         "registry.k8s.io/sig-storage/",
         "k8s.gcr.io/sig-storage/",
     ))
+
+    # After the pin: the env value must be the SAME resolved release
+    # reference the containers run and relatedImages names (issue #551).
+    inject_operand_image_env(split, args.image)
 
     os.makedirs(os.path.join(args.bundle_dir, "manifests"), exist_ok=True)
     os.makedirs(os.path.join(args.bundle_dir, "metadata"), exist_ok=True)

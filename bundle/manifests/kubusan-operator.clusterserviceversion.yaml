@@ -139,6 +139,8 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.name
+                - name: RELATED_IMAGE_KUBUSAN
+                  value: ghcr.io/kubusan-csi/kubusan:v0.25.9
                 - name: WATCH_NAMESPACE
                   valueFrom:
                     fieldRef:
