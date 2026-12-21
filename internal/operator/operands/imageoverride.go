@@ -14,13 +14,19 @@ import (
 
 // OperandImageOverrideEnv names the operator-environment variable that
 // redirects every operand container image built from this repository
-// (issue #226).  OLM sets it automatically when the CSV lists the image
-// under relatedImages, so an operator admin can point the operand
-// reconciler at an emergency or development build without removing the
-// kubusan.io/managed markers: on OLM installs set it through the
-// Subscription's spec.config.env, on kustomize installs directly on the
-// cluster-controller-manager deployment.  Removing the variable makes
-// the next pass converge back to the embedded image.
+// (issue #226).  The bundle generator writes it onto the
+// cluster-controller-manager container with the release's resolved
+// image reference: OLM does NOT inject RELATED_IMAGE_* variables from
+// the CSV's relatedImages, which is catalog metadata for
+// mirroring/discovery tooling only (issue #551).  An operator admin
+// points the operand reconciler at an emergency or development build
+// by overriding the value, without removing the kubusan.io/managed
+// markers: on OLM installs through the Subscription's spec.config.env
+// (appended after the CSV's own entry, so it wins), on kustomize
+// installs directly on the cluster-controller-manager deployment.
+// Removing the Subscription override falls back to the reference the
+// CSV pins; removing the variable entirely (kustomize installs) makes
+// the next pass converge back to the image embedded at build time.
 const OperandImageOverrideEnv = "RELATED_IMAGE_KUBUSAN"
 
 // OverrideOperandImages replaces, in objs, every container and
