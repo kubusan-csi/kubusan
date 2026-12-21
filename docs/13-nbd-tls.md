@@ -509,10 +509,17 @@ gate in this precedence:
    exact #374 contract;
 2. else the singleton's `spec.nbdTLS` (`enabled` is the only enabling
    value, spelled identically to the environment's);
-3. else `disabled` — an absent CR, an absent CRD, or an unreadable one
-   all resolve to plaintext, deliberately **fail closed**: a pass that
-   cannot see the switch neither tears down a serving TLS transport
-   nor enables one nobody asked for.
+3. else `disabled` — an absent CR, an absent CRD, or an install whose
+   operand RBAC deliberately does not grant sight of the CR (a
+   permanent Forbidden; the byte-identical pre-CR path).
+
+An **unreadable** singleton is none of these (issue #555): "fail closed
+toward plaintext" was fail-OPEN toward plaintext for an enabled
+installation — a transient read blip converged a serving TLS node
+DaemonSet back to plaintext.  A transient gate-read failure instead
+makes the pass *uncertain*: the node workload is dropped from the pass
+(the live object keeps its last confirmed template), the error fails
+the pass (10 s retry), and the conditions report `InputUncertain`.
 
 Enabling from the CR drives the identical machine as the environment
 did: the Secret `kubusan-nbd-tls` is generated (or adopted — the #441
@@ -523,12 +530,24 @@ reads exactly the variable it always read.  The flip stays disruptive
 the way every operand rewrite is: node workload rollout over the drain
 handshake, plaintext refused afterwards.
 
-The pass publishes what it ACTUALLY applied to
-`status.effectiveNBDTLS` plus an `Available` condition — reason
-`Reconciled` when the CR is in charge, `EnvironmentOverride` when the
-operator's own environment shadowed the spec — so the GUI shows the
-override instead of a silent no-op.  Steady state
-writes nothing (no per-pass status churn, no events).
+The pass reports at the END of the pass (issue #555 — stamping before
+apply was the lie), separating three truths on the singleton: an
+`Available` condition for the REQUESTED gate (reason `Reconciled` when
+the CR is in charge, `EnvironmentOverride` when the operator's own
+environment shadowed the spec, `Unknown/InputUncertain` for an
+unreadable input), `NBDTLSApplied` for whether the node workload
+operand converged (causes: `SecretUnavailable`,
+`ManifestInjectionFailed`, `ApplyDeferred`, `WorkloadAbsent`,
+`UnmanagedWorkload`), and `NBDTLSReady` for whether the live
+DaemonSet's own status proves the current template rolled out
+(`observedGeneration` caught up, every desired pod updated, none
+unavailable — the lockd-coverage evidence idiom).
+`status.effectiveNBDTLS` — the EFFECTIVE transport — reports `enabled`
+only while that rollout evidence is current; while a flip converges or
+the inputs are uncertain it keeps its last confirmed value.  The
+stamped `observedGeneration` is the generation the gate was RESOLVED
+from, so a spec write racing the pass stays visible as pending.
+Steady state writes nothing (no per-pass status churn, no events).
 
 **GUI** — two surfaces, one contract.  (1) *Operators → kubusan-operator →
 Instances → Create KubuSanConfig*: the console form generated from the

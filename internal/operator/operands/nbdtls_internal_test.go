@@ -21,9 +21,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -340,11 +343,14 @@ func qsdEnvValue(container map[string]any, name string) string {
 	return ""
 }
 
-func TestApplyNbdTLSSecretFailureSuppressesInjection(t *testing.T) {
+func TestApplyNbdTLSSecretFailureDropsNodeWorkload(t *testing.T) {
 	t.Setenv(config.NbdTLSEnvVar, "enabled")
 	// A Secret the pass cannot create must NOT leave the workload
 	// pointing at credentials that do not exist (q-s-d would
-	// crash-loop the node): the pass reports the error and defers.
+	// crash-loop the node) AND must not fall back to applying the
+	// plaintext base over a serving TLS template (issue #555): the
+	// node workload is DROPPED from the pass, the live object stays
+	// untouched, and the error reaches the operand pass.
 	cl := fake.NewClientBuilder().WithScheme(config.Scheme).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -356,13 +362,77 @@ func TestApplyNbdTLSSecretFailureSuppressesInjection(t *testing.T) {
 		}).Build()
 	r := &Reconciler{Client: cl, Namespace: "kubusan-system"}
 	ds := nodeDaemonSetFixture(t)
+	other := nodeDaemonSetFixture(t)
+	other.SetName("kubusan-lockd")
 
-	got, err := r.applyNbdTLS(context.Background(), []*unstructured.Unstructured{ds}, nbdTLSGate{enabled: true})
+	got, err := r.applyNbdTLS(context.Background(), []*unstructured.Unstructured{other, ds}, nbdTLSGate{enabled: true})
 	if err == nil {
 		t.Fatal("the secret error must reach the operand pass")
 	}
-	if got[0] != ds {
-		t.Error("a failed secret ensure must leave the workload untouched")
+	if !errors.Is(err, errNbdTLSSecretUnready) {
+		t.Errorf("error %v must carry the Secret-unavailable cause", err)
+	}
+	for _, obj := range got {
+		if isTuningTarget(obj) {
+			t.Error("a failed secret ensure must drop the node workload from the pass, not hand back the plaintext base")
+		}
+	}
+	if len(got) != 1 || got[0] != other {
+		t.Errorf("the other operands must pass through untouched, got %d objects", len(got))
+	}
+}
+
+func TestApplyNbdTLSInjectionFailureDropsNodeWorkload(t *testing.T) {
+	t.Setenv(config.NbdTLSEnvVar, "enabled")
+	// A malformed generated node manifest must NOT degrade to
+	// applying the plaintext base (issue #555): the injection error
+	// drops the node workload and reaches the pass.
+	ds := nodeDaemonSetFixture(t)
+	unstructured.RemoveNestedField(ds.Object, "spec", "template", "spec", "initContainers")
+	r := newTLSTestReconciler()
+
+	got, err := r.applyNbdTLS(context.Background(), []*unstructured.Unstructured{ds}, nbdTLSGate{enabled: true})
+	if err == nil {
+		t.Fatal("the injection error must reach the operand pass")
+	}
+	if !errors.Is(err, errNbdTLSInjectionFailed) {
+		t.Errorf("error %v must carry the injection cause", err)
+	}
+	for _, obj := range got {
+		if isTuningTarget(obj) {
+			t.Error("a failed injection must drop the node workload from the pass")
+		}
+	}
+}
+
+func TestApplyNbdTLSUncertainGateDropsNodeWorkload(t *testing.T) {
+	t.Setenv(config.NbdTLSEnvVar, "")
+	// An unresolved gate is neither enabled nor disabled: neither
+	// injecting nor reverting may run — the node workload leaves the
+	// pass entirely so the live object keeps its last confirmed form
+	// (issue #555).
+	ds := nodeDaemonSetFixture(t)
+	other := nodeDaemonSetFixture(t)
+	other.SetName("kubusan-lockd")
+	r := newTLSTestReconciler()
+
+	got, err := r.applyNbdTLS(context.Background(), []*unstructured.Unstructured{other, ds}, nbdTLSGate{uncertain: true})
+	if err != nil {
+		t.Fatalf("applyNbdTLS: %v", err)
+	}
+	for _, obj := range got {
+		if isTuningTarget(obj) {
+			t.Error("an uncertain gate must drop the node workload from the pass")
+		}
+	}
+	if len(got) != 1 || got[0] != other {
+		t.Errorf("the other operands must pass through untouched (same pointers), got %d objects", len(got))
+	}
+	// No key material gets minted for a gate nobody resolved.
+	secret := &corev1.Secret{}
+	if err := r.Client.Get(context.Background(),
+		client.ObjectKey{Namespace: r.Namespace, Name: config.NbdTLSSecretName}, secret); err == nil {
+		t.Error("an uncertain gate must not create key material")
 	}
 }
 
@@ -591,12 +661,99 @@ func singleton() *v1alpha1.KubuSanConfig {
 	}
 }
 
+// seedNodeWorkload plants a live node DaemonSet in a given transport
+// state: wired (TLS-injected template) or plaintext base, operator-
+// managed, generation 1, with either a fully rolled-out DaemonSet
+// status or a pending one.  Neither envtest nor the fake client runs a
+// DaemonSet controller, so the tests hand the controller's status the
+// evidence the report demands (issue #555).
+func seedNodeWorkload(t *testing.T, r *Reconciler, wired, rollout bool) {
+	t.Helper()
+	ds := nodeDaemonSetFixture(t)
+	ds.SetNamespace(r.Namespace)
+	if wired {
+		if err := injectNbdTLS(ds); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds.SetLabels(map[string]string{ManagedLabel: ManagedValue})
+	ds.SetGeneration(1)
+	status := map[string]any{
+		"observedGeneration":     int64(1),
+		"desiredNumberScheduled": int64(2),
+		"updatedNumberScheduled": int64(2),
+		"numberUnavailable":      int64(0),
+	}
+	if !rollout {
+		status["updatedNumberScheduled"] = int64(0)
+	}
+	if err := unstructured.SetNestedMap(ds.Object, status, "status"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Client.Create(context.Background(), ds); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setNodeRollout writes the DaemonSet controller's fleet numbers into
+// the live node workload's status (the fake client and envtest serve
+// the status subresource; neither runs the controller itself).
+func setNodeRollout(t *testing.T, r *Reconciler, updated int64) {
+	t.Helper()
+	ds := &unstructured.Unstructured{}
+	ds.SetGroupVersionKind(daemonSetGVK())
+	if err := r.Client.Get(context.Background(),
+		client.ObjectKey{Namespace: r.Namespace, Name: nodeDaemonSetName}, ds); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(ds.Object, updated, "status", "updatedNumberScheduled"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(ds.Object, int64(0), "status", "numberUnavailable"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(ds.Object, ds.GetGeneration(), "status", "observedGeneration"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Client.SubResource("status").Update(context.Background(), ds); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func getSingleton(t *testing.T, r *Reconciler) *v1alpha1.KubuSanConfig {
+	t.Helper()
+	got := &v1alpha1.KubuSanConfig{}
+	if err := r.Client.Get(context.Background(),
+		client.ObjectKeyFromObject(
+			&v1alpha1.KubuSanConfig{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.KubuSanConfigSingletonName}}), got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// wantCondition asserts one published condition's status and reason.
+func wantCondition(t *testing.T, cfg *v1alpha1.KubuSanConfig, condType string,
+	status metav1.ConditionStatus, reason string) {
+	t.Helper()
+	c := meta.FindStatusCondition(cfg.Status.Conditions, condType)
+	if c == nil {
+		t.Errorf("condition %s missing; have %+v", condType, cfg.Status.Conditions)
+		return
+	}
+	if c.Status != status || c.Reason != reason {
+		t.Errorf("condition %s = %s/%s, want %s/%s", condType, c.Status, c.Reason, status, reason)
+	}
+}
+
 func TestResolveNbdTLSGatePrecedence(t *testing.T) {
 	t.Run("environment override wins both ways", func(t *testing.T) {
 		r := newTLSTestReconciler(singleton())
 		r.APIPresence = configPresence()
 		t.Setenv(config.NbdTLSEnvVar, "disabled")
-		gate := r.resolveNbdTLSGate(context.Background())
+		gate, err := r.resolveNbdTLSGate(context.Background())
+		if err != nil {
+			t.Fatalf("resolveNbdTLSGate: %v", err)
+		}
 		if gate.enabled || !gate.viaEnv {
 			t.Errorf("gate = %+v, want the environment's disabled to shadow the CR's enabled", gate)
 		}
@@ -607,18 +764,11 @@ func TestResolveNbdTLSGatePrecedence(t *testing.T) {
 			t.Error("gate.crFound = false, want the shadowed singleton recorded for reporting")
 		}
 		// resolve+report round trip: the override reaches status.
-		if err := r.reportNbdTLS(context.Background(), gate); err != nil {
+		if err := r.reportNbdTLS(context.Background(), gate, nil); err != nil {
 			t.Fatalf("reportNbdTLS: %v", err)
 		}
-		got := &v1alpha1.KubuSanConfig{}
-		if err := r.Client.Get(context.Background(),
-			client.ObjectKeyFromObject(singleton()), got); err != nil {
-			t.Fatal(err)
-		}
-		cond := meta.FindStatusCondition(got.Status.Conditions, "Available")
-		if cond == nil || cond.Reason != "EnvironmentOverride" {
-			t.Errorf("Available = %+v, want reason EnvironmentOverride from the resolved gate", cond)
-		}
+		got := getSingleton(t, r)
+		wantCondition(t, got, "Available", metav1.ConditionTrue, "EnvironmentOverride")
 		if got.Status.EffectiveNBDTLS != v1alpha1.NBDTLSxDisabled {
 			t.Errorf("effectiveNBDTLS = %q, want the override's disabled", got.Status.EffectiveNBDTLS)
 		}
@@ -627,7 +777,10 @@ func TestResolveNbdTLSGatePrecedence(t *testing.T) {
 		r := newTLSTestReconciler(singleton())
 		r.APIPresence = configPresence()
 		t.Setenv(config.NbdTLSEnvVar, "")
-		gate := r.resolveNbdTLSGate(context.Background())
+		gate, err := r.resolveNbdTLSGate(context.Background())
+		if err != nil {
+			t.Fatalf("resolveNbdTLSGate: %v", err)
+		}
 		if !gate.enabled || gate.viaEnv || !gate.crFound {
 			t.Errorf("gate = %+v, want CR-driven enabled", gate)
 		}
@@ -635,90 +788,332 @@ func TestResolveNbdTLSGatePrecedence(t *testing.T) {
 	t.Run("absent CRD or CR stays disabled", func(t *testing.T) {
 		t.Setenv(config.NbdTLSEnvVar, "")
 		noCRD := newTLSTestReconciler(singleton())
-		if gate := noCRD.resolveNbdTLSGate(context.Background()); gate.enabled {
-			t.Error("a cluster without the CRD must stay disabled, not resolve the CR")
+		gate, err := noCRD.resolveNbdTLSGate(context.Background())
+		if err != nil {
+			t.Fatalf("an absent CRD must stay quiet, got error %v", err)
+		}
+		if gate.enabled || gate.uncertain {
+			t.Errorf("gate = %+v, want quiet disabled, not an uncertain pass", gate)
 		}
 		noCR := newTLSTestReconciler()
 		noCR.APIPresence = configPresence()
-		if gate := noCR.resolveNbdTLSGate(context.Background()); gate.enabled || gate.crFound {
+		gate, err = noCR.resolveNbdTLSGate(context.Background())
+		if err != nil {
+			t.Fatalf("an absent singleton must stay quiet, got error %v", err)
+		}
+		if gate.enabled || gate.crFound || gate.uncertain {
 			t.Errorf("gate = %+v, want disabled and no singleton reported", gate)
 		}
 	})
 }
 
+// errorPresence answers every lookup with a genuine discovery failure
+// (NOT a "not found", which means "absent" and stays quiet).
+type errorPresence struct{}
+
+func (errorPresence) ServerResourcesForGroupVersion(string) (*metav1.APIResourceList, error) {
+	return nil, errors.New("the cached discovery refused to answer")
+}
+
+// TestResolveNbdTLSGateUncertainOnInputFailure is the #555 core: a
+// transient read failure of a gate input must surface as reconciliation
+// error and uncertainty — never as a silent flip toward plaintext (or
+// toward TLS) on a guess.
+func TestResolveNbdTLSGateUncertainOnInputFailure(t *testing.T) {
+	t.Run("config read failure", func(t *testing.T) {
+		t.Setenv(config.NbdTLSEnvVar, "")
+		cl := fake.NewClientBuilder().WithScheme(config.Scheme).
+			WithStatusSubresource(&v1alpha1.KubuSanConfig{}).
+			WithObjects(singleton()).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*v1alpha1.KubuSanConfig); ok {
+						return errors.New("etcdserver: request timed out")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+		r := &Reconciler{Client: cl, Namespace: "kubusan-system", APIPresence: configPresence()}
+		gate, err := r.resolveNbdTLSGate(context.Background())
+		if err == nil {
+			t.Fatal("a transient config read failure must surface as a reconciliation error")
+		}
+		if !gate.uncertain || gate.enabled {
+			t.Errorf("gate = %+v, want the uncertain zero-value", gate)
+		}
+	})
+	t.Run("discovery failure", func(t *testing.T) {
+		t.Setenv(config.NbdTLSEnvVar, "")
+		r := newTLSTestReconciler(singleton())
+		r.APIPresence = errorPresence{}
+		gate, err := r.resolveNbdTLSGate(context.Background())
+		if err == nil {
+			t.Fatal("a transient discovery failure must surface as a reconciliation error")
+		}
+		if !gate.uncertain {
+			t.Errorf("gate = %+v, want uncertain", gate)
+		}
+	})
+	t.Run("Forbidden is permanent RBAC, not uncertainty", func(t *testing.T) {
+		// The least-privilege contract (TestOperandBootstrapLeastPrivilege):
+		// an operand identity without sight of the CR must keep
+		// converging the byte-identical default path, forever, without
+		// stalling the whole pass on a permanent verdict.
+		t.Setenv(config.NbdTLSEnvVar, "")
+		denied := apierrors.NewForbidden(schema.GroupResource{
+			Group:    v1alpha1.GroupVersion.Group,
+			Resource: "kubusanconfigs",
+		}, v1alpha1.KubuSanConfigSingletonName, errors.New("no kubusanconfigs grant"))
+		cl := fake.NewClientBuilder().WithScheme(config.Scheme).
+			WithObjects(singleton()).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*v1alpha1.KubuSanConfig); ok {
+						return denied
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+		r := &Reconciler{Client: cl, Namespace: "kubusan-system", APIPresence: configPresence()}
+		gate, err := r.resolveNbdTLSGate(context.Background())
+		if err != nil || gate.uncertain {
+			t.Errorf("gate = %+v, err = %v; Forbidden must stay quiet disabled (least-privilege install)", gate, err)
+		}
+		if gate.enabled || gate.crFound {
+			t.Errorf("gate = %+v, want invisible-switch disabled", gate)
+		}
+	})
+	t.Run("under an environment override the reads stay quiet", func(t *testing.T) {
+		t.Setenv(config.NbdTLSEnvVar, "enabled")
+		cl := fake.NewClientBuilder().WithScheme(config.Scheme).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*v1alpha1.KubuSanConfig); ok {
+						return errors.New("etcdserver: request timed out")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+		r := &Reconciler{Client: cl, Namespace: "kubusan-system", APIPresence: configPresence()}
+		gate, err := r.resolveNbdTLSGate(context.Background())
+		if err != nil || gate.uncertain {
+			t.Errorf("gate = %+v, err = %v; the environment decides, a shadowed read may not stall the pass",
+				gate, err)
+		}
+		if !gate.enabled || !gate.viaEnv {
+			t.Errorf("gate = %+v, want the environment's enabled", gate)
+		}
+		r.APIPresence = errorPresence{}
+		if gate, err = r.resolveNbdTLSGate(context.Background()); err != nil || gate.uncertain || !gate.enabled {
+			t.Errorf("gate = %+v, err = %v; same under a discovery failure", gate, err)
+		}
+	})
+}
+
+// TestResolveNbdTLSGateCarriesProvenance pins issue #555 point 5: the
+// gate carries the UID and generation of the singleton it was read
+// from, and the report stamps THAT generation — never whatever a later
+// re-read happens to show.
+func TestResolveNbdTLSGateCarriesProvenance(t *testing.T) {
+	t.Setenv(config.NbdTLSEnvVar, "")
+	cfg := singleton()
+	cfg.UID = types.UID("singleton-uid-1")
+	r := newTLSTestReconciler(cfg)
+	r.APIPresence = configPresence()
+
+	gate, err := r.resolveNbdTLSGate(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.uid != cfg.UID || gate.generation != cfg.Generation {
+		t.Errorf("gate provenance = %q/%d, want %q/%d", gate.uid, gate.generation, cfg.UID, cfg.Generation)
+	}
+	if err := r.reportNbdTLS(context.Background(), gate, nil); err != nil {
+		t.Fatalf("reportNbdTLS: %v", err)
+	}
+	got := getSingleton(t, r)
+	if got.Status.ObservedGeneration != gate.generation {
+		t.Errorf("observedGeneration = %d, want the gate's %d", got.Status.ObservedGeneration, gate.generation)
+	}
+	c := meta.FindStatusCondition(got.Status.Conditions, "Available")
+	if c == nil || c.ObservedGeneration != gate.generation {
+		t.Errorf("Available = %+v, want ObservedGeneration %d", c, gate.generation)
+	}
+
+	// A mid-pass delete+recreate (same name, different UID): the report
+	// refuses to stamp the new object with the old object's read.
+	recreated := singleton()
+	recreated.UID = types.UID("singleton-uid-2")
+	recreated.ResourceVersion = ""
+	if err := r.Client.Delete(context.Background(), getSingleton(t, r)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Client.Create(context.Background(), recreated); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reportNbdTLS(context.Background(), gate, nil); err != nil {
+		t.Fatalf("reportNbdTLS over a recreated singleton: %v", err)
+	}
+	got = getSingleton(t, r)
+	if got.Status.ObservedGeneration != 0 || got.Status.EffectiveNBDTLS != "" {
+		t.Errorf("the recreated singleton inherited the old pass's status: %+v", got.Status)
+	}
+}
+
 func TestReportNbdTLS(t *testing.T) {
-	t.Run("CR-driven pass publishes Reconciled", func(t *testing.T) {
+	// gateFor mirrors what a resolved CR-driven pass hands the report.
+	gateFor := func(cfg *v1alpha1.KubuSanConfig, enabled bool) nbdTLSGate {
+		return nbdTLSGate{enabled: enabled, crFound: true, uid: cfg.UID, generation: cfg.Generation}
+	}
+
+	t.Run("CR-driven pass publishes Reconciled only with rollout evidence", func(t *testing.T) {
 		cfg := singleton()
 		r := newTLSTestReconciler(cfg)
 		r.APIPresence = configPresence()
 		t.Setenv(config.NbdTLSEnvVar, "")
-		if err := r.reportNbdTLS(context.Background(), nbdTLSGate{enabled: true, crFound: true}); err != nil {
+		seedNodeWorkload(t, r, true, false) // wired, rollout pending
+
+		if err := r.reportNbdTLS(context.Background(), gateFor(cfg, true), nil); err != nil {
 			t.Fatalf("reportNbdTLS: %v", err)
 		}
-		got := &v1alpha1.KubuSanConfig{}
-		if err := r.Client.Get(context.Background(),
-			client.ObjectKeyFromObject(cfg), got); err != nil {
-			t.Fatal(err)
+		got := getSingleton(t, r)
+		wantCondition(t, got, "Available", metav1.ConditionTrue, "Reconciled")
+		wantCondition(t, got, nbdTLSAppliedCondition, metav1.ConditionTrue, "Applied")
+		wantCondition(t, got, nbdTLSReadyCondition, metav1.ConditionFalse, "RolloutPending")
+		if got.Status.EffectiveNBDTLS == v1alpha1.NBDTLSxEnabled {
+			t.Error("effectiveNBDTLS must not report Enabled before the rollout proves it (issue #555)")
 		}
+		if got.Status.ObservedGeneration != cfg.Generation {
+			t.Errorf("observedGeneration = %d, want %d", got.Status.ObservedGeneration, cfg.Generation)
+		}
+
+		// The DaemonSet controller catches up (tests play its role):
+		// the next pass proves Enabled.
+		setNodeRollout(t, r, 2)
+		if err := r.reportNbdTLS(context.Background(), gateFor(cfg, true), nil); err != nil {
+			t.Fatalf("second reportNbdTLS: %v", err)
+		}
+		got = getSingleton(t, r)
 		if got.Status.EffectiveNBDTLS != v1alpha1.NBDTLSxEnabled {
-			t.Errorf("effectiveNBDTLS = %q, want enabled", got.Status.EffectiveNBDTLS)
+			t.Errorf("effectiveNBDTLS = %q, want enabled once the rollout is proven", got.Status.EffectiveNBDTLS)
 		}
-		cond := meta.FindStatusCondition(got.Status.Conditions, "Available")
-		if cond == nil || cond.Reason != "Reconciled" {
-			t.Errorf("Available = %+v, want reason Reconciled", cond)
+		wantCondition(t, got, nbdTLSReadyCondition, metav1.ConditionTrue, "RolloutObserved")
+
+		// Steady state writes nothing (no event spam every 60 s).
+		rvBefore := got.ResourceVersion
+		if err := r.reportNbdTLS(context.Background(), gateFor(cfg, true), nil); err != nil {
+			t.Fatalf("steady-state reportNbdTLS: %v", err)
 		}
-		if got.Status.ObservedGeneration != got.Generation {
-			t.Errorf("observedGeneration = %d, want %d", got.Status.ObservedGeneration, got.Generation)
+		if again := getSingleton(t, r); again.ResourceVersion != rvBefore {
+			t.Errorf("steady state rewrote the object (%s -> %s), want no status write at all",
+				rvBefore, again.ResourceVersion)
 		}
 	})
+
+	t.Run("disable keeps the last confirmed Enabled through a pending plaintext rollout", func(t *testing.T) {
+		cfg := singleton()
+		cfg.Status.EffectiveNBDTLS = v1alpha1.NBDTLSxEnabled // confirmed serving TLS
+		r := newTLSTestReconciler(cfg)
+		r.APIPresence = configPresence()
+		t.Setenv(config.NbdTLSEnvVar, "")
+		seedNodeWorkload(t, r, false, false) // plaintext applied, pods still rolling
+
+		if err := r.reportNbdTLS(context.Background(), gateFor(cfg, false), nil); err != nil {
+			t.Fatalf("reportNbdTLS: %v", err)
+		}
+		got := getSingleton(t, r)
+		wantCondition(t, got, nbdTLSAppliedCondition, metav1.ConditionTrue, "Applied")
+		wantCondition(t, got, nbdTLSReadyCondition, metav1.ConditionFalse, "RolloutPending")
+		if got.Status.EffectiveNBDTLS != v1alpha1.NBDTLSxEnabled {
+			t.Errorf("effectiveNBDTLS = %q; while TLS pods still serve, the last confirmed value must stand",
+				got.Status.EffectiveNBDTLS)
+		}
+	})
+
+	t.Run("absent workload reports disabled honestly", func(t *testing.T) {
+		cfg := singleton()
+		r := newTLSTestReconciler(cfg)
+		r.APIPresence = configPresence()
+		t.Setenv(config.NbdTLSEnvVar, "")
+		if err := r.reportNbdTLS(context.Background(), gateFor(cfg, true), nil); err != nil {
+			t.Fatalf("reportNbdTLS: %v", err)
+		}
+		got := getSingleton(t, r)
+		wantCondition(t, got, nbdTLSAppliedCondition, metav1.ConditionFalse, "WorkloadAbsent")
+		if got.Status.EffectiveNBDTLS != v1alpha1.NBDTLSxDisabled {
+			t.Errorf("effectiveNBDTLS = %q, want disabled: nothing serves the data path", got.Status.EffectiveNBDTLS)
+		}
+	})
+
+	t.Run("a deferred pass names its cause and keeps the effective value", func(t *testing.T) {
+		cfg := singleton()
+		cfg.Status.EffectiveNBDTLS = v1alpha1.NBDTLSxEnabled // confirmed serving TLS
+		r := newTLSTestReconciler(cfg)
+		r.APIPresence = configPresence()
+		t.Setenv(config.NbdTLSEnvVar, "")
+		seedNodeWorkload(t, r, true, true) // serving TLS, proven rolled out
+		nodeErr := fmt.Errorf("%w: ensuring the NBD TLS secret: %w", errNbdTLSSecretUnready, errors.New("nope"))
+
+		if err := r.reportNbdTLS(context.Background(), gateFor(cfg, true), nodeErr); err != nil {
+			t.Fatalf("reportNbdTLS: %v", err)
+		}
+		got := getSingleton(t, r)
+		wantCondition(t, got, nbdTLSAppliedCondition, metav1.ConditionFalse, "SecretUnavailable")
+		wantCondition(t, got, nbdTLSReadyCondition, metav1.ConditionFalse, "NotApplied")
+		if got.Status.EffectiveNBDTLS != v1alpha1.NBDTLSxEnabled {
+			t.Errorf("effectiveNBDTLS = %q, want the last confirmed value preserved while TLS serves",
+				got.Status.EffectiveNBDTLS)
+		}
+	})
+
+	t.Run("an uncertain pass publishes Unknowns and touches nothing else", func(t *testing.T) {
+		cfg := singleton()
+		cfg.Status.EffectiveNBDTLS = v1alpha1.NBDTLSxEnabled
+		cfg.Status.ObservedGeneration = 2 // gate read before the spec moved
+		meta.SetStatusCondition(&cfg.Status.Conditions, metav1.Condition{
+			Type: "Available", Status: metav1.ConditionTrue, Reason: "Reconciled", ObservedGeneration: 2,
+		})
+		r := newTLSTestReconciler(cfg)
+		r.APIPresence = configPresence()
+		t.Setenv(config.NbdTLSEnvVar, "")
+		seedNodeWorkload(t, r, true, true)
+
+		if err := r.reportNbdTLS(context.Background(), nbdTLSGate{uncertain: true}, nil); err != nil {
+			t.Fatalf("reportNbdTLS: %v", err)
+		}
+		got := getSingleton(t, r)
+		wantCondition(t, got, "Available", metav1.ConditionUnknown, "InputUncertain")
+		wantCondition(t, got, nbdTLSAppliedCondition, metav1.ConditionUnknown, "InputUncertain")
+		wantCondition(t, got, nbdTLSReadyCondition, metav1.ConditionUnknown, "InputUncertain")
+		if got.Status.EffectiveNBDTLS != v1alpha1.NBDTLSxEnabled {
+			t.Errorf("effectiveNBDTLS = %q, want the last confirmed value", got.Status.EffectiveNBDTLS)
+		}
+		if got.Status.ObservedGeneration != 2 {
+			t.Errorf("observedGeneration = %d, want the previous stamp 2 to stand (nothing was converged)",
+				got.Status.ObservedGeneration)
+		}
+	})
+
 	t.Run("environment override is named in the condition", func(t *testing.T) {
 		cfg := singleton()
 		r := newTLSTestReconciler(cfg)
 		r.APIPresence = configPresence()
 		t.Setenv(config.NbdTLSEnvVar, "disabled")
-		if err := r.reportNbdTLS(context.Background(), nbdTLSGate{viaEnv: true, crFound: true}); err != nil {
+		gate := gateFor(cfg, false)
+		gate.viaEnv = true
+		if err := r.reportNbdTLS(context.Background(), gate, nil); err != nil {
 			t.Fatalf("reportNbdTLS: %v", err)
 		}
-		got := &v1alpha1.KubuSanConfig{}
-		if err := r.Client.Get(context.Background(),
-			client.ObjectKeyFromObject(cfg), got); err != nil {
-			t.Fatal(err)
-		}
+		got := getSingleton(t, r)
 		if got.Status.EffectiveNBDTLS != v1alpha1.NBDTLSxDisabled {
 			t.Errorf("effectiveNBDTLS = %q, want the override's disabled", got.Status.EffectiveNBDTLS)
 		}
-		cond := meta.FindStatusCondition(got.Status.Conditions, "Available")
-		if cond == nil || cond.Reason != "EnvironmentOverride" {
-			t.Errorf("Available = %+v, want reason EnvironmentOverride", cond)
-		}
+		wantCondition(t, got, "Available", metav1.ConditionTrue, "EnvironmentOverride")
 	})
-	t.Run("steady state writes nothing", func(t *testing.T) {
-		cfg := singleton()
-		cfg.Status.EffectiveNBDTLS = v1alpha1.NBDTLSxEnabled
-		cfg.Status.ObservedGeneration = cfg.Generation
-		meta.SetStatusCondition(&cfg.Status.Conditions, metav1.Condition{
-			Type: "Available", Status: metav1.ConditionTrue,
-			Reason: "Reconciled", ObservedGeneration: cfg.Generation,
-		})
-		r := newTLSTestReconciler(cfg)
-		r.APIPresence = configPresence()
-		t.Setenv(config.NbdTLSEnvVar, "")
-		if err := r.reportNbdTLS(context.Background(), nbdTLSGate{enabled: true, crFound: true}); err != nil {
-			t.Fatalf("reportNbdTLS: %v", err)
-		}
-		got := &v1alpha1.KubuSanConfig{}
-		if err := r.Client.Get(context.Background(),
-			client.ObjectKeyFromObject(cfg), got); err != nil {
-			t.Fatal(err)
-		}
-		if got.ResourceVersion != cfg.ResourceVersion {
-			t.Errorf("steady state rewrote the object (%s -> %s), want no status write at all",
-				cfg.ResourceVersion, got.ResourceVersion)
-		}
-	})
+
 	t.Run("absent singleton reports nothing", func(t *testing.T) {
 		r := newTLSTestReconciler()
-		if err := r.reportNbdTLS(context.Background(), nbdTLSGate{}); err != nil {
+		if err := r.reportNbdTLS(context.Background(), nbdTLSGate{}, nil); err != nil {
 			t.Fatalf("reportNbdTLS: %v", err)
 		}
 	})
