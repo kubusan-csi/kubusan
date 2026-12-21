@@ -22,6 +22,10 @@
 
 set -o errexit -o nounset -o pipefail
 
+# tests/run.sh sources every tests/lib/*.sh unconditionally; stay inert
+# when sourced and only run the cases when invoked directly.
+[[ "${BASH_SOURCE[0]}" == "${0}" ]] || return 0
+
 script_dir="$(dirname "$(realpath -e "$0")")"
 # shellcheck source=/dev/null
 source "${script_dir}/test-utils.sh"
