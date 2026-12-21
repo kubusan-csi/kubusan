@@ -136,8 +136,8 @@ A documented StorageClass example for xfs lives in
 
 | Test | Purpose | Modes | StorageClass(es) | Runner |
 |---|---|---|---|---|
-| t/clone.sh | CSI clone of a filled thin volume via PVC dataSource into a PVC of the suite class; data bit-exact, source and target independent. | Linear, Thin | source kubusan-thin (imperative `mode=thin`); target kubusan-\<mode\> | Suite |
-| t/snapshot.sh | Create/delete/re-create a snapshot and clone volume 2 from volume 1's snapshot; the target keeps the data, independent check. | Linear, Thin | source kubusan-thin (imperative `mode=thin`); target kubusan-\<mode\> | Suite |
+| t/clone.sh | CSI clone of a filled thin volume via PVC dataSource into a PVC of the suite class; data bit-exact, source and target independent (isolation via assert_differ, issue #559). | Linear, Thin | source kubusan-thin (imperative `mode=thin`); target kubusan-\<mode\> | Suite |
+| t/snapshot.sh | Create/delete/re-create a snapshot and clone volume 2 from volume 1's snapshot; the target keeps the data, independent check (isolation via assert_differ, issue #559). | Linear, Thin | source kubusan-thin (imperative `mode=thin`); target kubusan-\<mode\> | Suite |
 | t/snapshot-cross-node.sh | Consume a snapshot taken on node A on node B; sparse restore leaves never-written regions unprovisioned (read as zeros), source and target independent. | Thin | kubusan-thin (hardcoded) | Suite |
 | t/snapshot-fs.sh | Snapshot of a mounted FS volume (crash-consistent, issue #85) and restore while the source keeps running — on xfs thanks to the regenerated FS UUID of the copy at first staging. | Thin | kubusan-\<mode\> (source) + `ksan-fs-sc` (restore); xfs: yes → kubusan-xfs | Suite |
 

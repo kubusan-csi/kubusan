@@ -56,9 +56,10 @@ spec:
         - -c
         - |
           set -o errexit -o pipefail -o nounset -o xtrace
+          ${ksan_pod_assert_differ}
           cmp /var/pvc-1 /var/pvc-2
           dd if=/dev/urandom of=/var/pvc-2 conv=fsync bs=1M count=1
-          ! cmp /var/pvc-1 /var/pvc-2
+          assert_differ /var/pvc-1 /var/pvc-2
       volumeDevices:
         - { name: test-pvc-1, devicePath: /var/pvc-1 }
         - { name: test-pvc-2, devicePath: /var/pvc-2 }
@@ -114,12 +115,13 @@ spec:
         - -c
         - |
           set -o errexit -o pipefail -o nounset -o xtrace
-          ! cmp -n "${mib64}" /var/pvc-2 /var/pvc-3
+          ${ksan_pod_assert_differ}
+          assert_differ -n "${mib64}" /var/pvc-2 /var/pvc-3
           cmp -n "${mib64}" /var/pvc-3 /dev/zero "${mib64}"
           dd if=/var/pvc-2 of=/var/pvc-3 conv=fsync bs=1M count=1
           cmp -n "${mib64}" /var/pvc-2 /var/pvc-3
           dd if=/dev/urandom of=/var/pvc-3 conv=fsync bs=1M count=1
-          ! cmp -n "${mib64}" /var/pvc-2 /var/pvc-3
+          assert_differ -n "${mib64}" /var/pvc-2 /var/pvc-3
       volumeDevices:
         - { name: test-pvc-2, devicePath: /var/pvc-2 }
         - { name: test-pvc-3, devicePath: /var/pvc-3 }
