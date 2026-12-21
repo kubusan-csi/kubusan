@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
@@ -115,12 +116,23 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	// raw CSI volume name whenever the name had to be hashed.  Without both
 	// extra-create-metadata parameters there is nothing to record, and a CR
 	// without the annotation is never reclaimed.
+	//
+	// The same atomic create carries the issue #568 (DATA-01) birth stamp
+	// of the binding-intent chain: this call runs before the provisioner
+	// writes the PV it named after the volumeHandle it awaits here, so no
+	// PV can exist yet, and the cluster manager may only treat a long
+	// absence as provable abandoned provisioning when the CR was born
+	// under its continuous observation.  A CR created without the
+	// annotation (older drivers) keeps the conservative report-only
+	// branch of the sweep until an administrator re-arms it.
 	var annotations map[string]string
 	pvcNamespace := req.Parameters["csi.storage.k8s.io/pvc/namespace"]
 	pvcName := req.Parameters["csi.storage.k8s.io/pvc/name"]
 	if pvcNamespace != "" && pvcName != "" {
 		annotations = map[string]string{
 			config.ClaimRefAnnotation: pvcNamespace + "/" + pvcName,
+			config.PvObservationAnnotation: config.PvObservationBirthPrefix +
+				time.Now().UTC().Format(time.RFC3339),
 		}
 	}
 

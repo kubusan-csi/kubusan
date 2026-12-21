@@ -334,6 +334,57 @@ var (
 	// is treated as ambiguous evidence and stays report-only.
 	PvGoneSinceAnnotation = Domain + "/pv-gone-since"
 
+	// PvObservationAnnotation is the durable binding-intent record of
+	// issue #568 (DATA-01).  The pv-gone-since record above proves WHEN the
+	// driver first saw the PersistentVolume and the claim absent; it says
+	// nothing about whether a PV existed BEFORE that record.  During a total
+	// operator outage a Retain-policy PV can be created and deleted entirely
+	// unseen, and once the absence record has aged the abandoned-CR sweep
+	// would delete the Volume CR - and with it the backing storage the
+	// operator meant to keep.  The sweep therefore deletes an aged
+	// disappearance only on top of a provable never-bound chain:
+	//
+	//   - "birth/<RFC3339>": written atomically by CreateVolume when it
+	//     creates the Volume CR.  The provisioner writes the PV - the name
+	//     CreateVolume was called under - only AFTER CreateVolume returns,
+	//     so no PV can exist at the CR's birth.  The stamp proves
+	//     "never bound" only while the CR was born within the current
+	//     cluster-manager process's lifetime: no process, no observation,
+	//     and any gap may hide a PV that lived and died unseen.
+	//   - "seen/<RFC3339>": written by the cluster manager's abandoned-CR
+	//     sweep on every pass that finds the CR PersistentVolume-less and
+	//     keeps it (recording the absence or waiting out its grace).  It is
+	//     only advanced from an already-creditable value (or an explicit
+	//     "admin"), so a live chain means "continuously observed PV-less in
+	//     this manager process since <time>".
+	//   - "admin": the administrator ASSERTS the volume is genuinely
+	//     abandoned (never bound or its retained data no longer wanted) and
+	//     re-arms the reclamation.  This is the documented explicit action
+	//     for legacy CRs whose intent was never persisted, e.g.
+	//     "kubectl -n kubusan-system annotate volume <cr> kubusan.io/pv-observation=admin".
+	//
+	// Anything else - a missing annotation (CRs predating this contract), an
+	// unparseable or future-dated timestamp, or a stamp whose chain crosses an
+	// unobserved manager gap - proves nothing.  The sweep never deletes on
+	// it; the pass that would have deleted instead records the Warning event
+	// AbandonedVolumeCrIntentUnproven and leaves the CR (and its storage)
+	// alone until an operator acts (recreate the PV under the recorded
+	// handle to keep the volume, or set "admin" to reclaim it).
+	PvObservationAnnotation = Domain + "/pv-observation"
+
+	// PvObservationBirthPrefix marks a PvObservationAnnotation written at
+	// CR creation by CreateVolume (see there).
+	PvObservationBirthPrefix = "birth/"
+
+	// PvObservationSeenPrefix marks a PvObservationAnnotation written by a
+	// cluster-manager observation that confirmed the CR's PersistentVolume
+	// absent.
+	PvObservationSeenPrefix = "seen/"
+
+	// PvObservationAdminValue is the explicit administrator re-arm value of
+	// the PvObservationAnnotation (see there).
+	PvObservationAdminValue = "admin"
+
 	// ForceActivateAnnotation commands a forced activation takeover on the
 	// node named as its value (issue #65): the operator ASSERTS that the
 	// node currently holding the volume's LVM activation is powered off /

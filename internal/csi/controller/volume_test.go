@@ -4,6 +4,7 @@ package controller_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -229,7 +230,9 @@ const safeName = "pvc-0b0b0b0b-1111-2222-3333-444444444444"
 // abandoned provisioning (issue #39): CreateVolume must record the claiming
 // PVC whenever external-provisioner sends its extra-create-metadata, and
 // nothing at all when the metadata is missing — a CR without the annotation
-// is never reclaimed.
+// is never reclaimed.  The issue #568 (DATA-01) birth stamp of the
+// binding-intent chain rides on exactly that create: it is only meaningful
+// together with the claim identity.
 func TestCreateVolumeRecordsClaimRef(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -286,6 +289,26 @@ func TestCreateVolumeRecordsClaimRef(t *testing.T) {
 			if got := volume.Annotations[config.ClaimRefAnnotation]; got != tc.want {
 				t.Errorf("annotation %s = %q, want %q (annotations: %v)",
 					config.ClaimRefAnnotation, got, tc.want, volume.Annotations)
+			}
+			// Issue #568 (DATA-01): the same atomic create carries the
+			// birth stamp of the binding-intent chain - no PV exists
+			// yet when CreateVolume writes the CR - and only that
+			// claim-bearing create records it.
+			intent := volume.Annotations[config.PvObservationAnnotation]
+			raw, stamped := strings.CutPrefix(intent, config.PvObservationBirthPrefix)
+			switch {
+			case tc.want == "":
+				if intent != "" {
+					t.Errorf("annotation %s = %q on a CR without claim identity, want absent",
+						config.PvObservationAnnotation, intent)
+				}
+			case !stamped:
+				t.Errorf("annotation %s = %q, want a %q birth stamp",
+					config.PvObservationAnnotation, intent, config.PvObservationBirthPrefix)
+			default:
+				if _, err := time.Parse(time.RFC3339, raw); err != nil {
+					t.Errorf("birth stamp %q does not carry an RFC3339 time: %v", intent, err)
+				}
 			}
 		})
 	}
