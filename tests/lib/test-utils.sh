@@ -18,31 +18,45 @@ ksan_pod_assert_differ='assert_differ() { local rc=0; cmp "$@" || rc=$?; if (( r
 export ksan_pod_assert_differ
 
 # Usage: ksan-supported-modes [<mode1> ...]
+# Declarative attribute, evaluated by the shared eligibility engine
+# (tests/lib/eligibility.sh, issue #562). SKIP means RETURN code 77,
+# never `exit`: the classic runner evaluates this line inside run.sh
+# itself, and the old bare `exit 77` aborted the whole catalog before
+# its skip accounting. Inside a test body sourced under errexit the
+# return still aborts the (sub)shell that sources it, so the classic
+# per-test verdict is unchanged.
 ksan-supported-modes() {
+    local allowed
     for allowed in "$@"; do
         # test does not require mode
         if [[ "${allowed,,}" == "any" ]]; then
-            return
+            return 0
         fi
-        if [[ "$mode" == "${allowed,,}" ]]; then
-            return
+        if [[ "${mode:-}" == "${allowed,,}" ]]; then
+            return 0
         fi
     done
 
-    echo "SKIP: test does not support StorageClass mode \"$mode\"" >&2
-    exit 77
+    echo "SKIP: test does not support StorageClass mode \"${mode:-unset}\"" >&2
+    return 77
 }
 
 # Usage: ksan-requires-nodes <nodes>
 # Declare the minimum number of cluster nodes the test can run with.
-# Tests run by tests/run.sh's suite mode are skipped (with reason) when
-# the cluster is smaller; elsewhere this is a no-op assertion.
+# Skips (return 77, with reason) when the cluster is smaller. Evaluated
+# by the shared eligibility engine and again when the test body runs.
+# The classic runner pre-checks before its temporary cluster exists, so
+# an unknown node inventory (NODES not set at all) defers to that
+# authoritative in-run evaluation instead of tripping nounset or
+# skipping on a phantom 0 nodes (issue #562).
 ksan-requires-nodes() {
     [[ $# == 1 ]] || { echo "usage: ksan-requires-nodes <nodes>"; return 2; }
 
+    [[ -z "${NODES+x}" ]] && return 0
+
     if (( ${#NODES[@]} < $1 )); then
         echo "SKIP: test requires ${1} nodes, cluster has ${#NODES[@]}" >&2
-        exit 77
+        return 77
     fi
 }
 export -f ksan-requires-nodes
@@ -61,21 +75,23 @@ export -f ksan-requires-nodes
 #                         ${KSAN_SPARE_DEVICE:-/dev/vdc}, so set that
 #                         variable when the spare is elsewhere
 #
-# Tests run by tests/run.sh's suite mode are skipped (with reason) when
-# the feature is not advertised; elsewhere this is a no-op assertion.
+# Tests run by the eligibility engine (tests/lib/eligibility.sh) are
+# skipped (return 77, with reason -- issue #562) when the feature is
+# not advertised; the deployer advertises from the very start, so this
+# attribute needs no deferral.
 ksan-requires-feature() {
     [[ $# == 1 ]] || { echo "usage: ksan-requires-feature <feature>"; return 2; }
 
     local feature
     for feature in ${ksan_features:-}; do
         if [[ "${feature}" == "$1" ]]; then
-            return
+            return 0
         fi
     done
 
     # shellcheck disable=SC2154  # deploy_tool is provided by run.sh
-    echo "SKIP: test requires feature \"$1\", not provided by deployer \"${deploy_tool}\"" >&2
-    exit 77
+    echo "SKIP: test requires feature \"$1\", not provided by deployer \"${deploy_tool:-unknown}\"" >&2
+    return 77
 }
 export -f ksan-requires-feature
 

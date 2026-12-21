@@ -33,11 +33,15 @@ $ python3 -m unittest discover -s tests/kubevirt   # offline UT of the console h
   Each test declares support with a
   `ksan-supported-modes <modes...>` line (`Any` = mode-independent);
   an imperatively set value (`mode=thin ksan-create-…`) creates a
-  volume deviating from the suite mode. Unsupported ⇒ exit code
-  **77 = SKIP**. The suite runner (`lib/suite.sh`) evaluates all
-  `ksan-supported-modes`/`ksan-requires-*` attributes up front and
-  reports SKIP with its reason in the JUnit report; the classic
-  per-test mode greps the modes line only. Prefer `suite`.
+  volume deviating from the suite mode. Unsupported ⇒ SKIP via return
+  code **77**. Since issue
+  [#562](https://github.com/kubusan-csi/kubusan/issues/562) ONE
+  eligibility engine (`ksan_test_eligible`, `lib/eligibility.sh`)
+  evaluates all `ksan-supported-modes`/`ksan-requires-*` attributes
+  for BOTH runners (it replaced the classic runner's modes-line grep +
+  eval, whose bare `exit 77` could abort the catalog mid-run); the
+  suite additionally reports the SKIP reason in the JUnit report.
+  Prefer `suite`.
 * **Gates.** `ksan-requires-nodes <n>`,
   `ksan-requires-feature <test-image|second-vg|test-vg1|spare-block-device>`,
   `ksan-requires-kubevirt` (KubeVirt + CDI + virtctl + python3-pexpect,
@@ -48,6 +52,41 @@ $ python3 -m unittest discover -s tests/kubevirt   # offline UT of the console h
   `volumeMode: Block`. Filesystem PVCs go through
   `ksan-create-fs-volume` → `ksan-fs-sc` (see next section). VM tests
   create DataVolumes through `ksan-vm-dv`, also on `kubusan-$mode`.
+
+## Release verdicts (exit codes, issue #562)
+
+Multi-test runs (`all`, `suite`, or several named tests) end with a
+release verdict computed by ONE shared function (`ksan_release_verdict`,
+`lib/eligibility.sh`) used by both runners:
+
+| Exit | Meaning |
+|---|---|
+| 0 | all executed tests passed and, in acceptance mode (`KSAN_ACCEPT_MIN_COMPLETED=<n>`), at least `n` completed |
+| 1 | at least one test failed |
+| 2 | usage error |
+| 77 | a single test skipped itself (classic per-test invocation; unchanged) |
+| 78 | release verdict error: every selected test was skipped, or fewer than the `KSAN_ACCEPT_MIN_COMPLETED=<n>` tests completed. `KSAN_ALLOW_ALL_SKIPPED=1` accepts a deliberately all-skipped selection; it does not waive an acceptance minimum |
+| 80 | infrastructure error: the deploy/readiness phase failed or the cluster API was unreadable (e.g. the suite could not deploy; the crash guard `ksan-poll-manager-stable` reports the API case internally with its own code 3) |
+| 130 | the run was canceled (`SIGINT`/`SIGTERM`/`ksan-cancel`) |
+
+Rationale: the old runners exited 0 when everything was skipped and
+even recorded cancellation as a plain skip — "nothing ran" looked like
+a pass. A release verdict is green only when tests actually completed.
+`KSAN_ACCEPT_MIN_COMPLETED` marks a release run (sane floor: the
+all-skipped rule already requires ≥ 1 completed test even without it).
+
+Related hardening (same issue): the deploy readiness gates use the
+identity-checked predicate `ksan_kubusan_ready` (`lib/cluster-helpers.sh`)
+— checked API reads of the five expected operand workloads
+(`ksan_expected_workloads`: `deployment/cluster-controller-manager`,
+`deployment/csi-controller-plugin`, `daemonset/csi-node-plugin`,
+`daemonset/node-controller-manager`, `daemonset/kubusan-lockd`) with
+`observedGeneration >= generation` and actual Ready counts meeting the
+desired ones, plus the `kubusan.io` registration on each known node's
+CSINode (optional without node identity). Any API error, missing
+identity or incomplete status means *not ready* — never the old
+empty-output-reads-as-ready behaviour. Keep `ksan_expected_workloads`
+in sync when the install trees gain or drop a workload.
 
 ## File system types (ext4 / xfs)
 
@@ -249,7 +288,9 @@ otherwise SKIP); DataVolumes are created via `ksan-vm-dv` on
 | kubevirt/test_guest_console.py | Offline unit tests of the console output parsers of `guest_console.py` (regression F7: begin-marker boundary + 80-column wrap; no cluster access). | offline selftest (`python3 -m unittest discover -s tests/kubevirt`) |
 | kubevirt/lib.sh — relay selftest | Offline proof of the console relay chunker (>3KiB payloads, base64, sha256) without a cluster; the relay delivers long commands into the guest as chunk files. | offline selftest (`bash tests/kubevirt/lib.sh selftest-relay <log>`) |
 | t/lib/vm-trio-ledger.sh | Hash-chained guest ledger library with its own offline selftest (writer/scrub semantics + e2fsck proofs). | offline selftest (`bash tests/t/lib/vm-trio-ledger.sh selftest <workdir> <log>`) |
-| deployers/readiness_test.sh | Offline unit tests of the deploy readiness gates of issue #397 with a fake-kubectl stub (quorum_test.sh pattern, a–j): `ksan-poll-manager-stable` distinguishes crash loops (manager `restartCount` growth, incl. the passing moment) from plain timeouts, and `__external_ensure_crd` creates missing CRDs, waits for Established and reports stuck deletions loudly. | offline selftest (`bash tests/deployers/readiness_test.sh`) |
+| deployers/readiness_test.sh | Offline unit tests of the deploy readiness gates of issue #397 with a fake-kubectl stub (quorum_test.sh pattern, a–n): `ksan-poll-manager-stable` distinguishes crash loops (manager `restartCount` growth, incl. the passing moment) from plain timeouts, and (issue #562) reports an unreadable restart-count baseline or unreadable pass-moment audits as infra error 3 instead of silently disabling the guard; `__external_ensure_crd` creates missing CRDs, waits for Established and reports stuck deletions loudly. | offline selftest (`bash tests/deployers/readiness_test.sh`) |
+| lib/eligibility_test.sh | Offline unit tests of the shared eligibility engine and the release verdicts of issue #562: one engine for both runners, SKIP as return code 77 (the old `exit 77` killed the classic runner mid-catalog), mixed eligible/ineligible selections, broken attribute lines as harness errors, deferral while cluster state is unknowable, and the verdict table — all-skipped ⇒ 78 (with the `KSAN_ALLOW_ALL_SKIPPED` opt-in), cancellation ⇒ 130, failures ⇒ 1, `KSAN_ACCEPT_MIN_COMPLETED` acceptance minimum. | offline selftest (`bash tests/lib/eligibility_test.sh`) |
+| lib/workload-ready_test.sh | Offline unit tests of the identity-checked readiness predicates of issue #562 with a fake-kubectl stub: the five expected operand identities must each exist and pass checked reads — API errors, missing/partial workloads, stale `observedGeneration`, insufficient Ready counts, incomplete status, missing `kubusan.io` CSINode registration all fail closed; the registration check is optional without node identity (unset/empty `NODES`). | offline selftest (`bash tests/lib/workload-ready_test.sh`) |
 | deployers/render_test.sh | Offline render assertions over the kustomize install trees (issue #323): volume-only base without any VolumeSnapshotClass or csi-snapshotter sidecar; deploy/snapshots, deploy/openshift, deploy/devel and config/operator all carry the class (and the first and last the sidecar). | offline selftest (`bash tests/deployers/render_test.sh`; needs kubectl for `kubectl kustomize`) |
 | kubevirt/guest_console.py · kubevirt/lib.sh | Infrastructure: pexpect serial-console runner (the canonical in-guest verifier), VM test helpers (`ksan-vm-*`, incl. `ksan-vm-migrate-to`). | — |
 | t/lib/ — crash.sh · vm-hygiene.sh · consecutive-nodes-common.sh | Shared test bodies: the hard-crash machinery (used by both external failure tests), the VM migration hygiene probes, and the shared consecutive-nodes body. | — |

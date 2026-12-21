@@ -49,27 +49,36 @@ export KSAN_VM_CONSOLE VM_CONTAINERDISK VM_IMPORT_SOURCE KUBUSAN_VM_NAMESPACE
 export KUBUSAN_VM_SIZE KUBUSAN_VM_MEMORY KUBUSAN_VM_BOOT_MAX_SECONDS
 
 # Usage: ksan-requires-kubevirt
-# Declarative attribute for tests/t/vm-*.sh: skip (exit 77, with reason)
-# unless the cluster runs KubeVirt with CDI and the local machine has the
-# tools the guest-console harness drives them through. Evaluated both by
-# the suite eligibility check (before the cluster is touched) and when the
-# test is sourced.
+# Declarative attribute for tests/t/vm-*.sh: skip (RETURN code 77, with
+# reason -- issue #562) unless the cluster runs KubeVirt with CDI and
+# the local machine has the tools the guest-console harness drives them
+# through. Evaluated both by the shared eligibility engine
+# (tests/lib/eligibility.sh) and when the test is sourced. It DEFERS
+# (returns 0) while no cluster answers at all: the classic runner
+# pre-checks before __run has created the temporary cluster, and
+# "cluster not reachable yet" must not be mistaken for "no KubeVirt".
+# The authoritative answer comes from the in-test re-evaluation, where
+# a reachable cluster that lacks the CRDs skips for good.
 ksan-requires-kubevirt() {
     if ! kubectl get crd virtualmachines.kubevirt.io > /dev/null 2>&1; then
+        if ! kubectl get namespace default > /dev/null 2>&1; then
+            # No reachable cluster at this point: defer (see above).
+            return 0
+        fi
         echo "SKIP: no VirtualMachine CRD (kubevirt.io) on this cluster (no KubeVirt/CNV)" >&2
-        exit 77
+        return 77
     fi
     if ! kubectl get crd datavolumes.cdi.kubevirt.io > /dev/null 2>&1; then
         echo "SKIP: KubeVirt CRDs present but no DataVolume CRD (cdi.kubevirt.io) (no CDI)" >&2
-        exit 77
+        return 77
     fi
     if ! command -v virtctl > /dev/null 2>&1; then
         echo "SKIP: virtctl is not in PATH (VMs cannot be started or accessed; see tests/kubevirt/README.md)" >&2
-        exit 77
+        return 77
     fi
     if ! python3 -c 'import pexpect' > /dev/null 2>&1; then
         echo "SKIP: python3 with pexpect is not available (guest console harness tests/kubevirt/guest_console.py)" >&2
-        exit 77
+        return 77
     fi
 }
 export -f ksan-requires-kubevirt

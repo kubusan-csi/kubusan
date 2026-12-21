@@ -45,8 +45,10 @@ whether it runs or is skipped (with reason); KubeVirt VM tests
 (tests/t/vm-*.sh) therefore skip cleanly on clusters without CNV.
 A JUnit XML report, per-test logs and a diagnostics log archive are written
 under the --artifacts directory, a PASS/FAIL/SKIP summary is printed, and
-the exit code is non-zero if and only if a test failed. Test files may also
-be listed explicitly after \`suite\`. Requires --use external.
+the release verdict (see the exit-code table below) is 0 only for a
+completed, passing run -- an all-skipped or canceled selection is NOT a
+pass. Test files may also be listed explicitly after \`suite\`. Requires
+--use external.
 
 If invoked with a single \`sandbox\` argument, no tests are actually run but a
 cluster is set up and an interactive shell is launched so you can play around
@@ -72,6 +74,22 @@ Options:
    --test-image <ref>      Reference of the KubuSAN test image (tests/t-data/test-image) published to a registry the cluster can pull; enables the test-image-gated tests. Requires --use external.
    --vm-image <ref>        Containerdisk image the KubeVirt VM tests (tests/t/vm-*.sh) boot from (default: quay.io/kubevirt/cirros-container-disk-demo:latest; see tests/kubevirt/README.md).
    --external-registry     Use a dedicated registry to deploy kcli clusters (only supported for kcli).
+
+Exit codes for multi-test runs (\`all\`, \`suite\`, or several tests; a
+single classic run propagates its test's own code; issue #562):
+     0   all executed tests passed and, in acceptance mode
+         (KSAN_ACCEPT_MIN_COMPLETED=<n>), at least <n> completed
+     1   at least one test failed
+     2   usage error
+    77   a single test skipped itself (classic per-test invocation)
+    78   release verdict error: every selected test was skipped, or
+         fewer than the KSAN_ACCEPT_MIN_COMPLETED tests completed.
+         KSAN_ALLOW_ALL_SKIPPED=1 accepts a deliberately all-skipped
+         selection; it does not waive an acceptance minimum.
+    80   infrastructure error: the deploy/readiness phase failed or the
+         cluster API was unreadable (the crash guard reports the API
+         case internally with its own code 3)
+   130   the run was canceled (SIGINT/SIGTERM or ksan-cancel)
 
 "
 }
@@ -389,7 +407,7 @@ num_failed=0
 num_skipped=0
 
 canceled=0
-trap 'canceled=1' SIGINT
+trap 'canceled=1' SIGINT SIGTERM
 
 __run() {
 
@@ -537,14 +555,25 @@ EOF
         fi
 
         __log_cyan "Waiting for KubuSAN pods to be healthy..."
-        # Crash-loop-aware (issue #397): a pod stuck restarting has
-        # phase Running and would pass a plain phase check, so
-        # ksan-poll-manager-stable fails the gate as soon as a manager
-        # container restarts during the wait.
-        if ksan-poll-manager-stable 1 240 '[[ -z "$(kubectl get --namespace kubusan-system pod --field-selector status.phase!=Running --no-headers --ignore-not-found)" ]]'; then
-            :
-        else
-            __log_red "KubuSAN pods not healthy!"
+        # Single identity-checked readiness predicate (issue #562): the
+        # old predicate was `kubectl get pod --field-selector
+        # status.phase!=Running` wrapped in [[ -z ... ]], so a FAILED
+        # kubectl call returned empty and read as "ready".
+        # ksan_kubusan_ready performs checked reads of the expected
+        # operand identities (existence, observedGeneration, actual
+        # Ready vs desired, kubusan.io CSI registration on the known
+        # nodes) and stays crash-loop aware via the guard
+        # ksan-poll-manager-stable (issue #397), which now exits 3 for
+        # an unreadable API instead of disabling itself.
+        gate_rc=0
+        ksan-poll-manager-stable 1 240 'ksan_kubusan_ready >/dev/null 2>&1' || gate_rc="$?"
+        if (( gate_rc != 0 )); then
+            case "${gate_rc}" in
+            1) __log_red "KubuSAN manager containers crash-looped while waiting!" ;;
+            3) __log_red "KubuSAN readiness cannot be verified: the cluster API did not answer the checked reads!" ;;
+            *) __log_red "KubuSAN pods not healthy within the deadline!" ;;
+            esac
+            ksan_kubusan_ready || true
             if (( ! sandbox )); then
                 kubectl describe --namespace kubusan-system pod
                 exit 1
@@ -643,10 +672,19 @@ if (( sandbox )); then
     while [[ -e "${temp_dir}/retry" ]]; do
         __run
     done
+    exit "${KSAN_VERDICT_OK}"
 elif (( deploy_only )); then
     test_name='<deploy>'
     __big_log 33 'Deploying KubuSAN on external cluster...'
     __run
+    # A failed readiness gate must fail 'deploy' too (issue #562): the
+    # old tail of this script exited 0 whenever deploy_only was set,
+    # no matter what __run reported.
+    if (( "${exit_code:-1}" != 0 )); then
+        __log_red 'Deployment readiness failed (exit code %s).' "${exit_code:-1}"
+        exit "${KSAN_VERDICT_INFRA_ERROR}"
+    fi
+    exit "${KSAN_VERDICT_OK}"
 elif (( suite )); then
     __suite_run
 else
@@ -659,12 +697,27 @@ else
         __big_log 33 'Running test %s (%d of %d)...' \
             "${test_name}" "$(( test_i+1 ))" "${#tests[@]}"
 
-        # hack to skip tests that don´t support current mode.
-        testmodes="$(grep ^ksan-supported-modes ${test_resolved})"
-        $testmodes
-        exit_code=$?
-
-        if (( exit_code == 0 )); then
+        # Eligibility engine (tests/lib/eligibility.sh, issue #562) --
+        # the same declarative ksan-supported-modes / ksan-requires-*
+        # check the suite runner performs, so ONE engine decides for
+        # both. The skip signal is the RETURN code 77: the old hack
+        # grep'd the modes line and evaluated it here, where the bare
+        # `exit 77` inside ksan-supported-modes killed run.sh itself
+        # before the skip accounting below could record anything.
+        # Attributes whose cluster state a classic pre-check cannot
+        # know yet (node inventory, KubeVirt CRDs -- the temporary
+        # cluster only exists inside __run) defer inside their functions
+        # to the authoritative re-evaluation when __run sources the test.
+        set +o errexit
+        skip_reason="$( ksan_test_eligible "${test_resolved}" 2>&1 )"
+        exit_code="$?"
+        set -o errexit
+        if (( exit_code == 77 )); then
+            printf '%s\n' "${skip_reason:-skipped by test attribute}"
+        elif (( exit_code != 0 )); then
+            __log_red 'Eligibility check of %s failed (exit code %d): %s' \
+                "${test_name}" "${exit_code}" "${skip_reason}"
+        else
             __run
         fi
 
@@ -689,6 +742,11 @@ else
     # print summary
 
     num_canceled="$(( ${#tests[@]} - num_succeeded - num_failed - num_skipped ))"
+    # A trapped INT/TERM arriving after the last test, or a ksan-cancel
+    # from a debug shell, still makes this a canceled run (issue #562).
+    if (( canceled )) || [[ -e "${temp_dir}/cancel" ]]; then
+        (( num_canceled > 0 )) || num_canceled=1
+    fi
 
     if (( num_failed > 0 )); then
         color=31 # red
@@ -702,6 +760,23 @@ else
 
     __big_log "${color}" '%d succeeded, %d failed, %d skipped, %d canceled' \
         "${num_succeeded}" "${num_failed}" "${num_skipped}" "${num_canceled}"
-fi
 
-(( sandbox || deploy_only || undeploy_only || ( num_succeeded + num_skipped ) == ${#tests[@]} ))
+    # Release verdict (issue #562; table in --help and tests/README.md):
+    # a canceled run and an all-skipped selection no longer exit 0.
+    verdict="$( ksan_release_verdict "${num_succeeded}" "${num_failed}" \
+        "${num_skipped}" "${num_canceled}" )"
+    case "${verdict}" in
+    "${KSAN_VERDICT_NOTHING_COMPLETED}")
+        if (( num_succeeded == 0 )); then
+            __log_red 'Release verdict: every selected test was skipped (nothing completed). This is not a pass; set KSAN_ALLOW_ALL_SKIPPED=1 for deliberately empty selections.'
+        else
+            __log_red 'Release verdict: only %d tests completed, below the KSAN_ACCEPT_MIN_COMPLETED=%s acceptance minimum.' \
+                "${num_succeeded}" "${KSAN_ACCEPT_MIN_COMPLETED}"
+        fi
+        ;;
+    "${KSAN_VERDICT_CANCELED}")
+        __log_yellow 'Release verdict: the run was canceled (%d test(s) did not reach a verdict).' "${num_canceled}"
+        ;;
+    esac
+    exit "${verdict}"
+fi
