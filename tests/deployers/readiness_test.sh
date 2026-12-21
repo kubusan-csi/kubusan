@@ -20,12 +20,22 @@
 #     h) CRD present, Established already                           -> 0 without apply
 #     i) CRD carries a metadata.deletionTimestamp                   -> 1, loud, no apply
 #     j) CRD never establishes                                      -> 1, mentions the timeout
+#
+#   ksan-poll-manager-stable API glitch handling (issue #562 -- the
+#   guard must never trade a failed read for "no restarts"):
+#     k) restart-count reads never succeed   -> 3 (infra error), loud,
+#        even though the readiness command itself says "ready"
+#     l) baseline readable after one glitch   -> guard works normally (ready -> 0)
+#     m) every audit read after the baseline fails, readiness "true" -> 3, not 0
+#     n) one glitched mid-loop snapshot, then a clean pass            -> 0
 
 set -o errexit -o nounset -o pipefail
 
 # run.sh's environment contract: '.' as decimal separator in the log
 # timestamps, and the fake kubectl stub resolves the scenario files.
 export LC_ALL=C
+# Glitch-retry waits of the crash guard (issue #562): instant here.
+export KSAN_GUARD_RETRY_DELAY=0
 
 script_dir="$(dirname "$(realpath -e "$0")")"
 tests_dir="${script_dir}/.."
@@ -68,8 +78,28 @@ stub_kubectl() {
         *pod*restartCount*)
             local n
             n="$( cat "${workdir}/pod_query_n" 2>/dev/null || echo 0 )"
-            echo $(( n + 1 )) > "${workdir}/pod_query_n"
-            awk -v want="$(( n + 1 ))" \
+            n=$(( n + 1 ))
+            echo "${n}" > "${workdir}/pod_query_n"
+            # Glitch scenario knobs (issue #562): pod_query_fail fails
+            # every read, pod_query_fail_first <N> the first N reads,
+            # pod_query_fail_after <N> all reads after the Nth,
+            # pod_query_fail_at <N> exactly the Nth.
+            local knob
+            for knob in fail fail_first fail_after fail_at; do
+                [[ -e "${workdir}/pod_query_${knob}" ]] || continue
+                case "${knob}" in
+                fail) ;;
+                fail_first)
+                    (( n <= $( cat "${workdir}/pod_query_fail_first" ) )) || continue ;;
+                fail_after)
+                    (( n > $( cat "${workdir}/pod_query_fail_after" ) )) || continue ;;
+                fail_at)
+                    (( n == $( cat "${workdir}/pod_query_fail_at" ) )) || continue ;;
+                esac
+                echo "fake kubectl: the connection to the server was refused" >&2
+                return 1
+            done
+            awk -v want="$(( n ))" \
                 'BEGIN { RS = "---\n"; ORS = "" } { rec[NR] = $0 }
                  END { printf "%s", (want <= NR ? rec[want] : rec[NR]) }' \
                 "${workdir}/restarts_seq"
@@ -169,6 +199,53 @@ run_case "e grew during the passing pass -> 1" 1 "${workdir}/out" \
 rm -f "${workdir}/pod_query_n"
 run_case "f empty baseline -> plain polling" 0 "${workdir}/out" \
     ksan-poll-manager-stable 0 5 true
+
+# --- ksan-poll-manager-stable API glitches (issue #562) ------------------
+# The pre-fix code took a glitched read as an empty-but-healthy
+# snapshot and DISABLED the guard -- "no restarts" was reported for a
+# state nobody had actually read.
+
+# k) the API never answers: infra error (3), loudly, even though the
+#    readiness command itself reports "ready" -- readiness without a
+#    readable crash guard is not a verdict.
+printf 'cluster-controller-manager-aaa 0\n' > "${workdir}/restarts_seq"
+rm -f "${workdir}/pod_query_n"
+: > "${workdir}/pod_query_fail"
+run_case "k unreadable baseline -> 3 (infra error)" 3 "${workdir}/out" \
+    ksan-poll-manager-stable 0 5 true
+grep -qi 'baseline' "${workdir}/out" && grep -qi 'infra error' "${workdir}/out" &&
+    echo "ok: k reports the unreadable baseline as an infra error" ||
+    { echo "FAIL: k: no infra-error baseline message"; cat "${workdir}/out"; : $(( ++fail_count )); }
+
+# l) transient glitch: the baseline read recovers within the retry
+#    bound -> the guard works, a ready command passes.
+printf 'cluster-controller-manager-aaa 0\n' > "${workdir}/restarts_seq"
+rm -f "${workdir}/pod_query_n" "${workdir}/pod_query_fail"
+printf '1\n' > "${workdir}/pod_query_fail_first"
+run_case "l baseline glitch recovers -> 0" 0 "${workdir}/out" \
+    ksan-poll-manager-stable 0 5 true
+
+# m) baseline readable, every later audit read fails while the
+#    readiness command claims "ready": passing must not be confirmed on
+#    an unreadable audit -> the wait ends as infra error (3), not 0.
+printf 'cluster-controller-manager-aaa 0\n' > "${workdir}/restarts_seq"
+rm -f "${workdir}/pod_query_n" "${workdir}/pod_query_fail" "${workdir}/pod_query_fail_first"
+printf '1\n' > "${workdir}/pod_query_fail_after"
+run_case "m unreadable pass-moment audit -> 3, never 0" 3 "${workdir}/out" \
+    ksan-poll-manager-stable 0 4 true
+grep -qi 'unreadable' "${workdir}/out" &&
+    echo "ok: m names the unreadable snapshots" ||
+    { echo "FAIL: m: no unreadable message"; cat "${workdir}/out"; : $(( ++fail_count )); }
+
+# n) a single glitched mid-loop snapshot with a clean audit at the
+#    passing moment: polling continues and readiness wins.
+#    Queries: 1 baseline ok, 2 mid-loop glitch, 3 passing audit ok.
+printf 'cluster-controller-manager-aaa 0\n' > "${workdir}/restarts_seq"
+rm -f "${workdir}/pod_query_n" "${workdir}/pod_query_fail_after"
+printf '2\n' > "${workdir}/pod_query_fail_at"
+run_case "n transient mid-loop glitch -> 0" 0 "${workdir}/out" \
+    ksan-poll-manager-stable 0 5 true
+rm -f "${workdir}/pod_query_fail_at"
 
 # --- __external_ensure_crd -----------------------------------------------
 crd_file="${workdir}/kubusan.io_linearlvs.yaml"
