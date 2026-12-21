@@ -613,12 +613,18 @@ serving_plugin="$(kubectl -n "$ns" get pods -l app.kubernetes.io/name=kubusan \
   | awk '/csi-node-plugin/{print $2; exit}')"
 [ "$serving_plugin" = "$operand_image" ] || \
   fail "serving csi-node-plugin on $writer_node runs '$serving_plugin', not the post-upgrade '$operand_image'"
+# #589 lesson, applied here too (issue #593): sample ONLY the serving pod's
+# kubuSAN container - match containerStatuses by the operand image
+# reference.  The pod-wide digest pool also contains the CSI sidecars, and
+# alphabetically node-driver-registrar's digest came first, rejecting a
+# correct post-upgrade fleet (live in run I).  An empty result no longer
+# passes vacuously.
 serving_digest="$(kubectl -n "$ns" get pods -l app.kubernetes.io/name=kubusan \
   --field-selector "spec.nodeName=$writer_node" \
-  -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{@.imageID}{"\n"}{end}{end}' 2>/dev/null \
-  | { grep -o 'sha256:[0-9a-f]*' || true; } | sort -u | head -1)"
-if [ -n "$operand_digest" ] && [ -n "$serving_digest" ] && [ "$serving_digest" != "$operand_digest" ]; then
-  fail "serving operand digest $serving_digest != post-upgrade digest $operand_digest"
+  -o "jsonpath={range .items[*]}{range .status.containerStatuses[?(@.image=='$operand_image')]}{@.imageID}{\"\\n\"}{end}{end}" 2>/dev/null \
+  | { grep -o 'sha256:[0-9a-f]*' || true; } | sort -u)"
+if [ "$serving_digest" != "$operand_digest" ]; then
+  fail "serving operand digest '${serving_digest:-<none>}' != post-upgrade digest $operand_digest"
 fi
 kubectl -n "$ns" exec olmu-new-writer -- cat /data/probe | grep -q 'kubusan-olm-verify' \
   || fail "post-upgrade write did not land on the new volume"
