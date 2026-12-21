@@ -370,15 +370,26 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	// explicitly set KUBUSAN_NBD_TLS environment on the operator
 	// overriding it; disabled — the shipped default — returns the
 	// objects untouched, so every other release's byte-identical path
-	// stays byte-identical.  The singleton's status learns what was
-	// actually applied (effectiveNBDTLS), which is how the GUI sees an
-	// environment override instead of a silent no-op.
-	nbdGate := r.resolveNbdTLSGate(ctx)
-	if err := r.reportNbdTLS(ctx, nbdGate); err != nil {
-		errs = append(errs, fmt.Errorf("reporting the NBD TLS gate: %w", err))
+	// stays byte-identical.  A gate input that cannot be read is NOT a
+	// silent disabled (issue #555): the pass preserves the last
+	// confirmed node template, reports the uncertainty, and retries.
+	// The singleton's status learns what the pass ACTUALLY converged
+	// (effectiveNBDTLS with rollout evidence, applied/ready
+	// conditions) via reportNbdTLS at the END of this function.
+	nbdGate, nbdGateErr := r.resolveNbdTLSGate(ctx)
+	if nbdGateErr != nil {
+		errs = append(errs, nbdGateErr)
 	}
+	// nodeApplyErr captures why the node workload operand did not
+	// converge this pass (Secret or injection failure in
+	// applyNbdTLS — which drops the operand from the list — or a
+	// rollout prerequisite / apply error in the loop below) so the
+	// end-of-pass NBDTLSApplied condition can name the cause
+	// (issue #555).
+	var nodeApplyErr error
 	objs, nbdTLSErr := r.applyNbdTLS(ctx, objs, nbdGate)
 	if nbdTLSErr != nil {
+		nodeApplyErr = nbdTLSErr
 		errs = append(errs, nbdTLSErr)
 	}
 
@@ -423,17 +434,22 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 			ready, err := r.lockdCoversNodes(ctx)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("checking the %s coverage: %w", lockdDaemonSetName, err))
+				nodeApplyErr = err
 				continue
 			}
 			if !ready {
 				logger.Info("deferring the node DaemonSet until the lock-manager DaemonSet covers the nodes "+
 					"(migration order: the lock stack first, then the pod form that drops it)",
 					"operand", nodeDaemonSetName)
-				errs = append(errs, fmt.Errorf("%s not ready yet: deferring %s", lockdDaemonSetName, nodeDaemonSetName))
+				nodeApplyErr = fmt.Errorf("%s not ready yet: deferring %s", lockdDaemonSetName, nodeDaemonSetName)
+				errs = append(errs, nodeApplyErr)
 				continue
 			}
 		}
 		if err := r.apply(ctx, desired); err != nil {
+			if kind == daemonSetKind && desired.GetName() == nodeDaemonSetName {
+				nodeApplyErr = err
+			}
 			errs = append(errs, fmt.Errorf("%s %q: %w", kind, desired.GetName(), err))
 		}
 	}
@@ -462,6 +478,17 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	// while the rest of the fleet stays covered.
 	if err := r.rolloutLockdPods(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("rolling out %s: %w", lockdDaemonSetName, err))
+	}
+
+	// Publish the NBD TLS state LAST (issue #555): the singleton's
+	// status describes what this pass ACTUALLY converged — the
+	// requested gate view, whether the node workload operand made it,
+	// and whether the live transport carries rollout evidence — which
+	// only exists once the operand loop above has run.  Stamping
+	// before apply is what let status say Enabled over a plaintext
+	// template.
+	if err := r.reportNbdTLS(ctx, nbdGate, nodeApplyErr); err != nil {
+		errs = append(errs, fmt.Errorf("reporting the NBD TLS gate: %w", err))
 	}
 	return errors.Join(errs...)
 }

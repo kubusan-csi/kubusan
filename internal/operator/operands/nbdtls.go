@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -62,7 +63,10 @@ import (
 //     qemu-storage-daemon and therefore drops every live export.  The
 //     cutover rides the existing drain handshake exactly like a version
 //     upgrade does (docs/13-nbd-tls.md, implementation item 4); the
-//     rollout proof is open work tracked on issue #374.
+//     operand reports the flip as the rollout-evidence conditions on
+//     the KubuSanConfig singleton (issue #555) — status.effectiveNBDTLS
+//     only says Enabled while the DaemonSet controller proves the
+//     current template rolled out.
 //   - Key rotation is deliberately recreate-if-missing today: the
 //     reconciler never updates an existing Secret.  The runbook is
 //     "delete the Secret; the next pass regenerates it"; leaf
@@ -394,19 +398,41 @@ func (r *Reconciler) ensureNbdTLSSecret(ctx context.Context) error {
 // KubuSanConfig singleton "kubusan" spec.nbdTLS, otherwise disabled.
 // With neither env nor CR, every operand path stays byte-identical to
 // the releases before the gate.
+//
+// The gate is the RESOLVED INTENT of the pass, and it carries its
+// provenance (issue #555): the UID and generation of the singleton the
+// answer came from, so reportNbdTLS can never stamp a generation this
+// read did not see onto the status.  When a gate INPUT failed to read,
+// the gate is uncertain rather than silently defaulted: the pass
+// preserves the last confirmed node template and surfaces the error
+// instead of flipping the transport toward plaintext on a guess.
 type nbdTLSGate struct {
 	enabled bool // what this pass applies
 	viaEnv  bool // the environment set it; the CR is shadowed
 	crFound bool // the singleton exists and was readable
+	// uncertain: a gate input failed transiently and neither
+	// enabled nor disabled is trustworthy (issue #555).
+	uncertain bool
+	// uid/generation: provenance of the readable singleton; empty /
+	// zero when there is none (no CRD, no CR, or an uncertain pass).
+	uid        types.UID
+	generation int64
 }
 
 // resolveNbdTLSGate reads the two gate sources.  A CRD that has not
 // landed yet is the same quiet disabled as with no CR at all (the
-// tuning pass has the same rule); a genuine read failure fails closed
-// toward plaintext, because an operand pass that could not see the
-// switch must not tear down a serving transport on a guess - and
-// equally must not enable TLS that nobody asked for.
-func (r *Reconciler) resolveNbdTLSGate(ctx context.Context) nbdTLSGate {
+// tuning pass has the same rule), and so is an absent singleton —
+// nobody asked for anything.  A genuine read failure is neither
+// (issue #555): the old "fail closed toward plaintext" was
+// fail-OPEN toward plaintext for an ENABLED installation — a transient
+// discovery or config-read blip converged a serving TLS node
+// DaemonSet back to plaintext.  The gate instead comes back uncertain
+// with an error: applyNbdTLS preserves the last confirmed node
+// template (the operand loop never sees it), the Reconcile error
+// drives the retry, and the conditions report the uncertainty.  Under
+// an environment override the read failure cannot change the applied
+// gate, so it stays quiet there.
+func (r *Reconciler) resolveNbdTLSGate(ctx context.Context) (nbdTLSGate, error) {
 	gate := nbdTLSGate{}
 	if v, ok := os.LookupEnv(config.NbdTLSEnvVar); ok && v != "" {
 		gate.enabled = v == v1alpha1.NBDTLSxEnabled
@@ -420,40 +446,105 @@ func (r *Reconciler) resolveNbdTLSGate(ctx context.Context) nbdTLSGate {
 		// the gate's enabled/viaEnv - it only records existence.
 	}
 	if r.APIPresence == nil {
-		return gate // no discovery: same quiet disabled as an absent CRD
+		return gate, nil // no discovery: same quiet disabled as an absent CRD
 	}
 	present, err := resourcePresent(r.APIPresence, v1alpha1.GroupVersion.String(), "kubusanconfigs")
-	if err != nil || !present {
-		return gate
+	if err != nil {
+		// A Forbidden on discovery says the operator identity was not
+		// given sight of the switch at all: that is the documented,
+		// least-privilege state TestOperandBootstrapLeastPrivilege
+		// pins, permanent like an absent CRD — quiet disabled, never a
+		// stalling uncertainty.  Under an environment override the
+		// read cannot change the applied gate either.  Anything else
+		// is a transient failure: uncertainty, not a guess.
+		if apierrors.IsForbidden(err) || gate.viaEnv {
+			return gate, nil
+		}
+		return nbdTLSGate{uncertain: true},
+			fmt.Errorf("resolving the NBD TLS gate: checking the KubuSanConfig API: %w", err)
+	}
+	if !present {
+		return gate, nil // CRD not installed: quiet disabled, byte-identical path
 	}
 	cfg := &v1alpha1.KubuSanConfig{}
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(
 		&v1alpha1.KubuSanConfig{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.KubuSanConfigSingletonName}}), cfg); err != nil {
-		if !apierrors.IsNotFound(err) && !gate.viaEnv {
-			// Under an environment override the read failure cannot
-			// change the applied gate; stay quiet.  Without the env,
-			// the fail-closed keeping-as-is still deserves the noise.
-			log.FromContext(ctx).WithName("operand-reconciler").Error(err,
-				"could not read the KubuSanConfig singleton; keeping the NBD TLS gate as-is (fail closed)")
+		if apierrors.IsNotFound(err) {
+			return gate, nil // no singleton: every field at its default
 		}
-		return gate
+		if apierrors.IsForbidden(err) || gate.viaEnv {
+			// Forbidden is permanent RBAC, not a blip: an install that
+			// did not grant the operand identity sight of the CR
+			// opts out of CR control (the byte-identical pre-CR path,
+			// proven by TestOperandBootstrapLeastPrivilege).  Under an
+			// environment override the read failure cannot change the
+			// applied gate either; stay quiet.
+			return gate, nil
+		}
+		log.FromContext(ctx).WithName("operand-reconciler").Error(err,
+			"could not read the KubuSanConfig singleton; preserving the last confirmed NBD transport (issue #555)")
+		return nbdTLSGate{uncertain: true},
+			fmt.Errorf("resolving the NBD TLS gate: reading the KubuSanConfig singleton: %w", err)
 	}
 	gate.crFound = true
+	gate.uid = cfg.UID
+	gate.generation = cfg.Generation
 	if !gate.viaEnv {
 		gate.enabled = cfg.Spec.NBDTLS == v1alpha1.NBDTLSxEnabled
 	}
-	return gate
+	return gate, nil
 }
 
-// reportNbdTLS publishes the applied gate onto the singleton's status
-// (issue #442): status.effectiveNBDTLS plus an Available condition
-// whose reason distinguishes "the CR is in charge" from "an
-// environment override shadowed the CR" - the GUI reads this instead
-// of guessing whether its write took effect.  Best-effort by design:
-// the operand pass must converge even when the status write loses a
-// race, the next pass (60 s) retries.
-func (r *Reconciler) reportNbdTLS(ctx context.Context, gate nbdTLSGate) error {
-	if !gate.crFound {
+// Condition types that separate the three different truths of the NBD
+// transport on the KubuSanConfig singleton (issue #555):
+//
+//   - Available — the REQUESTED view: what the gate resolved to and
+//     why (Reconciled / EnvironmentOverride / InputUncertain).
+//   - NBDTLSApplied — whether the node workload operand converged onto
+//     the transport the gate wants; every failure that made the pass
+//     skip the DaemonSet (read uncertainty, Secret unavailability,
+//     injection failure, rollout prerequisite, operand apply error)
+//     reports False with the cause as the reason.
+//   - NBDTLSReady — applied AND backed by current rollout evidence on
+//     the live DaemonSet, the same generation/observedGeneration +
+//     fleet-numbers idiom the lockd coverage gate uses.
+//
+// status.effectiveNBDTLS — the EFFECTIVE transport — moves to "enabled"
+// only with that rollout evidence; while a flip converges or the gate
+// inputs are uncertain it keeps its last confirmed value instead of
+// anticipating a transport the data path does not (yet) speak.
+const (
+	nbdTLSAppliedCondition = "NBDTLSApplied"
+	nbdTLSReadyCondition   = "NBDTLSReady"
+
+	// reasonInputUncertain marks all three conditions when a gate
+	// input could not be read (issue #555).
+	reasonInputUncertain = "InputUncertain"
+)
+
+var (
+	// errNbdTLSSecretUnready and errNbdTLSInjectionFailed tag WHY a
+	// pass deferred the node workload, so the NBDTLSApplied condition
+	// can name the cause through the wrapped error (issue #555).
+	errNbdTLSSecretUnready   = errors.New("NBD TLS key material unavailable")
+	errNbdTLSInjectionFailed = errors.New("NBD TLS manifest injection failed")
+)
+
+// reportNbdTLS publishes, onto the singleton's status, what the pass
+// ACTUALLY did (issue #442, hardened by issue #555): the requested
+// gate view, whether the node workload converged, and whether the
+// live transport carries rollout evidence — the effective transport
+// only reports "enabled" with current proof, never merely because the
+// gate resolved enabled.  It runs at the END of the operand pass for
+// exactly that reason; stamping before apply was the #555 lie.  The
+// ObservedGeneration it stamps is the generation the gate was RESOLVED
+// from (carried on the gate), not whatever a re-read happens to show,
+// and it refuses to touch the status when the object in the meantime
+// became a different one (UID change).  Best-effort by design: the
+// operand pass must converge even when the status write loses a race,
+// the next pass (RetryInterval) retries.
+func (r *Reconciler) reportNbdTLS(ctx context.Context, gate nbdTLSGate, nodeErr error) error {
+	if !gate.crFound && !gate.uncertain {
 		return nil
 	}
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
@@ -466,32 +557,126 @@ func (r *Reconciler) reportNbdTLS(ctx context.Context, gate nbdTLSGate) error {
 		}
 		return err
 	}
-	effective := v1alpha1.NBDTLSxDisabled
-	if gate.enabled {
-		effective = v1alpha1.NBDTLSxEnabled
+	if gate.uid != "" && cfg.UID != gate.uid {
+		// The singleton the gate was resolved from is gone and the one
+		// in front of us is a different object (delete+recreate
+		// mid-pass).  Stamping anything onto it would attribute the old
+		// object's read to the new one; the next pass re-resolves.
+		logger.V(1).Info("KubuSanConfig was recreated mid-pass; skipping this pass's NBD TLS report")
+		return nil
 	}
-	reason := "Reconciled"
-	message := "spec.nbdTLS is in charge"
-	if gate.viaEnv {
-		reason = "EnvironmentOverride"
-		message = fmt.Sprintf("the %s environment variable on the operator overrides spec.nbdTLS", config.NbdTLSEnvVar)
+
+	live, err := r.nbdTLSLiveState(ctx)
+	if err != nil {
+		// No trustworthy view of the live transport this pass: change
+		// nothing (effective keeps its last confirmed value) and let
+		// the retry revisit.
+		return fmt.Errorf("reading the live node workload for the NBD TLS report: %w", err)
 	}
-	cond := metav1.Condition{
+
+	observed := gate.generation
+	if gate.uncertain {
+		// Nothing was resolved or converged: keep the previous stamp
+		// rather than claiming a generation this pass did not see.
+		observed = cfg.Status.ObservedGeneration
+	}
+
+	requested := metav1.Condition{
 		Type:               "Available",
 		Status:             metav1.ConditionTrue,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: cfg.Generation,
+		Reason:             "Reconciled",
+		Message:            "spec.nbdTLS is in charge",
+		ObservedGeneration: observed,
 	}
+	switch {
+	case gate.uncertain:
+		requested.Status = metav1.ConditionUnknown
+		requested.Reason = reasonInputUncertain
+		requested.Message = "a gate input could not be read this pass; the last confirmed NBD transport is preserved and the pass retries"
+	case gate.viaEnv:
+		requested.Reason = "EnvironmentOverride"
+		requested.Message = fmt.Sprintf("the %s environment variable on the operator overrides spec.nbdTLS", config.NbdTLSEnvVar)
+	}
+
+	applied := metav1.Condition{Type: nbdTLSAppliedCondition, ObservedGeneration: observed}
+	ready := metav1.Condition{Type: nbdTLSReadyCondition, ObservedGeneration: observed}
+	effective := cfg.Status.EffectiveNBDTLS // last confirmed; only the evidence branches move it
+	switch {
+	case gate.uncertain:
+		applied.Status, applied.Reason = metav1.ConditionUnknown, reasonInputUncertain
+		applied.Message = "the gate could not be resolved; the node workload was left on its last confirmed template"
+		ready.Status, ready.Reason = metav1.ConditionUnknown, reasonInputUncertain
+		ready.Message = "the gate could not be resolved; the effective transport is the last confirmed one"
+	case nodeErr != nil:
+		// This pass could not converge the node workload (or its
+		// prerequisites).  Even when the live template happens to
+		// still match the wanted transport — e.g. a serving TLS
+		// DaemonSet whose Secret vanished — the operand step FAILED,
+		// so Applied is False with the cause named, and effective
+		// keeps its last confirmed value rather than either flipping
+		// or claiming fresh proof (issue #555).
+		applied.Status = metav1.ConditionFalse
+		applied.Reason = "ApplyDeferred"
+		switch {
+		case errors.Is(nodeErr, errNbdTLSSecretUnready):
+			applied.Reason = "SecretUnavailable"
+		case errors.Is(nodeErr, errNbdTLSInjectionFailed):
+			applied.Reason = "ManifestInjectionFailed"
+		}
+		applied.Message = nodeErr.Error()
+		ready.Status, ready.Reason = metav1.ConditionFalse, "NotApplied"
+		ready.Message = "the transport flip did not complete this pass"
+	case !live.exists:
+		applied.Status, applied.Reason = metav1.ConditionFalse, "WorkloadAbsent"
+		applied.Message = "the node workload does not exist yet; nothing serves the NBD data path"
+		ready.Status, ready.Reason = metav1.ConditionFalse, "WorkloadAbsent"
+		ready.Message = applied.Message
+		effective = v1alpha1.NBDTLSxDisabled // nothing serving is honestly not TLS
+	case !live.managed:
+		applied.Status, applied.Reason = metav1.ConditionFalse, "UnmanagedWorkload"
+		applied.Message = "the node workload exists without the kubusan.io/managed marker; its transport is its owner's (kustomize install)"
+		ready.Status, ready.Reason = metav1.ConditionFalse, "UnmanagedWorkload"
+		ready.Message = applied.Message
+	case live.wired == gate.enabled:
+		applied.Status, applied.Reason = metav1.ConditionTrue, "Applied"
+		applied.Message = "the node workload pod template carries the wanted transport"
+		if live.rollout {
+			ready.Status, ready.Reason = metav1.ConditionTrue, "RolloutObserved"
+			ready.Message = "the DaemonSet controller reports the current template fully rolled out"
+			// The one branch that may move the effective transport:
+			// the live fleet provably runs the wanted template.
+			effective = v1alpha1.NBDTLSxDisabled
+			if live.wired {
+				effective = v1alpha1.NBDTLSxEnabled
+			}
+		} else {
+			ready.Status, ready.Reason = metav1.ConditionFalse, "RolloutPending"
+			ready.Message = "the node DaemonSet rollout of the current template is not complete yet"
+		}
+	default:
+		// The live template does not carry what the gate wants and
+		// this pass reported no failure: it did not get to the operand
+		// (an earlier pass failure deferred it, or the report runs
+		// before the flip converged).  Effective keeps its last
+		// confirmed value.
+		applied.Status, applied.Reason = metav1.ConditionFalse, "Converging"
+		applied.Message = "the live node workload does not carry the wanted transport yet"
+		ready.Status, ready.Reason = metav1.ConditionFalse, "NotApplied"
+		ready.Message = applied.Message
+	}
+
 	if cfg.Status.EffectiveNBDTLS == effective &&
-		cfg.Status.ObservedGeneration == cfg.Generation &&
-		meta.IsStatusConditionPresentAndEqual(cfg.Status.Conditions, cond.Type, cond.Status) &&
-		meta.FindStatusCondition(cfg.Status.Conditions, cond.Type).Reason == reason {
+		cfg.Status.ObservedGeneration == observed &&
+		nbdTLSConditionCurrent(cfg.Status.Conditions, requested) &&
+		nbdTLSConditionCurrent(cfg.Status.Conditions, applied) &&
+		nbdTLSConditionCurrent(cfg.Status.Conditions, ready) {
 		return nil // steady state: no write, no event spam
 	}
 	cfg.Status.EffectiveNBDTLS = effective
-	cfg.Status.ObservedGeneration = cfg.Generation
-	meta.SetStatusCondition(&cfg.Status.Conditions, cond)
+	cfg.Status.ObservedGeneration = observed
+	meta.SetStatusCondition(&cfg.Status.Conditions, requested)
+	meta.SetStatusCondition(&cfg.Status.Conditions, applied)
+	meta.SetStatusCondition(&cfg.Status.Conditions, ready)
 	if err := r.Client.Status().Update(ctx, cfg); err != nil {
 		if apierrors.IsConflict(err) {
 			logger.V(1).Info("KubuSanConfig status update lost the race; the next pass retries")
@@ -502,41 +687,190 @@ func (r *Reconciler) reportNbdTLS(ctx context.Context, gate nbdTLSGate) error {
 	return nil
 }
 
+// nbdTLSConditionCurrent reports whether the stored condition already
+// carries the wanted status and reason (the steady-state comparison;
+// the ObservedGeneration is compared at the status level).
+func nbdTLSConditionCurrent(conds []metav1.Condition, want metav1.Condition) bool {
+	c := meta.FindStatusCondition(conds, want.Type)
+	return c != nil && c.Status == want.Status && c.Reason == want.Reason
+}
+
+// nbdTLSLive is the picture of the LIVE node workload the effective
+// report is judged against (issue #555).
+type nbdTLSLive struct {
+	exists  bool
+	managed bool // carries the kubusan.io/managed marker
+	wired   bool // pod template carries the NBD TLS wiring
+	rollout bool // current template provably rolled out (evidence)
+}
+
+// nbdTLSLiveState reads the live node workload for the effective
+// report.  A missing workload is not an error — "absent" is a state
+// the report renders honestly.
+func (r *Reconciler) nbdTLSLiveState(ctx context.Context) (nbdTLSLive, error) {
+	ds := &unstructured.Unstructured{}
+	ds.SetGroupVersionKind(daemonSetGVK())
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: nodeDaemonSetName}, ds)
+	if apierrors.IsNotFound(err) {
+		return nbdTLSLive{}, nil
+	}
+	if err != nil {
+		return nbdTLSLive{}, err
+	}
+	live := nbdTLSLive{exists: true, managed: ds.GetLabels()[ManagedLabel] == ManagedValue}
+	wired, err := nodeTemplateWired(ds)
+	if err != nil {
+		return nbdTLSLive{}, err
+	}
+	live.wired = wired
+	live.rollout = daemonSetRolloutComplete(ds)
+	return live, nil
+}
+
+// nodeTemplateWired reports whether a node workload's pod template
+// carries the NBD TLS wiring: the server-half marker (the q-s-d
+// credentials object on the command) AND the client-half marker (the
+// manager container's gate variable).  Both must be present for a pod
+// to serve AND attach over TLS, so both define "wired".
+func nodeTemplateWired(obj *unstructured.Unstructured) (bool, error) {
+	initContainers, found, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "initContainers")
+	if err != nil {
+		return false, fmt.Errorf("reading initContainers: %w", err)
+	}
+	serverWired := false
+	if found {
+		for _, item := range initContainers {
+			c, ok := item.(map[string]any)
+			if !ok || c[keyName] != qemuStorageDaemonContainerName {
+				continue
+			}
+			command, _, err := unstructured.NestedSlice(c, "command")
+			if err != nil {
+				return false, fmt.Errorf("reading the q-s-d command: %w", err)
+			}
+			for _, a := range command {
+				if s, ok := a.(string); ok && strings.Contains(s, "id="+nbdTLSCredsID) {
+					serverWired = true
+				}
+			}
+		}
+	}
+	containers, found, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")
+	if err != nil {
+		return false, fmt.Errorf("reading containers: %w", err)
+	}
+	clientWired := false
+	if found {
+		for _, item := range containers {
+			c, ok := item.(map[string]any)
+			if !ok || c[keyName] != tuningContainerName {
+				continue
+			}
+			env, _, err := unstructured.NestedSlice(c, "env")
+			if err != nil {
+				return false, fmt.Errorf("reading the manager env: %w", err)
+			}
+			for _, e := range env {
+				if m, ok := e.(map[string]any); ok && m[keyName] == config.NbdTLSEnvVar &&
+					m["value"] == v1alpha1.NBDTLSxEnabled {
+					clientWired = true
+				}
+			}
+		}
+	}
+	return serverWired && clientWired, nil
+}
+
+// daemonSetRolloutComplete proves from the DaemonSet's own status that
+// its CURRENT spec generation is what the fleet runs: the controller
+// caught up (observedGeneration), every desired pod is on the updated
+// template, and none is unavailable — the generation/observedGeneration
+// evidence idiom the lockd coverage gate uses.  "Enabled" is a claim
+// about the serving transport, so it needs this serving proof
+// (issue #555).  desiredNumberScheduled == 0 (no node wants the pod)
+// is complete by the same vacuity the lockd budget applies.
+func daemonSetRolloutComplete(ds *unstructured.Unstructured) bool {
+	observed, _, _ := unstructured.NestedInt64(ds.Object, "status", "observedGeneration")
+	if observed < ds.GetGeneration() {
+		return false
+	}
+	desired, _, _ := unstructured.NestedInt64(ds.Object, "status", "desiredNumberScheduled")
+	if desired == 0 {
+		return true
+	}
+	updated, _, _ := unstructured.NestedInt64(ds.Object, "status", "updatedNumberScheduled")
+	unavailable, _, _ := unstructured.NestedInt64(ds.Object, "status", "numberUnavailable")
+	return updated >= desired && unavailable == 0
+}
+
 // applyNbdTLS returns objs with the node workload converged onto the
 // TLS transport when the gate is enabled and the Secret is in place.
 // With the gate disabled the very same objects come back (untouched
-// pointers), keeping the operand pass byte-identical.  A Secret the
-// pass could not create suppresses the injection for THIS pass:
-// qemu-storage-daemon with a tls-creds dir that does not exist would
-// crash-loop the whole node workload, while deferring keeps the
-// previous state serving until the retry (RetryInterval) succeeds.
+// pointers), keeping the operand pass byte-identical.
+//
+// Every failure path DROPS the node workload from the returned set
+// instead of handing back the plaintext base (issue #555): the operand
+// loop applies whatever this list carries, so the old "keep the
+// unmodified object and log loudly" behaviour actively reverted a
+// serving TLS node DaemonSet toward plaintext on a transient Secret
+// error while the status still said Enabled.  Absent from the list,
+// the live object stays exactly as it is — the last confirmed
+// template — and the error (appended by Reconcile) drives the retry
+// and the NBDTLSApplied condition.  A Secret this pass could not
+// create would likewise crash-loop the node workload if injected
+// against credentials that do not exist: deferring keeps the previous
+// state serving until the retry succeeds.
 func (r *Reconciler) applyNbdTLS(ctx context.Context, objs []*unstructured.Unstructured, gate nbdTLSGate) ([]*unstructured.Unstructured, error) {
+	if gate.uncertain {
+		// The gate could not be resolved: "unknown" is neither enabled
+		// nor disabled, so neither injecting TLS nor reverting to
+		// plaintext is safe — preserve the last confirmed node
+		// template.  resolveNbdTLSGate already returned the error this
+		// pass reports.
+		return withoutNodeDaemonSet(objs), nil
+	}
 	if !gate.enabled {
 		return objs, nil
 	}
 	if err := r.ensureNbdTLSSecret(ctx); err != nil {
-		return objs, fmt.Errorf("ensuring the NBD TLS secret: %w", err)
+		return withoutNodeDaemonSet(objs),
+			fmt.Errorf("%w: ensuring the NBD TLS secret: %w", errNbdTLSSecretUnready, err)
 	}
-	out := make([]*unstructured.Unstructured, len(objs))
-	for i, obj := range objs {
+	out := slices.Clone(objs)
+	for i, obj := range out {
 		if !isTuningTarget(obj) {
-			out[i] = obj
 			continue
 		}
 		clone := obj.DeepCopy()
 		if err := injectNbdTLS(clone); err != nil {
 			// A structural surprise in the embedded node workload (the
-			// shape the operand generator writes): keep the operand as
-			// it is and stay loud, exactly like the tuning injection.
+			// shape the operand generator writes): this is the
+			// malformed-manifest case — dropping the operand keeps the
+			// serving transport intact, applying the base would not.
 			log.FromContext(ctx).WithName("operand-reconciler").Error(err,
 				"could not wire NBD transport TLS into the node workload",
 				"operand", obj.GetName())
-			out[i] = obj
-			continue
+			return withoutNodeDaemonSet(objs),
+				fmt.Errorf("%w: wiring NBD transport TLS into %q: %w",
+					errNbdTLSInjectionFailed, obj.GetName(), err)
 		}
 		out[i] = clone
 	}
 	return out, nil
+}
+
+// withoutNodeDaemonSet removes the node workload operand from a pass.
+// The operand loop only ever writes what the returned list carries, so
+// removal is the "leave the live object untouched" primitive.
+func withoutNodeDaemonSet(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+	out := make([]*unstructured.Unstructured, 0, len(objs))
+	for _, obj := range objs {
+		if isTuningTarget(obj) {
+			continue
+		}
+		out = append(out, obj)
+	}
+	return out
 }
 
 // injectNbdTLS rewrites the node workload toward the enabled form.  It
