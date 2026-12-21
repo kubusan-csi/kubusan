@@ -238,6 +238,12 @@ jobs:
       - name: Readiness gate unit tests
         run: bash tests/deployers/readiness_test.sh
 
+      # In-pod data-isolation assertion helper unit tests against local
+      # files (issue #559: `! cmp` under errexit never aborted the test
+      # pod; the helper must accept only cmp's "differ" verdict).
+      - name: Pod assertion helper selftest
+        run: bash tests/lib/assert_differ_test.sh
+
   # The suite tree (tests/t) is bash sourced by tests/run.sh; lint it
   # with shellcheck at --severity=warning.  That is the level the
   # existing files (vm-*.sh pattern) were already clean at, and this

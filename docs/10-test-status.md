@@ -223,6 +223,16 @@ Unit/lint: `go build/vet`, `go test ./internal/...` (envtest) and
 `make lint` green on the merged tree; the new heal-regression fixtures
 mirror the real daemon outputs captured live (issue #541 family).
 
+**Erratum (2026-12-21, issue #559):** the clone/snapshot cases in this
+and all earlier rounds ran their isolation check as `! cmp` inside the
+test pod — bash exempts negated commands from `errexit`, so that check
+could not fail even if clone and source had stayed identical (the
+positive `cmp` checks for data takeover were and are strict). The
+assertion is fixed via the shared `assert_differ` helper (accepts only
+cmp's differ verdict; offline selftest `tests/lib/assert_differ_test.sh`);
+the clone and snapshot scenarios were re-run live with the hardened
+assertion (see the #559 PR evidence below this record once merged).
+
 ## Latest acceptance — v0.25.0 (2026-12-18, targeted: upgrade proof + console UAT)
 
 **Verdict: GREEN (scoped).** v0.25.0's content is operator, bundle,

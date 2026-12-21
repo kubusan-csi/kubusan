@@ -1,5 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
+# Source of the assert_differ helper for in-pod data-isolation checks
+# (issue #559).  The previous `! cmp` pattern was inert: bash exempts
+# negated commands from `set -o errexit` and `!` normalizes the exit
+# status to 0, so a test pod continued (and succeeded) even when the
+# data stayed identical or cmp hit an I/O error - both read as
+# "different".  assert_differ accepts only cmp's differ verdict
+# (exit 1); exit 0 (identical) and >=2 (I/O or usage error) return
+# non-zero from the function, and errexit then ends the pod script.
+# The value is deliberately ONE line: it is expanded into the
+# unquoted heredocs of the test pod specs, where a continuation line
+# at column 0 would break the YAML block scalar.  Bash does not
+# re-scan expansion results, so the literal "$@" survives injection.
+# Usage inside a pod script: assert_differ [<cmp options>] A B
+# shellcheck disable=SC2089,SC2090  # quoted source is the point here
+ksan_pod_assert_differ='assert_differ() { local rc=0; cmp "$@" || rc=$?; if (( rc != 1 )); then echo "ASSERTION FAILED: cmp exited $rc, expected 1 (the data must differ)" >&2; return 1; fi; }'
+export ksan_pod_assert_differ
+
 # Usage: ksan-supported-modes [<mode1> ...]
 ksan-supported-modes() {
     for allowed in "$@"; do
