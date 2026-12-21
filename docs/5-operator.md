@@ -141,6 +141,7 @@ CI `bundle` job fails on drift).
 | privileged **PSA labels** on the install namespace | namespace | merge-patched, labels only; an administrator's additional labels survive. The operand RBAC pins namespaces get+patch to the two shipped install names (`KSA-14`), so on a differently-named namespace the platform's 403 is the *correct* answer: the pass degrades — one log line plus a Warning event `ForeignInstallNamespace` on the operator Deployment — every other operand still deploys, and the namespace's label policy stays the administrator's (issue #497) |
 | privileged **SCC** `kubusan-node` (OpenShift only) | cluster | KubuSAN's **own** privileged SCC (`deploy/kubernetes/scc/scc.yaml`), created where the `security.openshift.io` API exists and skipped everywhere else; its users list gains the two **node** service accounts (`node-controller-manager`, `csi-node-plugin`) — the same kind of change `oc adm policy add-scc-to-user` makes, so the principals show up where admins expect them. The operator never edits the built-in `privileged` SCC (issue #318): its `escalate` is pinned to `kubusan-node`, and the built-ins stay exactly as the platform shipped them. The two CSV service accounts are deliberately *not* granted: their pods are restricted and must be admitted by restricted-v2 |
 | `StorageClass`es you declare | cluster | only what the optional `kubusan-storageclasses` ConfigMap in the install namespace declares — see [Operator-managed storage classes](#operator-managed-storage-classes) below; absent ConfigMap, the operator creates none |
+| CDI `StorageProfile`s for the cluster's KubuSAN `StorageClass`es (OpenShift Virtualization only) | cluster | the `claimPropertySets` of each profile are merged to KubuSAN's four served combinations, first entry pinned to `ReadWriteMany`/`Block` — see [CDI StorageProfiles for KubuSAN StorageClasses](#cdi-storageprofiles-for-kubusan-storageclasses) below; where the `cdi.kubevirt.io` API does not exist the step skips silently, and profiles stay CDI's objects (never deleted) |
 
 The semantics:
 
@@ -333,6 +334,68 @@ manage classes by hand keep the old contract. The reconciler only
 stale declaration cannot be exploited to write anything else. The RBAC
 flows through both install paths identically (kustomize applies the
 roles; on the OLM path the CSV carries the grants).
+
+### CDI StorageProfiles for KubuSAN StorageClasses
+
+With OpenShift Virtualization installed, CDI auto-creates a
+`StorageProfile` for every `StorageClass` whose provisioner it does
+not recognise — with an **empty** spec and status reason
+`UnrecognizedProvisioner`. That is silently fatal for virtualization:
+the golden-image DataVolumes (`DataImportCron` fleet in
+`openshift-virtualization-os-images`) deliberately ship without
+`accessModes`/`volumeMode` and resolve both from the profile, so an
+empty profile fails every import with `ErrClaimNotValid` and no
+importer pod is ever created — a fresh KubuSAN + OpenShift
+Virtualization install cannot import a single boot source (issue
+#570). The profile is the virtualization half of the contract of the
+classes this operator ships, so the operand pass maintains it: for
+every `StorageClass` served by the driver's own provisioner
+(wizard-created pair, ConfigMap declaration, or docs/1 handwork —
+the provisioner is the bound, foreign classes are never touched), it
+converges `spec.claimPropertySets` to the four combinations KubuSAN
+serves, `ReadWriteOnce`/`ReadWriteMany` × `Block`/`Filesystem`.
+Clusters without the `cdi.kubevirt.io` API skip the step silently.
+
+Semantics — deliberately *not* the full-object adoption loop, but the
+shared-state idiom of the SCC grant (see "How it works" above): the
+profile is CDI's object and administrators patch it, so every write
+is an optimistic-lock merge patch that can never squash a concurrent
+edit.
+
+* **The first entry is pinned to `ReadWriteMany`/`Block`.** CDI
+  defaults a DataVolume that declares neither `accessModes` nor
+  `volumeMode` to the profile's *first* set — VM creation must land
+  on the RWX block data path (the live-migration path, docs/12), so
+  the operator re-pins its own four entries to this canonical order.
+  Reordering is limited to entries declaring one of the four
+  combinations and converges in one pass; the manual patch shapes
+  docs/1 and the #570 workaround shipped (an `RWO`/`Block`-first
+  order) are therefore normalised, without duplicates.
+* **Administrator entries are preserved**: entries declaring anything
+  else — exotic access-mode combinations, per-entry `cloneStrategy`
+  or `vendors`, newer CDI shapes — survive verbatim behind the
+  canonical four, in their relative order. No entry is ever removed
+  or rewritten, and no other `spec` field (`vendor`,
+  `cloneStrategy`, `volumeModeAccessModes`) or the status subresource
+  is touched. A converged profile costs reads only: the pass issues
+  no write when nothing differs.
+* **never deleted, never owned.** A created profile carries no
+  `ownerReferences` and no `kubusan.io/managed` marker — CDI owns the
+  object, including cleanup (CDI removes the profile when the class
+  goes away). Uninstall therefore deliberately leaves profiles
+  behind: they are CDI's objects, CDI recreates one for every
+  `StorageClass` it observes anyway, and sweeping them would fight
+  CDI over objects that are inert the moment their `StorageClass` is
+  gone.
+
+The grant is `get/list/watch/create/patch` on `storageprofiles`
+(`cdi.kubevirt.io`) — patch is the only verb because the merge never
+replaces or deletes. Like the class declaration feed it is hand-pinned
+in the operand-bootstrap role (`deploy/kubernetes/rbac/operand_bootstrap.yaml`,
+bound to `cluster-controller-manager` only — deliberately not a
+kubebuilder marker, which would also reach the node service account);
+it flows into both install paths identically (kustomize applies the
+role, on the OLM path the CSV carries the grant).
 
 ## Console plugin
 

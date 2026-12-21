@@ -794,6 +794,16 @@ spec:
           - update
           - patch
         - apiGroups:
+          - cdi.kubevirt.io
+          resources:
+          - storageprofiles
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - patch
+        - apiGroups:
           - snapshot.storage.k8s.io
           resources:
           - volumesnapshotclasses

@@ -21,6 +21,14 @@ func newSCC() *unstructured.Unstructured {
 	return obj
 }
 
+// newStorageProfile returns an empty CDI StorageProfile, the shape
+// ensureCdiStorageProfiles gets and merges (issue #570).
+func newStorageProfile() *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(storageProfileGVK())
+	return obj
+}
+
 func coreNamespaceGVK() schema.GroupVersionKind {
 	return schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}
 }
@@ -36,6 +44,23 @@ func configMapGVK() schema.GroupVersionKind {
 // planned-rollout step (reconciler.go) on unstructured clients.
 func daemonSetGVK() schema.GroupVersionKind {
 	return schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "DaemonSet"}
+}
+
+// storageProfileGVK is CDI's StorageProfile kind (issue #570), handled
+// unstructured on purpose: cdi.kubevirt.io is an external CRD the
+// operator may never see (plain Kubernetes), so a typed dependency
+// (kubevirt CDI api) would force that CRD into every scheme and every
+// cluster — same reasoning as the SCC handling above.
+func storageProfileGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{Group: "cdi.kubevirt.io", Version: "v1beta1", Kind: "StorageProfile"}
+}
+
+// storageClassListGVK backs the provisioner-scoped walk of
+// ensureCdiStorageProfiles (storageprofiles.go): the classes are read
+// unstructured like the rest of the operand state, so the walk costs
+// no typed storage import.
+func storageClassListGVK() schema.GroupVersionKind {
+	return schema.GroupVersionKind{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClassList"}
 }
 
 func podListGVK() schema.GroupVersionKind {

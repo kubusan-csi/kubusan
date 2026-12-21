@@ -447,6 +447,15 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("ensuring declared storage classes: %w", err))
 	}
 
+	// CDI StorageProfiles (issue #570) ride the same pass, right after
+	// the declared classes so a class created THIS pass gets its
+	// profile in the same pass.  Owned outside the generic apply loop
+	// like the SCC: a profile is admin-edited shared state whose full-
+	// object Update would squash concurrent edits (storageprofiles.go).
+	if err := r.ensureCdiStorageProfiles(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("ensuring CDI storage profiles: %w", err))
+	}
+
 	// The kubusan-lockd DaemonSet updates OnDelete (an accidental
 	// template restart would drop a node's lease stack); the planned
 	// rollout is this reconciler's job - one old-revision pod per pass
