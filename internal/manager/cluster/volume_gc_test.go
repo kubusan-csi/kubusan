@@ -30,14 +30,19 @@ const (
 // before it, well outside the grace period.
 var gcTestNow = time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 
-// freezeGcClock pins the sweep clock and opens the throttle for the test.
+// freezeGcClock pins the sweep clock and the manager-instance epoch (issue
+// #568: the frozen instance began observing two hours ago, well before the
+// fixtures) and opens the throttle for the test.
 func freezeGcClock(t *testing.T, now time.Time) {
 	t.Helper()
 	oldClock := gcNow
+	oldEpoch := observationEpochStart
 	gcNow = func() time.Time { return now }
+	observationEpochStart = now.Add(-2 * time.Hour)
 	lastVolumeCrGcScan.Delete(gcScanKey)
 	t.Cleanup(func() {
 		gcNow = oldClock
+		observationEpochStart = oldEpoch
 		lastVolumeCrGcScan.Delete(gcScanKey)
 	})
 }
@@ -47,9 +52,17 @@ func freezeGcClock(t *testing.T, now time.Time) {
 func leakedCr(name string, mutate func(*v1alpha1.Volume)) *v1alpha1.Volume {
 	volume := &v1alpha1.Volume{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:              name,
-			Namespace:         config.Namespace,
-			Annotations:       map[string]string{config.ClaimRefAnnotation: gcTestClaim},
+			Name:      name,
+			Namespace: config.Namespace,
+			Annotations: map[string]string{
+				config.ClaimRefAnnotation: gcTestClaim,
+				// Issue #568: provisioned storage whose never-bound
+				// chain the (frozen) current observer can credit.
+				// Tests for the conservative branch override or delete
+				// the value.
+				config.PvObservationAnnotation: config.PvObservationSeenPrefix +
+					gcTestNow.Add(-time.Hour).Format(time.RFC3339),
+			},
 			CreationTimestamp: metav1.Time{Time: gcTestNow.Add(-time.Hour)},
 		},
 		Spec: v1alpha1.VolumeSpec{
@@ -1034,13 +1047,16 @@ func TestScanAbandonedVolumeCrsRetainsBoundThenDeletedCr(t *testing.T) {
 // after the record has aged past the grace period - reclaims it.
 func TestScanAbandonedVolumeCrsStillReclaimsNeverBoundCr(t *testing.T) {
 	oldClock := gcNow
+	oldEpoch := observationEpochStart
 	setClock := func(ts time.Time) {
 		gcNow = func() time.Time { return ts }
 		lastVolumeCrGcScan.Delete(gcScanKey)
 	}
 	setClock(gcTestNow)
+	observationEpochStart = gcTestNow.Add(-2 * time.Hour) // this instance predates the fixtures
 	t.Cleanup(func() {
 		gcNow = oldClock
+		observationEpochStart = oldEpoch
 		lastVolumeCrGcScan.Delete(gcScanKey)
 	})
 	ctx := context.Background()
@@ -1182,13 +1198,16 @@ func TestDecideGoneEvidence(t *testing.T) {
 // measured from THAT anchor, and only then deletes.
 func TestScanAbandonedVolumeCrsGoneSinceAnchorsGrace(t *testing.T) {
 	oldClock := gcNow
+	oldEpoch := observationEpochStart
 	setClock := func(ts time.Time) {
 		gcNow = func() time.Time { return ts }
 		lastVolumeCrGcScan.Delete(gcScanKey)
 	}
 	setClock(gcTestNow)
+	observationEpochStart = gcTestNow.Add(-2 * time.Hour) // this instance predates the fixtures
 	t.Cleanup(func() {
 		gcNow = oldClock
+		observationEpochStart = oldEpoch
 		lastVolumeCrGcScan.Delete(gcScanKey)
 	})
 	ctx := context.Background()
@@ -1298,5 +1317,438 @@ func TestScanAbandonedVolumeCrsDeleteAbortsOnPreconditionConflict(t *testing.T) 
 	}
 	if events := drainer(t, rec); len(events) != 0 {
 		t.Errorf("no event may be recorded for an aborted reclaim, got %v", events)
+	}
+}
+
+// --- binding-intent evidence (issue #568, DATA-01) ------------------------
+
+func TestParseObservationEvidence(t *testing.T) {
+	oldEpoch := observationEpochStart
+	observationEpochStart = gcTestNow.Add(-time.Hour)
+	t.Cleanup(func() { observationEpochStart = oldEpoch })
+
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		wantKind    observationKind
+	}{
+		{"absent", nil, observationMissing},
+		{"other annotation only", map[string]string{"x": "y"}, observationMissing},
+		{"admin", map[string]string{config.PvObservationAnnotation: "admin"}, observationAdmin},
+		{
+			"birth",
+			map[string]string{config.PvObservationAnnotation: "birth/" + gcTestNow.Add(-time.Hour).Format(time.RFC3339)},
+			observationBirth,
+		},
+		{
+			"seen",
+			map[string]string{config.PvObservationAnnotation: "seen/" + gcTestNow.Add(-time.Minute).Format(time.RFC3339)},
+			observationSeen,
+		},
+		{
+			// No absence can be vouched for on a stamp from the future.
+			"future seen is corrupt",
+			map[string]string{config.PvObservationAnnotation: "seen/" + gcTestNow.Add(time.Hour).Format(time.RFC3339)},
+			observationCorrupt,
+		},
+		{
+			"unparseable birth is corrupt",
+			map[string]string{config.PvObservationAnnotation: "birth/yesterday"},
+			observationCorrupt,
+		},
+		{"unknown shape", map[string]string{config.PvObservationAnnotation: "gone"}, observationCorrupt},
+		{"empty value", map[string]string{config.PvObservationAnnotation: ""}, observationMissing},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			in := parseObservationEvidence(tc.annotations, gcTestNow.Add(-time.Hour), gcTestNow)
+			if in.Kind != tc.wantKind {
+				t.Errorf("kind = %v, want %v (raw %q)", in.Kind, tc.wantKind, in.Raw)
+			}
+		})
+	}
+}
+
+func TestDecideObservationIntent(t *testing.T) {
+	base := func(kind observationKind, mutate func(*observationEvidence)) observationEvidence {
+		in := observationEvidence{
+			Kind:         kind,
+			Now:          gcTestNow,
+			EpochStart:   gcTestNow.Add(-time.Hour), // this instance started an hour ago
+			CreationTime: gcTestNow.Add(-time.Hour), // the CR was born with it
+		}
+		switch kind {
+		case observationBirth:
+			in.Parsed = gcTestNow.Add(-time.Hour)
+			in.Raw = config.PvObservationBirthPrefix + in.Parsed.Format(time.RFC3339)
+		case observationSeen:
+			in.Parsed = gcTestNow.Add(-time.Minute)
+			in.Raw = config.PvObservationSeenPrefix + in.Parsed.Format(time.RFC3339)
+		case observationAdmin:
+			in.Raw = config.PvObservationAdminValue
+		case observationCorrupt:
+			in.Raw = "nonsense"
+		}
+		if mutate != nil {
+			mutate(&in)
+		}
+		return in
+	}
+
+	tests := []struct {
+		name    string
+		in      observationEvidence
+		want    bool
+		whyHint string
+	}{
+		{
+			name: "birth under continuous observation: provable",
+			in:   base(observationBirth, nil),
+			want: true,
+		},
+		{
+			name: "birth of a CR older than this instance: unprovable",
+			in: base(observationBirth, func(in *observationEvidence) {
+				in.CreationTime = gcTestNow.Add(-48 * time.Hour)
+			}),
+			want:    false,
+			whyHint: "unobserved gap",
+		},
+		{
+			name:    "birth without a creation timestamp: unprovable",
+			in:      base(observationBirth, func(in *observationEvidence) { in.CreationTime = time.Time{} }),
+			want:    false,
+			whyHint: "creation timestamp",
+		},
+		{
+			name: "chain stamp from this instance: provable",
+			in:   base(observationSeen, nil),
+			want: true,
+		},
+		{
+			name: "chain stamp from before this instance: unprovable",
+			in: base(observationSeen, func(in *observationEvidence) {
+				in.Parsed = gcTestNow.Add(-48 * time.Hour)
+			}),
+			want:    false,
+			whyHint: "unobserved gap",
+		},
+		{
+			name: "administrator assertion: provable",
+			in:   base(observationAdmin, nil),
+			want: true,
+		},
+		{
+			// The upgrade path: a legacy CR without the contract must
+			// never take the aged-absence delete.
+			name:    "no evidence at all: unprovable",
+			in:      observationEvidence{Now: gcTestNow, EpochStart: gcTestNow.Add(-time.Hour)},
+			want:    false,
+			whyHint: "binding-intent",
+		},
+		{
+			name:    "corrupt evidence: unprovable",
+			in:      base(observationCorrupt, nil),
+			want:    false,
+			whyHint: "unrecognised",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, why := decideObservationIntent(tc.in)
+			if got != tc.want {
+				t.Errorf("decideObservationIntent() = %v (%q), want %v", got, why, tc.want)
+			}
+			if tc.want && why != "" {
+				t.Errorf("a provable verdict must not carry a reason, got %q", why)
+			}
+			if !tc.want && !strings.Contains(why, tc.whyHint) {
+				t.Errorf("unprovable reason %q does not mention %q", why, tc.whyHint)
+			}
+		})
+	}
+}
+
+// TestScanAbandonedVolumeCrsTotalOutageRetainVolumeIsNeverDeleted is the
+// acceptance scenario of issue #568: the CR was born under an EARLIER
+// manager instance (birth stamp); while the operator was completely down
+// the provisioner's PV appeared and was deleted again with Retain intent -
+// no reconcile and no sweep pass saw either event.  The absence record
+// written before the outage has aged past the grace, so the pre-#568 sweep
+// deleted the CR and the backing data the operator had kept.  Now the
+// chain crosses the unobserved gap: the intent is unprovable, the CR is
+// kept report-only - permanently, because a chain is never repaired by
+// itself - and the operator decides.
+func TestScanAbandonedVolumeCrsTotalOutageRetainVolumeIsNeverDeleted(t *testing.T) {
+	oldClock := gcNow
+	oldEpoch := observationEpochStart
+	gcNow = func() time.Time { return gcTestNow }
+	lastVolumeCrGcScan.Delete(gcScanKey)
+	t.Cleanup(func() {
+		gcNow = oldClock
+		observationEpochStart = oldEpoch
+		lastVolumeCrGcScan.Delete(gcScanKey)
+	})
+	ctx := context.Background()
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
+		WithObjects(leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
+			// Born two hours ago, under a manager instance that is
+			// gone: two hours before this one began observing.
+			v.CreationTimestamp = metav1.Time{Time: gcTestNow.Add(-2 * time.Hour)}
+			v.Annotations[config.PvObservationAnnotation] =
+				config.PvObservationBirthPrefix + gcTestNow.Add(-2*time.Hour).Format(time.RFC3339)
+			// The previous instance recorded the absence before it died.
+			v.Annotations[config.PvGoneSinceAnnotation] =
+				gcTestNow.Add(-time.Hour).Format(time.RFC3339)
+		})).Build()
+	observationEpochStart = gcTestNow // the restarted operator only begins observing now
+
+	rec := record.NewFakeRecorder(16)
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Fatalf("the sweep deleted a volume whose binding intent crosses an unobserved outage: %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "AbandonedVolumeCrIntentUnproven"); got != 1 {
+		t.Errorf("got %d AbandonedVolumeCrIntentUnproven events, want 1", got)
+	}
+	if !exists(c, leakedCr(gcTestVolume, nil)) {
+		t.Fatal("the Retain volume's CR was deleted - its backing data is gone")
+	}
+
+	// Report-only is not a one-time warning: a later pass keeps the CR and
+	// the chain exactly as they are; only an operator can end this state.
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Errorf("a second pass deleted the unprovable CR: %v", reclaimed)
+	}
+	events := drainer(t, rec)
+	if got := countEvents(events, "AbandonedVolumeCrIntentUnproven"); got != 1 {
+		t.Errorf("got %d intent events on the second pass, want 1", got)
+	}
+	if got := countEvents(events, "ReclaimedAbandonedVolumeCr"); got != 0 {
+		t.Errorf("the unprovable CR was reclaimed: %v", events)
+	}
+	if stamp := getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservationAnnotation]; !strings.HasPrefix(stamp, config.PvObservationBirthPrefix) {
+		t.Errorf("the broken chain was silently repaired: %q", stamp)
+	}
+}
+
+// TestScanAbandonedVolumeCrsLegacyCrWithoutIntentIsReportOnly is the
+// upgrade path of issue #568: a legacy CR - even one the reclamation had
+// already condemned with an aged absence record - lacks the contract
+// annotation, and its history cannot distinguish an old Retain binding
+// from never-bound provisioning.  It must not be deleted, and the missing
+// chain must not be repaired by the sweep.
+func TestScanAbandonedVolumeCrsLegacyCrWithoutIntentIsReportOnly(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
+		WithObjects(abandonedCr(func(v *v1alpha1.Volume) {
+			delete(v.Annotations, config.PvObservationAnnotation) // predates the contract
+		})).Build()
+
+	rec := record.NewFakeRecorder(16)
+	if reclaimed := scanAbandonedVolumeCrs(context.Background(), c, rec); len(reclaimed) != 0 {
+		t.Fatalf("a legacy CR without persisted intent was reclaimed: %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "AbandonedVolumeCrIntentUnproven"); got != 1 {
+		t.Errorf("got %d AbandonedVolumeCrIntentUnproven events, want 1", got)
+	}
+	if !exists(c, leakedCr(gcTestVolume, nil)) {
+		t.Error("the legacy Volume CR was deleted")
+	}
+	if stamp := getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservationAnnotation]; stamp != "" {
+		t.Errorf("the sweep auto-repaired a legacy CR's missing intent: %q", stamp)
+	}
+}
+
+// TestScanAbandonedVolumeCrsStaticPvReuseUnderDifferentObjectName is the
+// static-reuse acceptance case: an operator re-binds the Retain asset by
+// hand, with a PV that carries the recorded handle under a DIFFERENT
+// object name.  The sweep's handle index must record the observation, and
+// from then on the CR is exempt from reclamation outright - even after
+// that hand-written PV is removed again.
+func TestScanAbandonedVolumeCrsStaticPvReuseUnderDifferentObjectName(t *testing.T) {
+	freezeGcClock(t, gcTestNow.Add(volumeCrGcGracePeriod+time.Minute))
+	ctx := context.Background()
+
+	const staticPv = "static-retain-reuse"
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).WithObjects(
+		leakedCr(gcTestVolume, nil),
+		boundPv(staticPv, gcTestVolume, "", ""), // same handle, foreign object name, unbound
+	).Build()
+	rec := record.NewFakeRecorder(16)
+
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Fatalf("a pass that can see the volume's handle in use reclaimed %v", reclaimed)
+	}
+	if getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservedAnnotation] == "" {
+		t.Fatal("the sweep did not record the observation of the reused handle")
+	}
+	if got := countEvents(drainer(t, rec), "RetainedByPvObservation"); got != 1 {
+		t.Errorf("got %d RetainedByPvObservation events, want 1", got)
+	}
+
+	// The kept volume falls out of use again - long past any grace: with
+	// the observation on the CR, no absence may condemn it.
+	if err := c.Delete(ctx, boundPv(staticPv, gcTestVolume, "", "")); err != nil {
+		t.Fatal(err)
+	}
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Errorf("the formerly reused Retain Volume was reclaimed: %v", reclaimed)
+	}
+	if !exists(c, leakedCr(gcTestVolume, nil)) {
+		t.Error("the Volume CR of the statically reused Retain asset is gone")
+	}
+	if stamp := getGcVolume(t, c, gcTestVolume).Annotations[config.PvGoneSinceAnnotation]; stamp != "" {
+		t.Errorf("a CR retained by observation was recorded as abandoned: %q", stamp)
+	}
+}
+
+// TestScanAbandonedVolumeCrsExpiredGraceAfterControllerRestart is the
+// restart acceptance case: the absence record has aged, but only across a
+// window this manager instance never watched - the delete must not fire.
+// The documented way out is the explicit administrator assertion, after
+// which the ordinary reclaim runs.
+func TestScanAbandonedVolumeCrsExpiredGraceAfterControllerRestart(t *testing.T) {
+	freezeGcClock(t, gcTestNow)
+	ctx := context.Background()
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
+		WithObjects(abandonedCr(func(v *v1alpha1.Volume) {
+			// The chain's last stamp comes from the PREVIOUS manager
+			// instance, three hours ago.
+			v.Annotations[config.PvObservationAnnotation] =
+				config.PvObservationSeenPrefix + gcTestNow.Add(-3*time.Hour).Format(time.RFC3339)
+		})).Build()
+	observationEpochStart = gcTestNow.Add(-30 * time.Minute) // restarted half an hour ago
+
+	rec := record.NewFakeRecorder(16)
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Fatalf("an aged absence across a manager restart deleted the CR: %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "AbandonedVolumeCrIntentUnproven"); got != 1 {
+		t.Errorf("got %d AbandonedVolumeCrIntentUnproven events, want 1", got)
+	}
+	if !exists(c, leakedCr(gcTestVolume, nil)) {
+		t.Fatal("the Volume CR was deleted across the unobserved window")
+	}
+
+	// The operator confirms the volume is genuinely abandoned: the reclaim
+	// runs with the next pass.
+	fresh := getGcVolume(t, c, gcTestVolume)
+	fresh.Annotations[config.PvObservationAnnotation] = config.PvObservationAdminValue
+	if err := c.Update(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); !reclaimed[gcTestVolume] {
+		t.Errorf("the administrator re-armed reclaim did not run: %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "ReclaimedAbandonedVolumeCr"); got != 1 {
+		t.Errorf("got %d reclaim events, want 1", got)
+	}
+}
+
+// TestScanAbandonedVolumeCrsBirthStampedLeakReclaimsUnderOneInstance keeps
+// the other side of issue #568 honest: a provisioning abandoned BEFORE any
+// PV ever existed, born under the current observer, must still be
+// reclaimed after the durable absence record ages - the conservative
+// branch may report forever, but legitimate cleanup must not deadlock.
+// The birth stamp is the provisioner's contract: CreateVolume creates the
+// CR before the provisioner can create its PV.
+func TestScanAbandonedVolumeCrsBirthStampedLeakReclaimsUnderOneInstance(t *testing.T) {
+	oldClock := gcNow
+	oldEpoch := observationEpochStart
+	setClock := func(ts time.Time) {
+		gcNow = func() time.Time { return ts }
+		lastVolumeCrGcScan.Delete(gcScanKey)
+	}
+	setClock(gcTestNow)
+	observationEpochStart = gcTestNow.Add(-time.Hour) // the leak was born under this instance
+	t.Cleanup(func() {
+		gcNow = oldClock
+		observationEpochStart = oldEpoch
+		lastVolumeCrGcScan.Delete(gcScanKey)
+	})
+	ctx := context.Background()
+
+	c := crfake.NewClientBuilder().WithScheme(config.Scheme).
+		WithObjects(leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
+			v.CreationTimestamp = metav1.Time{Time: gcTestNow.Add(-30 * time.Minute)}
+			v.Annotations[config.PvObservationAnnotation] =
+				config.PvObservationBirthPrefix + gcTestNow.Add(-30*time.Minute).Format(time.RFC3339)
+		})).Build()
+	rec := record.NewFakeRecorder(16)
+
+	// First pass: the absence is recorded, and the creditable birth stamp
+	// becomes this instance's first chain stamp.
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); len(reclaimed) != 0 {
+		t.Fatalf("the first pass reclaimed %v", reclaimed)
+	}
+	if stamp := getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservationAnnotation]; stamp !=
+		config.PvObservationSeenPrefix+gcTestNow.Format(time.RFC3339) {
+		t.Errorf("the birth stamp did not become a chain stamp: %q", stamp)
+	}
+	if got := countEvents(drainer(t, rec), "AbandonedVolumeCrSuspected"); got != 1 {
+		t.Errorf("got %d Suspected events, want 1", got)
+	}
+
+	// Past the grace anchored on the record: the provably never-bound leak
+	// is reclaimed exactly like before issue #568.
+	setClock(gcTestNow.Add(volumeCrGcGracePeriod + time.Minute))
+	if reclaimed := scanAbandonedVolumeCrs(ctx, c, rec); !reclaimed[gcTestVolume] {
+		t.Errorf("the never-bound leaked Volume was not reclaimed: %v", reclaimed)
+	}
+	if got := countEvents(drainer(t, rec), "ReclaimedAbandonedVolumeCr"); got != 1 {
+		t.Errorf("got %d reclaim events, want 1", got)
+	}
+}
+
+// TestVolumeReconcileNeverWritesAbsenceChain guards against re-adding an
+// absence stamp to the reconcile path: a pending provisioning reconciles
+// over and over while its PersistentVolume does not exist yet, and a stamp
+// per reconcile would rewrite - and re-trigger - the CR as fast as the
+// resulting watch events arrive.  Recording absence is the sweep's job,
+// where the reclamation actually judges (see advancePvObservation).
+func TestVolumeReconcileNeverWritesAbsenceChain(t *testing.T) {
+	tests := []struct {
+		name  string
+		chain string // initial pv-observation annotation value, "" = absent
+	}{
+		{"creditable birth untouched", config.PvObservationBirthPrefix + gcTestNow.Add(-time.Minute).Format(time.RFC3339)},
+		{"administrator assertion untouched", config.PvObservationAdminValue},
+		{"broken chain untouched", config.PvObservationSeenPrefix + "yesterday"},
+		{"legacy CR untouched", ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			freezeGcClock(t, gcTestNow)
+			// Throttle the sweep away: only the reconcile observes here.
+			lastVolumeCrGcScan.Store(gcScanKey, gcTestNow)
+
+			c := crfake.NewClientBuilder().WithScheme(config.Scheme).
+				WithObjects(leakedCr(gcTestVolume, func(v *v1alpha1.Volume) {
+					if tc.chain == "" {
+						delete(v.Annotations, config.PvObservationAnnotation)
+					} else {
+						v.Annotations[config.PvObservationAnnotation] = tc.chain
+					}
+				})).Build()
+			rec := record.NewFakeRecorder(16)
+			r := &VolumeReconciler{Client: c, Scheme: config.Scheme, ClusterClient: c, Recorder: rec}
+
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{
+				Name: gcTestVolume, Namespace: config.Namespace}}); err != nil {
+				t.Fatalf("reconcile without the volume's PersistentVolume = %v, want nil", err)
+			}
+			if stamp := getGcVolume(t, c, gcTestVolume).Annotations[config.PvObservationAnnotation]; stamp != tc.chain {
+				t.Errorf("chain annotation = %q after a reconcile, want the unchanged %q", stamp, tc.chain)
+			}
+			if events := drainer(t, rec); len(events) != 0 {
+				t.Errorf("the reconcile path is silent about the chain, got %v", events)
+			}
+		})
 	}
 }

@@ -2009,7 +2009,35 @@ claim and `PV` gone (`kubusan.io/pv-gone-since`), warns with
 counted from *that* record - never on a single look, never on
 self-contradictory evidence (`AbandonedVolumeCrAmbiguous` is
 report-only, an operator decides), and under UID and resourceVersion
-preconditions on the delete itself.  Still, belt and braces:
+preconditions on the delete itself.
+
+A third gap stayed open after #308 and is closed now (issue #568,
+finding DATA-01): while the operator itself is down - upgrade, crash,
+unreachable API - a `PV` can be created *and* deleted entirely unseen,
+and after the restart not even the durable gone-since record
+distinguishes that kept asset from abandoned provisioning.  The aged
+delete therefore additionally demands a provable never-bound chain
+(`kubusan.io/pv-observation`): a `birth/<time>` stamp that
+`CreateVolume` writes atomically with every new claim-bearing CR (the
+`PV` can only be created *after* that call returns), advanced to a
+`seen/<time>` stamp by every sweep pass that finds the volume
+`PV`-less and keeps its CR - creditable only within one
+cluster-manager process lifetime, and never repaired by itself.  A CR
+whose chain is missing (CRs from before this release), broken by an
+unobserved outage, or self-contradictory is never deleted: the sweep
+warns `AbandonedVolumeCrIntentUnproven` on every pass and waits for an
+operator - recreate the `PV` under the recorded handle to keep the
+volume permanently, or, once you have verified the volume is genuinely
+abandoned, re-arm the reclamation deliberately:
+
+```console
+$ kubectl -n kubusan-system annotate volume <handle> kubusan.io/pv-observation=admin
+```
+
+The reclaim then runs with the next sweep pass.  Provisioned volumes
+born under a continuously running operator keep the old automatic
+cleanup: their unbroken birth-to-now chain reclaims genuine leaks
+after the grace, with no operator action.  Still, belt and braces:
 
 1. **Record the handle** - the `PV`'s `spec.csi.volumeHandle`, for
    provisioned volumes the `pvc-<uuid>` name - *before* deleting the

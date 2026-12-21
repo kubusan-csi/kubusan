@@ -3,6 +3,26 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+### Fixed
+
+- **A Retain volume survives an operator outage**: the abandoned-CR
+  reclamation remembered that it had seen a PV (issue #308), but a PV
+  that was created and deleted entirely while the operator was down -
+  the documented way of keeping a Retain asset - left no evidence at
+  all, and the aged absence record then deleted the Volume CR and the
+  kept data with it. The provisioning contract now persists the
+  binding intent: `CreateVolume` stamps a birth record atomically with
+  every new CR, observations advance an unbroken PV-absent chain that
+  is only creditable within one continuously running cluster-manager
+  lifetime, and the aged delete requires that chain. Volumes whose
+  intent cannot be proven - legacy CRs, chains across an unobserved
+  outage, self-contradictory stamps - are never deleted; the sweep
+  warns `AbandonedVolumeCrIntentUnproven` until an operator recreates
+  the PV to keep or sets `kubusan.io/pv-observation=admin` to reclaim
+  (docs/1, "Keeping a Retain volume") (issue #568).
+
 ## v0.25.9 — 2026-12-21
 
 Urgent virtualization patch: KubuSAN now works with OpenShift

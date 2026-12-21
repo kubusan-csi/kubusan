@@ -72,6 +72,20 @@ import (
 //     lived and died unseen.  A record that contradicts itself (unparseable
 //     or future-dated) is ambiguous evidence: report-only, never a delete,
 //     until an operator decides.
+//   - the binding intent of issue #568 (DATA-01) is provable: the aged
+//     pv-gone-since record says WHEN the absence was first observed, but a
+//     PV that lived and died entirely inside an operator outage leaves no
+//     such trace behind - it looks exactly like the leaked provisioning of
+//     issue #39 except that a Retain asset's data is destroyed.  So the
+//     delete additionally demands the kubusan.io/pv-observation chain: a
+//     birth stamp from CreateVolume (the provisioner only creates the PV
+//     AFTER CreateVolume returns) or an unbroken chain of seen stamps from
+//     this very cluster-manager process, proving the CR was continuously
+//     observed PV-less since birth.  A CR without provable intent - a
+//     legacy CR predating the contract, a chain broken by an unobserved
+//     manager gap, evidence that contradicts itself - is never deleted: the
+//     pass reports (event AbandonedVolumeCrIntentUnproven) and an operator
+//     decides (recreate the PV to keep, annotate "admin" to reclaim).
 //   - nothing is staged or attached to it, and it is not already being
 //     deleted.
 //
@@ -94,6 +108,17 @@ var volumeCrGcInterval = 5 * time.Minute
 
 // gcNow is the sweep's clock; tests replace it.
 var gcNow = time.Now
+
+// observationEpochStart is when this cluster-manager process began
+// observing the API (issue #568, DATA-01).  A process is a continuous
+// observer only within its own lifetime: while it runs, its reconciles and
+// sweep passes keep the window in which a PV can go unobserved at the
+// sub-sweep-interval size the pre-issue-#568 design already accepted (see
+// observePersistentVolumeForReconcile).  A timestamp that predates this
+// instant sits across a window nobody watched, and evidence anchored in
+// that window proves nothing.  Tests replace it to simulate manager
+// restarts.
+var observationEpochStart = time.Now()
 
 // gcScanKey is the single throttle slot: one sweep covers all Volume CRs.
 const gcScanKey = "volumes"
@@ -236,6 +261,205 @@ func parseGoneEvidence(annotations map[string]string, now time.Time) goneEvidenc
 	return in
 }
 
+// observationKind classifies the persisted binding-intent value of issue
+// #568 (DATA-01).
+type observationKind int
+
+const (
+	// observationMissing: no kubusan.io/pv-observation at all.  CRs written
+	// by drivers predating the contract are in this state; nothing proves
+	// whether a Retain PV ever bound here, so the aged-absence delete is
+	// forbidden until an operator acts.
+	observationMissing observationKind = iota
+	// observationBirth: the CreateVolume creation stamp - no PV existed when
+	// the CR was created (the provisioner creates the PV only after
+	// CreateVolume returns).  Provable only while the CR was born within the
+	// current observer's lifetime (see decideObservationIntent).
+	observationBirth
+	// observationSeen: a cluster-manager observation confirmed "no PV" at
+	// the stamped time and carried the chain forward within one process
+	// lifetime.
+	observationSeen
+	// observationAdmin: the administrator explicitly asserts the volume is
+	// genuinely abandoned - the documented way out of the conservative
+	// branch.
+	observationAdmin
+	// observationCorrupt: a value that cannot be trusted (unknown shape,
+	// unparseable or future-dated timestamp).
+	observationCorrupt
+)
+
+// observationEvidence is the pure decision input of the issue #568
+// binding-intent stage, taken from the CR's annotations at scan time.
+type observationEvidence struct {
+	Raw          string // config.PvObservationAnnotation value
+	Kind         observationKind
+	Parsed       time.Time // timestamp of a birth/ or seen/ value; zero otherwise
+	Now          time.Time
+	EpochStart   time.Time // this observer's lifetime boundary (observationEpochStart)
+	CreationTime time.Time // the CR's own creation timestamp
+}
+
+// parseObservationEvidence reads the binding-intent record off a Volume CR's
+// annotations.  Future-dated timestamps are classified corrupt right away:
+// no grace can be vouched for on a stamp from the future (same rule as the
+// absence record of issue #308).
+func parseObservationEvidence(annotations map[string]string, creationTime, now time.Time) observationEvidence {
+	in := observationEvidence{
+		Raw:          annotations[config.PvObservationAnnotation],
+		Now:          now,
+		EpochStart:   observationEpochStart,
+		CreationTime: creationTime,
+	}
+	switch {
+	case in.Raw == "":
+		in.Kind = observationMissing
+	case in.Raw == config.PvObservationAdminValue:
+		in.Kind = observationAdmin
+	case strings.HasPrefix(in.Raw, config.PvObservationBirthPrefix):
+		in.Parsed, in.Kind = parseObservationStamp(
+			in.Raw[len(config.PvObservationBirthPrefix):], observationBirth, now)
+	case strings.HasPrefix(in.Raw, config.PvObservationSeenPrefix):
+		in.Parsed, in.Kind = parseObservationStamp(
+			in.Raw[len(config.PvObservationSeenPrefix):], observationSeen, now)
+	default:
+		in.Kind = observationCorrupt
+	}
+	return in
+}
+
+func parseObservationStamp(raw string, kind observationKind, now time.Time) (time.Time, observationKind) {
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil || parsed.After(now) {
+		return time.Time{}, observationCorrupt
+	}
+	return parsed.UTC(), kind
+}
+
+// decideObservationIntent is the pure issue #568 predicate: can this record
+// prove the CR was NEVER bound to a PersistentVolume, i.e. that the aged
+// absence record cannot be the trace of a Retain asset whose PV lived and
+// died inside an operator outage?
+//
+//   - admin: the operator asserted abandonment explicitly.  That is the
+//     documented way out of the conservative branch and honoured as such.
+//   - birth: no PV can exist when CreateVolume creates the CR, so the birth
+//     stamp proves "not bound yet" - but the claim that none bound SINCE
+//     needs a continuous witness from birth to now, and only a manager
+//     process that started observing at or before the CR's birth can be one.
+//   - seen: a chain stamp counts only when it was written by THIS observer
+//     (not before EpochStart).  Every write is conditional on a creditable
+//     predecessor, so a valid seen stamp ends an unbroken chain of
+//     PV-less observations inside one process lifetime - which is exactly
+//     the reach of its watches.
+//
+// Everything else - missing (legacy CRs), corrupt, or a stamp across an
+// unobserved manager gap - cannot distinguish a Retain PV that lived and
+// died unseen from provisioning that never reached the PV, and therefore
+// forbids the delete.
+func decideObservationIntent(in observationEvidence) (bool, string) {
+	switch in.Kind {
+	case observationAdmin:
+		return true, ""
+	case observationBirth:
+		switch {
+		case in.CreationTime.IsZero():
+			return false, "no creation timestamp to anchor the " + config.PvObservationAnnotation + " birth stamp"
+		case in.CreationTime.Before(in.EpochStart):
+			return false, config.PvObservationAnnotation + " birth stamp names a Volume CR older than this cluster-manager instance: a PersistentVolume could have lived and died across the unobserved gap"
+		}
+		return true, ""
+	case observationSeen:
+		if in.Parsed.Before(in.EpochStart) {
+			return false, config.PvObservationAnnotation + " chain stamp predates this cluster-manager instance: the absence chain does not cover the unobserved gap"
+		}
+		return true, ""
+	case observationCorrupt:
+		return false, fmt.Sprintf("unrecognised, unparseable or future-dated %s value %q",
+			config.PvObservationAnnotation, in.Raw)
+	}
+	return false, "no " + config.PvObservationAnnotation + " evidence: the CR predates the binding-intent contract or its intent was removed; a Retain PersistentVolume that lived and died entirely during an operator outage would be indistinguishable from abandoned provisioning"
+}
+
+// advancePvObservation advances the issue #568 absence chain of a Volume CR
+// the abandoned-CR sweep has just judged PV-less and kept (absence recorded
+// or grace awaited).  Only the sweep advances the chain - a reconcile-side
+// stamp would rewrite pending provisioning CRs as fast as the resulting
+// watch events arrive, and adds nothing: no delete decision exists outside
+// a sweep pass anyway.
+//
+// The chain is never repaired by itself: a value that cannot be credited
+// now - missing on a legacy CR, corrupt, or reaching across a manager gap -
+// stays exactly as it is, because restarting it here would let the next
+// sweep forget an outage, which is precisely the indistinguishable asset
+// this issue forbids deleting.  A creditable value, and an administrator's
+// admin assertion, move to "seen/now" under the current observer: that is
+// the only stamp later delete decisions may trust.
+//
+// CRs retained by the pv-observed annotation are left alone (retention
+// outranks the chain).  Like every stamp here, conflicts are tolerated -
+// the next pass retries, and nothing deletes on lost evidence.
+func advancePvObservation(
+	ctx context.Context,
+	c client.Client,
+	name string,
+	now time.Time,
+	log logr.Logger,
+) {
+	fresh := &v1alpha1.Volume{}
+	key := client.ObjectKey{Namespace: config.Namespace, Name: name}
+	if err := c.Get(ctx, key, fresh); err != nil {
+		log.Error(client.IgnoreNotFound(err), "abandoned CR sweep: could not read the Volume CR to advance its absence-observation chain",
+			"volume", name)
+		return
+	}
+	if fresh.Annotations[config.PvObservedAnnotation] != "" {
+		return // retained; the chain proves nothing any more
+	}
+	in := parseObservationEvidence(fresh.Annotations, fresh.CreationTimestamp.Time, now)
+	if provable, _ := decideObservationIntent(in); !provable {
+		return // report-only until an operator acts; never auto-repair
+	}
+	next := config.PvObservationSeenPrefix + now.Format(time.RFC3339)
+	if in.Raw == next {
+		return // already carries the current stamp
+	}
+	if fresh.Annotations == nil {
+		fresh.Annotations = map[string]string{}
+	}
+	fresh.Annotations[config.PvObservationAnnotation] = next
+	if err := c.Update(ctx, fresh); err != nil {
+		log.Error(err, "abandoned CR sweep: advancing the absence-observation chain failed; retrying next pass",
+			"volume", name)
+	}
+}
+
+// reportUnprovenBindingIntent handles a delete candidate whose absence
+// record has aged but whose issue #568 binding intent cannot be proven:
+// without an unbroken never-bound chain this CR could be a Retain volume
+// whose PersistentVolume lived and died entirely inside an operator
+// outage, and deleting it would destroy the kept backing data.  The sweep
+// keeps its hands off and says so loudly - report-only until an operator
+// decides: recreating the PV under the recorded handle keeps the volume
+// permanently (the observation stamps it), and an
+// kubusan.io/pv-observation=admin assertion re-arms the reclamation.
+func reportUnprovenBindingIntent(
+	recorder record.EventRecorder,
+	volume *v1alpha1.Volume,
+	claim, why string,
+	log logr.Logger,
+) {
+	log.Error(fmt.Errorf("Volume CR %s looks abandoned but its binding intent cannot be proven: %s", volume.Name, why),
+		"abandoned CR sweep: unproven binding intent; report-only", "claim", claim)
+	if recorder != nil {
+		recorder.Eventf(volume, corev1.EventTypeWarning, "AbandonedVolumeCrIntentUnproven",
+			"Volume CR %s has neither its claim %s nor a PersistentVolume and the absence record has aged, but its %s binding intent cannot be proven: %s. "+
+				"The sweep will not delete it - if its PersistentVolume was deleted to keep the data (Retain policy, docs/1 \"Keeping a Retain volume\"), recreate that PersistentVolume under the recorded volume handle now to keep the volume permanently; if the volume is genuinely abandoned, set the annotation %s=%s on the Volume CR to re-arm the reclamation",
+			volume.Name, claim, config.PvObservationAnnotation, why,
+			config.PvObservationAnnotation, config.PvObservationAdminValue)
+	}
+}
+
 // parseClaimRef extracts the claiming PVC ("namespace/name") from a Volume CR,
 // returning "" when the annotation is absent or malformed (which makes the CR
 // off-limits for reclamation).
@@ -325,6 +549,12 @@ func stampPvObserved(
 // Retain volume" tells operators to recreate it under the recorded handle).
 // It reports whether the stamp was written, so the reconcile can refresh its
 // copy of the CR before continuing to work on it.
+//
+// It deliberately does NOT write anything when the PV is absent: absence is
+// only worth recording where the reclamation will have to judge it (the
+// sweep's record/wait passes, issue #568), and stamping from every reconcile
+// would rewrite pending provisioning CRs as fast as the resulting watch
+// events arrive.
 func observePersistentVolumeForReconcile(
 	ctx context.Context,
 	c client.Client,
@@ -586,17 +816,39 @@ func scanAbandonedVolumeCrs(ctx context.Context, c client.Client, recorder recor
 		// contradicts itself never deletes; an operator decides.
 		switch verdict, evidenceWhy := decideGoneEvidence(parseGoneEvidence(volume.Annotations, now)); verdict {
 		case reclaimRecord:
+			// Issue #568: a pass that keeps an abandonment candidate is
+			// itself an absence observation - advance the intent chain
+			// while the record ages, and turn an administrator's admin
+			// assertion into a fresh chain stamp.
+			advancePvObservation(ctx, c, volume.Name, now, log)
 			stampPvGoneSince(ctx, c, recorder, volume.Name, claim, now, log)
 			continue
 		case reclaimAmbiguous:
 			reportAmbiguousGoneEvidence(recorder, volume, claim, evidenceWhy, log)
 			continue
 		case reclaimWait:
+			advancePvObservation(ctx, c, volume.Name, now, log)
 			log.V(2).Info("abandoned CR sweep: waiting out the gone-since grace period",
 				"volume", volume.Name, "why", evidenceWhy)
 			continue
 		case reclaimProceed:
-			// aged durable intent: fall through to the pre-conditioned delete
+			// Issue #568 (DATA-01): the aged absence record proves only
+			// SINCE WHEN the driver has been seeing claim and PV gone.  A
+			// Retain PV that lived and died entirely inside an operator
+			// outage produces exactly the same record as the leaked
+			// provisioning of issue #39 - and deleting it destroys kept
+			// data.  So the delete goes on only on top of a provable
+			// never-bound observation chain; everything else is
+			// report-only until an operator decides.  This pass writes
+			// nothing, keeping the delete preconditions below exactly as
+			// issue #308 established them.
+			intent := parseObservationEvidence(volume.Annotations, volume.CreationTimestamp.Time, now)
+			if provable, intentWhy := decideObservationIntent(intent); !provable {
+				reportUnprovenBindingIntent(recorder, volume, claim, intentWhy, log)
+				continue
+			}
+			// aged durable intent on a provable never-bound chain:
+			// fall through to the pre-conditioned delete
 		}
 
 		if reclaimAbandonedVolumeCr(ctx, c, recorder, log, volume, claim) {
