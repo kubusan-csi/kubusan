@@ -627,6 +627,35 @@ Diagnostics: `~/tmp/kubusan/vmrun-v0.22.1-rc1/artifacts/kubusan-suite-diagnostic
 | vm-migration-zero-eio | PASS (225 s) |
 | vm-snapshot-restore / vm-snapshot-restore-block | PASS (223 s / 232 s) |
 
+## Latest full acceptance — v0.25.10 on OpenShift 5.0 (2026-12-23)
+
+First full-suite acceptance on **OpenShift 5.0.5** (K8s 1.36.7, RHCOS 10.2,
+kernel 6.12 el10), 3 bare-metal masters with OpenShift Virtualization (CDI
+4.18), thin mode on a shared 200 GiB LUN (VG `test-vg2`), driver deployed by
+the suite itself; image v0.25.10.  Result: **31 PASS / 2 FAIL / 6 SKIP** of 39.
+
+- All container-workload tests pass (RWO/RWX mount+block lifecycles, node
+  handoffs, fs variants, fsgroup, resize online/offline/rwx, snapshots incl.
+  cross-node and fs, clone, quota, reuse, two-SC, autoextend).
+- VM canon passes the hard paths: boot-reattach, clone (+meta-extend),
+  live-migration, migration-trio-integrity, snapshot-restore (fs and block),
+  node-agent and controller failure tests.
+- `nbd-pod-restart` passes without any `KubuSanConfig` (default NBD path).
+- SKIPs are feature-gated by design: csi-sanity (test-image gate), migrate,
+  mount-rwx, nbdexport, rwx-handoff, thinpoollv.
+
+FAILs, both tracked:
+
+| Test | Disposition |
+| --- | --- |
+| vm-migration-zero-eio | silent log-line loss adjacent to a reality-sync AUTO-REPAIR table reload — product issue [#596](https://github.com/kubusan-csi/kubusan/issues/596) |
+| vm-hotplug | CDI 4.18 rejects the hotplug path with "VMI ... is owned by a VM" — under investigation (test-path vs. new CDI behaviour) |
+
+Install-path note for OCP 5: OLM ships without the OCP 4 OperatorGroup
+shortcuts; a dedicated namespace + OperatorGroup is required, and the
+operator is not yet in the OCP 5 catalog feeds (submission pending).  See
+docs/5 for the OLMv0 recipe.
+
 ## Latest full acceptance — v0.21.0 (2026-12-12, image v0.21.0-rc3)
 
 **Verdict: GREEN.** Full canon on the ocp4bm trio — `tests/run.sh ...
