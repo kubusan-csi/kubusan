@@ -3,6 +3,26 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+### Fixed
+
+- **A late provisioning retry cannot wedge a recreated volume**: the
+  sanity-suite hang where a `CreateVolume` never returned - a thin
+  pool's lvcreate retry landed after the deletion flow had removed
+  thin LV and pool, the provisioner recreated the Volume CR under the
+  same name, and the deletion tail's lvremove-by-name then tore out
+  the pool the recreated CR's Available condition pointed at - is
+  closed by fencing both passes against the CR generation (UID): the
+  create pass contradicts its object against the API server before
+  lvcreate and stamps Available only on its own generation, every
+  pool LV carries its creator's generation tag (adopted pools are
+  re-stamped before Available), and the deletion tail refuses both to
+  lvremove an LV whose tags prove a newer generation and to strip a
+  successor's finalizer. Deterministic race tests replay the lab
+  timeline: the old request can neither poison nor remove its
+  replacement, which reaches Ready on its own (issue #548).
+
 ## v0.25.10 — 2026-12-21
 
 Data-integrity and status-truth release: an unobserved Retain volume

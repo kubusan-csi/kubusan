@@ -283,30 +283,74 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 func (r *ThinPoolLvNodeReconciler) ensurePoolLvCreated(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) error {
 	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
 
+	// Issue #548: contradict the object against the API server BEFORE
+	// touching storage. A create pass that lags a delete+recreate of the
+	// same name (informer lag, slow lvcreate, error-backoff retry) would
+	// otherwise re-create a pool the deletion flow has just removed -
+	// the lab's 18:05:06 late lvcreate. The successor CR owns its own
+	// create and the deletion tail owns the storage, so a pass whose
+	// generation is gone (deleted, recreated under a new UID) aborts
+	// without issuing lvcreate.
+	live, err := r.createGenerationLive(ctx, thinPoolLv)
+	if err != nil {
+		return err
+	}
+	if !live {
+		log.Info("pool create pass overtaken by deletion or recreation of the ThinPoolLv; not creating the pool LV")
+		return nil
+	}
+
 	if controllerutil.AddFinalizer(thinPoolLv, config.Finalizer) {
 		if err := r.Update(ctx, thinPoolLv); err != nil {
 			return err
 		}
 	}
 
+	// Issue #548: the LV is born carrying this CR generation's tag, so
+	// any later pass - including the deletion tail of a superseded
+	// generation - can prove at command time whose pool the name holds.
+	genTag := commands.LvGenerationTag(string(thinPoolLv.UID))
+
 	log.Info("creating thin pool LV", "pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
-	if _, err := commands.LvmLvCreateIdempotent(
+	output, err := commands.LvmLvCreateIdempotent(
 		"",
 		"--devicesfile", thinPoolLv.Spec.VgName,
+		"--addtag", genTag,
 		"--activate", "n",
 		"--type", "thin-pool",
 		"--metadataprofile", config.LvmProfileName,
 		"--name", thinPoolLv.Name,
 		"--size", fmt.Sprintf("%db", thinPoolLv.Spec.SizeBytes),
 		thinPoolLv.Spec.VgName,
-	); err != nil {
+	)
+	if err != nil {
 		return err
+	}
+	if strings.Contains(string(output.Combined), "already exists") {
+		// Adoption: the pool was created by an earlier pass or another
+		// node - possibly under a different CR generation. Stamp OUR
+		// generation tag (idempotent) before Available claims the LV, so
+		// a superseded tail's pre-remove identity check recognises this
+		// pool as the successor's and keeps its lvremove away.
+		if err := commands.LvmLvAddTag(thinPoolLv.Spec.VgName, thinPoolLv.Name, genTag); err != nil {
+			return err
+		}
 	}
 
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &v1alpha1.ThinPoolLv{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(thinPoolLv), fresh); err != nil {
 			return client.IgnoreNotFound(err)
+		}
+		// Issue #548: stamp only the generation this pass created the
+		// pool for. A delete+recreate landing after the pre-check must
+		// not let the successor inherit Available=True from a create it
+		// never performed - that stamp is precisely what wedged the lab:
+		// Available=True gated off the successor's own ensurePoolLvCreated
+		// while the deletion tail removed the LV the stamp pointed at.
+		if fresh.UID != thinPoolLv.UID || fresh.DeletionTimestamp != nil {
+			log.Info("not stamping Available: the ThinPoolLv is no longer the generation this create pass started from")
+			return nil
 		}
 		if meta.IsStatusConditionTrue(fresh.Status.Conditions, v1alpha1.ThinPoolLvConditionAvailable) {
 			return nil
@@ -341,12 +385,29 @@ func (r *ThinPoolLvNodeReconciler) removePoolLvIfUnused(ctx context.Context, thi
 		return nil
 	}
 
-	log.Info("removing thin pool LV", "pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
-	if _, err := commands.LvmLvRemoveIdempotent(
-		"--devicesfile", thinPoolLv.Spec.VgName,
-		fmt.Sprintf("%s/%s", thinPoolLv.Spec.VgName, thinPoolLv.Name),
-	); err != nil {
-		return err
+	// Issue #548: the name may no longer hold THIS generation's LV. The
+	// provisioning race recreates a deleted pool under the same name
+	// (late lvcreate of a lagging pass, then a recreated CR); removing
+	// by name here would tear out the LV the successor's Available
+	// condition points at - the wedge. Every pool created after #548
+	// carries its CR generation's tag, and ensurePoolLvCreated stamps it
+	// onto adopted pools too, so a foreign generation tag positively
+	// identifies a successor's LV: keep it on storage (the successor
+	// owns it; an unreferenced one goes to the orphan scan). Absence of
+	// foreign-generation evidence - legacy LV, unreadable query, LV
+	// already gone - keeps the historic idempotent lvremove.
+	tags, tagsErr := commands.LvmLvGetTags(thinPoolLv.Spec.VgName, thinPoolLv.Name)
+	if tagsErr == nil && commands.LvCarriesForeignGeneration(tags, string(thinPoolLv.UID)) {
+		log.Info("keeping the pool LV on storage: it carries the generation tag of a newer ThinPoolLv",
+			"pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
+	} else {
+		log.Info("removing thin pool LV", "pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
+		if _, err := commands.LvmLvRemoveIdempotent(
+			"--devicesfile", thinPoolLv.Spec.VgName,
+			fmt.Sprintf("%s/%s", thinPoolLv.Spec.VgName, thinPoolLv.Name),
+		); err != nil {
+			return err
+		}
 	}
 
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -354,11 +415,41 @@ func (r *ThinPoolLvNodeReconciler) removePoolLvIfUnused(ctx context.Context, thi
 		if err := r.Get(ctx, client.ObjectKeyFromObject(thinPoolLv), fresh); err != nil {
 			return client.IgnoreNotFound(err)
 		}
+		// Issue #548: release the finalizer only on the generation this
+		// teardown pass started from. The key may already resolve to a
+		// recreated successor; stripping ITS finalizer would let a later
+		// delete remove it without its own teardown.
+		if fresh.UID != thinPoolLv.UID {
+			log.Info("not releasing the finalizer: the ThinPoolLv key now holds a different generation")
+			return nil
+		}
 		if !controllerutil.RemoveFinalizer(fresh, config.Finalizer) {
 			return nil
 		}
 		return r.Update(ctx, fresh)
 	})
+}
+
+// createGenerationLive reports whether the ThinPoolLv behind
+// thinPoolLv's key is still the very generation this pass read AND is
+// not marked for deletion - the issue #548 contradiction check before
+// lvcreate. It reads straight from the API server where an APIReader is
+// configured (the updateActivationStatus convention): the check must
+// not be answered from the very informer cache the race lags. A
+// vanished object reads back as not-live.
+func (r *ThinPoolLvNodeReconciler) createGenerationLive(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) (bool, error) {
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	live := &v1alpha1.ThinPoolLv{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(thinPoolLv), live); err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return live.UID == thinPoolLv.UID && live.DeletionTimestamp == nil, nil
 }
 
 // poolShouldBeActiveHere reports whether the thin pool must be active on
