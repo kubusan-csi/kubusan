@@ -332,3 +332,37 @@ func TestVgNotFoundText(t *testing.T) {
 		}
 	}
 }
+
+// TestLvGenerationTags pins the issue #548 same-name generation fence:
+// the tag names the creating CR generation, and only a FOREIGN
+// generation tag proves a successor owns the LV. Absence of a generation
+// tag (legacy LVs) must not read as a successor, or every pre-#548 pool
+// would become undeletable.
+func TestLvGenerationTags(t *testing.T) {
+	own := LvGenerationTag("aaaa-1")
+	if !strings.HasPrefix(own, "kubusan.io/gen-") {
+		t.Errorf("unexpected tag shape %q", own)
+	}
+	other := LvGenerationTag("bbbb-2")
+	if own == other {
+		t.Fatal("generations must produce distinct tags")
+	}
+
+	cases := []struct {
+		name    string
+		tags    []string
+		foreign bool
+	}{
+		{"own tag", []string{ManagedTag, own}, false},
+		{"foreign tag", []string{ManagedTag, other}, true},
+		{"own and foreign (adopted pool, both stamps present)", []string{ManagedTag, own, other}, true},
+		{"legacy managed-only", []string{ManagedTag}, false},
+		{"empty", nil, false},
+		{"unrelated tags", []string{"foo", "kubusan.io/binding=x"}, false},
+	}
+	for _, tc := range cases {
+		if got := LvCarriesForeignGeneration(tc.tags, "aaaa-1"); got != tc.foreign {
+			t.Errorf("%s: LvCarriesForeignGeneration(%q) = %v, want %v", tc.name, tc.tags, got, tc.foreign)
+		}
+	}
+}

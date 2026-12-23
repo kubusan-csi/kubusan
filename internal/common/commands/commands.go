@@ -1695,6 +1695,39 @@ func LvCarriesOwnershipTag(tags []string, binding string) bool {
 	return binding != "" && slices.Contains(tags, bindingTag(binding))
 }
 
+// generationTagPrefix marks the per-generation ownership tags of issue
+// #548. ManagedTag proves an LV is the driver's, but NOT which request
+// for the SAME volume name created it - exactly the hole the
+// delete/recreate provisioning race needs. A generation tag names the
+// UID of the CR generation that created the LV.
+var generationTagPrefix = config.Domain + "/gen-"
+
+// LvGenerationTag is the ownership tag stamping an LV as created by a
+// specific CR generation (pass the object's UID). Unlike ManagedTag -
+// shared by every generation of a name - it fences same-name
+// generations: a superseded delete or create pass can prove at command
+// time that the on-disk LV is no longer the one its own CR generation
+// produced (issue #548).
+func LvGenerationTag(generation string) string {
+	return generationTagPrefix + munge(generation)
+}
+
+// LvCarriesForeignGeneration reports whether the tags read from an LV
+// positively prove it belongs to a DIFFERENT KubuSAN generation than
+// the given one: any generation tag that is not the caller's. The
+// ABSENCE of a generation tag is not proof of a successor - LVs created
+// before issue #548 carry none - so callers keep their legacy behaviour
+// unless the storage names another generation.
+func LvCarriesForeignGeneration(tags []string, generation string) bool {
+	own := LvGenerationTag(generation)
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, generationTagPrefix) && tag != own {
+			return true
+		}
+	}
+	return false
+}
+
 // Call lvcreate, and filter out errors if device is already removed.
 //
 // The suppression is gated on a fresh authoritative query (issue #307,
