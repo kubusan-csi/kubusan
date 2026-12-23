@@ -96,7 +96,7 @@ Filesystem-mode tests create their PVCs through `ksan-create-fs-volume`
 | Environment | StorageClass used |
 |---|---|
 | (nothing) | `kubusan-$mode` — ext4 (the driver default) |
-| `KUBUSAN_FSTYPE=xfs` | `kubusan-xfs`, created on demand if missing, with `csi.storage.k8s.io/fstype: xfs` on the same volume group as `kubusan-$mode` |
+| `KUBUSAN_FSTYPE=xfs` | `kubusan-$mode-xfs` (per mode: `kubusan-thin-xfs` / `kubusan-linear-xfs`), created on demand with the suite's mode and `csi.storage.k8s.io/fstype: xfs` on the same volume group as `kubusan-$mode`; a pre-existing class is reused only when mode, fstype AND volume group all match, otherwise it is recreated (issue #561) |
 | `KUBUSAN_FS_SC=<name>` | the named class verbatim (escape hatch) |
 
 So the whole Filesystem area — `fs-mount-rwo`, `fs-consecutive-nodes`,
@@ -157,16 +157,16 @@ A documented StorageClass example for xfs lives in
 
 | Test | Purpose | Modes | StorageClass(es) | Runner |
 |---|---|---|---|---|
-| t/fs-consecutive-nodes.sh | Mount one FS volume in turn from every node (activation-leak check for filesystem mode); counts the per-node marker file at each mount. | Linear, Thin | kubusan-\<mode\>; xfs: yes → kubusan-xfs | Suite |
-| t/fs-fsgroup.sh | Root-created files on an FS volume keep the right group after re-mounting with `fsGroup: 107` (unprivileged pod). | Linear, Thin | kubusan-\<mode\>; xfs: yes → kubusan-xfs | Suite |
-| t/fs-mount-rwo.sh | One FS volume per node, mounted in parallel; one container writes Direct-IO while a second (`mkdir-container`) continuously creates and removes a directory + file on the same mount — metadata stress against the Direct-IO path. | Linear, Thin | kubusan-\<mode\>; xfs: yes → kubusan-xfs | Suite |
+| t/fs-consecutive-nodes.sh | Mount one FS volume in turn from every node (activation-leak check for filesystem mode); counts the per-node marker file at each mount. | Linear, Thin | kubusan-\<mode\>; xfs: yes → kubusan-\<mode\>-xfs | Suite |
+| t/fs-fsgroup.sh | Root-created files on an FS volume keep the right group after re-mounting with `fsGroup: 107` (unprivileged pod). | Linear, Thin | kubusan-\<mode\>; xfs: yes → kubusan-\<mode\>-xfs | Suite |
+| t/fs-mount-rwo.sh | One FS volume per node, mounted in parallel; one container writes Direct-IO while a second (`mkdir-container`) continuously creates and removes a directory + file on the same mount — metadata stress against the Direct-IO path. | Linear, Thin | kubusan-\<mode\>; xfs: yes → kubusan-\<mode\>-xfs | Suite |
 
 ## 3. Expansion
 
 | Test | Purpose | Modes | StorageClass(es) | Runner |
 |---|---|---|---|---|
-| t/fs-resize-offline.sh | Offline expansion of an unattached FS volume; kubelet defers the file-system growth to the next mount (FileSystemResizePending) — a fresh pod sees the grown FS with all data. | Thin | kubusan-\<mode\>; xfs: yes → kubusan-xfs | Suite |
-| t/fs-resize-rwo.sh | Online expansion of a mounted FS volume; the FS grows with the device, data stays bit-exact, `findmnt` reports the requested fstype. | Thin | kubusan-\<mode\>; xfs: yes → kubusan-xfs | Suite |
+| t/fs-resize-offline.sh | Offline expansion of an unattached FS volume; kubelet defers the file-system growth to the next mount (FileSystemResizePending) — a fresh pod sees the grown FS with all data. | Thin | kubusan-\<mode\>; xfs: yes → kubusan-\<mode\>-xfs | Suite |
+| t/fs-resize-rwo.sh | Online expansion of a mounted FS volume; the FS grows with the device, data stays bit-exact, `findmnt` reports the requested fstype. | Thin | kubusan-\<mode\>; xfs: yes → kubusan-\<mode\>-xfs | Suite |
 | t/resize-offline.sh | Offline resize of an unused block volume (32→64Mi); the pod sees the new size and the extension stays zero-initialised (no data leak after a later mkfs). | Linear, Thin | kubusan-\<mode\> | Suite |
 | t/resize-rwo.sh | Online resize of a mounted block volume (64→128Mi) without exposing uninitialised data. | Thin | kubusan-\<mode\> | Suite |
 | t/resize-rwx.sh | Online resize of an RWX block volume mounted from several nodes; after a pod exits, the activation (plus NBD export) migrates cleanly to a remaining node (≥ 2 nodes). | Thin | kubusan-\<mode\> | Suite |
@@ -178,7 +178,7 @@ A documented StorageClass example for xfs lives in
 | t/clone.sh | CSI clone of a filled thin volume via PVC dataSource into a PVC of the suite class; data bit-exact, source and target independent (isolation via assert_differ, issue #559). | Linear, Thin | source kubusan-thin (imperative `mode=thin`); target kubusan-\<mode\> | Suite |
 | t/snapshot.sh | Create/delete/re-create a snapshot and clone volume 2 from volume 1's snapshot; the target keeps the data, independent check (isolation via assert_differ, issue #559). | Linear, Thin | source kubusan-thin (imperative `mode=thin`); target kubusan-\<mode\> | Suite |
 | t/snapshot-cross-node.sh | Consume a snapshot taken on node A on node B; sparse restore leaves never-written regions unprovisioned (read as zeros), source and target independent. | Thin | kubusan-thin (hardcoded) | Suite |
-| t/snapshot-fs.sh | Snapshot of a mounted FS volume (crash-consistent, issue #85) and restore while the source keeps running — on xfs thanks to the regenerated FS UUID of the copy at first staging. | Thin | kubusan-\<mode\> (source) + `ksan-fs-sc` (restore); xfs: yes → kubusan-xfs | Suite |
+| t/snapshot-fs.sh | Snapshot of a mounted FS volume (crash-consistent, issue #85) and restore while the source keeps running — on xfs thanks to the regenerated FS UUID of the copy at first staging. | Thin | kubusan-\<mode\> (source) + `ksan-fs-sc` (restore); xfs: yes → kubusan-\<mode\>-xfs | Suite |
 
 ## 5. RWX & NBD
 
@@ -292,6 +292,7 @@ otherwise SKIP); DataVolumes are created via `ksan-vm-dv` on
 | lib/eligibility_test.sh | Offline unit tests of the shared eligibility engine and the release verdicts of issue #562: one engine for both runners, SKIP as return code 77 (the old `exit 77` killed the classic runner mid-catalog), mixed eligible/ineligible selections, broken attribute lines as harness errors, deferral while cluster state is unknowable, and the verdict table — all-skipped ⇒ 78 (with the `KSAN_ALLOW_ALL_SKIPPED` opt-in), cancellation ⇒ 130, failures ⇒ 1, `KSAN_ACCEPT_MIN_COMPLETED` acceptance minimum. | offline selftest (`bash tests/lib/eligibility_test.sh`) |
 | lib/workload-ready_test.sh | Offline unit tests of the identity-checked readiness predicates of issue #562 with a fake-kubectl stub: the five expected operand identities must each exist and pass checked reads — API errors, missing/partial workloads, stale `observedGeneration`, insufficient Ready counts, incomplete status, missing `kubusan.io` CSINode registration all fail closed; the registration check is optional without node identity (unset/empty `NODES`). | offline selftest (`bash tests/lib/workload-ready_test.sh`) |
 | lib/logs_test.sh | Offline unit tests of the log stamping helpers of issue #580: every `__log*` helper must return 0 with a dot-decimal stamp — on comma-decimal locales the unpinned `printf '%6.1f'` returned 1 and, under the runner's `errexit`, aborted every failure/cancel/verdict path with rc 1 (the #562 verdicts 78/80/130 and the guard's infra verdict 3 could never fire); comma-locale cases self-skip when no `de_DE` locale is installed. | offline selftest (`bash tests/lib/logs_test.sh`) |
+| lib/fs_sc_test.sh | Offline matrix selftests of the `ksan-fs-sc` StorageClass selector of issue #561 with a fake-kubectl stub: the xfs fixture is per mode (`kubusan-$mode-xfs`) and carries the suite's mode (a Linear run must never exercise a Thin fixture); a pre-existing class is reused only on an exact mode+fstype+volume-group match and replaced otherwise; stdout is exactly the one-line class name (the old `ksan-stage`/`kubectl create` output leaked into `$(ksan-fs-sc)` and produced invalid PVC YAML — rendered PVC/StorageClass YAML is validated with PyYAML). | offline selftest (`bash tests/lib/fs_sc_test.sh`; needs python3+PyYAML) |
 | deployers/render_test.sh | Offline render assertions over the kustomize install trees (issue #323): volume-only base without any VolumeSnapshotClass or csi-snapshotter sidecar; deploy/snapshots, deploy/openshift, deploy/devel and config/operator all carry the class (and the first and last the sidecar). | offline selftest (`bash tests/deployers/render_test.sh`; needs kubectl for `kubectl kustomize`) |
 | kubevirt/guest_console.py · kubevirt/lib.sh | Infrastructure: pexpect serial-console runner (the canonical in-guest verifier), VM test helpers (`ksan-vm-*`, incl. `ksan-vm-migrate-to`). | — |
 | t/lib/ — crash.sh · vm-hygiene.sh · consecutive-nodes-common.sh | Shared test bodies: the hard-crash machinery (used by both external failure tests), the VM migration hygiene probes, and the shared consecutive-nodes body. | — |
