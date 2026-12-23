@@ -168,6 +168,17 @@ export -f ksan-create-rwx-volume
 # mode's class (which formats ext4); set KUBUSAN_FSTYPE (currently ext4
 # or xfs) to select a class created on demand with that file system
 # type, or KUBUSAN_FS_SC to name a class directly.
+#
+# Issue #561, two failure modes this function must not repeat:
+#   * The on-demand fixture is named per mode (kubusan-$mode-$fstype)
+#     and carries the suite's mode, so a Linear run can never reuse a
+#     Thin fixture class.  An existing same-named class is reused only
+#     when its mode, fstype AND volume group all match; a conflicting
+#     (stale or foreign) class is replaced, never silently exercised.
+#   * Callers expand $(ksan-fs-sc) directly into PVC YAML heredocs, so
+#     all progress (ksan-stage) and kubectl create/delete confirmations
+#     go to stderr: stdout carries exactly the one-line class name.
+# Verified offline by tests/lib/fs_sc_test.sh.
 ksan-fs-sc() {
     if [[ -n "${KUBUSAN_FS_SC:-}" ]]; then
         echo "$KUBUSAN_FS_SC"
@@ -180,14 +191,32 @@ ksan-fs-sc() {
         return
     fi
 
-    local sc="kubusan-$fstype"
-    if ! kubectl get storageclass "$sc" --ignore-not-found | grep -q "$sc"; then
-        # Derive the volume group from the mode's own class so this
-        # works on kcli and external clusters alike.
-        local vg
-        vg="$(kubectl get storageclass "kubusan-$mode" -o jsonpath='{.parameters.lvmVolumeGroup}')"
-        ksan-stage "Creating StorageClass \"$sc\" ($fstype on volume group $vg)..."
-        kubectl create -f - <<EOF
+    local sc="kubusan-$mode-$fstype"
+    local sc_mode="${mode^}"
+
+    # Derive the volume group from the mode's own class so this
+    # works on kcli and external clusters alike.
+    local vg
+    vg="$(kubectl get storageclass "kubusan-$mode" -o jsonpath='{.parameters.lvmVolumeGroup}')"
+
+    # Identity of the class as it exists (empty when absent), compared
+    # as one string: mode + fstype + vg must ALL match to reuse.
+    local present have want
+    present="$(kubectl get storageclass "$sc" --ignore-not-found)"
+    have=""
+    if [[ -n "$present" ]]; then
+        have="mode=$(kubectl get storageclass "$sc" -o jsonpath='{.parameters.mode}') fstype=$(kubectl get storageclass "$sc" -o jsonpath='{.parameters["csi.storage.k8s.io/fstype"]}') vg=$(kubectl get storageclass "$sc" -o jsonpath='{.parameters.lvmVolumeGroup}')"
+    fi
+    want="mode=$sc_mode fstype=$fstype vg=$vg"
+
+    if [[ "$have" != "$want" ]]; then
+        if [[ -n "$have" ]]; then
+            ksan-stage "Recreating StorageClass \"$sc\" (found $have, want $want)..." >&2
+            kubectl delete storageclass "$sc" --ignore-not-found >&2
+        else
+            ksan-stage "Creating StorageClass \"$sc\" ($fstype $sc_mode on volume group $vg)..." >&2
+        fi
+        kubectl create -f - >&2 <<EOF
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -195,7 +224,7 @@ metadata:
 provisioner: kubusan.io
 parameters:
   lvmVolumeGroup: $vg
-  mode: Thin
+  mode: $sc_mode
   csi.storage.k8s.io/fstype: $fstype
 allowVolumeExpansion: true
 EOF
