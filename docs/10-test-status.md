@@ -649,7 +649,7 @@ FAILs, both tracked:
 | Test | Disposition |
 | --- | --- |
 | vm-migration-zero-eio | silent log-line loss adjacent to a reality-sync AUTO-REPAIR table reload — product issue [#596](https://github.com/kubusan-csi/kubusan/issues/596) |
-| vm-hotplug | CDI 4.18 rejects the hotplug path with "VMI ... is owned by a VM" — under investigation (test-path vs. new CDI behaviour) |
+| vm-hotplug | KubeVirt v1.9 (OpenShift Virtualization 5.x) rejects ephemeral hotplug for VM-owned VMIs; the test gained a declarative-hotplug fallback (PR #598) and passes on OCP 5 (272 s) |
 
 Install-path note for OCP 5: OLM ships without the OCP 4 OperatorGroup
 shortcuts; a dedicated namespace + OperatorGroup is required, and the
