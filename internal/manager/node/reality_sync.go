@@ -222,13 +222,20 @@ func lvmLvGone(err error, output []byte) bool {
 // growing the backing LV, keeping the resize-before-table ordering) and the
 // caller must treat the device as new so dm.Create rebuilds it and the stale
 // block-staging symlink handling runs.
+//
+// When it instead reports repairInPlace, AUTO-REPAIR left a wedged device
+// that somebody is holding open on this node and the attach flow must heal
+// it with an in-place table reload -- and that reload MUST then go through
+// dm.RepairReloadTables (issue #596 flush-before-table rule: a flushing
+// suspend precedes every table swap, or writeback the consumer was already
+// told "OK" about dies silently).  The two flags are mutually exclusive.
 func realitySyncLower(
 	ctx context.Context,
 	volume *v1alpha1.Volume,
 	thinLvName string,
 	recordedBytes int64,
 	opts realitySyncOptions,
-) (tornDown bool, err error) {
+) (tornDown bool, repairInPlace bool, err error) {
 	log := log.FromContext(ctx).WithValues(
 		"nodeName", config.LocalNodeName, "lv", volume.Spec.VgName+"/"+thinLvName)
 
@@ -242,7 +249,7 @@ func realitySyncLower(
 	// rebuild from -- the LV is activated elsewhere.
 	status, err := dm.GetStatus(ctx, volume.Name)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	in := lowerSyncInput{
 		DeviceExists:     status.Exists,
@@ -258,7 +265,7 @@ func realitySyncLower(
 		lvSize, err := commands.LvmSize(volume.Spec.VgName, thinLvName)
 		if err != nil {
 			if !lvmLvGone(err, nil) {
-				return false, err
+				return false, false, err
 			}
 		} else {
 			in.LvPresent = true
@@ -286,18 +293,18 @@ func realitySyncLower(
 					"recordedBytes", recordedBytes, "statusBytes", volume.Status.SizeBytes)
 			}
 		}
-		return false, nil
+		return false, false, nil
 
 	case actionResizeThenTable:
 		// Healthy device over a lagging LV: nothing to do here.  The
 		// ensureThinLvSize call on the normal path runs before every table
 		// load/resume, so the resize-before-table ordering holds.
-		return false, nil
+		return false, false, nil
 
 	case actionWait:
 		log.Info("reality-sync: dm device is wedged but the backing LV is gone; waiting",
 			"suspended", status.Suspended, "zeroTable", status.ZeroTable)
-		return false, util.NewWatchPending("waiting for backing LV before dm device rebuild")
+		return false, false, util.NewWatchPending("waiting for backing LV before dm device rebuild")
 
 	case actionRebuild:
 		// Loud: this is the automated version of the manual lvresize +
@@ -311,7 +318,7 @@ func realitySyncLower(
 		// resumable onto the LV at the demanded size.
 		if _, err := ensureThinLvSize(ctx, volume.Spec.VgName, thinLvName, recordedBytes, volume.Spec.SizeBytes); err != nil {
 			log.Error(err, "reality-sync: AUTO-REPAIR failed to grow backing LV before rebuild")
-			return false, err
+			return false, false, err
 		}
 
 		// NEVER tear down a device somebody is using.
@@ -326,10 +333,17 @@ func realitySyncLower(
 		// place, which heals a wedge without disturbing anyone holding it
 		// open.  An unreadable open count means uncertainty, and
 		// uncertainty means somebody may be holding the volume.
+		//
+		// Issue #596: the in-place reload that replaces the teardown here
+		// runs on a device whose queue may still hold writes the consumer
+		// was acknowledged for.  It must NOT be a bare load + resume
+		// --noflush -- report repairInPlace so the caller reloads through
+		// dm.RepairReloadTables, which fronts every table swap with a
+		// flushing suspend (dmsetup suspend without --noflush).
 		if open, err := dm.OpenCount(volume.Name); err != nil || open > 0 {
 			log.Info("reality-sync: AUTO-REPAIR leaving the wedged device in place, it is open on this node; reloading its tables in place instead",
 				"openCount", open, "openCountError", fmt.Sprint(err))
-			return false, nil
+			return false, true, nil
 		}
 		if err := dm.Remove(ctx, volume.Name); err != nil {
 			// Issue #58: a live consumer can pin the dm stack (kubelet
@@ -339,12 +353,20 @@ func realitySyncLower(
 			// caller's create/resume flow loads the correct linear table
 			// onto the existing device in place, which heals the wedge
 			// without disturbing anyone holding it open.
+			//
+			// Issue #596: a remove that fails EBUSY raced an opener onto
+			// a device that was closed at probe time -- its queue can
+			// hold acknowledged writeback right now, so this fallback
+			// takes the same flush-before-table reload as the open
+			// branch above.  (A remove that SUCCEEDS needs no flush
+			// here: dmsetup's own remove ioctl suspends and waits for
+			// in-flight I/O before it destroys anything.)
 			log.Error(err, "reality-sync: AUTO-REPAIR could not remove the wedged dm device; reloading its tables in place instead")
-			return false, nil
+			return false, true, nil
 		}
-		return true, nil
+		return true, false, nil
 
 	default:
-		return false, nil
+		return false, false, nil
 	}
 }
