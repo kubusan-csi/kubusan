@@ -283,7 +283,7 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 	// dm.Resume at the bottom of this function is the one atomic
 	// load + resume --noflush swap that moves the open device onto the
 	// local LV, and it runs as soon as the activation is recorded.
-	tornDown, syncErr := realitySyncLower(ctx, volume, thinLvName, sizeBytes, realitySyncOptions{
+	tornDown, repairInPlace, syncErr := realitySyncLower(ctx, volume, thinLvName, sizeBytes, realitySyncOptions{
 		NbdClient:        nodes[0] != config.LocalNodeName,
 		HandoffPending:   nodes[0] == config.LocalNodeName && !isThinLvActiveOnLocalNode(thinPoolLv, thinLvName),
 		ExpansionPending: thinLvStatus.SizeBytes > volume.Status.SizeBytes,
@@ -387,7 +387,18 @@ func (r *VolumeNodeReconciler) reconcileThinAttaching(ctx context.Context, volum
 		sizeBytes = clientSize
 	}
 	log.Info("Device ready to attach", "device", device)
-	if err := dm.Resume(ctx, volume.Name, sizeBytes, device); err != nil {
+	// Issue #596 flush-before-table rule: AUTO-REPAIR's in-place reload
+	// heals a device that is wedged AND open -- its queue can still hold
+	// writes the consumer was acknowledged for.  That reload must not be
+	// the bare load + resume --noflush of dm.Resume (which correctly
+	// assumes a prior flushing Suspend() that a crash-wedged stack never
+	// had); RepairReloadTables fronts each table swap with a flushing
+	// suspend so those writes land instead of vanishing without EIO.
+	if repairInPlace {
+		if err := dm.RepairReloadTables(ctx, volume.Name, sizeBytes, device, volume.Spec.Type.Block != nil); err != nil {
+			return err
+		}
+	} else if err := dm.Resume(ctx, volume.Name, sizeBytes, device); err != nil {
 		return err
 	}
 	// KSA-05 (issue #300): the resume above reloaded both dm tables, and a

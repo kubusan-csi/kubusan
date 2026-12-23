@@ -180,7 +180,87 @@ func Suspend(ctx context.Context, name string, skipSync bool) error {
 	return nil
 }
 
+// RepairReloadTables reloads both tables onto devPath/sizeBytes on a device
+// that may be OPEN with writeback still pending against its old table.  It
+// replaces Resume() in the repair paths (reality-sync AUTO-REPAIR's in-place
+// reload of a wedged-open device, issue #596).
+//
+// The flush-before-table rule (issue #596): every table swap on a device that
+// can still have writes acknowledged-but-unlanded MUST be preceded by a
+// flushing suspend -- dmsetup suspend WITHOUT --noflush; the flush is the
+// default.  A bare load + resume --noflush swaps the table underneath a queue
+// that was never drained: the writes the application was already told "OK"
+// about die silently -- no EIO ever reaches the guest (vm-migration-zero-eio
+// caught exactly this adjacent to an AUTO-REPAIR in-place reload).
+//
+// Resume() must not carry this obligation: its load + resume --noflush pair
+// is correct only because the normal flow guarantees a prior Suspend() that
+// flushed, or a same-backing-device size expansion.  A crash-wedged or
+// drain-transitioned stack breaks exactly that precondition -- dm.Suspend()
+// suspends the upper with --noflush, and a crash may have suspended (or
+// killed the flush of) either layer -- so the repair path establishes the
+// flush itself, in this order:
+//
+//  1. flushing suspend of the lower device: anything still in flight against
+//     the old backing path completes there before its table changes.  On a
+//     device that is already suspended the suspend is an accepted no-op and
+//     the deferred I/O it still holds replays onto the correct table in
+//     step 2.
+//  2. lower table reload + resume: the backing path becomes correct while the
+//     consumer's queue stays parked on the upper layer's suspended queue, so
+//     nobody can reach the half-repaired stack.
+//  3. flushing suspend of the upper device: the consumer's writeback queued
+//     behind that queue is now submitted -- through the ALREADY-corrected
+//     lower table, so it lands on the right backing device -- and completes
+//     before the upper's own table swap.
+//  4. upper table reload + resume: the consumer runs again on the repaired
+//     stack.
+//
+// skipSync mirrors Suspend(): pass true for block volumes so dmsetup keeps
+// its filesystem magic off a device with no file system on it.
+func RepairReloadTables(ctx context.Context, name string, sizeBytes int64, devPath string, skipSync bool) error {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	// 1. Flush the lower queue before its table moves (no --noflush here;
+	// --nolockfs because a mounted file system never lives on this layer --
+	// same choice Suspend() makes for the lower device).
+	if _, err := commands.DmsetupSuspendIdempotent(lowerName(name), "--nolockfs"); err != nil {
+		log.Error(err, "dm lower flushing suspend failed")
+		return err
+	}
+
+	// 2. Correct the backing path under the parked consumer.
+	if err := loadTable(lowerName(name), lowerTable(sizeBytes, devPath)); err != nil {
+		log.Error(err, "dm lower load failed")
+		return err
+	}
+
+	// 3. Drain the consumer's queued writeback through the corrected lower
+	// table before the upper table moves (no --noflush here, that is the
+	// whole point of this function).
+	args := []string{upperName(name)}
+	if skipSync {
+		args = append(args, "--nolockfs")
+	}
+	if _, err := commands.DmsetupSuspendIdempotent(args...); err != nil {
+		log.Error(err, "dm upper flushing suspend failed")
+		return err
+	}
+
+	// 4. Upper table + release the repaired stack.
+	if err := loadTable(upperName(name), upperTable(sizeBytes, name)); err != nil {
+		log.Error(err, "dm upper load failed")
+		return err
+	}
+	return nil
+}
+
 // Perform a load/resume pair of the given table into a given device.
+// Only called after the device's queue was flushed (by Suspend(), or by a
+// flushing suspend inside RepairReloadTables) or the backing device is
+// unchanged (size expansion); the resume --noflush here relies on that
+// (issue #596: repairing a possibly-busy device must go through
+// RepairReloadTables, not through a bare loadTable pair).
 func loadTable(device string, table string) error {
 	_, err := commands.Dmsetup("load", device, "--table", table)
 	if err != nil {

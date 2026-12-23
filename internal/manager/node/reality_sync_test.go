@@ -212,12 +212,18 @@ func TestRealitySyncLowerRebuildSequence(t *testing.T) {
 		fakeexec.Result{ExitCode: 0, Stdout: "3221225472"},
 	)
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, repairInPlace, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil {
 		t.Fatalf("realitySyncLower: %v", err)
 	}
 	if !tornDown {
 		t.Fatal("expected the wedged device to be reported as torn down")
+	}
+	// Issue #596: a device that tore down cleanly comes back brand new via
+	// Create + Resume -- no holder, no pending writeback, so the flushing
+	// repair reload is NOT its path.
+	if repairInPlace {
+		t.Error("a successful teardown must not also flag the in-place flushing reload")
 	}
 
 	order := fake.AllCalls()
@@ -259,7 +265,7 @@ func TestRealitySyncLowerRebuildWithoutResizeWhenSizeOk(t *testing.T) {
 		fakeexec.Result{ExitCode: 0, Stdout: "3221225472"},
 	)
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, _, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil || !tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (true, nil)", tornDown, err)
 	}
@@ -279,7 +285,7 @@ func TestRealitySyncLowerWaitsWhenLvGone(t *testing.T) {
 	)
 	fake.Add("lvm", 1, "Failed to find logical volume vg0/thin-pvc-1")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, _, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if tornDown {
 		t.Error("must not tear down over a missing LV")
 	}
@@ -296,7 +302,7 @@ func TestRealitySyncLowerAbsentDeviceIsNormalCreate(t *testing.T) {
 	fake.Add("dmsetup", 1, "Device kubusan-lower-pvc-1 not found.")
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, _, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil || tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) for normal create", tornDown, err)
 	}
@@ -314,7 +320,7 @@ func TestRealitySyncLowerAbsentDeviceDoesNotExistPhrasing(t *testing.T) {
 	fake.Add("dmsetup", 1, "Device does not exist.")
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, _, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil || tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil)", tornDown, err)
 	}
@@ -335,7 +341,7 @@ func TestRealitySyncLowerHealthyDeviceUntouched(t *testing.T) {
 	fake.Add("dmsetup", 0, "kubusan-lower-pvc-1: 0 6291456 linear /dev/mapper/vg0-thin--pvc--1 0")
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, _, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil || tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) for a healthy device", tornDown, err)
 	}
@@ -357,10 +363,16 @@ func TestRealitySyncLowerNbdClientLeavesTransitionInPlace(t *testing.T) {
 	)
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib,
+	tornDown, repairInPlace, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib,
 		realitySyncOptions{NbdClient: true})
 	if err != nil || tornDown {
-		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) during the NBD client transition", tornDown, err)
+		t.Fatalf("realitySyncLower = (%t, %v, %v), want (false, false, nil) during the NBD client transition", tornDown, repairInPlace, err)
+	}
+	// Issue #596: the NBD client transition is designed around a flushed
+	// suspend + plain in-place resume; flagging it for the flushing repair
+	// reload would pause a queue the #60 handshake already parked on purpose.
+	if repairInPlace {
+		t.Error("the NBD client transition must not select the flushing repair reload")
 	}
 	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
 		t.Errorf("the transition device must not be removed (live consumers cannot be re-bound):\n%s", calls)
@@ -384,10 +396,13 @@ func TestRealitySyncLowerExpansionPendingNoRebuild(t *testing.T) {
 	volume := wedgedVolume()
 	volume.Status.SizeBytes = 2 * gib // status lags the grown recorded blob size
 
-	tornDown, err := realitySyncLower(context.Background(), volume, "thin-pvc-1", 3*gib,
+	tornDown, repairInPlace, err := realitySyncLower(context.Background(), volume, "thin-pvc-1", 3*gib,
 		realitySyncOptions{ExpansionPending: true})
 	if err != nil || tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) while the expansion converges", tornDown, err)
+	}
+	if repairInPlace {
+		t.Error("the converging expansion's own in-place reload must not be rewritten into the flushing repair reload")
 	}
 	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
 		t.Errorf("no teardown allowed while an expansion is in flight:\n%s", calls)
@@ -413,9 +428,16 @@ func TestRealitySyncLowerBusyRemoveFallsBackToInPlaceReload(t *testing.T) {
 	// LV reality already matches the demanded size: no grow needed.
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, repairInPlace, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil {
 		t.Fatalf("a busy device must not wedge the reconcile: %v", err)
+	}
+	// Issue #596: falling back to an in-place reload on a device a consumer
+	// just opened means its queue can hold acknowledged writeback -- the
+	// caller must reload through dm.RepairReloadTables (flush-before-table),
+	// which this flag selects.
+	if !repairInPlace {
+		t.Error("busy-remove fallback must report repairInPlace so the reload flushes before every table swap")
 	}
 	if tornDown {
 		t.Error("remove failed, so the device must not be reported as torn down")
@@ -440,12 +462,18 @@ func TestRealitySyncLowerNeverRemovesOpenDevice(t *testing.T) {
 	)
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, repairInPlace, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil {
 		t.Fatalf("an open device must not wedge the reconcile: %v", err)
 	}
 	if tornDown {
 		t.Error("an open device must never be reported as torn down")
+	}
+	// Issue #596: the in-place reload of an OPEN wedged device is the exact
+	// path that swallowed acknowledged writeback; it must be flagged for the
+	// flushing reload, never for a bare load + resume --noflush.
+	if !repairInPlace {
+		t.Error("open-device rebuild must report repairInPlace so the caller flushes before each table swap")
 	}
 	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
 		t.Errorf("AUTO-REPAIR must not touch an open device (its holder would see EIO):\n%s", calls)
@@ -463,12 +491,15 @@ func TestRealitySyncLowerUnreadableOpenCountKeepsDevice(t *testing.T) {
 	)
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
+	tornDown, repairInPlace, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib, realitySyncOptions{})
 	if err != nil {
 		t.Fatalf("an unreadable open count must not wedge the reconcile: %v", err)
 	}
 	if tornDown {
 		t.Error("an unreadable open count must be treated as open")
+	}
+	if !repairInPlace {
+		t.Error("an unreadable open count may hide a live writer: the in-place reload must be the flushing kind")
 	}
 	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
 		t.Errorf("no teardown allowed while the open count is unknown:\n%s", calls)
@@ -488,10 +519,13 @@ func TestRealitySyncLowerHandoffPendingLeavesTransitionInPlace(t *testing.T) {
 	)
 	fake.Add("lvm", 0, "3221225472")
 
-	tornDown, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib,
+	tornDown, repairInPlace, err := realitySyncLower(context.Background(), wedgedVolume(), "thin-pvc-1", 3*gib,
 		realitySyncOptions{HandoffPending: true})
 	if err != nil || tornDown {
 		t.Fatalf("realitySyncLower = (%t, %v), want (false, nil) during an activation hand-off", tornDown, err)
+	}
+	if repairInPlace {
+		t.Error("the hand-off transition must not select the flushing repair reload (the #60 handshake owns the queue)")
 	}
 	if calls := joinDmsetupCalls(fake); strings.Contains(calls, "remove") {
 		t.Errorf("the hand-off transition device must not be removed (its holder would see EIO):\n%s", calls)
