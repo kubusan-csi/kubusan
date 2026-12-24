@@ -372,11 +372,12 @@ func TestPoolNodeDeactivationToleratesGonePoolLv(t *testing.T) {
 
 // --- Volume node reconciler (thin) --------------------------------------
 
-// Note: the ATTACH flow (reconcileThinAttaching) is exercised by the
-// integration suites, not here: dm.Create ends with a sanity check of
-// /dev/mapper through /proc/1/root, which unprivileged unit test
-// processes cannot see. What is covered here is the skip gate, the
-// missing pool error, and the full DETACH handshake.
+// Note: the ATTACH flow (reconcileThinAttaching) is exercised here with
+// the process-wide mapper-path observer injected in suite_test.go
+// (issue #567): the fake dmsetup never creates a real /dev/mapper
+// device, and the observer - not the test host - decides what Create
+// sees.  What remains integration-only is the real udev/mapper
+// visibility itself (dm.TestCreateRealMapperVisibility, privileged).
 
 func TestVolumeNodeSkipsUntilAvailable(t *testing.T) {
 	fake := fakeexec.New(t)

@@ -10,10 +10,11 @@
 // leaves writable volumes alone, and fails loudly rather than silently
 // writable when the flag will not take.
 //
-// The flow is drivable here because the host device-tree probe answers EACCES
-// for unprivileged test processes and both dm.Create and reality-sync treat
-// "cannot read the host" as "trust dmsetup" (see the note in
-// node_controllers_test.go for the paths that remain integration-only).
+// The flow is drivable here because the host device-tree probe behind
+// dm.Create is injected (suite_test.go, issue #567): a stubbed create
+// is reported as "path visible", independent of whether this host's
+// /proc/1/root can be read (see the note in node_controllers_test.go
+// for what remains integration-only).
 
 package node
 
