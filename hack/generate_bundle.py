@@ -545,8 +545,17 @@ def split_objects(docs):
             # goes to the extras directory instead.
             out["extras"].append(doc)
         elif kind == "Role":
-            out["roles"][name] = doc
+            # Namespaced resources are identified by (namespace, name)
+            # (issue #554): equal names across namespaces are distinct
+            # inputs; keying by name alone let a later Role silently
+            # replace an earlier one.
+            identity = _role_identity(doc["metadata"])
+            if identity in out["roles"]:
+                sys.exit(f"ERROR: duplicate rendered Role {identity[0]}/{identity[1]}")
+            out["roles"][identity] = doc
         elif kind == "ClusterRole":
+            if name in out["clusterroles"]:
+                sys.exit(f"ERROR: duplicate rendered ClusterRole {name}")
             out["clusterroles"][name] = doc
         elif kind == "RoleBinding":
             out["rolebindings"].append(doc)
@@ -589,67 +598,153 @@ def split_objects(docs):
     return out
 
 
-def _external_subjects(binding):
-    """True when a binding's subjects name a foreign namespace.
+# "kubusan-system" is the literal the config/operator render uses for
+# the install namespace; OLM re-homes the CSV's permissions to whatever
+# namespace the subscription installs into (issue #485 keeps OwnNamespace).
+INSTALL_RENDER_NAMESPACE = "kubusan-system"
+
+
+def _role_identity(metadata):
+    """Identity of a namespaced RBAC object as rendered: (namespace,
+    name), with the render's install namespace as the fallback for an
+    explicit-free manifest (issue #554)."""
+    return (metadata.get("namespace") or INSTALL_RENDER_NAMESPACE,
+            metadata["name"])
+
+
+def _subject_is_local(subject):
+    """True when a subject names the install namespace (no namespace,
+    empty namespace, or the render's install-namespace literal).
 
     A CSV permission entry binds the named ServiceAccount of the
     INSTALL namespace; the metrics scrape binding names
     openshift-monitoring/prometheus-k8s, which no CSV mechanism can
-    express ("kubusan-system" is the literal the config/operator
-    render uses for the install namespace; OLM re-homes those).  Such
-    bindings ship verbatim as operands/extras instead.
-    """
-    return any(subject.get("namespace") not in (None, "", "kubusan-system")
-               for subject in binding.get("subjects", []))
+    express.  Only installation-local subjects may be rebased; foreign
+    ones always keep their explicit namespace (issue #554)."""
+    return subject.get("namespace") in (None, "", INSTALL_RENDER_NAMESPACE)
+
+
+def _csv_expressible(binding):
+    """A binding is CSV-expressible only when it has subjects and all
+    of them are ServiceAccounts of the install namespace.
+
+    "Exact subject identity": mixed bindings (one foreign or
+    non-ServiceAccount subject among local ones) are NOT collapsed into
+    a CSV entry - the CSV would silently drop what it cannot express.
+    The binding rides the extras verbatim instead, so its semantics
+    survive whole (issue #554)."""
+    subjects = binding.get("subjects") or []
+    return bool(subjects) and all(
+        subject.get("kind") == "ServiceAccount" and _subject_is_local(subject)
+        for subject in subjects)
+
+
+def _rebase_binding(binding):
+    """Copy of an extras binding with installation-local ServiceAccount
+    subjects rebased: their explicit namespace is dropped so they
+    resolve in whatever namespace the file is applied to - the same
+    rebase clean_extra() performs on metadata.  Until issue #554 only
+    the binding metadata was rebased, so a local subject kept pointing
+    at the render namespace while the binding moved with the install."""
+    obj = json.loads(json.dumps(binding))
+    for subject in obj.get("subjects") or []:
+        if subject.get("kind") == "ServiceAccount" and _subject_is_local(subject):
+            subject.pop("namespace", None)
+    return obj
 
 
 def sa_bindings(split):
-    """Per-ServiceAccount rule sets, preserving render order."""
+    """Per-ServiceAccount rule sets for the CSV install strategy,
+    preserving render order, and the extras hand-off for everything
+    the CSV cannot express.
+
+    Every binding is classified and validated BEFORE any file is
+    written (issue #554):
+
+    * namespaced Role references resolve by (namespace, name) - the
+      RoleBinding's own namespace, exactly like the API server's;
+    * a Role referenced by a binding that ships to extras is emitted
+      into extras as well, even when a CSV-expressible binding also
+      references it - otherwise the extras binding points at a Role
+      the extras tree never creates;
+    * binding shapes the splitter cannot express (a RoleBinding to a
+      ClusterRole, a dangling roleRef) are rejected explicitly rather
+      than crashing or being dropped.
+    """
     permissions = {}      # namespaced, from Roles
     cluster_permissions = {}  # from ClusterRoles
+    extras_role_refs = set()       # (namespace, name) referenced from extras RoleBindings
+    extras_cluster_role_refs = set()  # names referenced from extras ClusterRoleBindings
+    csv_role_refs = set()
+    csv_cluster_role_refs = set()
 
     for binding in split["rolebindings"]:
-        assert binding["roleRef"]["kind"] == "Role", \
-            f"RoleBinding {binding['metadata']['name']} must reference a Role"
-        if _external_subjects(binding):
-            split["extras"].append(binding)
+        name = binding["metadata"]["name"]
+        if binding["roleRef"]["kind"] != "Role":
+            sys.exit(
+                f"ERROR: RoleBinding {name} references roleRef.kind "
+                f"{binding['roleRef']['kind']!r}; a namespaced grant to a "
+                "ClusterRole has no CSV representation and no extras "
+                "dispatch - the splitter rejects it explicitly (issue #554)")
+        role_key = (_role_identity(binding["metadata"])[0],
+                    binding["roleRef"]["name"])
+        if role_key not in split["roles"]:
+            sys.exit(f"ERROR: RoleBinding {name} references Role "
+                     f"{role_key[0]}/{role_key[1]}, which the render does "
+                     "not contain (issue #554)")
+        if not _csv_expressible(binding):
+            split["extras"].append(_rebase_binding(binding))
+            extras_role_refs.add(role_key)
             continue
-        role = split["roles"][binding["roleRef"]["name"]]
-        for subject in binding.get("subjects", []):
-            assert subject["kind"] == "ServiceAccount", \
-                f"unexpected subject {subject['kind']} in {binding['metadata']['name']}"
+        role = split["roles"][role_key]
+        csv_role_refs.add(role_key)
+        for subject in binding["subjects"]:
             permissions.setdefault(subject["name"], [])
             merge_rules(permissions[subject["name"]], role["rules"])
 
-    # Roles no CSV-expressible binding references (foreign-namespace
-    # scrape grants) ride along as namespaced extras.
-    bound_roles = {b["roleRef"]["name"] for b in split["rolebindings"]
-                   if b not in split["extras"]}
-    for name, role in split["roles"].items():
-        if name not in bound_roles:
+    # A Role rides the extras when an extras binding references it
+    # (foreign-namespace scrape grants - the Role must exist in the
+    # install namespace next to the rebased binding) or when no
+    # CSV-expressible binding references it at all (issue #554:
+    # a Role shared by a local AND a foreign binding goes to BOTH,
+    # so neither consumer points at a missing Role).
+    for role_key, role in split["roles"].items():
+        if role_key in extras_role_refs or role_key not in csv_role_refs:
             split["extras"].append(role)
 
     for binding in split["clusterrolebindings"]:
-        assert binding["roleRef"]["kind"] == "ClusterRole", \
-            f"ClusterRoleBinding {binding['metadata']['name']} must reference a ClusterRole"
-        if _external_subjects(binding):
-            split["extras"].append(binding)
+        name = binding["metadata"]["name"]
+        if binding["roleRef"]["kind"] != "ClusterRole":
+            sys.exit(
+                f"ERROR: ClusterRoleBinding {name} references roleRef.kind "
+                f"{binding['roleRef']['kind']!r}; the splitter rejects it "
+                "explicitly (issue #554)")
+        if binding["roleRef"]["name"] not in split["clusterroles"]:
+            sys.exit(f"ERROR: ClusterRoleBinding {name} references ClusterRole "
+                     f"{binding['roleRef']['name']}, which the render does "
+                     "not contain (issue #554)")
+        if not _csv_expressible(binding):
+            # A foreign ClusterRoleBinding is a valid extra (it is
+            # cluster-scoped like the aggregated view Role) - until
+            # issue #554 the filename dispatch had no mapping for it,
+            # so classification worked but publishing died.
+            split["extras"].append(_rebase_binding(binding))
+            extras_cluster_role_refs.add(binding["roleRef"]["name"])
             continue
         role = split["clusterroles"][binding["roleRef"]["name"]]
-        for subject in binding.get("subjects", []):
-            assert subject["kind"] == "ServiceAccount", \
-                f"unexpected subject {subject['kind']} in {binding['metadata']['name']}"
+        csv_cluster_role_refs.add(binding["roleRef"]["name"])
+        for subject in binding["subjects"]:
             cluster_permissions.setdefault(subject["name"], [])
             merge_rules(cluster_permissions[subject["name"]], role["rules"])
 
-    # ClusterRoles with no (CSV-expressible) subject cannot be
+    # ClusterRoles no CSV-expressible binding references cannot be
     # expressed as a CSV clusterPermissions entry (aggregation-only,
     # like aggregate-kubusan-view, or foreign-namespace bindings) ->
-    # ship as cluster-scoped extra.
-    bound = {b["roleRef"]["name"] for b in split["clusterrolebindings"]
-             if b not in split["extras"]}
+    # ship as cluster-scoped extra.  Roles referenced by extras
+    # ClusterRoleBindings ride along even when also CSV-bound, so the
+    # extras binding resolves (issue #554).
     for name, role in split["clusterroles"].items():
-        if name not in bound:
+        if name in extras_cluster_role_refs or name not in csv_cluster_role_refs:
             split["extras"].append(role)
     return permissions, cluster_permissions
 
@@ -1170,6 +1265,10 @@ def main():
             "NetworkPolicy": lambda o: f"{o['metadata']['name']}.networkpolicy.yaml",
             "Role": lambda o: f"{o['metadata']['name']}.role.yaml",
             "RoleBinding": lambda o: f"{o['metadata']['name']}.rolebinding.yaml",
+            # Foreign-subject ClusterRoleBindings are valid extras just
+            # like the scrape pair - classifying one without a filename
+            # here is what used to kill the run (issue #554).
+            "ClusterRoleBinding": lambda o: f"{o['metadata']['name']}.clusterrolebinding.yaml",
         }
         others = [o for o in extras if o["kind"] != "DaemonSet"]
         for obj in others:
