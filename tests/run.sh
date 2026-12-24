@@ -47,8 +47,10 @@ A JUnit XML report, per-test logs and a diagnostics log archive are written
 under the --artifacts directory, a PASS/FAIL/SKIP summary is printed, and
 the release verdict (see the exit-code table below) is 0 only for a
 completed, passing run -- an all-skipped or canceled selection is NOT a
-pass. Test files may also be listed explicitly after \`suite\`. Requires
---use external.
+pass. Storage objects the run created and left behind (Volume/PV, Snapshot,
+ThinPoolLv, LinearLv, NbdExport; diffed against the post-deploy baseline)
+are reported as a failing '<leak-check>' result (issue #565). Test files
+may also be listed explicitly after \`suite\`. Requires --use external.
 
 If invoked with a single \`sandbox\` argument, no tests are actually run but a
 cluster is set up and an interactive shell is launched so you can play around
@@ -65,7 +67,7 @@ Options:
    --pause-on-failure      Launch an interactive shell after a test fails.
    --pause-on-stage        Launch an interactive shell before each stage in a test.
    --registry <registry>   Registry to pull the kubusan image from, i.e. <registry>/kubusan/kubusan:latest (only supported for external; may also be set via the ksanregistry environment variable).
-   --teardown              Suite only: uninstall KubuSAN again after the run (default: leave it deployed).
+   --teardown              Suite only: uninstall KubuSAN again after the run (default: leave it deployed). A failed uninstall is a '<teardown>' JUnit failure and fails the release verdict (issue #565); the strict storage leak check runs even without this flag. Set KSAN_SUITE_FORCE_CLEANUP=1 to let the pre-test cleanup additionally force-delete stuck objects and strip their finalizers (destructive recovery, default off -- the normal pass never destroys leak evidence).
    --use <x>               Backend provider for k8s/openshift deployment (kcli|external|..., default: kcli).
    --use-cache             Use local cache when available (only supported for kcli).
    --refresh-cache         Refresh/create local cache when running tests directly (only supported for kcli).
@@ -79,7 +81,9 @@ Exit codes for multi-test runs (\`all\`, \`suite\`, or several tests; a
 single classic run propagates its test's own code; issue #562):
      0   all executed tests passed and, in acceptance mode
          (KSAN_ACCEPT_MIN_COMPLETED=<n>), at least <n> completed
-     1   at least one test failed
+     1   at least one test failed, or the run leaked run-owned
+         storage, or the uninstall failed (suite: '<leak-check>' and
+         '<teardown>' results count as failures, issue #565)
      2   usage error
     77   a single test skipped itself (classic per-test invocation)
     78   release verdict error: every selected test was skipped, or
@@ -605,27 +609,26 @@ EOF
     elif (( exit_code == 0 )); then
 
         if (( uninstall_kubusan )); then
-            __log_cyan "Waiting for KubuSAN to quiesce..."
-            if [[ -n "$(kubectl get --namespace kubusan-system volume --ignore-not-found)" ]]; then
-                __log_red 'Volumes leaked after test:'
-                kubectl describe --namespace kubusan-system volume
-		exit 1
-            fi
-            if [[ -n "$(kubectl get --namespace kubusan-system snapshot --ignore-not-found)" ]]; then
-                __log_red 'Snapshots leaked after test:'
-                kubectl describe --namespace kubusan-system snapshot
-		exit 1
-            fi
-            if [[ -n "$(kubectl get --namespace kubusan-system nbdexport --ignore-not-found)" ]]; then
-                __log_red 'NbdExports leaked after test:'
-                kubectl describe --namespace kubusan-system nbdexport
-		exit 1
-            fi
-            if ksan-poll 1 30 '[[ -z "$(kubectl get --namespace kubusan-system thinpoollv --ignore-not-found)" ]]'; then
-                :
-            else
-                __log_red "ThinPoolLv leaked after Volume and Snapshot deletion"
-                kubectl describe --namespace kubusan-system thinpoollv
+            # One shared storage inventory for both runners (issue
+            # #565): the same kind list as the suite check -- incl.
+            # LinearLv and the kubusan PVs, which this per-kind copy
+            # omitted -- and checked reads: the old `[[ -n "$(kubectl
+            # get ...)" ]]` copies read an API error as "no leaks".
+            # Exit codes decide: leaks found vs. unverifiable, both
+            # fail; only a clean inventory passes.
+            __log_cyan "Waiting for KubuSAN storage to quiesce..."
+            local __leak_rc=0 __leaks=''
+            ksan-poll 1 30 'ksan_leaks > "${temp_dir}/leaks.txt" 2> "${temp_dir}/leaks.err"' ||
+                __leak_rc="$?"
+            if (( __leak_rc != 0 )); then
+                __leaks="$( cat "${temp_dir}/leaks.txt" 2> /dev/null || true )"
+                if [[ -n "${__leaks}" ]]; then
+                    __log_red 'Storage leaked after test (objects from this run are still present):'
+                else
+                    __log_red 'Storage leak check failed: the cluster API did not answer the inventory reads.'
+                    cat "${temp_dir}/leaks.err" 2> /dev/null || true
+                fi
+                ksan_describe_leaks <<< "${__leaks}"
                 exit 1
             fi
 

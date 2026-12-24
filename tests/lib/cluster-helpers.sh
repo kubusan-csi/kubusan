@@ -451,6 +451,70 @@ ksan_kubusan_ready() {
 }
 export -f ksan_kubusan_ready
 
+# Usage: ksan_inventory
+# One "<kind> <name>" line per run-relevant KubuSAN storage object on
+# the cluster: the kubusan-system CRs (Volume, Snapshot, ThinPoolLv,
+# LinearLv, NbdExport) plus the cluster-scoped PersistentVolumes
+# provisioned by the kubusan.io driver. Checked read (issue #565): a
+# failing kubectl call exits non-zero instead of reading as "nothing
+# exists" -- the old per-kind leak checks did exactly that.
+ksan_inventory() {
+    local __kind __out
+    for __kind in volume snapshot thinpoollv linearlv nbdexport; do
+        __out="$( kubectl get --namespace kubusan-system "${__kind}" \
+            --no-headers --ignore-not-found \
+            -o custom-columns=NAME:.metadata.name 2> /dev/null )" || return 1
+        [[ -n "${__out}" ]] && printf '%s\n' "${__out}" | sed "s|^|${__kind} |"
+    done
+    __out="$( kubectl get persistentvolume --no-headers --ignore-not-found \
+        -o custom-columns=NAME:.metadata.name,DRV:.spec.csi.driver \
+        2> /dev/null )" || return 1
+    [[ -n "${__out}" ]] &&
+        awk -v d=kubusan.io '$2 == d { print "persistentvolume " $1 }' <<< "${__out}"
+    return 0
+}
+export -f ksan_inventory
+
+# Usage: ksan_leaks [<baseline-file>]
+# Echo the "<kind> <name>" lines of storage objects beyond the baseline
+# (default baseline: none). Exit codes: 0 clean, 1 leaks found (list on
+# stdout), 2 the inventory could not be read -- so callers distinguish
+# "leaked", "clean" and "unverifiable" (issue #565).
+ksan_leaks() {
+    local __baseline="${1:-}" __current __leaked
+    __current="$( ksan_inventory | sort )" || return 2
+    if [[ -n "${__baseline}" ]] && [[ -n "${__current}" ]]; then
+        __leaked="$( comm -13 <( sort "${__baseline}" ) <( printf '%s\n' "${__current}" ) )"
+    else
+        __leaked="${__current}"
+    fi
+    if [[ -n "${__leaked}" ]]; then
+        printf '%s\n' "${__leaked}"
+        return 1
+    fi
+    return 0
+}
+export -f ksan_leaks
+
+# Usage: ksan_describe_leaks [< leaks-text]
+# Best-effort `kubectl describe` for every "<kind> <name>" line on
+# stdin (objects may vanish between inventory and describe; that is
+# not an error). Cluster-scoped kinds are described without a
+# namespace. Output goes to stdout for the console and failure details.
+ksan_describe_leaks() {
+    local __kind __name
+    while read -r __kind __name; do
+        [[ -n "${__name}" ]] || continue
+        if [[ "${__kind}" = persistentvolume ]]; then
+            kubectl describe "${__kind}" "${__name}" 2>&1 || true
+        else
+            kubectl describe --namespace kubusan-system "${__kind}" "${__name}" 2>&1 || true
+        fi
+    done
+    return 0
+}
+export -f ksan_describe_leaks
+
 # Usage: ksan-pod-is-running [-n=<pod_namespace>] <pod_name>
 ksan-pod-is-running() {
     [[ "$( kubectl get pod "$@" -o=jsonpath='{.status.phase}' )" = Running ]]
