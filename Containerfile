@@ -19,7 +19,7 @@ ARG TARGETPLATFORM
 # pre-release (target 2027-04).  The runtime packages - nbd, qemu-img
 # (which provides /usr/bin/qemu-storage-daemon), util-linux-core,
 # e2fsprogs, xfsprogs - were verified in the Fedora 45 archives via
-# packages.fedoraproject.org: nbd-3.27.1, qemu-img-11.1.2,
+# packages.fedoraproject.org: nbd-3.27.1, qemu-img-11.1.4,
 # util-linux-core-2.42.4, e2fsprogs-1.47.4, xfsprogs-7.1.1.
 # reason.  Digest pin of the tag (quay API manifest_digest, checked
 # 2026-12-14): floating runtime RPMs below are pinned separately by
@@ -143,7 +143,7 @@ FROM target
 # RPM would break on every errata refresh for no proportionate gain.
 RUN dnf update -y && dnf install --nodocs --noplugins -qy \
     nbd-3.27.1-2.fc45 \
-    qemu-img-11.1.3-1.fc45 \
+    qemu-img-11.1.4-1.fc45 \
     util-linux-core-2.42.4-1.fc45 \
     e2fsprogs-1.47.4-2.fc45 \
     xfsprogs-7.1.1-1.fc45.1 \
