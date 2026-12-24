@@ -47,6 +47,34 @@
 #     u) foreign provisioner occupying the fixture name -> refused, the
 #        class is neither applied over nor deleted
 #     v) unreadable StorageClass -> failure, no blind create
+#
+#   shipped-admission parity and teardown symmetry of issue #564
+#   (__external_ensure_shipped_scc / __external_verify_crd_schema /
+#   __external_verify_scc_admission / __external_release_manifest /
+#   __external_uninstall):
+#     w) an existing CRD serving a schema that diverges from the
+#        candidate -> refused, naming both fingerprints and proving it
+#        with the normalised schema diff
+#     x) KSAN_EXTERNAL_CRD_UPGRADE=1 declares an upgrade test ->
+#        proceeds with the same input/output schema evidence
+#     y) schema normalisation broken (python3 failing) -> refused
+#        loudly, never a silent pass over an unverifiable schema
+#     aa) missing 'kubusan-node' -> the shipped deploy/kubernetes/scc
+#        object is applied and marked run-owned (checked in case g:
+#        created CRDs carry the marker too)
+#     bb) pre-existing kubusan-node (operator-owned path) -> neither
+#        re-applied nor re-labelled
+#     cc) crippled kubusan-node (wrong rights) -> loud failure
+#     dd/dd2/dd3) admission verification reads the actually-admitted
+#        SCC per pod: the compliant shipped table passes, a controller
+#        under privileged trips KSA-15, a node workload not admitted by
+#        kubusan-node trips too
+#     gg) release manifest deletes exactly the render minus the CRDs
+#     hh) full uninstall: legacy pre-#564 privileged-SCC grants stripped
+#        by principal (foreign users untouched), unowned fixtures and
+#        operator-owned SCCs preserved, both install trees deleted,
+#        CRDs released by ownership marker only
+# Needs python3 for the schema-normalisation cases (CI shell-selftests).
 
 set -o errexit -o nounset -o pipefail
 
@@ -133,10 +161,28 @@ stub_kubectl() {
             # the pre-flight deletionTimestamp check
             printf '%s' "$( cat "${workdir}/crd_deletion" 2>/dev/null )"
             ;;
+        *"get crd"*--output\ json)
+            # the live-schema read of __external_verify_crd_schema (#564)
+            if [[ -e "${workdir}/crd_live_json" ]]; then
+                cat "${workdir}/crd_live_json"
+            else
+                echo "fake kubectl: no live CRD fixture" >&2
+                return 1
+            fi
+            ;;
         *"get crd"*)
             # the existence check (stdout redirected by the caller)
             echo "get crd" >> "${workdir}/crd_query_log"
             [[ "$( cat "${workdir}/crd_exists" 2>/dev/null )" = yes ]]
+            ;;
+        *"create"*"--dry-run"*)
+            # the candidate render of __external_verify_crd_schema (#564)
+            if [[ -e "${workdir}/crd_candidate_json" ]]; then
+                cat "${workdir}/crd_candidate_json"
+            else
+                echo "fake kubectl: no candidate CRD fixture" >&2
+                return 1
+            fi
             ;;
         *"apply -f -"*)
             # fixture-class creation (issue #560): capture the piped
@@ -199,6 +245,63 @@ stub_kubectl() {
                 sed -i "s/^owner=.*/owner=${4#*=}/" "${f}"
             fi
             ;;
+        *"apply -f"*"scc.yaml"*)
+            echo "scc.yaml" >> "${workdir}/scc_applied"
+            rm -f "${workdir}/scc_node_absent"
+            ;;
+        *"label customresourcedefinitions "*)
+            echo "${args}" >> "${workdir}/crd_label_log"
+            ;;
+        *"label securitycontextconstraints "*)
+            echo "${args}" >> "${workdir}/scc_label_log"
+            ;;
+        *"label namespace "*)
+            echo "${args}" >> "${workdir}/ns_label_log"
+            ;;
+        *"get securitycontextconstraints kubusan-node"*)
+            if [[ -e "${workdir}/scc_node_absent" ]]; then
+                echo "fake kubectl: securitycontextconstraints.security.openshift.io \"kubusan-node\" not found" >&2
+                return 1
+            fi
+            case "${args}" in
+            *allowPrivilegedContainer*)
+                printf '%s' "$( cat "${workdir}/scc_node_flags" 2>/dev/null )" ;;
+            *managed-by*)
+                printf '%s' "$( cat "${workdir}/scc_node_owner" 2>/dev/null )" ;;
+            *)
+                echo "securitycontextconstraints.security.openshift.io/kubusan-node" ;;
+            esac
+            ;;
+        *"get securitycontextconstraints privileged"*)
+            # user list of the built-in SCC, one per line
+            cat "${workdir}/scc_privileged_users" 2>/dev/null
+            ;;
+        *"patch securitycontextconstraints"*)
+            echo "${args}" >> "${workdir}/scc_patch_log"
+            ;;
+        *"kustomize "*)
+            cat "${workdir}/kustomize_stream"
+            ;;
+        *"delete"*"-f -"*)
+            echo "delete -f -" >> "${workdir}/delete_stdin_log"
+            cat > "${workdir}/deleted_stream"
+            ;;
+        *"delete"*consoleplugin*)
+            echo "${args}" >> "${workdir}/delete_log2"
+            ;;
+        *"delete"*configmap*)
+            echo "${args}" >> "${workdir}/delete_log2"
+            ;;
+        *"delete"*customresourcedefinitions*)
+            echo "${args}" >> "${workdir}/crd_delete_log"
+            ;;
+        *"delete"*securitycontextconstraints*)
+            echo "${args}" >> "${workdir}/scc_delete_log"
+            ;;
+        *"get pods"*annotations*)
+            # the SCC-admission report of __external_verify_scc_admission
+            cat "${workdir}/pod_scc_report"
+            ;;
         *"apply -f"*)
             echo "${args##*apply -f }" >> "${workdir}/crd_applied"
             ;;
@@ -213,6 +316,15 @@ printf '#!/bin/bash\nsource "%s/stub_lib.sh"\nstub_kubectl "$@"\n' "${workdir}" 
 chmod +x "${workdir}/bin/kubectl"
 declare -f stub_kubectl > "${workdir}/stub_lib.sh"
 export PATH="${workdir}/bin:${PATH}"
+
+# python3 wrapper (issue #564 schema normalisation): passes through to
+# the real python3 unless the python3_fail knob asks for a failure, so
+# the "cannot normalise the schema" path is testable.
+if real_python3="$( command -v python3 )"; then
+    printf '#!/bin/bash\n[[ -e "%s/python3_fail" ]] && exit 1\nexec %s "$@"\n' \
+        "${workdir}" "${real_python3}" > "${workdir}/bin/python3"
+    chmod +x "${workdir}/bin/python3"
+fi
 
 # --- test bookkeeping ---------------------------------------------------
 pass_count=0
@@ -330,6 +442,13 @@ rm -f "${workdir}/pod_query_fail_at"
 # --- __external_ensure_crd -----------------------------------------------
 crd_file="${workdir}/kubusan.io_linearlvs.yaml"
 : > "${crd_file}"
+# Identical candidate/live schema fixtures for #564's verification path
+# (fingerprint equality must not depend on key order).
+printf '{"spec":{"versions":[{"schema":{"openAPIV3Schema":{"type":"object"}},"name":"v1"}]}}' \
+    > "${workdir}/crd_candidate_json"
+printf '{"spec":{"versions":[{"name":"v1","schema":{"openAPIV3Schema":{"type":"object"}}}]}}' \
+    > "${workdir}/crd_live_json"
+rm -f "${workdir}/crd_label_log"
 
 # g) missing CRD: applied, then Established -> 0.
 printf 'no' > "${workdir}/crd_exists"
@@ -341,6 +460,10 @@ run_case "g missing CRD applied and established -> 0" 0 "${workdir}/out" \
 grep -q "${crd_file}" "${workdir}/crd_applied" &&
     echo "ok: g the CRD file was applied" ||
     { echo "FAIL: g: no apply seen"; : $(( ++fail_count )); }
+grep -q "customresourcedefinitions linearlvs.kubusan.io app.kubernetes.io/managed-by=kubusan-test-harness" \
+    "${workdir}/crd_label_log" 2>/dev/null &&
+    echo "ok: g a created CRD carries the run-ownership marker (#564)" ||
+    { echo "FAIL: g: no ownership marker on the created CRD"; : $(( ++fail_count )); }
 
 # h) existing established CRD: success without another apply (the
 #    create-only rule of #85 must survive this fix).
@@ -372,6 +495,45 @@ run_case "j never establishes -> 1 within the bound" 1 "${workdir}/out" \
 grep -q 'Established' "${workdir}/out" &&
     echo "ok: j reports the Established timeout" ||
     { echo "FAIL: j: no Established timeout line"; cat "${workdir}/out"; : $(( ++fail_count )); }
+
+# --- existing-CRD schema guard (issue #564) --------------------------------
+# w) live schema diverges from the candidate: refuse, name both
+#    fingerprints, and print the normalised schema diff as evidence.
+printf '{"spec":{"versions":[{"name":"v1","schema":{"openAPIV3Schema":{"type":"object","description":"OLD stored schema"}}}]}}' \
+    > "${workdir}/crd_live_json"
+printf 'yes' > "${workdir}/crd_exists"
+printf '' > "${workdir}/crd_deletion"
+printf 'True' > "${workdir}/crd_established"
+run_case "w diverging live schema -> refused" 1 "${workdir}/out" \
+    __external_ensure_crd "${crd_file}" linearlvs.kubusan.io 3
+grep -qi 'DIFFERENT schema' "${workdir}/out" &&
+    grep -q 'KSAN_EXTERNAL_CRD_UPGRADE' "${workdir}/out" &&
+    grep -q -- '-.*OLD stored schema' "${workdir}/out" &&
+    echo "ok: w refusal names the mismatch and proves it with the schema diff" ||
+    { echo "FAIL: w: no refusal evidence"; cat "${workdir}/out"; : $(( ++fail_count )); }
+
+# x) declared upgrade test: proceed with the SAME input/output evidence.
+# shellcheck disable=SC2034  # consumed via ${KSAN_EXTERNAL_CRD_UPGRADE:-}
+KSAN_EXTERNAL_CRD_UPGRADE=1
+run_case "x declared upgrade test proceeds" 0 "${workdir}/out" \
+    __external_ensure_crd "${crd_file}" linearlvs.kubusan.io 3
+unset KSAN_EXTERNAL_CRD_UPGRADE
+grep -qi 'upgrade test' "${workdir}/out" &&
+    grep -q -- '-.*OLD stored schema' "${workdir}/out" &&
+    echo "ok: x KSAN_EXTERNAL_CRD_UPGRADE=1 proceeds and logs the schema evidence" ||
+    { echo "FAIL: x: no upgrade evidence"; cat "${workdir}/out"; : $(( ++fail_count )); }
+printf '{"spec":{"versions":[{"name":"v1","schema":{"openAPIV3Schema":{"type":"object"}}}]}}' \
+    > "${workdir}/crd_live_json"
+
+# y) schema normalisation broken (python3 failing): fail closed, loudly,
+#    never a silent pass over an unverifiable schema.
+: > "${workdir}/python3_fail"
+run_case "y unverifiable schema -> refused" 1 "${workdir}/out" \
+    __external_ensure_crd "${crd_file}" linearlvs.kubusan.io 3
+grep -qi 'python3' "${workdir}/out" &&
+    echo "ok: y reports the missing normaliser instead of passing" ||
+    { echo "FAIL: y: no python3 failure message"; cat "${workdir}/out"; : $(( ++fail_count )); }
+rm -f "${workdir}/python3_fail"
 
 # --- StorageClass fixture matrix (issue #560) -----------------------------
 # __external_storage_class_manifest resolves t-data through run.sh's
@@ -535,6 +697,129 @@ if [[ "$( count_log apply_log )" == 0 ]]; then
     : $(( ++pass_count ))
 else
     echo "FAIL: v blind create on API error"
+    : $(( ++fail_count ))
+fi
+
+# --- shipped admission and symmetric teardown (issue #564) -----------------
+scc_reset() {
+    rm -f "${workdir}/scc_node_absent" "${workdir}/scc_applied" \
+        "${workdir}/scc_label_log" "${workdir}/scc_patch_log" \
+        "${workdir}/scc_delete_log" "${workdir}/delete_log2" \
+        "${workdir}/crd_delete_log" "${workdir}/delete_stdin_log" \
+        "${workdir}/deleted_stream" "${workdir}/scc_privileged_users"
+    printf 'true true true' > "${workdir}/scc_node_flags"
+    : > "${workdir}/scc_node_owner"
+}
+
+# aa) missing kubusan-node -> the SHIPPED object is applied and marked
+#     run-owned; the built-in privileged SCC is never granted.
+scc_reset
+: > "${workdir}/scc_node_absent"
+run_case "aa missing shipped SCC -> applied + marked" 0 "${workdir}/out" \
+    __external_ensure_shipped_scc
+if grep -q 'scc.yaml' "${workdir}/scc_applied" 2>/dev/null &&
+        grep -q 'managed-by=kubusan-test-harness' "${workdir}/scc_label_log" 2>/dev/null; then
+    echo "ok: aa shipped SCC applied with the run-ownership marker"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: aa:"; cat "${workdir}/out"
+    : $(( ++fail_count ))
+fi
+
+# bb) pre-existing kubusan-node (operator-owned path) -> kept as is.
+scc_reset
+run_case "bb existing shipped SCC -> kept" 0 "${workdir}/out" \
+    __external_ensure_shipped_scc
+if [[ ! -e "${workdir}/scc_applied" ]] && [[ ! -e "${workdir}/scc_label_log" ]] &&
+        grep -qi 'keeping it as is' "${workdir}/out"; then
+    echo "ok: bb existing kubusan-node neither re-applied nor re-labelled"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: bb:"; cat "${workdir}/out"
+    : $(( ++fail_count ))
+fi
+
+# cc) crippled kubusan-node -> loud failure before any pod is created.
+scc_reset
+printf 'true false true' > "${workdir}/scc_node_flags"
+run_case "cc crippled shipped SCC -> refused" 1 "${workdir}/out" \
+    __external_ensure_shipped_scc
+grep -qi 'cannot admit' "${workdir}/out" &&
+    echo "ok: cc reports the crippled rights with the flag comparison" ||
+    { echo "FAIL: cc:"; cat "${workdir}/out"; : $(( ++fail_count )); }
+
+# dd-f) admission VERIFICATION reads what the cluster actually admitted.
+scc_reset
+printf 'node-controller-manager kubusan-node\ncsi-node-plugin kubusan-node\ncluster-controller-manager restricted-v2\ncsi-controller-plugin restricted-v2\n' \
+    > "${workdir}/pod_scc_report"
+run_case "dd shipped admission -> verified" 0 "${workdir}/out" \
+    __external_verify_scc_admission
+grep -q 'shipped SCC policy' "${workdir}/out" &&
+    echo "ok: dd compliant admission prints the table and passes" ||
+    { echo "FAIL: dd:"; cat "${workdir}/out"; : $(( ++fail_count )); }
+printf 'cluster-controller-manager privileged\ncsi-node-plugin kubusan-node\n' \
+    > "${workdir}/pod_scc_report"
+run_case "dd2 controller admitted privileged -> fails" 1 "${workdir}/out" \
+    __external_verify_scc_admission
+grep -q 'KSA-15' "${workdir}/out" &&
+    echo "ok: dd2 controller under privileged is caught (weaker than shipped)" ||
+    { echo "FAIL: dd2:"; cat "${workdir}/out"; : $(( ++fail_count )); }
+printf 'csi-node-plugin privileged\n' > "${workdir}/pod_scc_report"
+run_case "dd3 node pod bypassing kubusan-node -> fails" 1 "${workdir}/out" \
+    __external_verify_scc_admission
+grep -q 'kubusan-node' "${workdir}/out" &&
+    echo "ok: dd3 node workload not admitted by the shipped SCC is caught" ||
+    { echo "FAIL: dd3:"; cat "${workdir}/out"; : $(( ++fail_count )); }
+
+# gg) release manifest: deletes exactly the render minus the CRDs.
+scc_reset
+printf 'kind: Namespace\nmetadata:\n  name: kubusan-system\n---\nkind: CustomResourceDefinition\nmetadata:\n  name: linearlvs.kubusan.io\n---\nkind: Deployment\nmetadata:\n  name: csi-controller-plugin\n' \
+    > "${workdir}/kustomize_stream"
+run_case "gg release render filters CRDs" 0 "${workdir}/out" \
+    __external_release_manifest deploy/snapshots
+if grep -q '^kind: Deployment$' "${workdir}/deleted_stream" &&
+        ! grep -q 'kind: CustomResourceDefinition' "${workdir}/deleted_stream"; then
+    echo "ok: gg CRDs stay create-only on teardown"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: gg deleted stream:"; cat "${workdir}/deleted_stream"
+    : $(( ++fail_count ))
+fi
+
+# hh) full uninstall: legacy privileged-SCC grants from pre-#564 runs are
+#     stripped (KubuSAN-owned principals only), unowned fixtures and
+#     operator-owned SCCs are preserved, both install trees and the
+#     marker-scoped CRD release run.
+scc_reset
+printf 'system:admin\nsystem:serviceaccount:kubusan-system:csi-node-plugin\n' \
+    > "${workdir}/scc_privileged_users"
+printf 'kind: Namespace\nmetadata:\n  name: kubusan-system\n' > "${workdir}/kustomize_stream"
+sc_reset
+sc_seed kubusan-thin kubusan.io Thin shared-vg
+sc_seed kubusan-linear kubusan.io Linear shared-vg kubusan-test-harness
+run_case "hh full uninstall" 0 "${workdir}/out" __external_uninstall
+if grep -q '/users/1' "${workdir}/scc_patch_log" 2>/dev/null &&
+        grep -qi 'legacy privileged-SCC grant' "${workdir}/out"; then
+    echo "ok: hh legacy grant removed at its index, foreign users untouched"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: hh legacy grant:"; cat "${workdir}/out"
+    : $(( ++fail_count ))
+fi
+if [[ -e "${workdir}/sc.kubusan-thin" ]] && [[ ! -e "${workdir}/sc.kubusan-linear" ]]; then
+    echo "ok: hh unowned fixture preserved, run-owned fixture released"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: hh fixture ownership handling"
+    : $(( ++fail_count ))
+fi
+if [[ "$( count_log delete_stdin_log )" == 2 ]] &&
+        grep -q 'customresourcedefinitions --selector' "${workdir}/crd_delete_log" 2>/dev/null &&
+        [[ ! -e "${workdir}/scc_delete_log" ]]; then
+    echo "ok: hh both install trees deleted, CRDs via marker, operator SCC kept"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: hh teardown symmetry:"; cat "${workdir}/out" 2>/dev/null
     : $(( ++fail_count ))
 fi
 
