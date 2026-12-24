@@ -29,11 +29,32 @@ import (
 // the next pass converge back to the image embedded at build time.
 const OperandImageOverrideEnv = "RELATED_IMAGE_KUBUSAN"
 
+// RepoOf returns the repository part of an OCI image reference: the
+// digest is everything after the first "@", the tag is the substring
+// after the last ":" that follows the last "/" - a colon before the
+// last slash is a registry port and belongs to the repository
+// (registry:5000/team/repo has repository "registry:5000/team/repo"
+// and no tag).  Splitting at the first colon, or truncating a
+// digest-qualified reference at the digest algorithm separator, is
+// exactly what broke mirror and digest handling (issue #552); the
+// Python mirror is parse_image in hack/generate_bundle.py.
+func RepoOf(ref string) string {
+	if i := strings.Index(ref, "@"); i >= 0 {
+		ref = ref[:i]
+	}
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		ref = ref[:i]
+	}
+	return ref
+}
+
 // OverrideOperandImages replaces, in objs, every container and
-// initContainer image whose repository part matches the repository of
-// anchor (the reference embedded at build time) with override.  Sidecar
-// images from other repositories (registry.k8s.io/sig-storage/...) are
-// never touched.  It returns the number of replaced references.
+// initContainer image whose repository part (RepoOf) matches the
+// repository of anchor (the reference embedded at build time) with
+// override.  The anchor may itself be tag- or digest-qualified or
+// carry a registry port; the override is written verbatim.  Sidecar
+// images from other repositories (registry.k8s.io/sig-storage/...) are never
+// touched.  It returns the number of replaced references.
 //
 // The anchor reference is read from the node-controller-manager
 // DaemonSet's "manager" container: that workload ships the operator's
@@ -50,10 +71,7 @@ func OverrideOperandImages(objs []*unstructured.Unstructured, override string) (
 	if err != nil {
 		return 0, err
 	}
-	repo := anchor
-	if i := strings.LastIndex(anchor, ":"); i > strings.LastIndex(anchor, "/") {
-		repo = anchor[:i]
-	}
+	repo := RepoOf(anchor)
 	n := 0
 	for _, obj := range objs {
 		for _, key := range []string{"containers", "initContainers"} {
@@ -73,7 +91,7 @@ func OverrideOperandImages(objs []*unstructured.Unstructured, override string) (
 				if !ok {
 					continue
 				}
-				if image == repo || strings.HasPrefix(image, repo+":") || strings.HasPrefix(image, repo+"@") {
+				if RepoOf(image) == repo {
 					c["image"] = override
 					n++
 					changed = true

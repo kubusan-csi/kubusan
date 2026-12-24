@@ -93,6 +93,18 @@ spec:
   relatedImages:
   - name: kubusan
     image: ghcr.io/kubusan-csi/kubusan:v0.25.11
+  - name: CSI_PROVISIONER
+    image: registry.k8s.io/sig-storage/csi-provisioner:v3.5.0
+  - name: CSI_SNAPSHOTTER
+    image: registry.k8s.io/sig-storage/csi-snapshotter:v6.3.3
+  - name: LIVENESSPROBE
+    image: registry.k8s.io/sig-storage/livenessprobe:v2.14.0
+  - name: CSI_EXTERNAL_HEALTH_MONITOR_CONTROLLER
+    image: registry.k8s.io/sig-storage/csi-external-health-monitor-controller:v0.14.0
+  - name: CSI_RESIZER
+    image: registry.k8s.io/sig-storage/csi-resizer:v1.12.0
+  - name: CSI_NODE_DRIVER_REGISTRAR
+    image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.8.0
   minKubeVersion: 1.31.0
   installModes:
   - supported: true

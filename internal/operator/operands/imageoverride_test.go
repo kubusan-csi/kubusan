@@ -117,6 +117,112 @@ func TestOverrideOperandImagesRepoMatching(t *testing.T) {
 	}
 }
 
+func TestRepoOf(t *testing.T) {
+	// OCI reference semantics (issue #552): the tag is what follows the
+	// last ":" after the last "/"; a colon before the last slash is a
+	// registry port; everything after the first "@" is the digest.
+	cases := []struct{ ref, want string }{
+		{"ghcr.io/kubusan-csi/kubusan:v0.25.11", "ghcr.io/kubusan-csi/kubusan"},
+		{"registry:5000/team/repo:v1", "registry:5000/team/repo"},
+		{"registry:5000/team/repo", "registry:5000/team/repo"},
+		{"repo@sha256:0000000000000000000000000000000000000000000000000000000000000000", "repo"},
+		{"reg.io/team/repo:tag@sha256:0000000000000000000000000000000000000000000000000000000000000000", "reg.io/team/repo"},
+		{"kubusan:latest", "kubusan"},
+		{"bare", "bare"},
+	}
+	for _, c := range cases {
+		if got := RepoOf(c.ref); got != c.want {
+			t.Errorf("RepoOf(%q) = %q, want %q", c.ref, got, c.want)
+		}
+	}
+}
+
+// TestOverrideOperandImagesDigestAndPortAnchor reproduces issue #552 on
+// the runtime override: a digest-qualified anchor was truncated at the
+// digest algorithm separator (repo@sha256:abc -> repo@sha256), and a
+// registry-port anchor was never exercised at all; either one made
+// every repo comparison miss and the override silently no-op.
+func TestOverrideOperandImagesDigestAndPortAnchor(t *testing.T) {
+	mk := func(anchor string, others ...string) *unstructured.Unstructured {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1",
+			"kind":       "DaemonSet",
+			"metadata": map[string]any{
+				"name": "node-controller-manager",
+			},
+		}}
+		containers := []any{map[string]any{"name": "manager", "image": anchor}}
+		for i, image := range others {
+			containers = append(containers, map[string]any{
+				"name": fmt.Sprintf("c%d", i), "image": image})
+		}
+		if err := unstructured.SetNestedSlice(obj.Object, containers, "spec", "template", "spec", "containers"); err != nil {
+			t.Fatal(err)
+		}
+		return obj
+	}
+
+	cuts := []struct {
+		label    string
+		anchor   string
+		others   []string
+		replaced int
+		want     []string // images after the override
+	}{
+		{
+			label:  "digest-qualified anchor",
+			anchor: "mirror.example.com/kubusan/kubusan@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+			others: []string{
+				"mirror.example.com/kubusan/kubusan:v0.25.0",
+				"mirror.example.com/kubusan/kubusan@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+				"mirror.example.com/kubusan/kubusan-backend:v1",
+			},
+			want: []string{
+				"registry.example.com/dev/kubusan:fix-999",
+				"registry.example.com/dev/kubusan:fix-999",
+				"registry.example.com/dev/kubusan:fix-999",
+				"mirror.example.com/kubusan/kubusan-backend:v1",
+			},
+			replaced: 3,
+		},
+		{
+			label:  "registry-port anchor",
+			anchor: "registry:5000/kubusan/kubusan:v0.25.0",
+			others: []string{
+				"registry:5000/kubusan/kubusan@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+				"registry:5000/kubusan/kubusan-backend:v1",
+			},
+			want: []string{
+				"registry:5000/dev/kubusan:hotfix",
+				"registry:5000/dev/kubusan:hotfix",
+				"registry:5000/kubusan/kubusan-backend:v1",
+			},
+			replaced: 2,
+		},
+	}
+	for _, cut := range cuts {
+		t.Run(cut.label, func(t *testing.T) {
+			objs := []*unstructured.Unstructured{mk(cut.anchor, cut.others...)}
+			n, err := OverrideOperandImages(objs, cut.want[0])
+			if err != nil {
+				t.Fatalf("OverrideOperandImages: %v", err)
+			}
+			if n != cut.replaced {
+				t.Errorf("replaced %d, want %d", n, cut.replaced)
+			}
+			got := allImages(t, objs)
+			if len(got) != len(cut.want) {
+				t.Fatalf("got %d images, want %d", len(got), len(cut.want))
+			}
+			for i := range got {
+				if got[i] != cut.want[i] {
+					t.Errorf("container %d image = %s, want %s", i, got[i], cut.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestOverrideOperandImagesRejectsBadInput(t *testing.T) {
 	objs, err := Manifests()
 	if err != nil {

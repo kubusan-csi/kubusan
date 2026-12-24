@@ -391,6 +391,72 @@ ALM_EXAMPLES = [
 ]
 
 
+def runtime_images(split):
+    """Every distinct container image the installed operator set runs:
+    the CSV install-strategy Deployments plus the node DaemonSets that
+    ship in the extras directory (both containers and initContainers).
+
+    Disconnected-install qualification mirrors the CSV's relatedImages
+    list, so it must cover ALL runtime images - the controller AND the
+    node sidecars, not just the driver image (issue #552)."""
+    images = []
+    workloads = list(split["deployments"]) + [
+        o for o in split["extras"] if o["kind"] == "DaemonSet"
+    ]
+    for d in workloads:
+        tpl = d["spec"]["template"]["spec"]
+        for key in ("containers", "initContainers"):
+            for c in tpl.get(key) or []:
+                image = c.get("image")
+                if image and image not in images:
+                    images.append(image)
+    return images
+
+
+def _related_image_name(image, used):
+    """RELATED_IMAGE_<NAME>-style entry name for a sidecar reference:
+    the last repository path segment, uppercased with the characters an
+    env-var name cannot carry replaced by underscores (so
+    registry.k8s.io/sig-storage/csi-provisioner:v5.4.0 ->
+    CSI_PROVISIONER).  A collision (same segment from two
+    repositories, or two tags of one repo) is disambiguated with the
+    tag; a collision that survives that is rejected rather than
+    silently duplicated."""
+    repo, tag, digest = parse_image(image)
+    name = re.sub(r"[^A-Za-z0-9_]", "_", repo.rsplit("/", 1)[-1]).upper()
+    if not name:
+        name = "IMAGE"
+    if name in used:
+        suffix = re.sub(r"[^A-Za-z0-9_]", "_", tag or (digest or "")[:12])
+        name = f"{name}_{suffix.upper()}"
+    if name in used:
+        sys.exit(f"ERROR: cannot derive a unique relatedImages name for {image}")
+    return name
+
+
+def related_images(driver_image, split):
+    """CSV spec.relatedImages: the driver reference plus every distinct
+    sidecar reference the install actually runs (runtime_images).
+
+    The driver entry keeps the name "kubusan" (the docs/6 operand-mirror
+    rule and internal/operator/csvpolicy pin it); sidecar entries are
+    named after their repository tail (issue #552 - disconnected
+    installs mirror exactly this list, so the controller and node
+    sidecars must be in it).  Deterministic order: driver first, then
+    render order of the workloads."""
+    entries = [{"name": "kubusan", "image": driver_image}]
+    seen_images = {driver_image}
+    used_names = {"kubusan"}
+    for image in runtime_images(split):
+        if image in seen_images:
+            continue
+        seen_images.add(image)
+        name = _related_image_name(image, used_names)
+        used_names.add(name)
+        entries.append({"name": name, "image": image})
+    return entries
+
+
 def make_icon_bytes():
     """Return the bytes of the committed project icon (img/kubu-icon.png).
 
@@ -403,6 +469,34 @@ def make_icon_bytes():
     icon = os.path.join(repo_root, "img", "kubu-icon.png")
     with open(icon, "rb") as fh:
         return fh.read()
+
+
+def parse_image(ref):
+    """Split an OCI image reference into (repository, tag, digest).
+
+    Grammar per distribution/distribution's reference grammar: the
+    digest is everything after the FIRST "@"; the tag is the substring
+    after the last ":" that follows the last "/" - a colon BEFORE the
+    last slash is a registry port and belongs to the repository
+    (registry:5000/team/repo has repository "registry:5000/team/repo"
+    and no tag).  tag/digest are None when absent.
+
+    This replaces the two ad-hoc parsers the pin/check pipeline used
+    (issue #552): image.split(":")[0], which collapses
+    registry:5000/team/repo:tag to "registry" so mirrors with a port
+    never match, and rsplit(":", 1), which truncates a digest-qualified
+    reference at the digest algorithm separator
+    (repo@sha256:abc -> repo@sha256).  The Go-side mirror is
+    operands.RepoOf (internal/operator/operands/imageoverride.go).
+    """
+    digest = None
+    repo_tag = ref
+    if "@" in repo_tag:
+        repo_tag, digest = repo_tag.split("@", 1)
+    tag = None
+    if ":" in repo_tag.rsplit("/", 1)[-1]:
+        repo_tag, tag = repo_tag.rsplit(":", 1)
+    return repo_tag, tag, digest
 
 
 def rule_key(rule):
@@ -736,9 +830,13 @@ def build_csv(args, split, permissions, cluster_permissions):
             # carries both the relatedImages entry and the explicit env
             # entry, always the same reference as the pinned container
             # images and the containerImage annotation below.
-            "relatedImages": [
-                {"name": "kubusan", "image": args.image},
-            ],
+            #
+            # The list is NOT driver-only: it carries one entry per
+            # distinct image the install actually runs, node-DaemonSet
+            # sidecars included (runtime_images).  A disconnected
+            # install qualifies against exactly this inventory, and
+            # the node sidecars were missing from it until issue #552.
+            "relatedImages": related_images(args.image, split),
             "minKubeVersion": args.min_kube_version,
             "installModes": [
                 # OwnNamespace-only (issue #485): declaring
@@ -789,14 +887,25 @@ def build_csv(args, split, permissions, cluster_permissions):
     }
 
 
-def check_images(split, allowed_prefixes):
+def check_images(split, driver_repo):
+    """Every container image in the render must come from the driver's
+    own repository or from the upstream CSI sidecar repositories.
+
+    Comparison is on the repository part parsed with OCI reference
+    semantics (parse_image): equality for the driver repository - so
+    registry ports and digest pins neither break the match nor let a
+    same-prefix stranger (repo "-backend") through - and prefix
+    matching for the sig-storage tree (issue #552)."""
     bad = []
+    sidecar_prefixes = ("registry.k8s.io/sig-storage/", "k8s.gcr.io/sig-storage/")
 
     def scan(containers, where):
         for c in containers or []:
             image = c.get("image", "")
-            if not any(image.startswith(p) for p in allowed_prefixes):
-                bad.append(f"{where}: {image}")
+            repo = parse_image(image)[0]
+            if repo == driver_repo or repo.startswith(sidecar_prefixes):
+                continue
+            bad.append(f"{where}: {image}")
 
     workloads = list(split["deployments"]) + [
         o for o in split["extras"] if o["kind"] == "DaemonSet"
@@ -854,22 +963,23 @@ def main():
     # whatever tag deploy/kubernetes points at, but the bundle must
     # reference the immutable release tag - OperatorHub rejects
     # `latest` in a CSV, and an OLM install must pull exactly the
-    # release the containerImage annotation points at.
-    driver_repo = args.image.rsplit(":", 1)[0]
+    # release the containerImage annotation points at.  Driver
+    # containers are identified by their repository part under OCI
+    # reference semantics (parse_image), so a mirror with a registry
+    # port and a digest-pinned --image are accepted like a plain
+    # tag (issue #552; the old split(":")[0]/rsplit(":", 1) pair
+    # accepted neither).
+    driver_repo = parse_image(args.image)[0]
     for workload in list(split["deployments"]) + [
             o for o in split["extras"] if o["kind"] == "DaemonSet"]:
         template = workload["spec"]["template"]["spec"]
         for container in ((template.get("containers") or [])
                           + (template.get("initContainers") or [])):
             image = container.get("image", "")
-            if image.split(":")[0] == driver_repo:
+            if parse_image(image)[0] == driver_repo:
                 container["image"] = args.image
 
-    check_images(split, allowed_prefixes=(
-        args.image.rsplit(":", 1)[0],
-        "registry.k8s.io/sig-storage/",
-        "k8s.gcr.io/sig-storage/",
-    ))
+    check_images(split, driver_repo)
 
     # After the pin: the env value must be the SAME resolved release
     # reference the containers run and relatedImages names (issue #551).
