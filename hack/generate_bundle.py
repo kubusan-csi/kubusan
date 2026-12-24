@@ -43,7 +43,9 @@ import base64
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 import yaml
@@ -919,10 +921,127 @@ def check_images(split, driver_repo):
                  "\nIf the registry moved, update config/operator and the --image flag.")
 
 
-def write_yaml(path, obj):
-    with open(path, "w") as f:
-        f.write(SPDX_HEADER)
-        yaml.safe_dump(obj, f, sort_keys=False, width=76, allow_unicode=True)
+def yaml_doc(obj):
+    return yaml.safe_dump(obj, sort_keys=False, width=76, allow_unicode=True)
+
+
+# Handwritten files that live INSIDE the generated output trees and are
+# deliberately maintained by hand (issue #553).  Reconciliation treats
+# them as protected: regeneration neither rewrites nor removes them.
+# This list is the only way a handwritten file can live in a generated
+# tree - anything else found there is stale output and gets removed at
+# publish, so accidentally dropping an entry shows up as a deletion in
+# the very next "make bundle" diff.
+HANDWRITTEN_BUNDLE = (
+    # Scorecard configuration (operator-sdk conventions; not generated).
+    "tests/scorecard/config.yaml",
+)
+HANDWRITTEN_EXTRAS = (
+    # Explains what the extras are for and when applying them is needed.
+    "README.md",
+)
+
+STAGING_PREFIX = ".gen-staging-"
+
+
+class Publisher:
+    """Stages generated output in a fresh directory and reconciles it
+    with the committed output tree on publish (issue #553).
+
+    The generator used to overwrite only the files it emitted, in
+    place: a CRD or extra removed from the render left its stale
+    generated file behind, and CI's tracked-file diff saw neither
+    half of that drift (removed files unchanged on disk, new files
+    untracked).  The reconciliation this replaces:
+
+    * every file is generated into a fresh staging directory first,
+      so validation (duplicate output paths, a generated path claiming
+      a handwritten file) fails BEFORE the target is touched;
+    * publishing compares the file inventory and contents with the
+      committed tree: staged files land via os.replace (atomic per
+      file, staging lives on the target's filesystem), files that
+      exist only in the target are removed as stale output, and only
+      the explicitly handwritten entries (protected) are carried over;
+    * directories that ran empty are pruned, so the published tree
+      equals exactly generated files plus protected handwritten ones.
+    """
+
+    def __init__(self, label, target_dir, protected=()):
+        self.label = label
+        self.target = os.path.abspath(target_dir)
+        self.protected = frozenset(os.path.normpath(p) for p in protected)
+        parent = os.path.dirname(self.target) or "."
+        os.makedirs(parent, exist_ok=True)
+        # Same filesystem as the target => os.replace is a rename.
+        self.staging = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=parent)
+        self.files = {}  # relpath -> staged file
+
+    def write_text(self, relpath, text):
+        relpath = os.path.normpath(relpath)
+        if relpath in self.files:
+            sys.exit(f"ERROR: the {self.label} output set contains a duplicate "
+                     f"path {relpath}; refusing to publish an ambiguous tree "
+                     "(issue #553)")
+        if relpath in self.protected:
+            sys.exit(f"ERROR: the {self.label} generator would overwrite the "
+                     f"handwritten {relpath}; rename the generated output or "
+                     "drop it from the HANDWRITTEN list (issue #553)")
+        staged = os.path.join(self.staging, relpath)
+        os.makedirs(os.path.dirname(staged), exist_ok=True)
+        with open(staged, "w") as fh:
+            fh.write(text)
+        self.files[relpath] = staged
+
+    def _walk(self, root):
+        """Relative file set under root, ignoring staging directories
+        (a crashed earlier run can leave one in the parent directory
+        shared by both output roots)."""
+        found = set()
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames
+                           if not d.startswith(STAGING_PREFIX)]
+            for fn in filenames:
+                found.add(os.path.relpath(os.path.join(dirpath, fn), root))
+        return found
+
+    @staticmethod
+    def _same(path_a, path_b):
+        with open(path_a, "rb") as a, open(path_b, "rb") as b:
+            return a.read() == b.read()
+
+    def publish(self):
+        """Reconcile the staged inventory with the committed tree."""
+        old = self._walk(self.target)
+        stale = sorted(old - set(self.files) - self.protected)
+        added, changed = [], []
+        for rel, staged in sorted(self.files.items()):
+            dest = os.path.join(self.target, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if rel not in old:
+                added.append(rel)
+            elif not self._same(staged, dest):
+                changed.append(rel)
+            os.replace(staged, dest)
+        for rel in stale:
+            os.remove(os.path.join(self.target, rel))
+        # Prune directories that ran empty (old - never regenerate an
+        # empty directory the new set does not need).
+        for dirpath, dirnames, _ in os.walk(self.target, topdown=False):
+            if os.path.abspath(dirpath) == self.target:
+                continue
+            try:
+                os.rmdir(dirpath)
+            except OSError:
+                pass  # non-empty: still needed
+        for rel in added:
+            print(f"  + {self.label}/{rel}")
+        for rel in stale:
+            print(f"  - {self.label}/{rel}")
+        print(f"{self.label}: {len(self.files)} files published "
+              f"({len(added)} new, {len(changed)} changed, {len(stale)} removed)")
+
+    def cleanup(self):
+        shutil.rmtree(self.staging, ignore_errors=True)
 
 
 def main():
@@ -985,67 +1104,88 @@ def main():
     # reference the containers run and relatedImages names (issue #551).
     inject_operand_image_env(split, args.image)
 
-    os.makedirs(os.path.join(args.bundle_dir, "manifests"), exist_ok=True)
-    os.makedirs(os.path.join(args.bundle_dir, "metadata"), exist_ok=True)
-    os.makedirs(args.extras_dir, exist_ok=True)
+    # Publish through staging (issue #553): all files are generated
+    # into a fresh directory first - duplicate output paths fail
+    # before anything is touched - and publishing reconciles the whole
+    # inventory, so a CRD or extra removed from the render disappears
+    # from the committed output instead of lingering as a stale file.
+    bundle_abs = os.path.abspath(args.bundle_dir)
+    extras_abs = os.path.abspath(args.extras_dir)
+    if (bundle_abs == extras_abs
+            or bundle_abs.startswith(extras_abs + os.sep)
+            or extras_abs.startswith(bundle_abs + os.sep)):
+        sys.exit("ERROR: --bundle-dir and --extras-dir must not be equal or "
+                 "nested into each other; the output reconciliation owns "
+                 "each tree wholesale (issue #553)")
+    bundle_out = Publisher("bundle", args.bundle_dir, HANDWRITTEN_BUNDLE)
+    extras_out = Publisher("extras", args.extras_dir, HANDWRITTEN_EXTRAS)
+    try:
+        for crd in split["crds"]:
+            plural = crd["spec"]["names"]["plural"]
+            group = crd["spec"]["group"]
+            bundle_out.write_text(f"manifests/{group}_{plural}.yaml",
+                                  SPDX_HEADER + yaml_doc(crd))
 
-    for crd in split["crds"]:
-        plural = crd["spec"]["names"]["plural"]
-        group = crd["spec"]["group"]
-        write_yaml(os.path.join(args.bundle_dir, "manifests",
-                                f"{group}_{plural}.yaml"), crd)
+        csv_obj = build_csv(args, split, permissions, cluster_permissions)
+        bundle_out.write_text(
+            "manifests/kubusan-operator.clusterserviceversion.yaml",
+            SPDX_HEADER + yaml_doc(csv_obj))
 
-    csv_obj = build_csv(args, split, permissions, cluster_permissions)
-    write_yaml(os.path.join(args.bundle_dir, "manifests",
-                            "kubusan-operator.clusterserviceversion.yaml"), csv_obj)
-
-    annotations = {
-        "annotations": {
-            "operators.operatorframework.io.bundle.channel.default.v1": args.channel,
-            "operators.operatorframework.io.bundle.channels.v1": args.channel,
-            "operators.operatorframework.io.bundle.manifests.v1": "manifests/",
-            "operators.operatorframework.io.bundle.mediatype.v1": "registry+v1",
-            "operators.operatorframework.io.bundle.metadata.v1": "metadata/",
-            "operators.operatorframework.io.bundle.package.v1": args.package,
+        annotations = {
+            "annotations": {
+                "operators.operatorframework.io.bundle.channel.default.v1": args.channel,
+                "operators.operatorframework.io.bundle.channels.v1": args.channel,
+                "operators.operatorframework.io.bundle.manifests.v1": "manifests/",
+                "operators.operatorframework.io.bundle.mediatype.v1": "registry+v1",
+                "operators.operatorframework.io.bundle.metadata.v1": "metadata/",
+                "operators.operatorframework.io.bundle.package.v1": args.package,
+            }
         }
-    }
-    with open(os.path.join(args.bundle_dir, "metadata", "annotations.yaml"), "w") as f:
-        f.write(SPDX_HEADER)
-        yaml.safe_dump(annotations, f, sort_keys=False)
+        bundle_out.write_text(
+            "metadata/annotations.yaml",
+            SPDX_HEADER + yaml.safe_dump(annotations, sort_keys=False))
 
-    extras = split["extras"]
-    daemonsets = [o for o in extras if o["kind"] == "DaemonSet"]
-    if daemonsets:
-        with open(os.path.join(args.extras_dir, "daemonsets.yaml"), "w") as f:
-            f.write(SPDX_HEADER)
-            f.write(DAEMONSETS_INTRO)
-            yaml.safe_dump_all((clean_extra(o) for o in daemonsets), f,
-                               sort_keys=False, width=76, allow_unicode=True)
-    extras_names = {
-        "Namespace": lambda o: "namespace.yaml",
-        "CSIDriver": lambda o: "csidriver.yaml",
-        "VolumeSnapshotClass": lambda o: "volume-snapshot-class.yaml",
-        "PriorityClass": lambda o: f"{o['metadata']['name']}.priorityclass.yaml",
-        # KubuSAN's own privileged SCC (issue #318).
-        "SecurityContextConstraints": lambda o: f"{o['metadata']['name']}.scc.yaml",
-        "ClusterRole": lambda o: f"{o['metadata']['name']}.clusterrole.yaml",
-        # Metrics surface (issue #285) and the foreign-subject scrape
-        # RBAC that no CSV entry can express.
-        "Service": lambda o: f"{o['metadata']['name']}.service.yaml",
-        "ServiceMonitor": lambda o: f"{o['metadata']['name']}.servicemonitor.yaml",
-        "PrometheusRule": lambda o: f"{o['metadata']['name']}.prometheusrule.yaml",
-        # NBD containment default (issue #317).
-        "NetworkPolicy": lambda o: f"{o['metadata']['name']}.networkpolicy.yaml",
-        "Role": lambda o: f"{o['metadata']['name']}.role.yaml",
-        "RoleBinding": lambda o: f"{o['metadata']['name']}.rolebinding.yaml",
-    }
-    others = [o for o in extras if o["kind"] != "DaemonSet"]
-    for obj in others:
-        try:
-            name = extras_names[obj["kind"]](obj)
-        except KeyError:
-            sys.exit(f"ERROR: no extras filename mapping for kind {obj['kind']}")
-        write_yaml(os.path.join(args.extras_dir, name), clean_extra(obj))
+        extras = split["extras"]
+        daemonsets = [o for o in extras if o["kind"] == "DaemonSet"]
+        if daemonsets:
+            extras_out.write_text(
+                "daemonsets.yaml",
+                SPDX_HEADER + DAEMONSETS_INTRO + yaml.safe_dump_all(
+                    (clean_extra(o) for o in daemonsets),
+                    sort_keys=False, width=76, allow_unicode=True))
+        extras_names = {
+            "Namespace": lambda o: "namespace.yaml",
+            "CSIDriver": lambda o: "csidriver.yaml",
+            "VolumeSnapshotClass": lambda o: "volume-snapshot-class.yaml",
+            "PriorityClass": lambda o: f"{o['metadata']['name']}.priorityclass.yaml",
+            # KubuSAN's own privileged SCC (issue #318).
+            "SecurityContextConstraints": lambda o: f"{o['metadata']['name']}.scc.yaml",
+            "ClusterRole": lambda o: f"{o['metadata']['name']}.clusterrole.yaml",
+            # Metrics surface (issue #285) and the foreign-subject scrape
+            # RBAC that no CSV entry can express.
+            "Service": lambda o: f"{o['metadata']['name']}.service.yaml",
+            "ServiceMonitor": lambda o: f"{o['metadata']['name']}.servicemonitor.yaml",
+            "PrometheusRule": lambda o: f"{o['metadata']['name']}.prometheusrule.yaml",
+            # NBD containment default (issue #317).
+            "NetworkPolicy": lambda o: f"{o['metadata']['name']}.networkpolicy.yaml",
+            "Role": lambda o: f"{o['metadata']['name']}.role.yaml",
+            "RoleBinding": lambda o: f"{o['metadata']['name']}.rolebinding.yaml",
+        }
+        others = [o for o in extras if o["kind"] != "DaemonSet"]
+        for obj in others:
+            try:
+                name = extras_names[obj["kind"]](obj)
+            except KeyError:
+                sys.exit(f"ERROR: no extras filename mapping for kind {obj['kind']}")
+            extras_out.write_text(name,
+                                  SPDX_HEADER + yaml_doc(clean_extra(obj)))
+
+        # Validated output, published.
+        bundle_out.publish()
+        extras_out.publish()
+    finally:
+        bundle_out.cleanup()
+        extras_out.cleanup()
 
     print(f"bundle written to {args.bundle_dir} "
           f"({len(split['crds'])} CRDs, {len(split['deployments'])} deployments "

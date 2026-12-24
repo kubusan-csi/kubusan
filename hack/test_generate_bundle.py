@@ -103,12 +103,23 @@ CUTS = {
 }
 
 
+def extras_dir_for(bundle_dir):
+    """Sibling of bundle_dir - the generator rejects nested output
+    roots (issue #553)."""
+    parent = os.path.dirname(bundle_dir) or "."
+    return os.path.join(parent, os.path.basename(bundle_dir) + ".extras")
+
+
 def generate(bundle_dir, version, image, text=None, check=True):
-    """Run the real generator over the fixture; return the parsed CSV.
+    """Run the real generator over the fixture; return the parsed CSV
+    (or the raw CompletedProcess when check=False).
 
     text defaults to RENDERED; check=False lets negative tests collect
     a failing run instead of raising."""
-    rendered = os.path.join(bundle_dir, "rendered.yaml")
+    # rendered lives next to the output tree, not inside it: the
+    # output reconciliation (issue #553) owns the whole tree.
+    parent = os.path.dirname(bundle_dir) or "."
+    rendered = os.path.join(parent, os.path.basename(bundle_dir) + ".rendered.yaml")
     os.makedirs(bundle_dir, exist_ok=True)
     with open(rendered, "w") as fh:
         fh.write(text if text is not None else RENDERED)
@@ -116,7 +127,7 @@ def generate(bundle_dir, version, image, text=None, check=True):
         [sys.executable, GENERATOR,
          "--rendered", rendered,
          "--bundle-dir", bundle_dir,
-         "--extras-dir", os.path.join(bundle_dir, "extras"),
+         "--extras-dir", extras_dir_for(bundle_dir),
          "--version", version,
          "--image", image,
          # Pinned so a rerun is deterministic; irrelevant to the asserts.
@@ -172,7 +183,8 @@ class RelatedImagesTest(unittest.TestCase):
             pod = dep["spec"]["template"]["spec"]
             for key in ("containers", "initContainers"):
                 images.update(c["image"] for c in pod.get(key) or [])
-        with open(os.path.join(bundle_dir, "extras", "daemonsets.yaml")) as fh:
+        with open(os.path.join(extras_dir_for(bundle_dir),
+                               "daemonsets.yaml")) as fh:
             for doc in yaml.safe_load_all(fh):
                 if not doc or doc["kind"] != "DaemonSet":
                     continue
@@ -333,7 +345,8 @@ class ImageReferenceTest(unittest.TestCase):
         pods = []
         for dep in csv_obj["spec"]["install"]["spec"]["deployments"]:
             pods.append((f"csv/{dep['name']}", dep["spec"]["template"]["spec"]))
-        with open(os.path.join(bundle_dir, "extras", "daemonsets.yaml")) as fh:
+        with open(os.path.join(extras_dir_for(bundle_dir),
+                               "daemonsets.yaml")) as fh:
             for doc in yaml.safe_load_all(fh):
                 if doc and doc["kind"] == "DaemonSet":
                     pods.append((f"extras/{doc['metadata']['name']}",
@@ -416,6 +429,172 @@ class ImageReferenceTest(unittest.TestCase):
         for ref, want in cases:
             with self.subTest(ref=ref):
                 self.assertEqual(generate_bundle.parse_image(ref), want)
+
+
+class RegenerationInventoryTest(unittest.TestCase):
+    """Issue #553: regeneration reconciles the whole output inventory,
+    not just the files it overwrites.  Removals from the render must
+    disappear from the committed tree (the reassessment reproduced a
+    stale PrometheusRule surviving in extras the same way new CRDs
+    appeared untracked where CI's git diff cannot see them), duplicate
+    output paths must be rejected before anything is written, and the
+    explicitly handwritten files must survive every rerun."""
+
+    CRD = """
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: {plural}.kubusan.io
+spec:
+  group: kubusan.io
+  names:
+    kind: {kind}
+    listKind: {kind}List
+    plural: {plural}
+    singular: {plural}
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            properties:
+              demo:
+                type: string
+                description: A demo field.
+"""
+
+    PROM_RULE = """
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {name}
+  namespace: kubusan-system
+spec:
+  groups: []
+"""
+
+    PRIORITY_CLASS = """
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {name}
+value: 1000000
+globalDefault: false
+description: duplicated on purpose for the collision test
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.bundle = os.path.join(self.tmp.name, "bundle")
+        self.extras = os.path.join(self.tmp.name, "extras")
+
+    def run_gen(self, check=True):
+        return subprocess.run(
+            [sys.executable, GENERATOR,
+             "--rendered", os.path.join(self.tmp.name, "rendered.yaml"),
+             "--bundle-dir", self.bundle,
+             "--extras-dir", self.extras,
+             "--version", "0.99.0",
+             "--image", f"{DRIVER_REPO}:v0.99.0",
+             "--created-at", "2026-12-18T00:00:00Z"],
+            check=check, capture_output=True, text=True)
+
+    def write_rendered(self, text):
+        with open(os.path.join(self.tmp.name, "rendered.yaml"), "w") as fh:
+            fh.write(text)
+
+    @staticmethod
+    def tree(root):
+        found = set()
+        for dirpath, _, filenames in os.walk(root):
+            for fn in filenames:
+                found.add(os.path.relpath(os.path.join(dirpath, fn), root))
+        return found
+
+    def test_crd_add_remove_rename(self):
+        # Add.
+        self.write_rendered(RENDERED + self.CRD.format(plural="alphas", kind="Alpha"))
+        self.run_gen()
+        self.assertIn("manifests/kubusan.io_alphas.yaml", self.tree(self.bundle))
+        # Replace by a different CRD: the old file must be gone, the
+        # CSV/annotations and the extras remain.
+        self.write_rendered(RENDERED + self.CRD.format(plural="betas", kind="Beta"))
+        self.run_gen()
+        self.assertEqual(self.tree(self.bundle),
+                         {"manifests/kubusan.io_betas.yaml",
+                          "manifests/kubusan-operator.clusterserviceversion.yaml",
+                          "metadata/annotations.yaml"},
+                         "a replaced CRD must leave no stale manifest behind")
+        # Remove entirely: the renamed-away CRD disappears too.
+        self.write_rendered(RENDERED)
+        self.run_gen()
+        self.assertNotIn("manifests/kubusan.io_betas.yaml", self.tree(self.bundle))
+
+    def test_extra_add_remove(self):
+        # The exact reassessment reproduction: drop a PrometheusRule
+        # from the render and regenerate - the old generated rule file
+        # used to survive in extras.
+        self.write_rendered(RENDERED + self.PROM_RULE.format(name="kubusan-disk"))
+        self.run_gen()
+        self.assertIn("kubusan-disk.prometheusrule.yaml", self.tree(self.extras))
+        self.write_rendered(RENDERED)
+        self.run_gen()
+        self.assertNotIn("kubusan-disk.prometheusrule.yaml", self.tree(self.extras))
+        # ... and an added extra appears next to the untouched ones.
+        self.write_rendered(RENDERED + self.PROM_RULE.format(name="kubusan-pool"))
+        self.run_gen()
+        self.assertIn("kubusan-pool.prometheusrule.yaml", self.tree(self.extras))
+        self.assertIn("daemonsets.yaml", self.tree(self.extras))
+
+    def test_handwritten_files_survive(self):
+        # scorecard config and the extras README are handwritten and
+        # committed inside the generated trees; the reconciliation must
+        # neither delete nor rewrite them.
+        cfg = os.path.join(self.bundle, "tests", "scorecard", "config.yaml")
+        readme = os.path.join(self.extras, "README.md")
+        os.makedirs(os.path.dirname(cfg))
+        os.makedirs(self.extras)
+        with open(cfg, "w") as fh:
+            fh.write("handwritten-scorecard-config\n")
+        with open(readme, "w") as fh:
+            fh.write("handwritten extras README\n")
+        self.write_rendered(RENDERED)
+        self.run_gen()
+        with open(cfg) as fh:
+            self.assertEqual(fh.read(), "handwritten-scorecard-config\n")
+        with open(readme) as fh:
+            self.assertEqual(fh.read(), "handwritten extras README\n")
+        self.run_gen()  # rerun over published output
+        with open(cfg) as fh:
+            self.assertEqual(fh.read(), "handwritten-scorecard-config\n")
+        with open(readme) as fh:
+            self.assertEqual(fh.read(), "handwritten extras README\n")
+
+    def test_duplicate_output_paths_rejected(self):
+        # Two PriorityClasses that map to the same extras filename:
+        # publishing one tree from an ambiguous inventory is refused
+        # before anything is written.
+        self.write_rendered(RENDERED
+                            + self.PRIORITY_CLASS.format(name="dup")
+                            + self.PRIORITY_CLASS.format(name="dup"))
+        proc = self.run_gen(check=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("duplicate path", proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.bundle, "manifests",
+                                                     "kubusan-operator.clusterserviceversion.yaml")),
+                         "nothing may be published when validation fails")
+        self.assertFalse(os.path.exists(self.extras),
+                         "nothing may be published when validation fails")
 
 
 if __name__ == "__main__":

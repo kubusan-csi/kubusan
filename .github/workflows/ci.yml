@@ -363,10 +363,19 @@ jobs:
           BUNDLE_REPLACES=$(python3 -c 'import yaml; print(yaml.safe_load(open("bundle/manifests/kubusan-operator.clusterserviceversion.yaml"))["spec"].get("replaces",""))')
           export BUNDLE_REPLACES
           make bundle
-          git diff --exit-code -- bundle deploy/operator/extras internal/operator/operands || {
-            echo '::error::bundle, extras or embedded operand manifests are out of date; run "make bundle" and commit'
+          # git diff alone is blind to both halves of inventory drift:
+          # a regenerated-away file shows as deleted (tracked, fine)
+          # but a newly generated file is UNTRACKED and invisible to
+          # it - issue #553.  The generator now reconciles the whole
+          # tree, so check the full worktree status of the generated
+          # paths instead: modified, deleted AND untracked output all
+          # fail here.
+          drift=$(git status --porcelain -- bundle deploy/operator/extras internal/operator/operands)
+          if [ -n "$drift" ]; then
+            printf '%s\n' "$drift"
+            echo '::error::bundle, extras or embedded operand manifests are out of date (added, removed or changed); run "make bundle" and commit'
             exit 1
-          }
+          fi
 
       # The drift check above can only prove the COMMITTED cut regenerates
       # byte-identically; it cannot see prerelease modes.  Issue #506 (the
