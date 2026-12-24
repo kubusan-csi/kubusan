@@ -17,7 +17,7 @@ FROM quay.io/kubusan-csi/nbd-client-i@sha256:758c7b9c8abab5fa5408d743e253c7ff524
 # pinned nbd-client is built on Fedora 45 and links its gnutls, so the
 # runtime base must match - floating on :40 would silently degrade the
 # client the harness is supposed to test.
-FROM quay.io/fedora/fedora:45@sha256:0005c3654f184a2d37d45c1e9d9ab9e036b810af02b02d689aef0949bcf73b4a
+FROM quay.io/fedora/fedora:45@sha256:eb6cfbd441875644bd3f8df8e43347a667753268b42e856441b271c4c2748e43
 
 RUN dnf install -qy e2fsprogs fio nbd nmap-ncat qemu-img strace util-linux-core && dnf clean all
 
