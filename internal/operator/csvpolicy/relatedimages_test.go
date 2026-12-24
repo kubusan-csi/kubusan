@@ -25,19 +25,11 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
 	"kubusan.io/kubusan/internal/operator/operands"
 )
-
-// repoOf strips the tag (or digest) from an image reference, matching
-// the repository comparison in operands.OverrideOperandImages.
-func repoOf(image string) string {
-	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
-		return image[:i]
-	}
-	return image
-}
 
 func TestCSVRelatedImagesMatchDeploymentImages(t *testing.T) {
 	data, err := os.ReadFile(csvPath) //nolint:gosec // fixed fixture path, as in csvpolicy_test.go
@@ -65,15 +57,20 @@ func TestCSVRelatedImagesMatchDeploymentImages(t *testing.T) {
 	}
 	var operandImage string
 	seen := 0
+	related := map[string]bool{}
 	for _, e := range raw {
 		entry, _ := e.(map[string]any)
 		name, _ := entry["name"].(string)
+		image, _ := entry["image"].(string)
+		related[image] = true
 		if name != "kubusan" {
-			t.Errorf("relatedImages entry %q: the only supported name is kubusan", name)
+			// Sidecar entry (issue #552): the disconnected-install
+			// inventory carries one entry per image the install runs,
+			// named after the repository tail.
 			continue
 		}
 		seen++
-		operandImage, _ = entry["image"].(string)
+		operandImage = image
 	}
 	if seen != 1 {
 		t.Fatalf("expected exactly one kubusan relatedImages entry, found %d", seen)
@@ -90,6 +87,15 @@ func TestCSVRelatedImagesMatchDeploymentImages(t *testing.T) {
 			operandImage, containerImage)
 	}
 
+	// The effective catalog image list must equal the effective runtime
+	// image set (issue #552 - disconnected-install qualification mirrors
+	// exactly spec.relatedImages): every image an install-strategy
+	// Deployment OR a reconciled node workload runs is listed, and the
+	// list invents no image nothing runs.  The node DaemonSets are not
+	// CSV objects, but the operand reconciler creates them from the
+	// embedded manifest set (operands.Manifests), so their sidecars are
+	// runtime images the mirror needs too.
+	runtime := map[string]bool{}
 	for _, dep := range csvDeployments(t) {
 		name, _ := dep["name"].(string)
 		depSpec, _ := dep["spec"].(map[string]any)
@@ -104,7 +110,8 @@ func TestCSVRelatedImagesMatchDeploymentImages(t *testing.T) {
 				cm, _ := item.(map[string]any)
 				image, _ := cm["image"].(string)
 				cname, _ := cm["name"].(string)
-				if repoOf(image) != repoOf(containerImage) {
+				runtime[image] = true
+				if operands.RepoOf(image) != operands.RepoOf(containerImage) {
 					continue // sidecar from another registry, by design
 				}
 				if image != operandImage {
@@ -113,6 +120,33 @@ func TestCSVRelatedImagesMatchDeploymentImages(t *testing.T) {
 						name, cname, image, operandImage)
 				}
 			}
+		}
+	}
+
+	objs, err := operands.Manifests()
+	if err != nil {
+		t.Fatalf("embedded operand manifests: %v", err)
+	}
+	for _, obj := range objs {
+		for _, key := range []string{"containers", "initContainers"} {
+			list, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", key)
+			for _, item := range list {
+				cm, _ := item.(map[string]any)
+				if image, _ := cm["image"].(string); image != "" {
+					runtime[image] = true
+				}
+			}
+		}
+	}
+	for image := range runtime {
+		if !related[image] {
+			t.Errorf("runtime image %s missing from spec.relatedImages; a disconnected install mirrors only "+
+				"what the CSV lists (issue #552)", image)
+		}
+	}
+	for image := range related {
+		if !runtime[image] {
+			t.Errorf("spec.relatedImages names %s, which no install workload runs (issue #552)", image)
 		}
 	}
 }

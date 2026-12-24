@@ -43,7 +43,9 @@ import base64
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 import yaml
@@ -391,6 +393,72 @@ ALM_EXAMPLES = [
 ]
 
 
+def runtime_images(split):
+    """Every distinct container image the installed operator set runs:
+    the CSV install-strategy Deployments plus the node DaemonSets that
+    ship in the extras directory (both containers and initContainers).
+
+    Disconnected-install qualification mirrors the CSV's relatedImages
+    list, so it must cover ALL runtime images - the controller AND the
+    node sidecars, not just the driver image (issue #552)."""
+    images = []
+    workloads = list(split["deployments"]) + [
+        o for o in split["extras"] if o["kind"] == "DaemonSet"
+    ]
+    for d in workloads:
+        tpl = d["spec"]["template"]["spec"]
+        for key in ("containers", "initContainers"):
+            for c in tpl.get(key) or []:
+                image = c.get("image")
+                if image and image not in images:
+                    images.append(image)
+    return images
+
+
+def _related_image_name(image, used):
+    """RELATED_IMAGE_<NAME>-style entry name for a sidecar reference:
+    the last repository path segment, uppercased with the characters an
+    env-var name cannot carry replaced by underscores (so
+    registry.k8s.io/sig-storage/csi-provisioner:v5.4.0 ->
+    CSI_PROVISIONER).  A collision (same segment from two
+    repositories, or two tags of one repo) is disambiguated with the
+    tag; a collision that survives that is rejected rather than
+    silently duplicated."""
+    repo, tag, digest = parse_image(image)
+    name = re.sub(r"[^A-Za-z0-9_]", "_", repo.rsplit("/", 1)[-1]).upper()
+    if not name:
+        name = "IMAGE"
+    if name in used:
+        suffix = re.sub(r"[^A-Za-z0-9_]", "_", tag or (digest or "")[:12])
+        name = f"{name}_{suffix.upper()}"
+    if name in used:
+        sys.exit(f"ERROR: cannot derive a unique relatedImages name for {image}")
+    return name
+
+
+def related_images(driver_image, split):
+    """CSV spec.relatedImages: the driver reference plus every distinct
+    sidecar reference the install actually runs (runtime_images).
+
+    The driver entry keeps the name "kubusan" (the docs/6 operand-mirror
+    rule and internal/operator/csvpolicy pin it); sidecar entries are
+    named after their repository tail (issue #552 - disconnected
+    installs mirror exactly this list, so the controller and node
+    sidecars must be in it).  Deterministic order: driver first, then
+    render order of the workloads."""
+    entries = [{"name": "kubusan", "image": driver_image}]
+    seen_images = {driver_image}
+    used_names = {"kubusan"}
+    for image in runtime_images(split):
+        if image in seen_images:
+            continue
+        seen_images.add(image)
+        name = _related_image_name(image, used_names)
+        used_names.add(name)
+        entries.append({"name": name, "image": image})
+    return entries
+
+
 def make_icon_bytes():
     """Return the bytes of the committed project icon (img/kubu-icon.png).
 
@@ -403,6 +471,34 @@ def make_icon_bytes():
     icon = os.path.join(repo_root, "img", "kubu-icon.png")
     with open(icon, "rb") as fh:
         return fh.read()
+
+
+def parse_image(ref):
+    """Split an OCI image reference into (repository, tag, digest).
+
+    Grammar per distribution/distribution's reference grammar: the
+    digest is everything after the FIRST "@"; the tag is the substring
+    after the last ":" that follows the last "/" - a colon BEFORE the
+    last slash is a registry port and belongs to the repository
+    (registry:5000/team/repo has repository "registry:5000/team/repo"
+    and no tag).  tag/digest are None when absent.
+
+    This replaces the two ad-hoc parsers the pin/check pipeline used
+    (issue #552): image.split(":")[0], which collapses
+    registry:5000/team/repo:tag to "registry" so mirrors with a port
+    never match, and rsplit(":", 1), which truncates a digest-qualified
+    reference at the digest algorithm separator
+    (repo@sha256:abc -> repo@sha256).  The Go-side mirror is
+    operands.RepoOf (internal/operator/operands/imageoverride.go).
+    """
+    digest = None
+    repo_tag = ref
+    if "@" in repo_tag:
+        repo_tag, digest = repo_tag.split("@", 1)
+    tag = None
+    if ":" in repo_tag.rsplit("/", 1)[-1]:
+        repo_tag, tag = repo_tag.rsplit(":", 1)
+    return repo_tag, tag, digest
 
 
 def rule_key(rule):
@@ -449,8 +545,17 @@ def split_objects(docs):
             # goes to the extras directory instead.
             out["extras"].append(doc)
         elif kind == "Role":
-            out["roles"][name] = doc
+            # Namespaced resources are identified by (namespace, name)
+            # (issue #554): equal names across namespaces are distinct
+            # inputs; keying by name alone let a later Role silently
+            # replace an earlier one.
+            identity = _role_identity(doc["metadata"])
+            if identity in out["roles"]:
+                sys.exit(f"ERROR: duplicate rendered Role {identity[0]}/{identity[1]}")
+            out["roles"][identity] = doc
         elif kind == "ClusterRole":
+            if name in out["clusterroles"]:
+                sys.exit(f"ERROR: duplicate rendered ClusterRole {name}")
             out["clusterroles"][name] = doc
         elif kind == "RoleBinding":
             out["rolebindings"].append(doc)
@@ -493,67 +598,153 @@ def split_objects(docs):
     return out
 
 
-def _external_subjects(binding):
-    """True when a binding's subjects name a foreign namespace.
+# "kubusan-system" is the literal the config/operator render uses for
+# the install namespace; OLM re-homes the CSV's permissions to whatever
+# namespace the subscription installs into (issue #485 keeps OwnNamespace).
+INSTALL_RENDER_NAMESPACE = "kubusan-system"
+
+
+def _role_identity(metadata):
+    """Identity of a namespaced RBAC object as rendered: (namespace,
+    name), with the render's install namespace as the fallback for an
+    explicit-free manifest (issue #554)."""
+    return (metadata.get("namespace") or INSTALL_RENDER_NAMESPACE,
+            metadata["name"])
+
+
+def _subject_is_local(subject):
+    """True when a subject names the install namespace (no namespace,
+    empty namespace, or the render's install-namespace literal).
 
     A CSV permission entry binds the named ServiceAccount of the
     INSTALL namespace; the metrics scrape binding names
     openshift-monitoring/prometheus-k8s, which no CSV mechanism can
-    express ("kubusan-system" is the literal the config/operator
-    render uses for the install namespace; OLM re-homes those).  Such
-    bindings ship verbatim as operands/extras instead.
-    """
-    return any(subject.get("namespace") not in (None, "", "kubusan-system")
-               for subject in binding.get("subjects", []))
+    express.  Only installation-local subjects may be rebased; foreign
+    ones always keep their explicit namespace (issue #554)."""
+    return subject.get("namespace") in (None, "", INSTALL_RENDER_NAMESPACE)
+
+
+def _csv_expressible(binding):
+    """A binding is CSV-expressible only when it has subjects and all
+    of them are ServiceAccounts of the install namespace.
+
+    "Exact subject identity": mixed bindings (one foreign or
+    non-ServiceAccount subject among local ones) are NOT collapsed into
+    a CSV entry - the CSV would silently drop what it cannot express.
+    The binding rides the extras verbatim instead, so its semantics
+    survive whole (issue #554)."""
+    subjects = binding.get("subjects") or []
+    return bool(subjects) and all(
+        subject.get("kind") == "ServiceAccount" and _subject_is_local(subject)
+        for subject in subjects)
+
+
+def _rebase_binding(binding):
+    """Copy of an extras binding with installation-local ServiceAccount
+    subjects rebased: their explicit namespace is dropped so they
+    resolve in whatever namespace the file is applied to - the same
+    rebase clean_extra() performs on metadata.  Until issue #554 only
+    the binding metadata was rebased, so a local subject kept pointing
+    at the render namespace while the binding moved with the install."""
+    obj = json.loads(json.dumps(binding))
+    for subject in obj.get("subjects") or []:
+        if subject.get("kind") == "ServiceAccount" and _subject_is_local(subject):
+            subject.pop("namespace", None)
+    return obj
 
 
 def sa_bindings(split):
-    """Per-ServiceAccount rule sets, preserving render order."""
+    """Per-ServiceAccount rule sets for the CSV install strategy,
+    preserving render order, and the extras hand-off for everything
+    the CSV cannot express.
+
+    Every binding is classified and validated BEFORE any file is
+    written (issue #554):
+
+    * namespaced Role references resolve by (namespace, name) - the
+      RoleBinding's own namespace, exactly like the API server's;
+    * a Role referenced by a binding that ships to extras is emitted
+      into extras as well, even when a CSV-expressible binding also
+      references it - otherwise the extras binding points at a Role
+      the extras tree never creates;
+    * binding shapes the splitter cannot express (a RoleBinding to a
+      ClusterRole, a dangling roleRef) are rejected explicitly rather
+      than crashing or being dropped.
+    """
     permissions = {}      # namespaced, from Roles
     cluster_permissions = {}  # from ClusterRoles
+    extras_role_refs = set()       # (namespace, name) referenced from extras RoleBindings
+    extras_cluster_role_refs = set()  # names referenced from extras ClusterRoleBindings
+    csv_role_refs = set()
+    csv_cluster_role_refs = set()
 
     for binding in split["rolebindings"]:
-        assert binding["roleRef"]["kind"] == "Role", \
-            f"RoleBinding {binding['metadata']['name']} must reference a Role"
-        if _external_subjects(binding):
-            split["extras"].append(binding)
+        name = binding["metadata"]["name"]
+        if binding["roleRef"]["kind"] != "Role":
+            sys.exit(
+                f"ERROR: RoleBinding {name} references roleRef.kind "
+                f"{binding['roleRef']['kind']!r}; a namespaced grant to a "
+                "ClusterRole has no CSV representation and no extras "
+                "dispatch - the splitter rejects it explicitly (issue #554)")
+        role_key = (_role_identity(binding["metadata"])[0],
+                    binding["roleRef"]["name"])
+        if role_key not in split["roles"]:
+            sys.exit(f"ERROR: RoleBinding {name} references Role "
+                     f"{role_key[0]}/{role_key[1]}, which the render does "
+                     "not contain (issue #554)")
+        if not _csv_expressible(binding):
+            split["extras"].append(_rebase_binding(binding))
+            extras_role_refs.add(role_key)
             continue
-        role = split["roles"][binding["roleRef"]["name"]]
-        for subject in binding.get("subjects", []):
-            assert subject["kind"] == "ServiceAccount", \
-                f"unexpected subject {subject['kind']} in {binding['metadata']['name']}"
+        role = split["roles"][role_key]
+        csv_role_refs.add(role_key)
+        for subject in binding["subjects"]:
             permissions.setdefault(subject["name"], [])
             merge_rules(permissions[subject["name"]], role["rules"])
 
-    # Roles no CSV-expressible binding references (foreign-namespace
-    # scrape grants) ride along as namespaced extras.
-    bound_roles = {b["roleRef"]["name"] for b in split["rolebindings"]
-                   if b not in split["extras"]}
-    for name, role in split["roles"].items():
-        if name not in bound_roles:
+    # A Role rides the extras when an extras binding references it
+    # (foreign-namespace scrape grants - the Role must exist in the
+    # install namespace next to the rebased binding) or when no
+    # CSV-expressible binding references it at all (issue #554:
+    # a Role shared by a local AND a foreign binding goes to BOTH,
+    # so neither consumer points at a missing Role).
+    for role_key, role in split["roles"].items():
+        if role_key in extras_role_refs or role_key not in csv_role_refs:
             split["extras"].append(role)
 
     for binding in split["clusterrolebindings"]:
-        assert binding["roleRef"]["kind"] == "ClusterRole", \
-            f"ClusterRoleBinding {binding['metadata']['name']} must reference a ClusterRole"
-        if _external_subjects(binding):
-            split["extras"].append(binding)
+        name = binding["metadata"]["name"]
+        if binding["roleRef"]["kind"] != "ClusterRole":
+            sys.exit(
+                f"ERROR: ClusterRoleBinding {name} references roleRef.kind "
+                f"{binding['roleRef']['kind']!r}; the splitter rejects it "
+                "explicitly (issue #554)")
+        if binding["roleRef"]["name"] not in split["clusterroles"]:
+            sys.exit(f"ERROR: ClusterRoleBinding {name} references ClusterRole "
+                     f"{binding['roleRef']['name']}, which the render does "
+                     "not contain (issue #554)")
+        if not _csv_expressible(binding):
+            # A foreign ClusterRoleBinding is a valid extra (it is
+            # cluster-scoped like the aggregated view Role) - until
+            # issue #554 the filename dispatch had no mapping for it,
+            # so classification worked but publishing died.
+            split["extras"].append(_rebase_binding(binding))
+            extras_cluster_role_refs.add(binding["roleRef"]["name"])
             continue
         role = split["clusterroles"][binding["roleRef"]["name"]]
-        for subject in binding.get("subjects", []):
-            assert subject["kind"] == "ServiceAccount", \
-                f"unexpected subject {subject['kind']} in {binding['metadata']['name']}"
+        csv_cluster_role_refs.add(binding["roleRef"]["name"])
+        for subject in binding["subjects"]:
             cluster_permissions.setdefault(subject["name"], [])
             merge_rules(cluster_permissions[subject["name"]], role["rules"])
 
-    # ClusterRoles with no (CSV-expressible) subject cannot be
+    # ClusterRoles no CSV-expressible binding references cannot be
     # expressed as a CSV clusterPermissions entry (aggregation-only,
     # like aggregate-kubusan-view, or foreign-namespace bindings) ->
-    # ship as cluster-scoped extra.
-    bound = {b["roleRef"]["name"] for b in split["clusterrolebindings"]
-             if b not in split["extras"]}
+    # ship as cluster-scoped extra.  Roles referenced by extras
+    # ClusterRoleBindings ride along even when also CSV-bound, so the
+    # extras binding resolves (issue #554).
     for name, role in split["clusterroles"].items():
-        if name not in bound:
+        if name in extras_cluster_role_refs or name not in csv_cluster_role_refs:
             split["extras"].append(role)
     return permissions, cluster_permissions
 
@@ -736,9 +927,13 @@ def build_csv(args, split, permissions, cluster_permissions):
             # carries both the relatedImages entry and the explicit env
             # entry, always the same reference as the pinned container
             # images and the containerImage annotation below.
-            "relatedImages": [
-                {"name": "kubusan", "image": args.image},
-            ],
+            #
+            # The list is NOT driver-only: it carries one entry per
+            # distinct image the install actually runs, node-DaemonSet
+            # sidecars included (runtime_images).  A disconnected
+            # install qualifies against exactly this inventory, and
+            # the node sidecars were missing from it until issue #552.
+            "relatedImages": related_images(args.image, split),
             "minKubeVersion": args.min_kube_version,
             "installModes": [
                 # OwnNamespace-only (issue #485): declaring
@@ -789,14 +984,25 @@ def build_csv(args, split, permissions, cluster_permissions):
     }
 
 
-def check_images(split, allowed_prefixes):
+def check_images(split, driver_repo):
+    """Every container image in the render must come from the driver's
+    own repository or from the upstream CSI sidecar repositories.
+
+    Comparison is on the repository part parsed with OCI reference
+    semantics (parse_image): equality for the driver repository - so
+    registry ports and digest pins neither break the match nor let a
+    same-prefix stranger (repo "-backend") through - and prefix
+    matching for the sig-storage tree (issue #552)."""
     bad = []
+    sidecar_prefixes = ("registry.k8s.io/sig-storage/", "k8s.gcr.io/sig-storage/")
 
     def scan(containers, where):
         for c in containers or []:
             image = c.get("image", "")
-            if not any(image.startswith(p) for p in allowed_prefixes):
-                bad.append(f"{where}: {image}")
+            repo = parse_image(image)[0]
+            if repo == driver_repo or repo.startswith(sidecar_prefixes):
+                continue
+            bad.append(f"{where}: {image}")
 
     workloads = list(split["deployments"]) + [
         o for o in split["extras"] if o["kind"] == "DaemonSet"
@@ -810,10 +1016,127 @@ def check_images(split, allowed_prefixes):
                  "\nIf the registry moved, update config/operator and the --image flag.")
 
 
-def write_yaml(path, obj):
-    with open(path, "w") as f:
-        f.write(SPDX_HEADER)
-        yaml.safe_dump(obj, f, sort_keys=False, width=76, allow_unicode=True)
+def yaml_doc(obj):
+    return yaml.safe_dump(obj, sort_keys=False, width=76, allow_unicode=True)
+
+
+# Handwritten files that live INSIDE the generated output trees and are
+# deliberately maintained by hand (issue #553).  Reconciliation treats
+# them as protected: regeneration neither rewrites nor removes them.
+# This list is the only way a handwritten file can live in a generated
+# tree - anything else found there is stale output and gets removed at
+# publish, so accidentally dropping an entry shows up as a deletion in
+# the very next "make bundle" diff.
+HANDWRITTEN_BUNDLE = (
+    # Scorecard configuration (operator-sdk conventions; not generated).
+    "tests/scorecard/config.yaml",
+)
+HANDWRITTEN_EXTRAS = (
+    # Explains what the extras are for and when applying them is needed.
+    "README.md",
+)
+
+STAGING_PREFIX = ".gen-staging-"
+
+
+class Publisher:
+    """Stages generated output in a fresh directory and reconciles it
+    with the committed output tree on publish (issue #553).
+
+    The generator used to overwrite only the files it emitted, in
+    place: a CRD or extra removed from the render left its stale
+    generated file behind, and CI's tracked-file diff saw neither
+    half of that drift (removed files unchanged on disk, new files
+    untracked).  The reconciliation this replaces:
+
+    * every file is generated into a fresh staging directory first,
+      so validation (duplicate output paths, a generated path claiming
+      a handwritten file) fails BEFORE the target is touched;
+    * publishing compares the file inventory and contents with the
+      committed tree: staged files land via os.replace (atomic per
+      file, staging lives on the target's filesystem), files that
+      exist only in the target are removed as stale output, and only
+      the explicitly handwritten entries (protected) are carried over;
+    * directories that ran empty are pruned, so the published tree
+      equals exactly generated files plus protected handwritten ones.
+    """
+
+    def __init__(self, label, target_dir, protected=()):
+        self.label = label
+        self.target = os.path.abspath(target_dir)
+        self.protected = frozenset(os.path.normpath(p) for p in protected)
+        parent = os.path.dirname(self.target) or "."
+        os.makedirs(parent, exist_ok=True)
+        # Same filesystem as the target => os.replace is a rename.
+        self.staging = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=parent)
+        self.files = {}  # relpath -> staged file
+
+    def write_text(self, relpath, text):
+        relpath = os.path.normpath(relpath)
+        if relpath in self.files:
+            sys.exit(f"ERROR: the {self.label} output set contains a duplicate "
+                     f"path {relpath}; refusing to publish an ambiguous tree "
+                     "(issue #553)")
+        if relpath in self.protected:
+            sys.exit(f"ERROR: the {self.label} generator would overwrite the "
+                     f"handwritten {relpath}; rename the generated output or "
+                     "drop it from the HANDWRITTEN list (issue #553)")
+        staged = os.path.join(self.staging, relpath)
+        os.makedirs(os.path.dirname(staged), exist_ok=True)
+        with open(staged, "w") as fh:
+            fh.write(text)
+        self.files[relpath] = staged
+
+    def _walk(self, root):
+        """Relative file set under root, ignoring staging directories
+        (a crashed earlier run can leave one in the parent directory
+        shared by both output roots)."""
+        found = set()
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames
+                           if not d.startswith(STAGING_PREFIX)]
+            for fn in filenames:
+                found.add(os.path.relpath(os.path.join(dirpath, fn), root))
+        return found
+
+    @staticmethod
+    def _same(path_a, path_b):
+        with open(path_a, "rb") as a, open(path_b, "rb") as b:
+            return a.read() == b.read()
+
+    def publish(self):
+        """Reconcile the staged inventory with the committed tree."""
+        old = self._walk(self.target)
+        stale = sorted(old - set(self.files) - self.protected)
+        added, changed = [], []
+        for rel, staged in sorted(self.files.items()):
+            dest = os.path.join(self.target, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if rel not in old:
+                added.append(rel)
+            elif not self._same(staged, dest):
+                changed.append(rel)
+            os.replace(staged, dest)
+        for rel in stale:
+            os.remove(os.path.join(self.target, rel))
+        # Prune directories that ran empty (old - never regenerate an
+        # empty directory the new set does not need).
+        for dirpath, dirnames, _ in os.walk(self.target, topdown=False):
+            if os.path.abspath(dirpath) == self.target:
+                continue
+            try:
+                os.rmdir(dirpath)
+            except OSError:
+                pass  # non-empty: still needed
+        for rel in added:
+            print(f"  + {self.label}/{rel}")
+        for rel in stale:
+            print(f"  - {self.label}/{rel}")
+        print(f"{self.label}: {len(self.files)} files published "
+              f"({len(added)} new, {len(changed)} changed, {len(stale)} removed)")
+
+    def cleanup(self):
+        shutil.rmtree(self.staging, ignore_errors=True)
 
 
 def main():
@@ -854,88 +1177,114 @@ def main():
     # whatever tag deploy/kubernetes points at, but the bundle must
     # reference the immutable release tag - OperatorHub rejects
     # `latest` in a CSV, and an OLM install must pull exactly the
-    # release the containerImage annotation points at.
-    driver_repo = args.image.rsplit(":", 1)[0]
+    # release the containerImage annotation points at.  Driver
+    # containers are identified by their repository part under OCI
+    # reference semantics (parse_image), so a mirror with a registry
+    # port and a digest-pinned --image are accepted like a plain
+    # tag (issue #552; the old split(":")[0]/rsplit(":", 1) pair
+    # accepted neither).
+    driver_repo = parse_image(args.image)[0]
     for workload in list(split["deployments"]) + [
             o for o in split["extras"] if o["kind"] == "DaemonSet"]:
         template = workload["spec"]["template"]["spec"]
         for container in ((template.get("containers") or [])
                           + (template.get("initContainers") or [])):
             image = container.get("image", "")
-            if image.split(":")[0] == driver_repo:
+            if parse_image(image)[0] == driver_repo:
                 container["image"] = args.image
 
-    check_images(split, allowed_prefixes=(
-        args.image.rsplit(":", 1)[0],
-        "registry.k8s.io/sig-storage/",
-        "k8s.gcr.io/sig-storage/",
-    ))
+    check_images(split, driver_repo)
 
     # After the pin: the env value must be the SAME resolved release
     # reference the containers run and relatedImages names (issue #551).
     inject_operand_image_env(split, args.image)
 
-    os.makedirs(os.path.join(args.bundle_dir, "manifests"), exist_ok=True)
-    os.makedirs(os.path.join(args.bundle_dir, "metadata"), exist_ok=True)
-    os.makedirs(args.extras_dir, exist_ok=True)
+    # Publish through staging (issue #553): all files are generated
+    # into a fresh directory first - duplicate output paths fail
+    # before anything is touched - and publishing reconciles the whole
+    # inventory, so a CRD or extra removed from the render disappears
+    # from the committed output instead of lingering as a stale file.
+    bundle_abs = os.path.abspath(args.bundle_dir)
+    extras_abs = os.path.abspath(args.extras_dir)
+    if (bundle_abs == extras_abs
+            or bundle_abs.startswith(extras_abs + os.sep)
+            or extras_abs.startswith(bundle_abs + os.sep)):
+        sys.exit("ERROR: --bundle-dir and --extras-dir must not be equal or "
+                 "nested into each other; the output reconciliation owns "
+                 "each tree wholesale (issue #553)")
+    bundle_out = Publisher("bundle", args.bundle_dir, HANDWRITTEN_BUNDLE)
+    extras_out = Publisher("extras", args.extras_dir, HANDWRITTEN_EXTRAS)
+    try:
+        for crd in split["crds"]:
+            plural = crd["spec"]["names"]["plural"]
+            group = crd["spec"]["group"]
+            bundle_out.write_text(f"manifests/{group}_{plural}.yaml",
+                                  SPDX_HEADER + yaml_doc(crd))
 
-    for crd in split["crds"]:
-        plural = crd["spec"]["names"]["plural"]
-        group = crd["spec"]["group"]
-        write_yaml(os.path.join(args.bundle_dir, "manifests",
-                                f"{group}_{plural}.yaml"), crd)
+        csv_obj = build_csv(args, split, permissions, cluster_permissions)
+        bundle_out.write_text(
+            "manifests/kubusan-operator.clusterserviceversion.yaml",
+            SPDX_HEADER + yaml_doc(csv_obj))
 
-    csv_obj = build_csv(args, split, permissions, cluster_permissions)
-    write_yaml(os.path.join(args.bundle_dir, "manifests",
-                            "kubusan-operator.clusterserviceversion.yaml"), csv_obj)
-
-    annotations = {
-        "annotations": {
-            "operators.operatorframework.io.bundle.channel.default.v1": args.channel,
-            "operators.operatorframework.io.bundle.channels.v1": args.channel,
-            "operators.operatorframework.io.bundle.manifests.v1": "manifests/",
-            "operators.operatorframework.io.bundle.mediatype.v1": "registry+v1",
-            "operators.operatorframework.io.bundle.metadata.v1": "metadata/",
-            "operators.operatorframework.io.bundle.package.v1": args.package,
+        annotations = {
+            "annotations": {
+                "operators.operatorframework.io.bundle.channel.default.v1": args.channel,
+                "operators.operatorframework.io.bundle.channels.v1": args.channel,
+                "operators.operatorframework.io.bundle.manifests.v1": "manifests/",
+                "operators.operatorframework.io.bundle.mediatype.v1": "registry+v1",
+                "operators.operatorframework.io.bundle.metadata.v1": "metadata/",
+                "operators.operatorframework.io.bundle.package.v1": args.package,
+            }
         }
-    }
-    with open(os.path.join(args.bundle_dir, "metadata", "annotations.yaml"), "w") as f:
-        f.write(SPDX_HEADER)
-        yaml.safe_dump(annotations, f, sort_keys=False)
+        bundle_out.write_text(
+            "metadata/annotations.yaml",
+            SPDX_HEADER + yaml.safe_dump(annotations, sort_keys=False))
 
-    extras = split["extras"]
-    daemonsets = [o for o in extras if o["kind"] == "DaemonSet"]
-    if daemonsets:
-        with open(os.path.join(args.extras_dir, "daemonsets.yaml"), "w") as f:
-            f.write(SPDX_HEADER)
-            f.write(DAEMONSETS_INTRO)
-            yaml.safe_dump_all((clean_extra(o) for o in daemonsets), f,
-                               sort_keys=False, width=76, allow_unicode=True)
-    extras_names = {
-        "Namespace": lambda o: "namespace.yaml",
-        "CSIDriver": lambda o: "csidriver.yaml",
-        "VolumeSnapshotClass": lambda o: "volume-snapshot-class.yaml",
-        "PriorityClass": lambda o: f"{o['metadata']['name']}.priorityclass.yaml",
-        # KubuSAN's own privileged SCC (issue #318).
-        "SecurityContextConstraints": lambda o: f"{o['metadata']['name']}.scc.yaml",
-        "ClusterRole": lambda o: f"{o['metadata']['name']}.clusterrole.yaml",
-        # Metrics surface (issue #285) and the foreign-subject scrape
-        # RBAC that no CSV entry can express.
-        "Service": lambda o: f"{o['metadata']['name']}.service.yaml",
-        "ServiceMonitor": lambda o: f"{o['metadata']['name']}.servicemonitor.yaml",
-        "PrometheusRule": lambda o: f"{o['metadata']['name']}.prometheusrule.yaml",
-        # NBD containment default (issue #317).
-        "NetworkPolicy": lambda o: f"{o['metadata']['name']}.networkpolicy.yaml",
-        "Role": lambda o: f"{o['metadata']['name']}.role.yaml",
-        "RoleBinding": lambda o: f"{o['metadata']['name']}.rolebinding.yaml",
-    }
-    others = [o for o in extras if o["kind"] != "DaemonSet"]
-    for obj in others:
-        try:
-            name = extras_names[obj["kind"]](obj)
-        except KeyError:
-            sys.exit(f"ERROR: no extras filename mapping for kind {obj['kind']}")
-        write_yaml(os.path.join(args.extras_dir, name), clean_extra(obj))
+        extras = split["extras"]
+        daemonsets = [o for o in extras if o["kind"] == "DaemonSet"]
+        if daemonsets:
+            extras_out.write_text(
+                "daemonsets.yaml",
+                SPDX_HEADER + DAEMONSETS_INTRO + yaml.safe_dump_all(
+                    (clean_extra(o) for o in daemonsets),
+                    sort_keys=False, width=76, allow_unicode=True))
+        extras_names = {
+            "Namespace": lambda o: "namespace.yaml",
+            "CSIDriver": lambda o: "csidriver.yaml",
+            "VolumeSnapshotClass": lambda o: "volume-snapshot-class.yaml",
+            "PriorityClass": lambda o: f"{o['metadata']['name']}.priorityclass.yaml",
+            # KubuSAN's own privileged SCC (issue #318).
+            "SecurityContextConstraints": lambda o: f"{o['metadata']['name']}.scc.yaml",
+            "ClusterRole": lambda o: f"{o['metadata']['name']}.clusterrole.yaml",
+            # Metrics surface (issue #285) and the foreign-subject scrape
+            # RBAC that no CSV entry can express.
+            "Service": lambda o: f"{o['metadata']['name']}.service.yaml",
+            "ServiceMonitor": lambda o: f"{o['metadata']['name']}.servicemonitor.yaml",
+            "PrometheusRule": lambda o: f"{o['metadata']['name']}.prometheusrule.yaml",
+            # NBD containment default (issue #317).
+            "NetworkPolicy": lambda o: f"{o['metadata']['name']}.networkpolicy.yaml",
+            "Role": lambda o: f"{o['metadata']['name']}.role.yaml",
+            "RoleBinding": lambda o: f"{o['metadata']['name']}.rolebinding.yaml",
+            # Foreign-subject ClusterRoleBindings are valid extras just
+            # like the scrape pair - classifying one without a filename
+            # here is what used to kill the run (issue #554).
+            "ClusterRoleBinding": lambda o: f"{o['metadata']['name']}.clusterrolebinding.yaml",
+        }
+        others = [o for o in extras if o["kind"] != "DaemonSet"]
+        for obj in others:
+            try:
+                name = extras_names[obj["kind"]](obj)
+            except KeyError:
+                sys.exit(f"ERROR: no extras filename mapping for kind {obj['kind']}")
+            extras_out.write_text(name,
+                                  SPDX_HEADER + yaml_doc(clean_extra(obj)))
+
+        # Validated output, published.
+        bundle_out.publish()
+        extras_out.publish()
+    finally:
+        bundle_out.cleanup()
+        extras_out.cleanup()
 
     print(f"bundle written to {args.bundle_dir} "
           f"({len(split['crds'])} CRDs, {len(split['deployments'])} deployments "
