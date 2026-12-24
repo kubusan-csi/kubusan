@@ -28,6 +28,25 @@
 #     l) baseline readable after one glitch   -> guard works normally (ready -> 0)
 #     m) every audit read after the baseline fails, readiness "true" -> 3, not 0
 #     n) one glitched mid-loop snapshot, then a clean pass            -> 0
+#
+#   StorageClass fixture matrix of issue #560
+#   (__external_fixture_classes / __external_storage_class_manifest /
+#   __external_ensure_fixture_class):
+#     o) the matrix declares kubusan-<mode> plus kubusan-thin on a
+#        Linear run (the imperative thin snapshot/clone sources), only
+#        kubusan-thin on a Thin run
+#     p) the render carries every matrix class with the external volume
+#        group substituted (no leftover test-vg1); a single-class
+#        request renders exactly that document
+#     q) clean cluster -> fixture created with the manifest identity and
+#        the run-ownership marker
+#     r) exact pre-existing fixture with the marker -> reused untouched
+#     s) matching fixture WITHOUT the marker -> reused but reported as
+#        not run-owned (undeploy must preserve it)
+#     t) stale class (wrong volume group) / wrong mode -> loud replace
+#     u) foreign provisioner occupying the fixture name -> refused, the
+#        class is neither applied over nor deleted
+#     v) unreadable StorageClass -> failure, no blind create
 
 set -o errexit -o nounset -o pipefail
 
@@ -118,6 +137,67 @@ stub_kubectl() {
             # the existence check (stdout redirected by the caller)
             echo "get crd" >> "${workdir}/crd_query_log"
             [[ "$( cat "${workdir}/crd_exists" 2>/dev/null )" = yes ]]
+            ;;
+        *"apply -f -"*)
+            # fixture-class creation (issue #560): capture the piped
+            # manifest and materialise the StorageClass state from it.
+            cat > "${workdir}/last_apply.yaml"
+            echo "apply -f -" >> "${workdir}/apply_log"
+            local name
+            name="$( sed -n 's/^  name: //p' "${workdir}/last_apply.yaml" | head -1 )"
+            {
+                printf 'provisioner='; sed -n 's/^provisioner: //p' "${workdir}/last_apply.yaml"
+                printf 'mode='; sed -n 's/^  mode: //p' "${workdir}/last_apply.yaml"
+                printf 'vg='; sed -n 's/^  lvmVolumeGroup: //p' "${workdir}/last_apply.yaml"
+                printf 'owner='; sed -n 's/^    app\.kubernetes\.io\/managed-by: //p' "${workdir}/last_apply.yaml"
+            } > "${workdir}/sc.${name}"
+            ;;
+        *"get storageclass"*)
+            local name
+            name="${args#*get storageclass }"
+            name="${name%% *}"
+            if [[ -e "${workdir}/sc_api_fail" ]]; then
+                echo "fake kubectl: storageclasses.storage.k8s.io: connection refused" >&2
+                return 1
+            fi
+            if [[ -e "${workdir}/sc.${name}" ]] && [[ "${args}" == *jsonpath=* ]]; then
+                # the combined identity query:
+                # "<provisioner> <vg> <mode> <managed-by>"
+                awk '
+                    /^provisioner=/ { p = substr($0, 13) }
+                    /^vg=/ { v = substr($0, 4) }
+                    /^mode=/ { m = substr($0, 6) }
+                    /^owner=/ { o = substr($0, 7) }
+                    END { printf "%s %s %s %s", p, v, m, o }
+                ' "${workdir}/sc.${name}"
+            fi
+            # absent + --ignore-not-found: empty output, exit 0
+            ;;
+        "delete"*storageclass*)
+            echo "${args}" >> "${workdir}/delete_log"
+            if [[ "${args}" == *--selector* ]]; then
+                # ownership-scoped release: only run-owned classes die
+                local f
+                for f in "${workdir}"/sc.*; do
+                    [[ -e "${f}" ]] || continue
+                    grep -q '^owner=kubusan-test-harness$' "${f}" && rm -f "${f}"
+                done
+            else
+                local seen=0 w name=""
+                for w in "$@"; do
+                    if (( seen )); then name="${w}"; break; fi
+                    [[ "${w}" == storageclass ]] && seen=1
+                done
+                rm -f "${workdir}/sc.${name}"
+            fi
+            ;;
+        "label storageclass "*)
+            # 'label storageclass <name> key=value --overwrite'
+            echo "${args}" >> "${workdir}/label_log"
+            local f="${workdir}/sc.${3}"
+            if [[ -e "${f}" ]]; then
+                sed -i "s/^owner=.*/owner=${4#*=}/" "${f}"
+            fi
             ;;
         *"apply -f"*)
             echo "${args##*apply -f }" >> "${workdir}/crd_applied"
@@ -292,6 +372,171 @@ run_case "j never establishes -> 1 within the bound" 1 "${workdir}/out" \
 grep -q 'Established' "${workdir}/out" &&
     echo "ok: j reports the Established timeout" ||
     { echo "FAIL: j: no Established timeout line"; cat "${workdir}/out"; : $(( ++fail_count )); }
+
+# --- StorageClass fixture matrix (issue #560) -----------------------------
+# __external_storage_class_manifest resolves t-data through run.sh's
+# script_dir; in this harness that is tests/ (not this file's directory).
+script_dir="${tests_dir}"
+# consumed by __external_storage_class_manifest / __external_ensure_fixture_class
+# shellcheck disable=SC2034
+external_vg=shared-vg
+
+# Fresh cluster picture helpers for the fixture cases.
+sc_seed() { # <name> <provisioner> <mode> <vg> [owner]
+    printf 'provisioner=%s\nmode=%s\nvg=%s\nowner=%s\n' \
+        "$2" "$3" "$4" "${5:-}" > "${workdir}/sc.$1"
+}
+sc_reset() {
+    rm -f "${workdir}"/sc.* "${workdir}/apply_log" "${workdir}/delete_log" \
+        "${workdir}/label_log" "${workdir}/sc_api_fail" "${workdir}/last_apply.yaml"
+}
+count_log() { # <file> -> number of recorded calls
+    [[ -e "${workdir}/${1}" ]] && wc -l < "${workdir}/${1}" || echo 0
+}
+
+# o) matrix declaration: Linear runs need their own class PLUS the thin
+#    cross-mode source; a Thin run is the thin class already.
+got="$( mode=linear __external_fixture_classes | paste -sd' ' - )"
+if [[ "${got}" == "kubusan-linear kubusan-thin" ]]; then
+    echo "ok: o Linear matrix = kubusan-linear + kubusan-thin"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: o Linear matrix: got '${got}'"
+    : $(( ++fail_count ))
+fi
+got="$( mode=thin __external_fixture_classes | paste -sd' ' - )"
+if [[ "${got}" == "kubusan-thin" ]]; then
+    echo "ok: o Thin matrix = kubusan-thin only (no duplicate)"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: o Thin matrix: got '${got}'"
+    : $(( ++fail_count ))
+fi
+
+# p) render: the whole matrix with the external volume group
+#    substituted, and single-class selection.
+render="$( mode=linear __external_storage_class_manifest )"
+docs="$( grep -c '^kind: StorageClass$' <<<"${render}" || true )"
+if [[ "${docs}" == 2 ]] &&
+        grep -q '^  name: kubusan-thin$' <<<"${render}" &&
+        grep -q '^  name: kubusan-linear$' <<<"${render}" &&
+        ! grep -q 'test-vg1' <<<"${render}" &&
+        [[ "$( grep -c 'lvmVolumeGroup: shared-vg' <<<"${render}" )" == 2 ]]; then
+    echo "ok: p Linear render carries both classes on shared-vg (no test-vg1 left)"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: p render: docs=${docs}"; cat <<<"${render}"
+    : $(( ++fail_count ))
+fi
+render="$( mode=linear __external_storage_class_manifest kubusan-thin )"
+if [[ "$( grep -c '^kind: StorageClass$' <<<"${render}" || true )" == 1 ]] &&
+        grep -q '^  name: kubusan-thin$' <<<"${render}" &&
+        ! grep -q 'kubusan-linear' <<<"${render}"; then
+    echo "ok: p single-class render is exactly kubusan-thin"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: p single-class render"; cat <<<"${render}"
+    : $(( ++fail_count ))
+fi
+
+# q) clean cluster: create with the manifest identity + ownership marker.
+sc_reset
+run_case "q clean cluster -> fixture created" 0 "${workdir}/out" \
+    __external_ensure_fixture_class kubusan-thin
+if [[ "$( count_log apply_log )" == 1 ]] && [[ "$( count_log label_log )" == 1 ]] &&
+        [[ "$( count_log delete_log )" == 0 ]] &&
+        grep -q '^mode=Thin$' "${workdir}/sc.kubusan-thin" &&
+        grep -q '^vg=shared-vg$' "${workdir}/sc.kubusan-thin" &&
+        grep -q '^owner=kubusan-test-harness$' "${workdir}/sc.kubusan-thin"; then
+    echo "ok: q fixture created (mode=Thin, vg=shared-vg, ownership marker)"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: q create:"; cat "${workdir}/sc.kubusan-thin" 2>/dev/null
+    : $(( ++fail_count ))
+fi
+
+# r) exact pre-existing run-owned fixture: reused, zero mutations.
+sc_reset
+sc_seed kubusan-thin kubusan.io Thin shared-vg kubusan-test-harness
+run_case "r matching run-owned fixture reused" 0 "${workdir}/out" \
+    __external_ensure_fixture_class kubusan-thin
+if [[ "$( count_log apply_log )" == 0 ]] && [[ "$( count_log delete_log )" == 0 ]]; then
+    echo "ok: r reuse does not apply or delete"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: r reuse mutated the class"; cat "${workdir}/out"
+    : $(( ++fail_count ))
+fi
+
+# s) matching but unmarked: reused, but explicitly not run-owned.
+sc_reset
+sc_seed kubusan-thin kubusan.io Thin shared-vg
+run_case "s matching unmarked fixture reused" 0 "${workdir}/out" \
+    __external_ensure_fixture_class kubusan-thin
+if [[ "$( count_log apply_log )" == 0 ]] && [[ "$( count_log delete_log )" == 0 ]] &&
+        grep -qi 'not run-owned' "${workdir}/out"; then
+    echo "ok: s unmarked match reused and reported as preserved on undeploy"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: s unmarked match:"; cat "${workdir}/out"
+    : $(( ++fail_count ))
+fi
+
+# t) stale fixture (wrong volume group) and wrong mode: loud replace.
+sc_reset
+sc_seed kubusan-thin kubusan.io Thin stale-vg
+run_case "t stale fixture (wrong vg) -> replaced" 0 "${workdir}/out" \
+    __external_ensure_fixture_class kubusan-thin
+if [[ "$( count_log delete_log )" == 1 ]] && [[ "$( count_log apply_log )" == 1 ]] &&
+        grep -q '^vg=shared-vg$' "${workdir}/sc.kubusan-thin" &&
+        grep -qi 'replacing' "${workdir}/out"; then
+    echo "ok: t wrong-vg class deleted and recreated on the right vg"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: t wrong-vg:"; cat "${workdir}/out" "${workdir}/sc.kubusan-thin" 2>/dev/null
+    : $(( ++fail_count ))
+fi
+sc_reset
+sc_seed kubusan-thin kubusan.io Linear shared-vg
+run_case "t2 wrong-mode fixture -> replaced" 0 "${workdir}/out" \
+    __external_ensure_fixture_class kubusan-thin
+if [[ "$( count_log delete_log )" == 1 ]] && [[ "$( count_log apply_log )" == 1 ]] &&
+        grep -q '^mode=Thin$' "${workdir}/sc.kubusan-thin"; then
+    echo "ok: t2 Linear-mode class replaced with mode Thin"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: t2 wrong-mode:"; cat "${workdir}/out" "${workdir}/sc.kubusan-thin" 2>/dev/null
+    : $(( ++fail_count ))
+fi
+
+# u) foreign provisioner occupying the fixture name: refuse, and prove
+#    the foreign class is neither deleted nor applied over.
+sc_reset
+sc_seed kubusan-thin ebs.csi.aws.com Thin shared-vg
+run_case "u foreign class -> refused with 1" 1 "${workdir}/out" \
+    __external_ensure_fixture_class kubusan-thin
+if [[ "$( count_log delete_log )" == 0 ]] && [[ "$( count_log apply_log )" == 0 ]] &&
+        grep -qi 'reserved' "${workdir}/out" &&
+        [[ -e "${workdir}/sc.kubusan-thin" ]]; then
+    echo "ok: u foreign class untouched, run refuses it"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: u foreign class:"; cat "${workdir}/out"
+    : $(( ++fail_count ))
+fi
+
+# v) unreadable StorageClass: fail closed, no blind create.
+sc_reset
+: > "${workdir}/sc_api_fail"
+run_case "v unreadable StorageClass -> 1" 1 "${workdir}/out" \
+    __external_ensure_fixture_class kubusan-thin
+if [[ "$( count_log apply_log )" == 0 ]]; then
+    echo "ok: v nothing created against an unreadable API"
+    : $(( ++pass_count ))
+else
+    echo "FAIL: v blind create on API error"
+    : $(( ++fail_count ))
+fi
 
 # --- summary -------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "${pass_count}" "${fail_count}"

@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
+# StorageClass fixtures for the test suite.  The external deployer
+# renders them from its fixture matrix (tests/deployers/external_iface.sh,
+# issue #560) and verifies identity + ownership before reusing a
+# pre-existing class; the managed-by marker below declares a class as
+# run-owned, which is what undeploy releases again (issue #564).
 # Gated off pending issue #304 (kubusan-csi/kubusan, PR #337):
 # CreateVolume now rejects mode=Linear with FailedPrecondition, so this
 # class provisions nothing until the issue is fixed (tests/run.sh
@@ -10,6 +15,8 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: kubusan-linear
+  labels:
+    app.kubernetes.io/managed-by: kubusan-test-harness
 provisioner: kubusan.io
 parameters:
   lvmVolumeGroup: test-vg1
@@ -20,6 +27,8 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: kubusan-thin
+  labels:
+    app.kubernetes.io/managed-by: kubusan-test-harness
 provisioner: kubusan.io
 parameters:
   lvmVolumeGroup: test-vg1

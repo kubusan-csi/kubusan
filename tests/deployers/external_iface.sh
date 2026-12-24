@@ -36,6 +36,37 @@ ksan_features=""
 # __external_install; keep in sync with kcli-post-ctl0.sh.
 external_snapshotter_version=v8.2.0
 
+# Ownership marker for every cluster object this harness creates itself
+# (issue #564): teardown releases run-owned resources by this label
+# instead of assuming everything matching a name belongs to the run --
+# pre-existing (admin- or operator-owned) objects with the same names
+# are preserved.
+external_ownership_key="app.kubernetes.io/managed-by"
+external_ownership_value="kubusan-test-harness"
+
+# Usage: __external_fixture_classes
+# Echo the StorageClass fixture matrix: every class a suite run
+# provisions against, one per line (issue #560). This is the ONE
+# declaration __external_install renders from -- previously it emitted
+# only kubusan-${mode}, while several Linear-declared cases create
+# their snapshot/clone/restore SOURCE on kubusan-thin imperatively
+# (`mode=thin`, docs/12: Linear answers CreateSnapshot with
+# Unimplemented; see the 'Reading the catalog' note in
+# tests/README.md) -- on a clean cluster those tests then depended on a
+# class the runner had never installed. Extend this function (and the
+# offline cases in tests/deployers/readiness_test.sh) whenever a test
+# adds a fixture class.
+__external_fixture_classes() {
+    # shellcheck disable=SC2154  # mode is exported by run.sh
+    echo "kubusan-${mode}"
+    # Cross-mode source fixture: a Linear run needs the Thin class for
+    # the thin sources; a Thin run already IS that class (no duplicate).
+    if [[ "${mode}" != thin ]]; then
+        echo "kubusan-thin"
+    fi
+}
+export -f __external_fixture_classes
+
 # Usage: __check_options_external
 # Validate external-mode specific command line options. Called by run.sh
 # right after the helper libraries have been sourced.
@@ -153,27 +184,41 @@ __external_image() {
 }
 export -f __external_image
 
-# Usage: __external_storage_class_manifest
+# Usage: __external_storage_class_manifest [<class>]
 # Echo the StorageClass manifest(s) from tests/t-data/storage-class.yaml
-# matching the selected ${mode}, with the kcli test volume group replaced
-# by ${external_vg}.
+# matching the fixture matrix (see __external_fixture_classes), or just
+# <class> when given, with the kcli test volume group replaced by
+# ${external_vg}.
 __external_storage_class_manifest() {
     # shellcheck disable=SC2154
+    local wanted_csv
+    if [[ $# == 1 ]]; then
+        wanted_csv="$1"
+    else
+        wanted_csv="$( __external_fixture_classes | paste -sd, - )"
+    fi
     sed "s/test-vg1/${external_vg}/g" "${script_dir}/t-data/storage-class.yaml" |
-        awk -v wanted="kubusan-${mode}" '
+        awk -v wanted="${wanted_csv}" '
+            BEGIN {
+                nw = split(wanted, w, ",")
+                for (i = 1; i <= nw; i++) want[w[i]] = 1
+            }
             function flush_doc() {
-                if (keep) docs[++n] = buf
+                if (keep) docs[++nd] = buf
                 keep = 0
                 buf = ""
             }
             /^---$/ { flush_doc(); next }
             {
                 buf = buf $0 "\n"
-                if ($0 ~ ("^  name: " wanted "$")) keep = 1
+                # metadata.name sits at two-space indent in this file;
+                # the StorageClass documents carry no other two-space
+                # "name:" key.
+                if ($1 == "name:" && $2 in want) keep = 1
             }
             END {
                 flush_doc()
-                for (i = 1; i <= n; i++) {
+                for (i = 1; i <= nd; i++) {
                     if (i > 1) print "---"
                     printf "%s", docs[i]
                 }
@@ -181,6 +226,76 @@ __external_storage_class_manifest() {
         '
 }
 export -f __external_storage_class_manifest
+
+# Usage: __external_ensure_fixture_class <class>
+# Ensure one fixture class of the matrix exists with the EXACT identity
+# of its rendered manifest (issue #560). An existing class is reused
+# only after a checked read of provisioner, volume group, mode and
+# ownership proves it:
+#   * foreign provisioner          -> refuse (a KubuSAN fixture name is
+#     reserved for the driver; silently exercising -- or deleting --
+#     another driver's class is never right);
+#   * matching provisioner but a mismatched VG or mode (the stale class
+#     of an earlier run against another --vg, or a hand-made class) ->
+#     loud replace; deleting a StorageClass does not touch existing
+#     volumes, and the run cannot proceed on the wrong VG;
+#   * exact match                  -> reuse; ownership label decides
+#     whether __external_uninstall releases it again.
+# Returns non-zero when the class cannot be read or a foreign class
+# occupies the name.
+__external_ensure_fixture_class() {
+    local class="$1"
+    local doc want_prov want_vg want_mode
+    doc="$( __external_storage_class_manifest "${class}" )"
+    if [[ -z "${doc}" ]]; then
+        __log_red "No StorageClass document for fixture '%s' in t-data/storage-class.yaml." "${class}"
+        return 1
+    fi
+    want_prov="$( sed -n 's/^provisioner: //p' <<<"${doc}" )"
+    want_vg="$( sed -n 's/^  lvmVolumeGroup: //p' <<<"${doc}" )"
+    want_mode="$( sed -n 's/^  mode: //p' <<<"${doc}" )"
+
+    # One checked read answers existence and identity:
+    # "<provisioner> <vg> <mode> <managed-by>".
+    local state have_prov have_vg have_mode have_owner
+    if ! state="$( kubectl get storageclass "${class}" --ignore-not-found \
+            --output 'jsonpath={.provisioner}{" "}{.parameters.lvmVolumeGroup}{" "}{.parameters.mode}{" "}{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null )"; then
+        __log_red "Cannot read StorageClass '%s' from the cluster." "${class}"
+        return 1
+    fi
+    read -r have_prov have_vg have_mode have_owner <<<"${state}"
+
+    if [[ -n "${have_prov}" ]]; then
+        if [[ "${have_prov}" != "${want_prov}" ]]; then
+            __log_red "StorageClass '%s' belongs to another driver (provisioner '%s', want '%s'). The name is reserved for the KubuSAN fixture matrix -- remove the foreign class or use a cluster that leaves it free; the suite must neither exercise nor delete it." \
+                "${class}" "${have_prov}" "${want_prov}"
+            return 1
+        fi
+        if [[ "${have_vg}" != "${want_vg}" || "${have_mode}" != "${want_mode}" ]]; then
+            __log_yellow "Replacing pre-existing StorageClass '%s' (mode '%s', volume group '%s') -- does not match the fixture (mode '%s', volume group '%s'). Existing volumes keep their bound PersistentVolumes; only the class is re-created." \
+                "${class}" "${have_mode}" "${have_vg}" "${want_mode}" "${want_vg}"
+            kubectl delete --ignore-not-found --timeout=60s storageclass "${class}"
+        elif [[ "${have_owner}" != "${external_ownership_value}" ]]; then
+            __log_yellow "StorageClass '%s' pre-exists, matches the fixture and is REUSED; it carries no '%s' marker, so it is not run-owned and undeploy will leave it in place." \
+                "${class}" "${external_ownership_value}"
+            return 0
+        else
+            __log_cyan "StorageClass '%s' already run-owned and matching, reusing it." "${class}"
+            return 0
+        fi
+    else
+        __log_cyan "Creating StorageClass '%s' (mode '%s', volume group '%s')..." \
+            "${class}" "${want_mode}" "${want_vg}"
+    fi
+
+    kubectl apply -f - <<<"${doc}"
+    # Belt and braces: the ownership marker rides the t-data manifest,
+    # but label explicitly so teardown release never depends on the
+    # YAML having stayed in sync (issue #564).
+    kubectl label storageclass "${class}" \
+        "${external_ownership_key}=${external_ownership_value}" --overwrite >/dev/null
+}
+export -f __external_ensure_fixture_class
 
 # Usage: __external_ensure_crd <crd_file> <crd_name> [<establish_timeout>]
 # Create one KubuSAN CRD when missing (idempotent -- an existing CRD is
@@ -351,9 +466,13 @@ __external_install() {
             --replicas=1
     fi
 
-    __log_cyan "Applying StorageClass kubusan-%s (volume group '%s')..." \
-        "${mode}" "${external_vg}"
-    __external_storage_class_manifest | kubectl apply -f -
+    __log_cyan "Ensuring StorageClass fixtures (%s) on volume group '%s'..." \
+        "$( __external_fixture_classes | paste -sd' ' - )" "${external_vg}"
+    local fixture
+    while read -r fixture; do
+        [[ -n "${fixture}" ]] || continue
+        __external_ensure_fixture_class "${fixture}" || return 1
+    done < <( __external_fixture_classes )
 
     __log_cyan "Waiting for KubuSAN pods to be created..."
     if ! ksan-poll 1 240 '[[ -n "$(kubectl get --namespace kubusan-system pod --no-headers --ignore-not-found)" ]]'; then
@@ -415,8 +534,13 @@ __external_uninstall() {
         fi
     done
 
-    __log_cyan "Deleting KubuSAN StorageClasses..."
-    kubectl delete --ignore-not-found storageclass kubusan-thin kubusan-linear
+    # Release only the fixture classes THIS harness created (ownership
+    # marker, issue #560/#564); a pre-existing matching class that the
+    # run merely reused stays, and classes outside the marker (admin
+    # xfs fixtures etc.) were never touched by undeploy before either.
+    __log_cyan "Deleting run-owned KubuSAN StorageClasses..."
+    kubectl delete --ignore-not-found storageclass \
+        --selector "${external_ownership_key}=${external_ownership_value}"
 
     # Console-integration satellites live outside every manifest set the
     # deployer applies (issue #470): the cluster-scoped ConsolePlugin CR
