@@ -69,7 +69,7 @@ release verdict computed by ONE shared function (`ksan_release_verdict`,
 | Exit | Meaning |
 |---|---|
 | 0 | all executed tests passed and, in acceptance mode (`KSAN_ACCEPT_MIN_COMPLETED=<n>`), at least `n` completed |
-| 1 | at least one test failed |
+| 1 | at least one test failed, or run-owned storage leaked, or the uninstall failed (suite: the dedicated `<leak-check>` / `<teardown>` results count as failures, issue #565) |
 | 2 | usage error |
 | 77 | a single test skipped itself (classic per-test invocation; unchanged) |
 | 78 | release verdict error: every selected test was skipped, or fewer than the `KSAN_ACCEPT_MIN_COMPLETED=<n>` tests completed. `KSAN_ALLOW_ALL_SKIPPED=1` accepts a deliberately all-skipped selection; it does not waive an acceptance minimum |
@@ -94,6 +94,20 @@ CSINode (optional without node identity). Any API error, missing
 identity or incomplete status means *not ready* — never the old
 empty-output-reads-as-ready behaviour. Keep `ksan_expected_workloads`
 in sync when the install trees gain or drop a workload.
+
+Related hardening (issue #565): storage teardown is strict for BOTH
+runners now. `ksan_inventory` / `ksan_leaks` (`lib/cluster-helpers.sh`)
+answer with checked reads over the run-relevant objects — Volume,
+`kubusan.io` PersistentVolumes, Snapshot, ThinPoolLv, LinearLv,
+NbdExport — and distinguish *clean*, *leaked* and *unreadable API*
+(the old per-kind copies read API errors as "no leaks" and omitted
+LinearLv entirely). The suite captures a post-deploy baseline and
+reports only objects the run added; leaks become a failing
+`<leak-check>` and a failed uninstall a failing `<teardown>` JUnit
+result — both fail the release verdict even when every test passed.
+The suite's pre-test cleanup only deletes; the destructive recovery
+(force-delete past stuck finalizers, which destroys leak evidence) is
+opt-in via `KSAN_SUITE_FORCE_CLEANUP=1`.
 
 ## File system types (ext4 / xfs)
 
@@ -300,6 +314,7 @@ otherwise SKIP); DataVolumes are created via `ksan-vm-dv` on
 | lib/workload-ready_test.sh | Offline unit tests of the identity-checked readiness predicates of issue #562 with a fake-kubectl stub: the five expected operand identities must each exist and pass checked reads — API errors, missing/partial workloads, stale `observedGeneration`, insufficient Ready counts, incomplete status, missing `kubusan.io` CSINode registration all fail closed; the registration check is optional without node identity (unset/empty `NODES`). | offline selftest (`bash tests/lib/workload-ready_test.sh`) |
 | lib/logs_test.sh | Offline unit tests of the log stamping helpers of issue #580: every `__log*` helper must return 0 with a dot-decimal stamp — on comma-decimal locales the unpinned `printf '%6.1f'` returned 1 and, under the runner's `errexit`, aborted every failure/cancel/verdict path with rc 1 (the #562 verdicts 78/80/130 and the guard's infra verdict 3 could never fire); comma-locale cases self-skip when no `de_DE` locale is installed. | offline selftest (`bash tests/lib/logs_test.sh`) |
 | lib/fs_sc_test.sh | Offline matrix selftests of the `ksan-fs-sc` StorageClass selector of issue #561 with a fake-kubectl stub: the xfs fixture is per mode (`kubusan-$mode-xfs`) and carries the suite's mode (a Linear run must never exercise a Thin fixture); a pre-existing class is reused only on an exact mode+fstype+volume-group match and replaced otherwise; stdout is exactly the one-line class name (the old `ksan-stage`/`kubectl create` output leaked into `$(ksan-fs-sc)` and produced invalid PVC YAML — rendered PVC/StorageClass YAML is validated with PyYAML). | offline selftest (`bash tests/lib/fs_sc_test.sh`; needs python3+PyYAML) |
+| lib/suite_teardown_test.sh | Offline unit tests of the strict suite teardown of issue #565 with a fake-kubectl stub: the shared inventory (`ksan_inventory`/`ksan_leaks`) covers Volume, `kubusan.io` PV, Snapshot, ThinPoolLv, LinearLv and NbdExport and distinguishes clean / leaked / unreadable-API (the old checks read API errors as "no leaks" and omitted LinearLv); a leaked LinearLv, an unavailable API and a failed uninstall become dedicated `<leak-check>`/`<teardown>` JUnit failures that fail the release verdict; normal pre-test cleanup never force-deletes or strips finalizers — that destructive recovery is opt-in via `KSAN_SUITE_FORCE_CLEANUP=1`. | offline selftest (`bash tests/lib/suite_teardown_test.sh`) |
 | deployers/render_test.sh | Offline render assertions over the kustomize install trees (issue #323): volume-only base without any VolumeSnapshotClass or csi-snapshotter sidecar; deploy/snapshots, deploy/openshift, deploy/devel and config/operator all carry the class (and the first and last the sidecar). | offline selftest (`bash tests/deployers/render_test.sh`; needs kubectl for `kubectl kustomize`) |
 | kubevirt/guest_console.py · kubevirt/lib.sh | Infrastructure: pexpect serial-console runner (the canonical in-guest verifier), VM test helpers (`ksan-vm-*`, incl. `ksan-vm-migrate-to`). | — |
 | t/lib/ — crash.sh · vm-hygiene.sh · consecutive-nodes-common.sh | Shared test bodies: the hard-crash machinery (used by both external failure tests), the VM migration hygiene probes, and the shared consecutive-nodes body. | — |

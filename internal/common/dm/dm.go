@@ -28,6 +28,43 @@ const dmMapperPathTimeout = 10 * time.Second
 // dmMapperPathPollInterval is the interval between dm mapper path probes.
 const dmMapperPathPollInterval = 100 * time.Millisecond
 
+// devicePathObserver is the host device-tree probe used by Create's
+// post-mknodes sanity check.  Production uses commands.PathExistsOnHost;
+// unit tests inject a stub through SetMapperPathProbeForTests (issue
+// #567).  Only Create's WAITING probe travels through this variable:
+// the single-shot probes (Suspend's gate) cannot stall on a readable
+// but empty mapper directory, so they keep calling
+// commands.PathExistsOnHost directly.
+var devicePathObserver = commands.PathExistsOnHost
+
+// mapperPathTimeout and mapperPathPollInterval are the injectable
+// timing behind Create's wait loop; the consts above are the
+// production defaults.
+var (
+	mapperPathTimeout      = dmMapperPathTimeout
+	mapperPathPollInterval = dmMapperPathPollInterval
+)
+
+// SetMapperPathProbeForTests replaces the host device-tree observer and
+// wait timing of Create, returning a function that restores the
+// previous values.  Production must never call it.  The seam exists
+// because fakeexec-based unit tests stub dmsetup and therefore create
+// no real /dev/mapper device, while whether the host view under
+// /proc/1/root is readable differs by machine: unreadable meant the
+// probe errored and Create trusted dmsetup (fast pass), but on a host
+// with a readable mapper directory every such case waited out the full
+// timeout and failed with "missing expected dm mapper path" (issue
+// #567).  With the observer and clock injected, a test decides the
+// outcome -- visible, delayed, missing or unreadable -- explicitly and
+// in milliseconds.
+func SetMapperPathProbeForTests(probe func(string) (bool, error), timeout, interval time.Duration) (restore func()) {
+	oldProbe, oldTimeout, oldInterval := devicePathObserver, mapperPathTimeout, mapperPathPollInterval
+	devicePathObserver, mapperPathTimeout, mapperPathPollInterval = probe, timeout, interval
+	return func() {
+		devicePathObserver, mapperPathTimeout, mapperPathPollInterval = oldProbe, oldTimeout, oldInterval
+	}
+}
+
 // This package provides the code for idempotent manipulation of
 // device mapper wrappers for thin volumes using dmsetup in the host
 // namespace.  Note that "dmsetup suspend/dmsetup resume" is the only
@@ -101,8 +138,8 @@ func Create(ctx context.Context, name string, sizeBytes int64) error {
 	// reconciler loop, wedging volume attachment on agent nodes; wait
 	// briefly for the path to appear before declaring failure.
 	start := time.Now()
-	exists, err := waitForMapperPath(commands.PathExistsOnHost, GetDevicePath(name),
-		dmMapperPathTimeout, dmMapperPathPollInterval)
+	exists, err := waitForMapperPath(devicePathObserver, GetDevicePath(name),
+		mapperPathTimeout, mapperPathPollInterval)
 	if err == nil && exists && time.Since(start) > dmMapperPathPollInterval {
 		log.Info("dm mapper path became visible after a delay",
 			"path", GetDevicePath(name), "elapsed", time.Since(start).Round(time.Millisecond).String())
