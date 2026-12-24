@@ -151,7 +151,8 @@ func TestOverrideOperandImagesDigestAndPortAnchor(t *testing.T) {
 				"name": "node-controller-manager",
 			},
 		}}
-		containers := []any{map[string]any{"name": "manager", "image": anchor}}
+		containers := make([]any, 0, 1+len(others))
+		containers = append(containers, map[string]any{"name": "manager", "image": anchor})
 		for i, image := range others {
 			containers = append(containers, map[string]any{
 				"name": fmt.Sprintf("c%d", i), "image": image})
