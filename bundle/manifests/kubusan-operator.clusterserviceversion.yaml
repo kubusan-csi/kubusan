@@ -31,7 +31,7 @@ metadata:
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.25.10
-    createdAt: '2026-12-21T20:58:01Z'
+    createdAt: '2026-12-24T11:22:25Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -187,10 +187,9 @@ spec:
                 matchLabelKeys:
                 - pod-template-hash
                 maxSkew: 1
-                minDomains: 2
                 nodeTaintsPolicy: Honor
                 topologyKey: kubernetes.io/hostname
-                whenUnsatisfiable: DoNotSchedule
+                whenUnsatisfiable: ScheduleAnyway
         label: *id001
       - name: csi-controller-plugin
         spec:
@@ -388,10 +387,9 @@ spec:
                 matchLabelKeys:
                 - pod-template-hash
                 maxSkew: 1
-                minDomains: 2
                 nodeTaintsPolicy: Honor
                 topologyKey: kubernetes.io/hostname
-                whenUnsatisfiable: DoNotSchedule
+                whenUnsatisfiable: ScheduleAnyway
               volumes:
               - emptyDir: {}
                 name: socket-dir
@@ -879,6 +877,12 @@ spec:
           verbs:
           - get
           - patch
+        - apiGroups:
+          - ''
+          resources:
+          - namespaces
+          verbs:
+          - get
         - apiGroups:
           - ''
           resources:

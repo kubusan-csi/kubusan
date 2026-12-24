@@ -26,9 +26,14 @@ spec:
     spec:
       serviceAccountName: csi-controller-plugin
       topologySpreadConstraints:
+        # ScheduleAnyway (not DoNotSchedule): HA spreading is preferred
+        # wherever enough nodes exist, but a single-node cluster must
+        # still schedule (single-node installs - kind-based OLM checks,
+        # compact edge clusters - would otherwise leave the second
+        # replica Pending forever and the deployment below minimum
+        # availability).
         - maxSkew: 1
-          minDomains: 2
-          whenUnsatisfiable: DoNotSchedule
+          whenUnsatisfiable: ScheduleAnyway
           topologyKey: kubernetes.io/hostname
           nodeTaintsPolicy: Honor
           labelSelector:

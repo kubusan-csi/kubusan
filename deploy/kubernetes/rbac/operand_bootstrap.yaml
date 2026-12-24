@@ -155,12 +155,22 @@ rules:
   # used to rebase into the shared openshift-storage; since issue #319
   # it owns kubusan-storage and the operator has no claim on
   # openshift-storage's label policy any more.  An installation that
-  # deliberately picks a different name must add it here; unrelated
-  # namespaces must never be reachable (KSA-14).
+  # deliberately picks a different name must add the PATCH below to it;
+  # unrelated namespaces must never be WRITABLE (KSA-14).
   - apiGroups: [""]
     resources: [namespaces]
     resourceNames: [kubusan-system, kubusan-storage]
     verbs: [get, patch]
+  # namespaces read, unrestricted: ensureNamespace must tell "my install
+  # namespace is labelled privileged" from "it is not" whatever the
+  # namespace is named - an OLM subscription chooses its own install
+  # namespace and nobody can extend resourceNames per install.  Without
+  # this, every foreign-named namespace degraded to Forbidden (= treated
+  # as foreign) even when correctly labelled (OperatorHub submission,
+  # verified on OLM/k3s).  Read-only; WRITE stays pinned above (KSA-14).
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
   # serviceaccounts: existence checks before creating workloads.
   - apiGroups: [""]
     resources: [serviceaccounts]
