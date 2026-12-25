@@ -3,26 +3,26 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## v0.25.12 — 2026-12-25
 
-### Changed
-
-- **The release cut is bound to the recorded compatibility matrix**
-  (issue #566): `release.sh` gained a release matrix gate next to the
-  acceptance gate.  The canonical Mode matrix in docs/12 now carries a
-  machine-checked "Today's behavior (released vX.Y.Z)" record stamp,
-  and the cut refuses to proceed when that stamp names neither the cut
-  version nor the predecessor release (it had lagged eight releases
-  behind at v0.25.11 — the very defect #566 describes) or whenever
-  docs/1's install-guide matrix contradicts the docs/12 canon on their
-  shared cells — a contradiction fails every mode including
-  `--dry-run`.  Re-stamping belongs to the acceptance round in docs/10
-  that re-validates the rows, never to the version bump;
-  `--matrix-override` approves an exception loudly and
-  `tests/lib/release_matrix_test.sh` selftests the gate offline via
-  the new `--check-matrix` verdict mode.
+Multi-node truth release: cross-mode clone/restore and bare linear
+block volumes now work on real multi-node clusters (both were invisible
+on the single-node CI), the recreated-volume fencing closes the
+sanity-suite hang, and the release cut is finally bound to the
+recorded compatibility matrix.
 
 ### Fixed
+
+- **Cross-mode provisioning completes on multi-node clusters** (issues
+  #611, #616): cloning or restoring into a linear target from a thin
+  source no longer wedges.  The temporary source blob and the data
+  copy now run on the node that holds the thin pool active (the
+  linear executor alone picked the wrong node once the roles
+  differed; the thin branch had always pinned this), and the executor
+  releases the freshly created target's activation before publishing
+  it, so the population node's sanlock-guarded `lvchange` no longer
+  hits "locked by other host" (verified live end-to-end on a
+  three-node OCP 5 lab, including the bare-block landing below).
 
 - **Linear raw-block volumes start and unstage again** (issue #617):
   NodeStageVolume stages a block volume by symlinking the staging path
@@ -54,6 +54,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   successor's finalizer. Deterministic race tests replay the lab
   timeline: the old request can neither poison nor remove its
   replacement, which reaches Ready on its own (issue #548).
+
+### Changed
+
+- **The release cut is bound to the recorded compatibility matrix**
+  (issue #566): `release.sh` gained a release matrix gate next to the
+  acceptance gate.  The canonical Mode matrix in docs/12 now carries a
+  machine-checked "Today's behavior (released vX.Y.Z)" record stamp,
+  and the cut refuses to proceed when that stamp names neither the cut
+  version nor the predecessor release (it had lagged eight releases
+  behind at v0.25.11 — the very defect #566 describes) or whenever
+  docs/1's install-guide matrix contradicts the docs/12 canon on their
+  shared cells — a contradiction fails every mode including
+  `--dry-run`.  Re-stamping belongs to the acceptance round in docs/10
+  that re-validates the rows, never to the version bump;
+  `--matrix-override` approves an exception loudly and
+  `tests/lib/release_matrix_test.sh` selftests the gate offline via
+  the new `--check-matrix` verdict mode.
 
 ## v0.25.10 — 2026-12-21
 
