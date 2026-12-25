@@ -45,6 +45,25 @@
 # fails on it (the CI dry guard runs for versions whose acceptance
 # round necessarily lies in the future).
 #
+# Release matrix gate (issue #566, "release approval can outpace the
+# recorded compatibility matrix"): the acceptance gate proves a run
+# happened; the matrix gate proves the DOCUMENTED product matrix keeps
+# up with releases.  docs/12's Mode matrix is the canonical record and
+# carries a "Today's behavior (released vX.Y.Z)" stamp naming the
+# version its rows were validated against; docs/1's install-guide
+# matrix is its view and declares docs/12 canonical on any cell
+# disagreement.  matrix_gate() refuses a cut whose stamp names neither
+# the cut version nor the predecessor release, and hard-fails (in
+# every mode, --dry-run included) whenever the two matrices contradict
+# on their overlapping cells - a stale stamp means releases ran ahead
+# of the record.  Re-stamping is deliberately NOT one of this script's
+# version bumps: the stamp belongs to the acceptance round in docs/10
+# that re-validates the rows, not to the version bump.
+# --matrix-override approves a stale stamp as an exception; --dry-run
+# warns like the acceptance gate.  --check-matrix runs the matrix gate
+# standalone (no worktree, no git history) and exits with its verdict;
+# that is what tests/lib/release_matrix_test.sh exercises in CI.
+#
 # Version references the script bumps: the image pins in
 # deploy/kubernetes and deploy/kubernetes/preflight, the Makefile's
 # BUNDLE_VERSION, the install URLs and the current-version prose in
@@ -72,17 +91,21 @@ RESET='\033[0m'
 DRY_RUN=0
 REPLACES=0
 ACCEPTANCE_OVERRIDE=0
+MATRIX_OVERRIDE=0
+CHECK_MATRIX=0
 while test $# -gt 0; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
         --replaces) REPLACES=1; shift ;;
         --acceptance-override) ACCEPTANCE_OVERRIDE=1; shift ;;
+        --matrix-override) MATRIX_OVERRIDE=1; shift ;;
+        --check-matrix) CHECK_MATRIX=1; shift ;;
         *) break ;;
     esac
 done
 
 if test $# != 2; then
-    echo "Usage: $0 [--dry-run] [--replaces] [--acceptance-override] VERS PREV_VERS" >&2
+    echo "Usage: $0 [--dry-run] [--replaces] [--acceptance-override] [--matrix-override] [--check-matrix] VERS PREV_VERS" >&2
     exit 1
 fi
 VERSION=$1
@@ -225,6 +248,227 @@ ${detail}"
     fi
 }
 
+# --- release matrix gate (issue #566) ------------------------------------
+#
+# Paths of the two matrix tables.  Relative to the repo root, like the
+# acceptance gate's docs/10: the --check-matrix selftest runs inside a
+# fake tree that carries the same relative layout.
+DOC12_MATRIX=docs/12-storage-modes.md
+DOC1_MATRIX=docs/1-getting-started.md
+
+# md_cell FILE LABEL COL: prints the trimmed text of column COL (fields
+# 1-based as awk -F'|' splits a markdown row, so the row's first cell
+# is field 2) of the first table row whose first cell equals LABEL.
+# Prints nothing when no row matches; label equality instead of regex
+# keeps cells like "Expansion, online" and the `readonly` backticks in
+# "Read-only access (ROX / `readonly` publish)" literal.
+md_cell() {
+    awk -F'|' -v label="$2" -v c="$3" '
+        { f = $2; gsub(/^[ \t]+|[ \t]+$/, "", f) }
+        f == label { v = $c; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }
+    ' "$1"
+}
+
+# matrix_class DOC12_FLAG CELL: classifies a matrix cell as yes / no /
+# other.  A docs/12 cell (flag 1) supports when it starts with the
+# check glyph and refuses with the cross glyph; a docs/1 cell starts
+# with Yes/No.  Prefix matching is plain byte-wise case matching, so
+# the multi-byte glyphs behave identically on every locale (#580).
+matrix_class() {
+    local cell=$2
+    # The empty cell (missing row) classifies as 'other', i.e. never
+    # equals an expected yes/no; matrix_pair's report spells it out.
+    if test "$1" = 1; then
+        case $cell in
+            ✅*) printf 'yes' ;;
+            ❌*) printf 'no' ;;
+            *) printf 'other' ;;
+        esac
+    else
+        case $cell in
+            Yes*) printf 'yes' ;;
+            No*) printf 'no' ;;
+            *) printf 'other' ;;
+        esac
+    fi
+}
+
+# matrix_pair LABEL DOC12_ROW DOC12_COL EXPECT DOC1_ROW DOC1_COL: the
+# docs/12 cell (DOC12_ROW, DOC12_COL) must classify as EXPECT and the
+# docs/1 cell (DOC1_ROW, DOC1_COL) as well; disagreements accumulate
+# into MATRIX_PROBLEMS for matrix_consistency()'s report.
+MATRIX_PROBLEMS=''
+matrix_pair() {
+    local label=$1 row12=$2 col12=$3 expect=$4 row1=$5 col1=$6
+    local c12 c1 k12 k1
+    c12=$(md_cell "$DOC12_MATRIX" "$row12" "$col12")
+    c1=$(md_cell "$DOC1_MATRIX" "$row1" "$col1")
+    k12=$(matrix_class 1 "$c12")
+    k1=$(matrix_class 0 "$c1")
+    if test "$k12" != "$expect"; then
+        MATRIX_PROBLEMS+="    ${label} — ${row12} (docs/12 col ${col12}): expected '${expect}', cell is '${c12:-<missing row>}'."$'\n'
+    fi
+    if test "$k1" != "$expect"; then
+        MATRIX_PROBLEMS+="    ${label} — ${row1} (docs/1 col ${col1}): expected '${expect}', cell is '${c1:-<missing row>}'."$'\n'
+    fi
+}
+
+# ver_triple VERS: the X.Y.Z core of a vX.Y.Z[-prerelease] token.
+ver_triple() {
+    local t=${1#v}
+    printf '%s' "${t%%-*}"
+}
+
+# ver_ge A B: true when the X.Y.Z triple A >= triple B (numeric field
+# compare; 10# guards against zero-padded octal misreads).
+ver_ge() {
+    local -a a b
+    local i
+    IFS=. read -r -a a <<<"$1"
+    IFS=. read -r -a b <<<"$2"
+    for i in 0 1 2; do
+        if ((10#${a[i]:-0} > 10#${b[i]:-0})); then return 0; fi
+        if ((10#${a[i]:-0} < 10#${b[i]:-0})); then return 1; fi
+    done
+    return 0
+}
+
+# matrix_consistency verifies that docs/1's install-guide matrix and
+# docs/12's canonical Mode matrix agree on every cell they overlap:
+# snapshots, online/offline expansion and per-node read-only, for all
+# four Linear/Thin x Block/Filesystem rows.  Column numbers are
+# anchored to the header names first, so a silent column reorder fails
+# the gate with an explicit "anchors need updating" instead of
+# comparing unrelated cells.  Accumulates findings into
+# MATRIX_PROBLEMS; empty after the call means consistent.
+matrix_consistency() {
+    MATRIX_PROBLEMS=''
+    if ! test -f "$DOC12_MATRIX"; then
+        MATRIX_PROBLEMS+="    ${DOC12_MATRIX} not found — it is the canonical matrix."$'\n'
+        return
+    fi
+    if ! test -f "$DOC1_MATRIX"; then
+        MATRIX_PROBLEMS+="    ${DOC1_MATRIX} not found — its install matrix is the gate's other input."$'\n'
+        return
+    fi
+
+    local h
+    h=$(md_cell "$DOC1_MATRIX" Description 6)
+    test "$h" = "Online Expand" || MATRIX_PROBLEMS+="    ${DOC1_MATRIX} header: column 6 is '${h:-<no Description row>}', not 'Online Expand' — the gate's column anchors need updating."$'\n'
+    h=$(md_cell "$DOC1_MATRIX" Description 7)
+    test "$h" = "Offline Expand" || MATRIX_PROBLEMS+="    ${DOC1_MATRIX} header: column 7 is '${h:-<no Description row>}', not 'Offline Expand' — the gate's column anchors need updating."$'\n'
+    h=$(md_cell "$DOC1_MATRIX" Description 8)
+    test "$h" = "Snapshots/Clonable" || MATRIX_PROBLEMS+="    ${DOC1_MATRIX} header: column 8 is '${h:-<no Description row>}', not 'Snapshots/Clonable' — the gate's column anchors need updating."$'\n'
+    h=$(md_cell "$DOC12_MATRIX" Feature 3)
+    [[ $h == *Thin* ]] || MATRIX_PROBLEMS+="    ${DOC12_MATRIX} header: column 3 is '${h:-<no Feature row>}', not the Thin column."$'\n'
+    h=$(md_cell "$DOC12_MATRIX" Feature 4)
+    [[ $h == *Linear* ]] || MATRIX_PROBLEMS+="    ${DOC12_MATRIX} header: column 4 is '${h:-<no Feature row>}', not the Linear column."$'\n'
+    if test -n "$MATRIX_PROBLEMS"; then
+        # Anchors moved — comparing cells at stale column numbers would
+        # only add noise to the report.
+        return
+    fi
+
+    matrix_pair 'Snapshots/Clonable' VolumeSnapshot 3 yes 'ThinLV Block' 8
+    matrix_pair 'Snapshots/Clonable' VolumeSnapshot 3 yes 'ThinLV Filesystem' 8
+    matrix_pair 'Snapshots/Clonable' VolumeSnapshot 4 no 'LinearLV Block' 8
+    matrix_pair 'Snapshots/Clonable' VolumeSnapshot 4 no 'LinearLV Filesystem' 8
+    matrix_pair 'Online expand' 'Expansion, online' 3 yes 'ThinLV Block' 6
+    matrix_pair 'Online expand' 'Expansion, online' 3 yes 'ThinLV Filesystem' 6
+    matrix_pair 'Online expand' 'Expansion, online' 4 no 'LinearLV Block' 6
+    matrix_pair 'Online expand' 'Expansion, online' 4 no 'LinearLV Filesystem' 6
+    matrix_pair 'Offline expand' 'Expansion, offline' 3 yes 'ThinLV Block' 7
+    matrix_pair 'Offline expand' 'Expansion, offline' 3 yes 'ThinLV Filesystem' 7
+    matrix_pair 'Offline expand' 'Expansion, offline' 4 yes 'LinearLV Block' 7
+    matrix_pair 'Offline expand' 'Expansion, offline' 4 yes 'LinearLV Filesystem' 7
+    matrix_pair 'Read-only (per-node)' 'Read-only access (ROX / `readonly` publish)' 3 yes 'ThinLV Block' 5
+    matrix_pair 'Read-only (per-node)' 'Read-only access (ROX / `readonly` publish)' 3 yes 'ThinLV Filesystem' 5
+    matrix_pair 'Read-only (per-node)' 'Read-only access (ROX / `readonly` publish)' 4 yes 'LinearLV Block' 5
+    matrix_pair 'Read-only (per-node)' 'Read-only access (ROX / `readonly` publish)' 4 yes 'LinearLV Filesystem' 5
+}
+
+# matrix_gate implements the release-matrix gate of issue #566.  Two
+# checks, in order:
+#   1. cross-doc consistency of the two matrices.  A contradiction is
+#     a documentation bug that exists NOW, independent of the cut's
+#     version, so it fails every mode — --dry-run included (unlike the
+#     acceptance gate, the CI dry guard must catch this on main).
+#   2. the docs/12 stamp's currency.  The line "Today's behavior
+#     (released vX.Y.Z)" names the version the rows were recorded
+#     against.  The gate PASSES when the stamp's X.Y.Z core equals the
+#     cut version's, or is >= PREV_VERSION's (the matrix provably
+#     records the predecessor release the cut descends from — the same
+#     leniency as the acceptance gate's date rule).  An older stamp
+#     means releases approved ahead of the record: the regular cut
+#     fails; --dry-run warns (the CI dry guard exercises versions whose
+#     re-validation round necessarily lies in the future);
+#     --matrix-override approves the exception with a loud warning.
+#     A missing or unparsable stamp is a broken record: hard failure
+#     in every mode, like check 1.
+# Version prerelease suffixes do not matter: both sides reduce to
+# their X.Y.Z core before comparing.
+matrix_gate() {
+    local stamp detail
+
+    matrix_consistency
+    if test -n "$MATRIX_PROBLEMS"; then
+        fail "release matrix gate (issue #566): ${DOC1_MATRIX} and ${DOC12_MATRIX} contradict each other (docs/1 declares docs/12 canonical):
+${MATRIX_PROBLEMS}"
+    fi
+
+    stamp=''
+    if test -f "$DOC12_MATRIX"; then
+        stamp=$(grep -oP "Today's behavior \(released \Kv[0-9][0-9A-Za-z.+-]*" \
+            "$DOC12_MATRIX" | head -1 || true)
+    fi
+    if test -z "$stamp" \
+            || ! [[ $(ver_triple "$stamp") =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        fail "release matrix gate (issue #566): ${DOC12_MATRIX} carries no parsable \"Today's behavior (released vX.Y.Z)\" stamp.
+  The stamp is the canonical record of which version the Mode matrix
+  rows were validated against; without it the release cannot prove it
+  does not outrun the matrix. Restore the stamped line (see the
+  'Matrix stamp and release gate' note in ${DOC12_MATRIX})."
+    fi
+
+    if test "$(ver_triple "$stamp")" = "$(ver_triple "$VERSION")"; then
+        printf '%b\n' "${GREEN}Matrix gate: ${DOC12_MATRIX} records the matrix for exactly this release (stamp ${stamp}).${RESET}"
+        return 0
+    fi
+    if ver_ge "$(ver_triple "$stamp")" "$(ver_triple "$PREV_VERSION")"; then
+        printf '%b\n' "${GREEN}Matrix gate: ${DOC12_MATRIX} stamp ${stamp} is on or after the ${PREV_VERSION} release the cut descends from.${RESET}"
+        return 0
+    fi
+
+    detail="release matrix gate (issue #566): ${DOC12_MATRIX} is stamped 'released ${stamp}' but this cuts ${VERSION} (predecessor ${PREV_VERSION}).
+  The recorded compatibility matrix lags more than one release behind
+  the release line — exactly the failure mode of issue #566 ('release
+  approval can outpace the recorded compatibility matrix'). Re-record
+  the matrix rows (docs/12 canon, docs/1 view) against a full
+  acceptance round in docs/10-test-status.md and raise the stamp, or
+  cut with --matrix-override for an explicitly approved exception (the
+  release PR carries the approval)."
+    if test "$MATRIX_OVERRIDE" = 1; then
+        printf '%b\n' "${YELLOW}WARNING — release-matrix override granted (issue #566):${RESET}
+${detail}"
+    elif test "$DRY_RUN" = 1; then
+        printf '%b\n' "${YELLOW}dry run: the release matrix gate would block this cut:${RESET}
+${detail}"
+    else
+        fail "$detail"
+    fi
+}
+
+# --check-matrix evaluates the release matrix gate and exits with its
+# verdict (0 = pass or warned exception, 1 = would block).  It touches
+# nothing and reads nothing but the two docs files, so the CI selftest
+# tests/lib/release_matrix_test.sh runs it against fake trees without
+# a git checkout, and the "release.sh dry-run" guard's worktree stays
+# pristine by construction here.
+if test "$CHECK_MATRIX" = 1; then
+    matrix_gate
+    exit 0
+fi
+
 # Both modes require a pristine tree: every edit is verified after the
 # fact, the release commit must carry exactly the release edits, and
 # --dry-run's cleanup must be able to tell generator output from
@@ -238,6 +482,7 @@ fi
 # release edit (and before the dry-run trap is armed) so a blocked
 # cut leaves the worktree untouched.
 acceptance_gate
+matrix_gate
 
 if test "$DRY_RUN" = 1; then
     # Leave nothing behind on any exit path, including the require
