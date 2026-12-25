@@ -24,6 +24,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Linear raw-block volumes start and unstage again** (issue #617):
+  NodeStageVolume stages a block volume by symlinking the staging path
+  onto the volume's device, and every later re-validation of that path
+  (re-stage, NodePublishVolume, NodeUnstageVolume) confined it to the
+  kubelet root with the #411 exception for the driver's dm namespace.
+  A linear-mode volume has no dm wrapper - its device is the bare LVM
+  path `/dev/<vg>/<lv>` - so the driver rejected its own staging
+  symlink with "leads outside the kubelet root through a symbolic
+  link": pods never started (FailedMapVolume) and unstage failed at
+  the same check, leaking the LinearLv (suite leak-check, OCP5
+  pvc-dffc269d).  Confinement now excuses the symlink hop that lands
+  exactly on the request volume's own `Status.Path` - device-scoped,
+  narrower than the dm-prefix exception - so the thin path is
+  untouched and any other escape keeps the #302 refusal.
+
 - **A late provisioning retry cannot wedge a recreated volume**: the
   sanity-suite hang where a `CreateVolume` never returned - a thin
   pool's lvcreate retry landed after the deletion flow had removed

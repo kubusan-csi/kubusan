@@ -54,8 +54,13 @@ func (s *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	}
 	// Confining it too (finding KSA-13, issue #302): it is the bind
 	// SOURCE, so an unconfined path here would publish arbitrary host
-	// directories into a pod.
-	if err := s.validatePath(req.StagingTargetPath, "staging target path"); err != nil {
+	// directories into a pod.  For a block volume this path is the
+	// staging symlink of NodeStageVolume, resolving to the volume's own
+	// device - the landing confinement must excuse (issues #411, #617;
+	// the bare /dev/<vg>/<lv> of a linear volume is neither inside the
+	// root nor in the dm namespace).
+	if err := s.validatePathWithDevice(req.StagingTargetPath, "staging target path",
+		s.volumeDeviceLanding(ctx, namespacedName)); err != nil {
 		return nil, err
 	}
 

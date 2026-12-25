@@ -257,6 +257,75 @@ func TestPathBlockLandingOnDriverDevice(t *testing.T) {
 	}
 }
 
+// Issue #617: a linear-mode raw-block volume has no dm wrapper, so
+// NodeStageVolume's staging symlink lands on the bare LVM device
+// /dev/<vg>/<lv> - neither inside the kubelet root nor in the driver's
+// dm namespace.  Path therefore accepts an extra landing the caller
+// vouches for: the request volume's own device, matched EXACTLY (the
+// caller learns it from the Volume CR addressed by the request's
+// volumeId, so the exception is device-scoped, not a blanket /dev
+// allowance).
+func TestPathBlockLandingOnVolumeDevice(t *testing.T) {
+	root := t.TempDir()
+	vgDir := filepath.Join(t.TempDir(), "test-vg1")
+	if err := os.MkdirAll(vgDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// Plain files stand in for the LVM device nodes; Path only resolves.
+	device := filepath.Join(vgDir, "pvc-1")
+	other := filepath.Join(vgDir, "pvc-2")
+	suffix := device + "-tail"
+	for _, p := range []string{device, other, suffix} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stageDir := filepath.Join(root, "plugins/kubernetes.io/csi/driver/volumes/0a1b")
+	if err := os.MkdirAll(stageDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	land := func(name, target string) string {
+		t.Helper()
+		p := filepath.Join(stageDir, name)
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	vouched := land("globalmount", device)
+
+	tests := []struct {
+		name    string
+		path    string
+		devices []string
+		wantErr bool
+	}{
+		{"staging symlink onto the vouched device", vouched, []string{device}, false},
+		{"chain through the staging symlink", land("chain", filepath.Join(stageDir, "globalmount")), []string{device}, false},
+		{"same shape without a vouched device", vouched, nil, true},
+		{"empty vouched device excuses nothing", vouched, []string{""}, true},
+		{"another volume's device", land("other", other), []string{device}, true},
+		{"name-extension of the device", land("suffix", suffix), []string{device}, true},
+		{"foreign target despite a vouched device", land("etc", "/etc/passwd"), []string{device}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Path(tc.path, root, "staging target path", tc.devices...)
+			if tc.wantErr && err == nil {
+				t.Fatalf("Path(%q) = nil, want rejection", tc.path)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Path(%q) = %v, want nil", tc.path, err)
+			}
+			if tc.wantErr && !strings.Contains(err.Error(), "symbolic link") {
+				t.Errorf("error = %v, want it to name the symbolic link", err)
+			}
+		})
+	}
+}
+
 // The landing exception is name-scoped, not a blanket /dev allowance:
 // against the production prefix constant, a symlink onto another device
 // (/dev/null exists on every Linux machine) stays refused.
