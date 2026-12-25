@@ -43,7 +43,11 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	// Finding KSA-13, issue #302: this path becomes a mount target with
 	// the host's mount namespace, so it must stay inside the kubelet root.
-	if err := s.validatePath(req.StagingTargetPath, "staging target path"); err != nil {
+	// A block-volume re-stage finds this RPC's own staging symlink here,
+	// which resolves to the volume's device (issues #411, #617), so the
+	// landing is vouched for by that device.
+	if err := s.validatePathWithDevice(req.StagingTargetPath, "staging target path",
+		s.volumeDeviceLanding(ctx, namespacedName)); err != nil {
 		return nil, err
 	}
 
@@ -310,7 +314,12 @@ func (s *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	}
 	// Finding KSA-13, issue #302: teardown unmounts and removes this
 	// path, so an unconfined one is an unconfined destructive operation.
-	if err := s.validatePath(req.StagingTargetPath, "staging target path"); err != nil {
+	// For a block volume the path IS the staging symlink onto the
+	// volume's device (issue #411) - refusing its bare linear landing
+	// here made unstage fail forever and leaked the volume (issue #617),
+	// so the device is vouched for by the Volume CR before the rule runs.
+	if err := s.validatePathWithDevice(req.StagingTargetPath, "staging target path",
+		s.volumeDeviceLanding(ctx, namespacedName)); err != nil {
 		return nil, err
 	}
 

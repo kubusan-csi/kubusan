@@ -85,7 +85,19 @@ func SetDriverDevicePrefixForTest(prefix string) (restore func()) {
 // any other target, /dev included, stays refused.  A dangling symlink
 // keeps the ordinary rule — its not-yet-existing tail is judged
 // verbatim, so it is accepted under the root like any missing leaf.
-func Path(p, root, field string) error {
+//
+// A second, caller-vouched raw-block landing (issue #617): linear-mode
+// volumes have no dm wrapper, so NodeStageVolume's staging symlink
+// lands on the bare LVM device /dev/<vg>/<lv> — outside the root and
+// outside the dm namespace.  Callers that know which volume a request
+// addresses pass that volume's own Status.Path as a deviceLanding, and
+// a symlink hop EXACTLY equal to it is accepted.  The exception is
+// therefore narrower than the dm-prefix one (which excuses every name
+// in the driver's namespace): only the device of the very volume the
+// request names, as recorded by the controller, is excused — a hop
+// that merely shares the device's name prefix, or another volume's
+// device, stays refused.
+func Path(p, root, field string, deviceLandings ...string) error {
 	if p == "" {
 		return status.Errorf(codes.InvalidArgument, "%s cannot be empty", field)
 	}
@@ -147,12 +159,33 @@ func Path(p, root, field string) error {
 			if driverDevicePrefix != "" && strings.HasPrefix(hop, driverDevicePrefix) {
 				return nil
 			}
+			if hopOnVouchedDevice(hop, deviceLandings) {
+				return nil
+			}
 		}
 		return status.Errorf(codes.InvalidArgument,
 			"%s %q leads outside the kubelet root %s through a symbolic link", field, p, root)
 	}
 	return status.Errorf(codes.InvalidArgument,
 		"%s %q must stay inside the kubelet root %s", field, p, root)
+}
+
+// hopOnVouchedDevice reports whether a symlink hop is exactly one of
+// the device paths the caller vouched for (issue #617, see Path).  The
+// match is exact — a prefix test here would re-open the sibling hole
+// KSA-13 closed for the root itself — and empty landings excuse
+// nothing, so a caller that could not read the volume simply keeps the
+// ordinary rule.
+func hopOnVouchedDevice(hop string, deviceLandings []string) bool {
+	for _, device := range deviceLandings {
+		if device == "" {
+			continue
+		}
+		if hop == filepath.Clean(device) {
+			return true
+		}
+	}
+	return false
 }
 
 // strictlyInside reports whether p lies below one of roots.  The test

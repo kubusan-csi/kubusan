@@ -6,9 +6,11 @@ import (
 	"context"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/mount-utils"
 	"k8s.io/utils/exec"
 
+	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/common/quiesce"
 	csiclient "kubusan.io/kubusan/internal/csi/common/client"
@@ -49,6 +51,30 @@ func NewNodeServer(client *csiclient.CsiK8sClient) *NodeServer {
 // KUBUSAN_KUBELET_ROOT_DIR diagnosable.
 func (s *NodeServer) validatePath(p, field string) error {
 	return validate.Path(p, s.kubeletRoot, field)
+}
+
+// validatePathWithDevice is validatePath with the raw-block landing of
+// the request's own volume excused (issue #617, see validate.Path): the
+// staging symlink NodeStageVolume leaves for a block volume resolves to
+// the volume's device, and a linear-mode device is the bare LVM path
+// /dev/<vg>/<lv>, which lies outside both the kubelet root and the
+// driver's dm namespace.  device is that exact Status.Path; an empty
+// one (no readable volume) keeps the ordinary rule.
+func (s *NodeServer) validatePathWithDevice(p, field, device string) error {
+	return validate.Path(p, s.kubeletRoot, field, device)
+}
+
+// volumeDeviceLanding reads the volume a request addresses to learn
+// the device its raw-block staging symlink may land on.  A volume that
+// cannot be read leaves the request to the ordinary confinement rule;
+// the RPCs run their own volume lookup right after and report NotFound
+// with full context, so this lookup deliberately tells no error.
+func (s *NodeServer) volumeDeviceLanding(ctx context.Context, namespacedName types.NamespacedName) string {
+	volume := &v1alpha1.Volume{}
+	if err := s.client.Get(ctx, namespacedName, volume); err != nil {
+		return ""
+	}
+	return volume.Status.Path
 }
 
 // validateOptionalPath confines a path field the CSI spec makes
