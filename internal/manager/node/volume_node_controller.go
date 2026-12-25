@@ -1119,6 +1119,21 @@ func (r *VolumeNodeReconciler) reconcileSourcePopulating(ctx context.Context, vo
 
 	if exists, _ := commands.PathExistsOnHost(sourcePathOnHost); !exists {
 		log.Info("Source path does not exist on host", "path", sourcePathOnHost)
+		// Issue #611 root fix: the cluster now labels the population
+		// node with the node where the source blob is activated
+		// (LinearBlobManager.ActivateBlobForCloneTarget), so this
+		// branch should be unreachable for its historical cause.  It
+		// must nevertheless never loop silently (issue #611 fix
+		// direction, deferred hardening): after BOUNDED retries
+		// (counted per Volume UID in the reconciler, e.g. 5), stamp
+		// VolumeConditionAbnormal (Reason "MissingSourceMount") and
+		// emit one latched Warning event, then continue at a slow
+		// bounded requeue (issue #73 parkedAttach pattern) instead of
+		// the error-backoff loop - the source pool can still hand its
+		// activation to this node, and then the copy must resume.
+		// A unit test for this needs a seam over
+		// commands.PathExistsOnHost (plain os.Stat under
+		// /proc/1/root today); fakeexec covers exec'd commands only.
 		return 0, errors.NewBadRequest("unexpected missing source mount")
 	}
 	if exists, _ := commands.PathExistsOnHost(targetPathOnHost); !exists {

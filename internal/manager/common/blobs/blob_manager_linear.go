@@ -238,13 +238,50 @@ func (m *LinearBlobManager) ActivateBlobForCloneSource(ctx context.Context, name
 	return errors.NewBadRequest("linear volumes do not support cloning")
 }
 
-// ActivateBlobForCloneTarget reports the node where the linear LV (and a
-// clone source in the same shared VG, the only one we support) can be
-// activated: the LinearLv executor.  This deliberately does NOT use
-// config.LocalNodeName — that is the cluster manager's own node, which has
-// no storage access and must never be told to run the population work
-// (issue #304, blob_manager_linear.go:81 of the pre-fix code).
+// ActivateBlobForCloneTarget reports the node where population may run.
+//
+// Without a clone source (empty target), population is wipe-only and runs
+// where the LV was realized: the LinearLv executor.  This deliberately
+// does NOT use config.LocalNodeName — that is the cluster manager's own
+// node, which has no storage access and must never be told to run the
+// population work (issue #304, blob_manager_linear.go:81 of the pre-fix
+// code).
+//
+// With a clone source (issue #611), the copy (dd) reads the temporary
+// clone snapshot LV inside the SOURCE's thin pool, and lvmlockd keeps a
+// thin pool — and every LV in it — active on exactly one node.  The
+// population node therefore must be the node where the source pool is
+// activated, mirroring what ThinBlobManager.ActivateBlobForCloneTarget
+// does for a thin target (it pins the target pool to the source pool's
+// Status.ActiveOnNode).  The executor that CREATED the linear LV is
+// irrelevant here: the LV lives in the shared VG, the population node
+// activates it locally (reconcileLinearPopulating's lvchange) and
+// releases it again afterwards.  Reporting the executor instead put dd
+// on a node without the source blob (issue #611: "unexpected missing
+// source mount" forever on a 3-node cluster).
 func (m *LinearBlobManager) ActivateBlobForCloneTarget(ctx context.Context, name string, dataSrcBlobMgr BlobManager) (string, error) {
+	if dataSrcBlobMgr != nil {
+		// Clone/restore: follow the source's activation node.  Only a
+		// thin source can get here at all (LinearBlobManager.
+		// ActivateBlobForCloneSource rejects linear sources loudly), so
+		// a foreign manager type is a wiring error, never a fallback.
+		dataSrcThinBlobMgr, ok := dataSrcBlobMgr.(*ThinBlobManager)
+		if !ok {
+			return "", errors.NewBadRequest("clone data source is not a thin pool")
+		}
+		dataSrcThinPoolLv, err := dataSrcThinBlobMgr.getThinPoolLv(ctx, dataSrcThinBlobMgr.poolName)
+		if err != nil {
+			return "", err
+		}
+		if dataSrcThinPoolLv.Status.ActiveOnNode == "" {
+			// The pool's node reports Status.ActiveOnNode when it
+			// activates; wait with pace for that report instead of
+			// sending population to a node that cannot see the blob.
+			return "", util.NewWatchPending("waiting for the source thin pool to report its activation node")
+		}
+		return dataSrcThinPoolLv.Status.ActiveOnNode, nil
+	}
+
 	linearLv, err := m.getLinearLv(ctx, name)
 	if err != nil {
 		if errors.IsNotFound(err) {
