@@ -46,10 +46,12 @@ const (
 	// see deploy/kubernetes/manager/lockd.yaml — host network).
 	// KubuSAN OWNS this SCC
 	// (deploy/kubernetes/scc/scc.yaml rides the embedded operand set):
-	// the reconciler creates it and grants it to the node service
-	// accounts before creating the workloads — pods without it would
-	// sit in CreateContainerConfigError (ocp4bm UAT finding), and SCC
-	// admission is checked at pod creation, so a grant racing the
+	// the reconciler creates it before the workloads and converges its
+	// policy in place; membership of the two node service accounts
+	// rides the scoped RBAC `use` rule alone (issue #556).  Pods
+	// without an admissible SCC would sit in
+	// CreateContainerConfigError (ocp4bm UAT finding), and SCC
+	// admission is checked at pod creation, so an SCC racing the
 	// DaemonSets from the same pass is too late.  It replaced the
 	// built-in `privileged` SCC (KSA-14): the operand token's escalate
 	// is pinned to this one kubusan-owned name, so a stolen token can
@@ -61,7 +63,8 @@ const (
 	nodeSCCName = "kubusan-node"
 
 	// sccKind is the operand kind ensureNodeSCC owns; the generic
-	// apply loop skips it (its users list is shared state).
+	// apply loop skips it (its membership and policy lifecycle is its
+	// own — see ensureNodeSCC and issue #556).
 	sccKind = "SecurityContextConstraints"
 
 	// sccAPIGroupVersion is where the SCC API lives.  The RBAC `use`
@@ -159,13 +162,15 @@ const (
 )
 
 // DriverServiceAccounts are the service accounts of the two privileged
-// node workloads; the operator's kubusan-node SCC is granted to them on
-// OpenShift.  The names match deploy/kubernetes (and the CSV
-// permissions OLM derives from it, which carry the RBAC `use` rule for
-// the same accounts).  The operator's own service accounts are not on
-// the list: their pods are restricted since the self-service install,
-// and a `use` grant would make SCC admission prefer the privileged SCC
-// for them.
+// node workloads.  Their access to the operator's kubusan-node SCC is
+// the scoped RBAC `use` rule — the kustomize binding
+// kubusan-privileged-scc and the CSV clusterPermissions derived from
+// it (issue #556: one membership lifecycle; the reconciler retires
+// legacy users-list entries instead of adding any).  The names match
+// deploy/kubernetes (and the CSV permissions OLM derives from it).
+// The operator's own service accounts are not on the list: their pods
+// are restricted since the self-service install, and a `use` grant
+// would make SCC admission prefer the privileged SCC for them.
 var DriverServiceAccounts = []string{
 	"node-controller-manager",
 	"csi-node-plugin",
@@ -399,10 +404,12 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	for _, desired := range objs {
 		kind := desired.GetKind()
 		if kind == sccKind {
-			// The grant step above owns this operand (ensureNodeSCC):
-			// its users list is SHARED state that cluster administrators
-			// edit concurrently, and apply()'s full-object Update would
-			// squash whatever they added between two passes.
+			// The ownership step above owns this operand
+			// (ensureNodeSCC): its membership lists are SHARED state
+			// that cluster administrators edit concurrently, and
+			// apply()'s full-object Update would squash whatever they
+			// added between two passes.  The SCC's own convergence is
+			// a field-by-field merge patch for exactly that reason.
 			continue
 		}
 		if gate, gated := gatedResources[kind]; gated {
@@ -933,28 +940,51 @@ func (r *Reconciler) warnForeignNamespace(cause error) {
 }
 
 // ensureNodeSCC owns the operator's own kubusan-node SCC
-// (deploy/kubernetes/scc/scc.yaml, riding the embedded operand set):
-// missing → create it with the node driver service accounts already in
-// its users list (so the DaemonSets created later in the SAME pass are
-// admissible); present → add the accounts to whatever list is there.
-// That is the explicit grant `oc adm policy add-scc-to-user` performs,
-// so admins see the principals where they expect them; the RBAC `use`
-// rules the CSV derives from deploy/kubernetes/rbac/operand_bootstrap.
-// yaml are the belt-and-braces for those same accounts.
+// (deploy/kubernetes/scc/scc.yaml, riding the embedded operand set).
+//
+// Membership has exactly ONE lifecycle (issue #556): the scoped RBAC
+// `use` rule.  kustomize installs ship its binding
+// (kubusan-privileged-scc in deploy/kubernetes/rbac/operand_bootstrap.
+// yaml, applied with the SCC so pods are admissible from the first
+// second); OLM binds the same rule from the CSV clusterPermissions
+// before it creates the workloads.  Releases through v0.25.x
+// ADDITIONALLY wrote the two node service accounts into the SCC's own
+// users list — a second membership record with the worse lifecycle: it
+// survives install moves and reinstalls until someone cleans it by
+// hand.  This step therefore RETIRES those legacy entries instead of
+// adding any (see legacyDriverGrant), and a created-from-scratch SCC
+// carries no users at all.  Admission rides the RBAC rule end to end:
+// both install paths bind it before any workload pod is created, so
+// the create-before-workloads order below still holds.
+//
+// Policy converges in place.  A marked existing SCC is moved
+// field-by-field toward the embedded manifest in the same
+// optimistic-lock retry: the fields the manifest declares are owned,
+// a null or empty declaration carries no intent (equality.go's rule),
+// and everything undeclared — an administrator's priority, future
+// API fields — survives untouched.  Releases through v0.25.x ignored
+// spec drift on an existing SCC and made deletion the documented
+// update mechanism, which opened an admission gap for every pod
+// created while the object was gone; in-place convergence replaces
+// it.  An SCC WITHOUT the managed marker belongs to its installer
+// (the adoption matrix — its policy is kustomize's to update), but
+// the membership retirement runs regardless: the entries it removes
+// are the operator's own older writes, not the installer's.
 //
 // Creating this SCC instead of editing the built-in `privileged` one is
 // the KSA-14 fix: the operand-bootstrap rules pin get/update/patch/
 // escalate to this single kubusan-owned name, so a stolen operand
 // token cannot touch the platform's shared constraints.  (Create itself
 // cannot be name-pinned — RBAC has no object name on a collection
-// request — which is harmless here: a fresh SCC binds no workload until
-// a principal joins it, and every path that adds principals rides the
+// request — which is harmless here: a fresh SCC binds no workload at
+// all now, and every write that touches membership rides the
 // name-pinned grant guard.)
 //
-// The operator grants the SCC without ever being able to USE it: SCC
-// admission picks the most privileged SCC a service account can use,
-// so a `use` grant on the operator's own accounts would silently
-// re-privilege the restricted operator pod.
+// The operator never holds `use` on the SCC itself: SCC admission picks
+// the most privileged SCC a service account can use, so a `use` grant
+// on the operator's own accounts would silently re-privilege the
+// restricted operator pod; `escalate` (name-pinned) is what lets the
+// restricted operator keep maintaining its own constraint.
 //
 // The users list is a SHARED resource: cluster administrators (and
 // other automation) edit it concurrently.  A plain merge patch applies
@@ -962,10 +992,9 @@ func (r *Reconciler) warnForeignNamespace(cause error) {
 // change would silently drop the users they added in the gap.  The fix
 // is the upstream optimistic-concurrency idiom: patch with a
 // resourceVersion precondition (MergeFromWithOptimisticLock) and retry
-// the whole Get→merge→Patch on Conflict, so every attempt merges into
-// the freshly read list.  The SCC SPEC is converged by deletion: delete
-// the object and the next pass recreates it from the embedded manifest.
-// Skipped quietly on clusters without the SCC API.
+// the whole Get→converge→Patch on Conflict, so every attempt merges
+// into the freshly read object.  Skipped quietly on clusters without
+// the SCC API.
 func (r *Reconciler) ensureNodeSCC(ctx context.Context) error {
 	logger := log.FromContext(ctx).WithName("operand-reconciler")
 	present, err := resourcePresent(r.APIPresence, sccAPIGroupVersion, sccResource)
@@ -973,18 +1002,16 @@ func (r *Reconciler) ensureNodeSCC(ctx context.Context) error {
 		return err
 	}
 	if !present {
-		logger.V(1).Info("no SecurityContextConstraints API (not OpenShift?); skipping SCC grants")
+		logger.V(1).Info("no SecurityContextConstraints API (not OpenShift?); skipping SCC ownership")
 		return nil
 	}
 
 	logger = logger.WithValues("scc", nodeSCCName)
 	key := client.ObjectKey{Name: nodeSCCName}
-	principals := make([]string, 0, len(DriverServiceAccounts))
-	for _, sa := range DriverServiceAccounts {
-		principals = append(principals, fmt.Sprintf("system:serviceaccount:%s:%s", r.Namespace, sa))
-	}
-	var created, added int
+	var created, converged bool
+	var retired int
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		created, retired, converged = false, 0, false // never report a lost attempt's tally
 		obj := newSCC()
 		err := r.Client.Get(ctx, key, obj)
 		if apierrors.IsNotFound(err) {
@@ -1003,60 +1030,127 @@ func (r *Reconciler) ensureNodeSCC(ctx context.Context) error {
 			}
 			labels[ManagedLabel] = ManagedValue
 			fresh.SetLabels(labels)
-			if err := unstructured.SetNestedStringSlice(fresh.Object, principals, "users"); err != nil {
-				return err
-			}
+			// Membership is deliberately NOT stamped here: the RBAC
+			// `use` rules are the one membership mechanism (issue #556).
 			if err := r.Client.Create(ctx, fresh); err != nil {
 				if apierrors.IsAlreadyExists(err) {
-					// Created between Get and Create; next pass merges
-					// the users list.
+					// Created between Get and Create; next pass
+					// converges it.
 					return nil
 				}
 				return err
 			}
-			created = len(principals)
+			created = true
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+
+		updated := obj.DeepCopy()
+		if obj.GetLabels()[ManagedLabel] == ManagedValue {
+			if wanted := findSCC(r.desired()); wanted != nil {
+				if err := convergeSCC(obj, updated, wanted); err != nil {
+					return err
+				}
+			}
 		}
 		users, _, err := unstructured.NestedStringSlice(obj.Object, "users")
 		if err != nil {
 			return fmt.Errorf("reading SCC users: %w", err)
 		}
-		desired := append([]string(nil), users...)
-		for _, principal := range principals {
-			if !slices.Contains(desired, principal) {
-				desired = append(desired, principal)
+		kept := make([]string, 0, len(users))
+		for _, u := range users {
+			if !legacyDriverGrant(u) {
+				kept = append(kept, u)
 			}
 		}
-		if slices.Equal(users, desired) {
-			added = 0
+		if len(kept) != len(users) {
+			if err := unstructured.SetNestedStringSlice(updated.Object, kept, "users"); err != nil {
+				return err
+			}
+			retired = len(users) - len(kept)
+		}
+		if jsonEqual(obj.Object, updated.Object) {
 			return nil
 		}
 		patch := client.MergeFromWithOptions(obj.DeepCopy(),
 			client.MergeFromWithOptimisticLock{})
-		if err := unstructured.SetNestedStringSlice(obj.Object, desired, "users"); err != nil {
+		if err := r.Client.Patch(ctx, updated, patch); err != nil {
 			return err
 		}
-		if err := r.Client.Patch(ctx, obj, patch); err != nil {
-			return err
-		}
-		added = len(desired) - len(users)
+		converged = true
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if created > 0 {
-		logger.Info("created the operator-owned node SCC with the driver service accounts granted",
+	if created {
+		logger.Info("created the operator-owned node SCC (membership rides the RBAC `use` grants)",
 			"namespace", r.Namespace)
 	}
-	if added > 0 {
-		logger.Info("granted the node SCC to the driver service accounts",
-			"namespace", r.Namespace, "added", added)
+	if converged {
+		logger.Info("converged the node SCC (policy fields toward the embedded manifest; legacy user grants retired)",
+			"namespace", r.Namespace, "retiredUserGrants", retired)
 	}
 	return nil
+}
+
+// sccMembershipFields are the top-level SCC keys the policy
+// convergence never copies wholesale: identity, and the membership
+// lists.  users is this step's own retirement target; groups and
+// serviceAccounts stay administrator-owned records (issue #556: the
+// operator is no longer a writer of SCC membership at all).
+var sccMembershipFields = []string{"apiVersion", "kind", "metadata", "users", "groups", "serviceAccounts"}
+
+// convergeSCC moves updated (a copy of existing) toward the embedded
+// SCC manifest: every declared policy field that existing does not
+// already satisfy is set from the manifest, metadata is merged (the
+// admin's labels/annotations survive), and retired fields
+// (fieldownership.go) are removed so the merge patch spells them as
+// null.  Null/empty declarations carry no intent — equality.go's
+// rule — so the manifest's `priority:` stays exactly as an
+// administrator set it.
+func convergeSCC(existing, updated, wanted *unstructured.Unstructured) error {
+	updated.SetLabels(merge(existing.GetLabels(), wanted.GetLabels()))
+	updated.SetAnnotations(merge(existing.GetAnnotations(), wanted.GetAnnotations()))
+	for field, want := range wanted.Object {
+		if slices.Contains(sccMembershipFields, field) {
+			continue
+		}
+		if unsetToNil(want) == nil {
+			continue
+		}
+		if declaredIn(want, existing.Object[field]) {
+			continue
+		}
+		updated.Object[field] = want
+	}
+	return pruneRetired(wanted, updated)
+}
+
+// legacyDriverGrant reports whether a users-list entry is one of the
+// membership records this operator's earlier releases wrote into the
+// kubusan-node SCC (issue #556): a service-account principal named
+// after one of the two node workloads.  The match is by SA NAME in any
+// namespace — the old reconciler always wrote its CURRENT install
+// namespace, so a moved install's stale entries carry the old name and
+// retire with the first pass in the new one.  The driver-SA names are
+// the boundary: every other principal on this kubusan-owned SCC is
+// somebody else's record (an administrator's user, group or account)
+// and survives untouched; an admin who deliberately wants direct
+// membership for a node-shaped account uses a differently named
+// principal or their own SCC.
+func legacyDriverGrant(principal string) bool {
+	const prefix = "system:serviceaccount:"
+	if !strings.HasPrefix(principal, prefix) {
+		return false
+	}
+	i := strings.LastIndexByte(principal, ':')
+	if i < 0 || i == len(principal)-1 {
+		return false
+	}
+	return slices.Contains(DriverServiceAccounts, principal[i+1:])
 }
 
 // findSCC returns the SecurityContextConstraints operand of the desired
@@ -1083,6 +1177,14 @@ func (r *Reconciler) apply(ctx context.Context, desired *unstructured.Unstructur
 	target := desired.DeepCopy()
 	if ns := target.GetNamespace(); ns == "" && isNamespacedKind(target.GetKind()) {
 		target.SetNamespace(r.Namespace)
+	}
+	// Parse the retirement annotation up front, on the create path
+	// too: a malformed path is a build bug in the manifest set (the
+	// manifests are generated content), so it must fail loudly on
+	// every pass and every path, never half-apply the operand it
+	// documents (issue #556, fieldownership.go).
+	if _, err := retiredFields(target); err != nil {
+		return err
 	}
 
 	existing := &unstructured.Unstructured{}
@@ -1125,7 +1227,18 @@ func (r *Reconciler) apply(ctx context.Context, desired *unstructured.Unstructur
 	updated.SetResourceVersion(existing.GetResourceVersion())
 	updated.SetLabels(merge(existing.GetLabels(), target.GetLabels()))
 	updated.SetAnnotations(merge(existing.GetAnnotations(), target.GetAnnotations()))
-	if operandUpToDate(existing, updated) {
+	// A field a previous release declared and this release explicitly
+	// retired (fieldownership.go) is drift the comparator cannot see —
+	// undeclared live data is not compared, so without this check the
+	// removal would wait for some unrelated field to drift and only
+	// drop non-deterministically with that write (issue #556).  The
+	// Update below replaces the whole object, which carries the
+	// removal out deterministically.
+	retiredDrift, err := retiredPresent(target, existing)
+	if err != nil {
+		return fmt.Errorf("checking retired fields: %w", err)
+	}
+	if !retiredDrift && operandUpToDate(existing, updated) {
 		// Nothing this pass owns differs from what is stored: skip the
 		// write (issue #326).  The no-op still costs a full write plus
 		// the admission chain behind it, once per operand per pass —

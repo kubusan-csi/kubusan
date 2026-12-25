@@ -29,7 +29,10 @@ import (
 // The consequence, stated plainly: drift that touches a declared field
 // (an edited image, a changed command flag, a removed label, a resized
 // list) converges within one pass exactly as before; a field nobody
-// declared any more is left alone.  That covers both directions of the
+// declared any more is left alone — unless the operand manifest
+// explicitly RETIRES it, which turns the stale field's presence back
+// into deterministic drift (see fieldownership.go and issue #556).
+// That covers both directions of the
 // usual worry — API defaults survive (they must), and an administrator
 // who wants the object back to the pristine generated shape deletes it:
 // the adoption matrix already makes deletion the rewrite path, and the
