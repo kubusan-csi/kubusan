@@ -403,3 +403,277 @@ func TestLinearNodeLeavesLVOnManualDelete(t *testing.T) {
 		t.Errorf("manual delete touched LVM: %v", calls)
 	}
 }
+
+// --- issue #616: cross-mode clone targets release their create-time activation ---
+//
+// lvcreate brings the linear LV up on THIS (executor) node, and sanlock
+// keeps a whole-LV active on exactly one node. A clone target is
+// populated on the node where the SOURCE thin pool is active (issue #611
+// fixed the label), while the executor's own Volume-level release only
+// runs once the Volume is Available - which waits for that population.
+// Without an executor-side release the population node dead-locks on
+// "LV locked by other host" (OCP5 evidence in the issue). The executor
+// must therefore hand the activation over immediately after realizing a
+// Create of a clone-target LV - and touch nothing else: empty targets,
+// grows and foreign claims keep today's command sequences bit-for-bit.
+
+// ownerVolumeCR builds the owner Volume the executor consults for the
+// issue #616 release decision.
+func ownerVolumeCR(name string, contents v1alpha1.VolumeContents) *v1alpha1.Volume {
+	return &v1alpha1.Volume{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
+		Spec: v1alpha1.VolumeSpec{
+			VgName:    hVg,
+			Mode:      v1alpha1.VolumeModeLinear,
+			Type:      v1alpha1.VolumeType{Block: &v1alpha1.VolumeTypeBlock{}},
+			SizeBytes: 100 * hMib,
+			Contents:  contents,
+		},
+	}
+}
+
+func cloneContents() v1alpha1.VolumeContents {
+	return v1alpha1.VolumeContents{
+		ContentsType:  v1alpha1.VolumeContentsTypeCloneSnapshot,
+		CloneSnapshot: &v1alpha1.VolumeContentsCloneSnapshot{SourceSnapshot: "snap-616"},
+	}
+}
+
+// attachVolumeOwner wires the request exactly like LinearBlobManager does
+// (SetOwnerReference with the Volume as controller).
+func attachVolumeOwner(t *testing.T, lv *v1alpha1.LinearLv, volume *v1alpha1.Volume) {
+	t.Helper()
+	if err := controllerutil.SetOwnerReference(volume, lv, config.Scheme); err != nil {
+		t.Fatalf("set owner reference: %v", err)
+	}
+}
+
+// lvmCall returns the argument list of the first lvm invocation with the
+// given verb, or nil when there is none.
+func lvmCall(fake *fakeexec.Fake, verb string) []string {
+	for _, args := range fake.Calls("lvm") {
+		if len(args) > 0 && args[0] == verb {
+			return args
+		}
+	}
+	return nil
+}
+
+// TestLinearNodeCloneTargetReleasesCreateActivation pins the fix: a
+// Create for a Volume cloned from a snapshot releases the create-time
+// activation (lvchange -an) after the size converged and BEFORE
+// LVMComplete, so the population node (where the source pool is active)
+// can activate the LV itself. lvcreate itself keeps --activate ey: the
+// creation-time zeroing (--zero y) requires an active creation.
+func TestLinearNodeCloneTargetReleasesCreateActivation(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 5, Stdout: `  Failed to find logical volume "vg0/vol-616a"`}, // tags probe: absent
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                                               // lvcreate (still --activate ey)
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                                               // lvextend (converge size)
+		fakeexec.Result{ExitCode: 0, Stdout: `104857600`},                                      // lvs size
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                                               // lvchange -an (issue #616 release)
+	)
+
+	volume := ownerVolumeCR("vol-616a", cloneContents())
+	lv := newLinearLv("vol-616a", v1alpha1.LinearLvModeCreate, hMib*100)
+	attachVolumeOwner(t, lv, volume)
+
+	c := linearClient(lv, volume, eligibleInventory())
+	if _, err := reconcileLinear(t, c, record.NewFakeRecorder(32), "vol-616a"); err != nil {
+		t.Fatalf("clone-target create pass: %v", err)
+	}
+
+	got := getLinearLv(t, c, "vol-616a")
+	if got.Status.Phase != v1alpha1.LinearLvPhaseLVMComplete {
+		t.Errorf("phase = %q, want LVMComplete", got.Status.Phase)
+	}
+
+	calls := fake.Calls("lvm")
+	// The release must be the LAST LVM call (after the size read, before
+	// any status write could publish the completion).  commands.Lvm
+	// prepends its global --config block, so pin shape, not position:
+	// verb first, then the release triple, device last.
+	last := calls[len(calls)-1]
+	if len(last) < 2 || last[0] != "lvchange" || last[len(last)-1] != "vg0/vol-616a" {
+		t.Fatalf("last lvm call = %v, want an lvchange of vg0/vol-616a (the #616 release)", last)
+	}
+	if !containsPair(last, "--activate", "n") {
+		t.Errorf("release call = %v, want --activate n", last)
+	}
+	if !containsPair(last, "--devicesfile", hVg) {
+		t.Errorf("release call = %v, want --devicesfile %s", last, hVg)
+	}
+	// lvcreate keeps its active creation (zeroing semantics).
+	if create := lvmCall(fake, "lvcreate"); create == nil ||
+		!containsPair(create, "--activate", "ey") {
+		t.Errorf("lvcreate = %v, want it to keep --activate ey (issue #616 releases afterwards, #304 semantics unchanged)", create)
+	}
+
+	// A second pass (LVMComplete awaiting publication) re-runs nothing.
+	before := len(calls)
+	if _, err := reconcileLinear(t, c, record.NewFakeRecorder(32), "vol-616a"); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if after := len(fake.Calls("lvm")); after != before {
+		t.Errorf("LVM re-invoked while LVMComplete: %d before, %d after", before, after)
+	}
+}
+
+// containsPair reports whether args contain want[0] immediately followed
+// by want[1].
+func containsPair(args []string, want ...string) bool {
+	for i := 0; i+len(want) <= len(args); i++ {
+		match := true
+		for j, w := range want {
+			if args[i+j] != w {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// TestLinearNodeEmptyTargetKeepsCreateActivation pins the untouched
+// normal path: a Create whose owner Volume is EMPTY keeps today's command
+// sequence bit-for-bit (no lvchange) - its population runs on THIS node
+// (the executor is the population node for empty targets) and releases
+// the activation itself at the end.
+func TestLinearNodeEmptyTargetKeepsCreateActivation(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 5, Stdout: `  Failed to find logical volume "vg0/vol-616b"`}, // tags probe: absent
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                                               // lvcreate
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                                               // lvextend
+		fakeexec.Result{ExitCode: 0, Stdout: `104857600`},                                      // lvs size
+	)
+
+	volume := ownerVolumeCR("vol-616b", v1alpha1.VolumeContents{ContentsType: v1alpha1.VolumeContentsTypeEmpty})
+	lv := newLinearLv("vol-616b", v1alpha1.LinearLvModeCreate, hMib*100)
+	attachVolumeOwner(t, lv, volume)
+
+	c := linearClient(lv, volume, eligibleInventory())
+	if _, err := reconcileLinear(t, c, record.NewFakeRecorder(32), "vol-616b"); err != nil {
+		t.Fatalf("empty-target create pass: %v", err)
+	}
+	if got := getLinearLv(t, c, "vol-616b"); got.Status.Phase != v1alpha1.LinearLvPhaseLVMComplete {
+		t.Fatalf("phase = %q, want LVMComplete", got.Status.Phase)
+	}
+	if n := countLvmSubcommand(fake, "lvchange"); n != 0 {
+		t.Errorf("empty target ran %d lvchange commands, want 0 (normal linear path must stay unchanged)", n)
+	}
+}
+
+// TestLinearNodeCloneTargetFailoverAlsoReleases pins the retry hole: a
+// predecessor crashed after lvcreate (LV exists, tagged), this node
+// adopts; the release predicate keys on the request (Create + clone
+// owner), not on whether THIS pass ran lvcreate - otherwise a failed
+// first release attempt could never converge.
+func TestLinearNodeCloneTargetFailoverAlsoReleases(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 0, Stdout: `kubusan.io/managed`}, // tags probe: LV exists, ours
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                   // lvextend (converge size)
+		fakeexec.Result{ExitCode: 0, Stdout: `104857600`},          // lvs size
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                   // lvchange -an (issue #616 release)
+	)
+
+	volume := ownerVolumeCR("vol-616c", cloneContents())
+	dead := metav1.NewTime(time.Now().Add(-2 * executorLease))
+	lv := newLinearLv("vol-616c", v1alpha1.LinearLvModeCreate, hMib*100)
+	attachVolumeOwner(t, lv, volume)
+	controllerutil.AddFinalizer(lv, config.Finalizer)
+	lv.Status = v1alpha1.LinearLvStatus{
+		Phase:              v1alpha1.LinearLvPhaseClaimed,
+		ExecutorNode:       hNodeB,
+		ClaimedAt:          &dead,
+		ObservedGeneration: lv.Generation,
+	}
+
+	c := linearClient(lv, volume, eligibleInventory())
+	if _, err := reconcileLinear(t, c, record.NewFakeRecorder(32), "vol-616c"); err != nil {
+		t.Fatalf("clone-target failover pass: %v", err)
+	}
+	if got := getLinearLv(t, c, "vol-616c"); got.Status.Phase != v1alpha1.LinearLvPhaseLVMComplete {
+		t.Fatalf("phase = %q, want LVMComplete after failover", got.Status.Phase)
+	}
+	if n := countLvmSubcommand(fake, "lvcreate"); n != 0 {
+		t.Errorf("failover ran %d lvcreate commands, want 0", n)
+	}
+	if n := countLvmSubcommand(fake, "lvchange"); n != 1 {
+		t.Errorf("failover ran %d lvchange commands, want exactly 1 (the #616 release)", n)
+	}
+}
+
+// TestLinearNodeCloneTargetWithoutOwnerVolumeKeepsActivation pins the
+// conservative side: when the owner Volume is already gone (deletion
+// racing the create) the executor does NOT guess - the deletion flow
+// deactivates the LV on every node (deactivateLinearForDeletion), and
+// releasing based on a dangling reference is not this pass's call.
+func TestLinearNodeCloneTargetWithoutOwnerVolumeKeepsActivation(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 5, Stdout: `  Failed to find logical volume "vg0/vol-616d"`}, // tags probe: absent
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                                               // lvcreate
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                                               // lvextend
+		fakeexec.Result{ExitCode: 0, Stdout: `104857600`},                                      // lvs size
+	)
+
+	// Owner reference to a Volume the API does not have.
+	ghost := ownerVolumeCR("vol-616d", cloneContents())
+	lv := newLinearLv("vol-616d", v1alpha1.LinearLvModeCreate, hMib*100)
+	attachVolumeOwner(t, lv, ghost)
+
+	c := linearClient(lv, eligibleInventory()) // NO owner volume
+	if _, err := reconcileLinear(t, c, record.NewFakeRecorder(32), "vol-616d"); err != nil {
+		t.Fatalf("owner-gone create pass: %v", err)
+	}
+	if got := getLinearLv(t, c, "vol-616d"); got.Status.Phase != v1alpha1.LinearLvPhaseLVMComplete {
+		t.Fatalf("phase = %q, want LVMComplete", got.Status.Phase)
+	}
+	if n := countLvmSubcommand(fake, "lvchange"); n != 0 {
+		t.Errorf("owner-gone target ran %d lvchange commands, want 0", n)
+	}
+}
+
+// TestLinearNodeGrowOfCloneVolumeDoesNotRelease pins the Grow gate: even
+// for a clone Volume, a Grow must never deactivate - its previous
+// generation can legitimately be active elsewhere.
+func TestLinearNodeGrowOfCloneVolumeDoesNotRelease(t *testing.T) {
+	pinLocalNode(t)
+	fake := fakeexec.New(t)
+	fake.AddSequence("lvm",
+		fakeexec.Result{ExitCode: 0, Stdout: `kubusan.io/managed`}, // probe: present
+		fakeexec.Result{ExitCode: 0, Stdout: ``},                   // lvextend --size 200MiB
+		fakeexec.Result{ExitCode: 0, Stdout: `209715200`},          // lvs size
+	)
+
+	volume := ownerVolumeCR("vol-616e", cloneContents())
+	lv := newLinearLv("vol-616e", v1alpha1.LinearLvModeGrow, hMib*200)
+	attachVolumeOwner(t, lv, volume)
+	lv.Generation = 2
+	controllerutil.AddFinalizer(lv, config.Finalizer)
+	lv.Status = v1alpha1.LinearLvStatus{
+		Phase:              v1alpha1.LinearLvPhasePublished,
+		ExecutorNode:       hNodeA,
+		ObservedGeneration: 1,
+		SizeBytes:          100 * hMib,
+		LvPath:             "/dev/vg0/vol-616e",
+	}
+
+	c := linearClient(lv, volume, eligibleInventory())
+	if _, err := reconcileLinear(t, c, record.NewFakeRecorder(32), "vol-616e"); err != nil {
+		t.Fatalf("grow pass: %v", err)
+	}
+	if n := countLvmSubcommand(fake, "lvchange"); n != 0 {
+		t.Errorf("grow of a clone volume ran %d lvchange commands, want 0 (Grow never releases)", n)
+	}
+}
