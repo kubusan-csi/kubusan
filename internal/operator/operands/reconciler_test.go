@@ -477,11 +477,31 @@ func sccStub() stubPresence {
 	}}
 }
 
-func TestSCCGrant(t *testing.T) {
+// TestSCCLegacyGrantsRetired pins the single membership lifecycle of
+// issue #556: the reconciler no longer ADDS principals to the SCC's
+// users list (admission rides the scoped RBAC `use` rule, bound by
+// both install paths before any workload pod), and RETIRES the
+// entries earlier releases wrote — the two driver service accounts
+// of the current install namespace AND of any older namespace (the
+// old reconciler always wrote its then-current one, so a moved
+// install's stale entries must retire too).  Every other principal is
+// somebody else's record and survives.
+func TestSCCLegacyGrantsRetired(t *testing.T) {
 	ctx := context.Background()
+	legacy := []string{
+		"system:serviceaccount:" + testNamespace + ":node-controller-manager",
+		"system:serviceaccount:" + testNamespace + ":csi-node-plugin",
+		// the moved install: the SAME driver shape under the old
+		// namespace name must not survive either.
+		"system:serviceaccount:kubusan-storage:csi-node-plugin",
+	}
+	keep := []string{"system:serviceaccount:other:admin-added", "some-admin-user"}
+	seed := append(append([]string{}, keep...), legacy...)
+	scc := sccObject(seed...)
+	scc.SetLabels(map[string]string{operands.ManagedLabel: operands.ManagedValue})
 	cl := fake.NewClientBuilder().
 		WithScheme(sccScheme(t)).
-		WithObjects(&namespaceObject, sccObject("system:serviceaccount:other:existing")).
+		WithObjects(&namespaceObject, scc).
 		Build()
 	r := &operands.Reconciler{
 		Client:      cl,
@@ -492,57 +512,57 @@ func TestSCCGrant(t *testing.T) {
 		t.Fatalf("first pass: %v", err)
 	}
 
-	scc := sccObject()
-	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, scc); err != nil {
+	got := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, got); err != nil {
 		t.Fatal(err)
 	}
-	users, _, err := unstructured.NestedStringSlice(scc.Object, "users")
+	users, _, err := unstructured.NestedStringSlice(got.Object, "users")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sa := range operands.DriverServiceAccounts {
-		want := "system:serviceaccount:" + testNamespace + ":" + sa
-		if !slices.Contains(users, want) {
-			t.Errorf("kubusan-node SCC users missing %q (have %v)", want, users)
+	for _, gone := range legacy {
+		if slices.Contains(users, gone) {
+			t.Errorf("legacy grant %q survived the retirement pass (have %v)", gone, users)
 		}
 	}
-	if !slices.Contains(users, "system:serviceaccount:other:existing") {
-		t.Error("grant dropped a pre-existing SCC user")
+	for _, want := range keep {
+		if !slices.Contains(users, want) {
+			t.Errorf("retirement dropped a foreign principal %q (have %v)", want, users)
+		}
 	}
 
-	// Idempotent: a second pass must not duplicate principals.
+	// Idempotent: the converged object must not be written again.
+	rv := got.GetResourceVersion()
 	if err := r.Reconcile(ctx); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
-	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, scc); err != nil {
+	again := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, again); err != nil {
 		t.Fatal(err)
 	}
-	again, _, _ := unstructured.NestedStringSlice(scc.Object, "users")
-	count := 0
-	for _, u := range again {
-		if u == "system:serviceaccount:"+testNamespace+":csi-node-plugin" {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Errorf("csi-node-plugin principal appears %d times, want 1", count)
+	if again.GetResourceVersion() != rv {
+		t.Errorf("second pass rewrote the SCC: resourceVersion %s -> %s", rv, again.GetResourceVersion())
 	}
 }
 
-// TestSCCGrantConflictRetry pins the retry contract: the node SCC's
-// users list is edited concurrently by cluster administrators, and a
+// TestSCCLegacyGrantsRetiredConflictRetry pins the retry contract: the
+// node SCC is edited concurrently by cluster administrators, and a
 // plain merge patch would silently overwrite whatever they added in
 // the read-modify-write gap.  The interceptor writes an
 // administrator-style change right between the reconciler's Get and
 // Patch (and reports the resulting Conflict): the retry must re-read
-// and merge the admin's principal, not lose it.
-func TestSCCGrantConflictRetry(t *testing.T) {
+// and merge the admin's principal, not lose it — and the retirement
+// must still come out clean.
+func TestSCCLegacyGrantsRetiredConflictRetry(t *testing.T) {
 	ctx := context.Background()
 	adminUser := "system:serviceaccount:other:admin-added"
+	legacy := "system:serviceaccount:" + testNamespace + ":csi-node-plugin"
 	patchCalls := 0
+	scc := sccObject("system:serviceaccount:other:existing", legacy)
+	scc.SetLabels(map[string]string{operands.ManagedLabel: operands.ManagedValue})
 	cl := fake.NewClientBuilder().
 		WithScheme(sccScheme(t)).
-		WithObjects(&namespaceObject, sccObject("system:serviceaccount:other:existing")).
+		WithObjects(&namespaceObject, scc).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
 				patch client.Patch, opts ...client.PatchOption) error {
@@ -552,15 +572,16 @@ func TestSCCGrantConflictRetry(t *testing.T) {
 				}
 				patchCalls++
 				if patchCalls == 1 {
-					// The grant must ride on the resourceVersion
-					// precondition — without it there is no race to
-					// lose and no conflict to merge around.
+					// The convergence must ride on the
+					// resourceVersion precondition — without it there
+					// is no race to lose and no conflict to merge
+					// around.
 					data, err := patch.Data(obj)
 					if err != nil {
 						return err
 					}
 					if !strings.Contains(string(data), "resourceVersion") {
-						t.Error("SCC grant patch lacks the resourceVersion " +
+						t.Error("SCC convergence patch lacks the resourceVersion " +
 							"precondition (MergeFromWithOptimisticLock)")
 					}
 					// The administrator grants someone else first; our
@@ -591,28 +612,143 @@ func TestSCCGrantConflictRetry(t *testing.T) {
 		Build()
 	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
 	if err := r.Reconcile(ctx); err != nil {
-		t.Fatalf("reconcile with a conflicted SCC grant: %v", err)
+		t.Fatalf("reconcile with a conflicted SCC convergence: %v", err)
 	}
 	if patchCalls < 2 {
-		t.Errorf("expected the grant to retry after the Conflict, saw %d patch attempts", patchCalls)
+		t.Errorf("expected the convergence to retry after the Conflict, saw %d patch attempts", patchCalls)
 	}
-	scc := sccObject()
-	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, scc); err != nil {
+	got := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, got); err != nil {
 		t.Fatal(err)
 	}
-	users, _, err := unstructured.NestedStringSlice(scc.Object, "users")
+	users, _, err := unstructured.NestedStringSlice(got.Object, "users")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"system:serviceaccount:other:existing",
-		adminUser,
-		"system:serviceaccount:" + testNamespace + ":node-controller-manager",
-		"system:serviceaccount:" + testNamespace + ":csi-node-plugin",
-	} {
+	for _, want := range []string{"system:serviceaccount:other:existing", adminUser} {
 		if !slices.Contains(users, want) {
 			t.Errorf("users after the conflict retry: missing %q (have %v)", want, users)
 		}
+	}
+	if slices.Contains(users, legacy) {
+		t.Errorf("legacy grant %q survived the retried retirement (have %v)", legacy, users)
+	}
+}
+
+// TestSCCPolicyDriftConvergesInPlace pins the SCC policy semantics of
+// issue #556: a marked SCC drifts toward the embedded manifest within
+// one pass — the pre-issue #319 shape (no host network) is what a
+// cluster upgraded across those releases actually carries — WITHOUT
+// deleting the object and WITHOUT touching what the operator does not
+// own: the administrator's priority (a null declaration carries no
+// intent), annotations, and users.  Delete/recreate, the documented
+// mechanism through v0.25.x, opened an admission gap for every pod
+// created in between and destroyed shared membership.
+func TestSCCPolicyDriftConvergesInPlace(t *testing.T) {
+	ctx := context.Background()
+	scc := sccObject("system:serviceaccount:other:admin-added")
+	scc.SetLabels(map[string]string{operands.ManagedLabel: operands.ManagedValue})
+	scc.SetAnnotations(map[string]string{"admin.example/keep": "yes"})
+	for _, stale := range []struct {
+		field string
+		value any
+	}{
+		{"allowHostNetwork", false}, // pre-#319 shape: lockd pods would fall through
+		{"allowHostPorts", true},    // wider than the manifest ever declared
+		{"priority", int64(100)},    // the administrator's, NOT the manifest's
+		{"seLinuxContext", map[string]any{"type": "RunAsAny"}},
+	} {
+		if err := unstructured.SetNestedField(scc.Object, stale.value, stale.field); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cl := fake.NewClientBuilder().
+		WithScheme(sccScheme(t)).
+		WithObjects(&namespaceObject, scc).
+		Build()
+	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+
+	got := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if hostNet, _, _ := unstructured.NestedBool(got.Object, "allowHostNetwork"); !hostNet {
+		t.Error("allowHostNetwork did not converge to the embedded manifest (issue #319 shape)")
+	}
+	if ports, found, _ := unstructured.NestedBool(got.Object, "allowHostPorts"); found && ports {
+		t.Error("allowHostPorts = true survived; the declared false must converge")
+	}
+	if sel, _, _ := unstructured.NestedString(got.Object, "seLinuxContext", "type"); sel != "MustRunAs" {
+		t.Errorf("seLinuxContext.type = %q, want the declared MustRunAs", sel)
+	}
+	if prio, found, _ := unstructured.NestedInt64(got.Object, "priority"); !found || prio != 100 {
+		t.Errorf("priority = %d (found=%v); the manifest's null declaration carries no intent — "+
+			"the administrator's value must survive", prio, found)
+	}
+	if got.GetAnnotations()["admin.example/keep"] != "yes" {
+		t.Error("the convergence dropped an administrator annotation")
+	}
+	if users, _, _ := unstructured.NestedStringSlice(got.Object, "users"); !slices.Contains(users, "system:serviceaccount:other:admin-added") {
+		t.Errorf("the convergence dropped an administrator's user grant (have %v)", users)
+	}
+	rv := got.GetResourceVersion()
+
+	// Idempotent: one write per drift, none for the converged shape.
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	again := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, again); err != nil {
+		t.Fatal(err)
+	}
+	if again.GetResourceVersion() != rv {
+		t.Errorf("second pass rewrote the converged SCC: resourceVersion %s -> %s", rv, again.GetResourceVersion())
+	}
+}
+
+// TestSCCUnmarkedPolicyBelongsToInstaller is the SCC half of the
+// adoption matrix: an SCC without the managed marker came from
+// kustomize (or an administrator's apply), so its POLICY stays the
+// installer's — the operator never overwrites it.  The membership
+// retirement still runs: the entries it removes are the operator's
+// OWN older writes (it patched users into whatever SCC was there),
+// not the installer's.
+func TestSCCUnmarkedPolicyBelongsToInstaller(t *testing.T) {
+	ctx := context.Background()
+	legacy := "system:serviceaccount:" + testNamespace + ":node-controller-manager"
+	scc := sccObject(legacy, "system:serviceaccount:other:admin-added")
+	if err := unstructured.SetNestedField(scc.Object, false, "allowHostNetwork"); err != nil {
+		t.Fatal(err)
+	}
+	cl := fake.NewClientBuilder().
+		WithScheme(sccScheme(t)).
+		WithObjects(&namespaceObject, scc).
+		Build()
+	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
+	if err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+
+	got := sccObject()
+	if err := cl.Get(ctx, client.ObjectKey{Name: "kubusan-node"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if hostNet, found, _ := unstructured.NestedBool(got.Object, "allowHostNetwork"); !found || hostNet {
+		t.Errorf("the operator rewrote the policy of an unmarked SCC (allowHostNetwork=%v, found=%v)",
+			hostNet, found)
+	}
+	if _, stamped := got.GetLabels()[operands.ManagedLabel]; stamped {
+		t.Error("the operator stamped the marker onto an SCC it does not own")
+	}
+	users, _, _ := unstructured.NestedStringSlice(got.Object, "users")
+	if slices.Contains(users, legacy) {
+		t.Errorf("legacy grant %q survived the retirement on an unmarked SCC (have %v)", legacy, users)
+	}
+	if !slices.Contains(users, "system:serviceaccount:other:admin-added") {
+		t.Errorf("retirement dropped a foreign principal (have %v)", users)
 	}
 }
 
@@ -620,10 +756,10 @@ func TestSCCGrantConflictRetry(t *testing.T) {
 // shipped spec had: the kubusan-node SCC must admit what the node
 // workloads ACTUALLY run — including the lock stack's host network —
 // while membership stays the security boundary: the shipped manifest
-// grants nobody (empty users list; admission rides the RBAC `use`
-// rule, the operator adds the node accounts at runtime), and a
-// created-from-scratch SCC holds exactly the two node principals —
-// never the controller service accounts.
+// grants nobody (empty users list), and a created-from-scratch SCC
+// grants nobody either — admission rides the RBAC `use` rule alone
+// (issue #556) — never the controller service accounts, never direct
+// users-list entries.
 func TestNodeSCCRightsPinned(t *testing.T) {
 	objs, err := operands.Manifests()
 	if err != nil {
@@ -688,16 +824,18 @@ func TestNodeSCCRightsPinned(t *testing.T) {
 		t.Error("the lockd operand lost hostNetwork:true — the standby validation and docs/1 adoption mode depend on it")
 	}
 
-	// The shipped manifest grants nobody: the users list is filled at
-	// runtime (ensureNodeSCC), and the deploy/kubernetes/scc copy must
-	// not carry baked membership for anyone — controllers least of all.
+	// The shipped manifest grants nobody: membership rides the RBAC
+	// `use` rules (issue #556), and the deploy/kubernetes/scc copy
+	// must not carry baked membership for anyone — controllers least
+	// of all.
 	if users, _, err := unstructured.NestedStringSlice(scc.Object, "users"); err != nil || len(users) != 0 {
 		t.Errorf("the shipped kubusan-node SCC must carry an empty users list, got %v (err %v)", users, err)
 	}
 
-	// Creation path on a fresh cluster: exactly the two node
-	// principals, nothing else.  (TestCSVServiceAccountsNotGrantedNodeSCC
-	// pins the same absence on the grant path of an existing SCC.)
+	// Creation path on a fresh cluster: NO direct users-list
+	// membership at all — the RBAC `use` rules are the one membership
+	// mechanism (issue #556).  (TestCSVServiceAccountsNotGrantedNodeSCC
+	// pins the same absence on an existing SCC.)
 	ctx := context.Background()
 	cl := fakeBuilder(t).Build()
 	r := &operands.Reconciler{Client: cl, APIPresence: sccStub(), Namespace: testNamespace}
@@ -712,25 +850,17 @@ func TestNodeSCCRightsPinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantUsers := []string{
-		"system:serviceaccount:" + testNamespace + ":node-controller-manager",
-		"system:serviceaccount:" + testNamespace + ":csi-node-plugin",
-	}
-	if len(gotUsers) != len(wantUsers) {
-		t.Fatalf("created SCC users = %v, want exactly %v", gotUsers, wantUsers)
-	}
-	for _, want := range wantUsers {
-		if !slices.Contains(gotUsers, want) {
-			t.Errorf("created SCC users missing %q (have %v)", want, gotUsers)
-		}
+	if len(gotUsers) != 0 {
+		t.Errorf("created SCC users = %v, want empty: membership is granted by the RBAC `use` rules, not by direct entries (issue #556)", gotUsers)
 	}
 }
 
 // TestNodeSCCCreatedBeforeDaemonSets covers the KSA-14 SCC ownership
 // plus the ocp4bm lesson: on a fresh OpenShift cluster the operator's
-// own kubusan-node SCC does not exist yet, so the grant step must
-// CREATE it — node service accounts already granted — before the
-// workloads are applied; pods admitted without it would CrashLoop.
+// own kubusan-node SCC does not exist yet, so the ownership step must
+// CREATE it before the workloads are applied (the node pods' admission
+// itself rides the `use` rule both install paths bind earlier, issue
+// #556); pods admitted without an existing SCC would CrashLoop.
 func TestNodeSCCCreatedBeforeDaemonSets(t *testing.T) {
 	ctx := context.Background()
 	// Fresh cluster: the SCC API is announced, no SCC object exists.
@@ -747,11 +877,8 @@ func TestNodeSCCCreatedBeforeDaemonSets(t *testing.T) {
 		t.Error("the created SCC lacks the kubusan.io/managed marker")
 	}
 	users, _, _ := unstructured.NestedStringSlice(scc.Object, "users")
-	for _, sa := range operands.DriverServiceAccounts {
-		want := "system:serviceaccount:" + testNamespace + ":" + sa
-		if !slices.Contains(users, want) {
-			t.Errorf("created SCC users missing %q (have %v)", want, users)
-		}
+	if len(users) != 0 {
+		t.Errorf("created SCC users = %v, want empty (issue #556: membership rides the RBAC `use` rules)", users)
 	}
 	ds := &appsv1.DaemonSet{}
 	if err := cl.Get(ctx,

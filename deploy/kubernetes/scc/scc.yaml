@@ -32,12 +32,17 @@
 # good.  Membership is the boundary, not the flag: the two controller
 # service accounts are not and must never be granted (KSA-15).
 #
-# users is deliberately empty: admission works through the RBAC `use`
-# rule (ClusterRole kubusan-privileged-scc in
+# users is deliberately empty and stays empty at runtime: membership
+# has exactly ONE lifecycle (issue #556) — the RBAC `use` rule
+# (ClusterRole kubusan-privileged-scc in
 # deploy/kubernetes/rbac/operand_bootstrap.yaml, bound to the node
-# service accounts), and the operator adds the two service accounts
-# here as an explicit, visible grant — the same change
-# `oc adm policy add-scc-to-user` makes.
+# service accounts by kustomize here and by the CSV clusterPermissions
+# on the OLM path).  Releases through v0.25.x additionally wrote these
+# accounts into the users list; that second record survived moves and
+# reinstalls until cleaned by hand, so the operand reconciler now
+# RETIRES such legacy entries instead of adding any — it converges
+# this SCC's policy fields in place and never touches a principal it
+# did not write itself.
 
 ---
 apiVersion: security.openshift.io/v1
