@@ -31,15 +31,25 @@ const (
 
 	// PH_U is replaced with the literal \x1f escape understood by bash
 	// printf; spelling it this way keeps the raw string readable.
+	//
+	// The CALL record MUST leave the process as ONE write() (a single
+	// printf of the assembled line): stubs run concurrently (async
+	// workers vs. reconciles, and every nsenter/timeout exec chain),
+	// and one printf per argv element lets sibling writers interleave
+	// into a corrupted line mid-record - which made
+	// Fake.Calls(name) intermittently blind to calls that DID happen
+	// (the TestRecreatedVolumeNeverAdoptsOldWorker flake, PR #609 CI).
+	// A single append to the O_APPEND log is atomic against sibling
+	// appenders.
 	stubTemplate = `#!/bin/bash
 # Internal helpers must not resolve to our own fakes (recursion!)
 PATH=/usr/bin:/bin
 name="$(basename "$0")"
 {
-    printf 'CALL'
-    printf 'PH_U%s' "$0"
-    for a in "$@"; do printf 'PH_U%s' "$a"; done
-    printf '\n'
+    printf -v sep 'PH_U'
+    line="CALL${sep}$0"
+    for a in "$@"; do line+="${sep}${a}"; done
+    printf '%s\n' "$line"
 } >> "$` + envLog + `"
 code=0
 if [ -f "$` + envDir + `/$name.queue" ]; then
@@ -72,10 +82,10 @@ exit "$code"
 	// arguments.
 	nsenterTemplate = `#!/bin/bash
 {
-    printf 'CALL'
-    printf '\x1f%s' "$0"
-    for a in "$@"; do printf '\x1f%s' "$a"; done
-    printf '\n'
+    printf -v sep '\x1f'
+    line="CALL${sep}$0"
+    for a in "$@"; do line+="${sep}${a}"; done
+    printf '%s\n' "$line"
 } >> "$` + envLog + `"
 args=()
 skip=0
@@ -102,10 +112,10 @@ exec "${args[@]}"
 	// bound, 137 for a KILL or an escalation past the grace).
 	timeoutTemplate = `#!/bin/bash
 {
-    printf 'CALL'
-    printf '\x1f%s' "$0"
-    for a in "$@"; do printf '\x1f%s' "$a"; done
-    printf '\n'
+    printf -v sep '\x1f'
+    line="CALL${sep}$0"
+    for a in "$@"; do line+="${sep}${a}"; done
+    printf '%s\n' "$line"
 } >> "$` + envLog + `"
 args=()
 mode=0
