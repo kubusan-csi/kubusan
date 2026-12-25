@@ -331,8 +331,12 @@ func (r *ThinPoolLvNodeReconciler) ensurePoolLvCreated(ctx context.Context, thin
 		// node - possibly under a different CR generation. Stamp OUR
 		// generation tag (idempotent) before Available claims the LV, so
 		// a superseded tail's pre-remove identity check recognises this
-		// pool as the successor's and keeps its lvremove away.
-		if err := commands.LvmLvAddTag(thinPoolLv.Spec.VgName, thinPoolLv.Name, genTag); err != nil {
+		// pool as the successor's and keeps its lvremove away. The stamp
+		// also CLEARS foreign generation tags: one authoritative tag
+		// keeps the fence unambiguous for every later holder (issue
+		// #548 live re-verification - a stacked {A,B} record would both
+		// block B's own deletion and blur A's tail's verdict).
+		if err := commands.LvAdoptGenerationTag(thinPoolLv.Spec.VgName, thinPoolLv.Name, string(thinPoolLv.UID)); err != nil {
 			return err
 		}
 	}
@@ -393,14 +397,46 @@ func (r *ThinPoolLvNodeReconciler) removePoolLvIfUnused(ctx context.Context, thi
 	// carries its CR generation's tag, and ensurePoolLvCreated stamps it
 	// onto adopted pools too, so a foreign generation tag positively
 	// identifies a successor's LV: keep it on storage (the successor
-	// owns it; an unreferenced one goes to the orphan scan). Absence of
-	// foreign-generation evidence - legacy LV, unreadable query, LV
-	// already gone - keeps the historic idempotent lvremove.
+	// owns it; an unreferenced one goes to the orphan scan). An LV that
+	// carries this generation's tag - or a legacy LV with no generation
+	// tag at all - keeps the historic idempotent lvremove.
+	//
+	// Issue #548 live re-verification (v0.25.11, OCP5 2026-12-24): the
+	// probe's NOT-FOUND answer used to fall through to the lvremove,
+	// and that fall-through is the race that survived #601. The probe
+	// and the lvremove are separate LVM commands, so a successor
+	// generation could lvcreate the very name between them - the
+	// lagging node on n7mp2/s6jxr then lvremove'd the successor's fresh
+	// pool despite its newer generation tag, because at probe time the
+	// LV was simply not there yet. "Absent" therefore ends the storage
+	// side of this pass: the LV this tail could legitimately remove is
+	// gone, and issuing lvremove-by-name afterwards can only ever hit
+	// somebody else's LV.
+	//
+	// Residual risk (documented, deliberately accepted): the probe and
+	// the removal are still two commands. An LV that EXISTS at probe
+	// time (own tag or legacy) can be lvremove'd + lvcreate'd by a
+	// successor between the probe and our lvremove, which then deletes
+	// the successor's pool. lvmlockd serialises metadata writers but
+	// offers no compare-and-delete on LV tags, so no command sequence
+	// here can be atomic; this window is however orders of magnitude
+	// narrower than the pre-fix one (the successor had to create into
+	// an already-removed name at exactly the wrong moment, and the
+	// Available-stamp repair below catches even that with a re-create).
 	tags, tagsErr := commands.LvmLvGetTags(thinPoolLv.Spec.VgName, thinPoolLv.Name)
-	if tagsErr == nil && commands.LvCarriesForeignGeneration(tags, string(thinPoolLv.UID)) {
-		log.Info("keeping the pool LV on storage: it carries the generation tag of a newer ThinPoolLv",
+	switch {
+	case tagsErr == nil && commands.LvCarriesForeignGeneration(tags, string(thinPoolLv.UID)):
+		log.Info("keeping the pool LV on storage: it carries the generation tag of a newer ThinPoolLv; foreign generation, skipping removal",
 			"pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
-	} else {
+	case lvGoneError(tagsErr):
+		log.Info("pool LV is already absent on storage; not issuing lvremove - the name may be recreated by a newer generation at any moment (issue #548)",
+			"pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
+	default:
+		// tagsErr == nil with no foreign generation (own or legacy LV),
+		// or a probe that could not answer at all (lockd or devices-file
+		// trouble): keep the historic idempotent lvremove - a blind
+		// lvremove is no worse than a blind lvremove while the query is
+		// unhealthy, and deletion must keep making progress.
 		log.Info("removing thin pool LV", "pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
 		if _, err := commands.LvmLvRemoveIdempotent(
 			"--devicesfile", thinPoolLv.Spec.VgName,
@@ -428,6 +464,97 @@ func (r *ThinPoolLvNodeReconciler) removePoolLvIfUnused(ctx context.Context, thi
 		}
 		return r.Update(ctx, fresh)
 	})
+}
+
+// repairStaleAvailableStamp is the stamp-versus-storage repair of issue
+// #548's live re-verification: an Available=True condition may outlive
+// the pool LV it points at when a lagging deletion tail on ANOTHER node
+// removes the successor's pool. While the stamp stands it gates
+// ensurePoolLvCreated off, the activation gate's needs-check probe loops
+// on lvs exit 5 "Failed to find logical volume", and the CreateVolume
+// waiting behind this volume never converges. The gate calls this when
+// storage answers its probe AUTHORITATIVELY GONE (evidence = the
+// lvGoneError); repairing the stamp (Available=False, reason
+// MissingOnStorage) hands the object back to ensurePoolLvCreated, the
+// "the watcher re-creates the missing LV for a pending CR" remedy issue
+// #548 demands. The re-created pool carries THIS generation's tag
+// (create pass plus the adoption stamp), restoring the fence's single
+// ownership record.
+//
+// Safety bounds:
+//   - only the gate's own authoritative "gone" (lvGoneError) is
+//     evidence; a query that cannot answer (lockd trouble, a VG this
+//     node never imported) never reaches this function and never
+//     repairs - corrective action needs proof, not silence;
+//   - a pool with recorded thin LVs is NOT self-healed. Re-creating a
+//     thin pool means its thin LVs come back as EMPTY devices; silently
+//     resurrecting volumes over lost data is worse than a visible
+//     wedge, so that shape only gets a loud log line and the gate's
+//     error keeps looping for the operator;
+//   - the flip commits against a fresh API-server copy that must still
+//     be this generation and not terminating - the same discipline as
+//     the Available stamping in ensurePoolLvCreated.
+//
+// It returns repaired=true when the stamp was contradicted; the caller
+// must NOT raise the loop error (the status write events the repairing
+// reconcile, on any node).
+func (r *ThinPoolLvNodeReconciler) repairStaleAvailableStamp(ctx context.Context, thinPoolLv *v1alpha1.ThinPoolLv) (bool, error) {
+	log := log.FromContext(ctx).WithValues("nodeName", config.LocalNodeName)
+
+	if len(thinPoolLv.Status.ThinLvs) > 0 {
+		log.Error(nil, "the Available stamp points at a pool LV that is absent on storage while thin LVs are still recorded; not self-healing - re-creating the pool would resurrect those volumes as empty devices. Inspect the VG metadata (and backup) before deleting and recreating this volume",
+			"pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name,
+			"thinLvs", len(thinPoolLv.Status.ThinLvs))
+		return false, nil
+	}
+
+	log.Info("Available stamp points at a pool LV that is absent on storage; contradicting it so a later pass re-creates the pool (issue #548)",
+		"pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
+
+	repaired := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		reader := client.Reader(r.Client)
+		if r.APIReader != nil {
+			reader = r.APIReader
+		}
+		fresh := &v1alpha1.ThinPoolLv{}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(thinPoolLv), fresh); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if fresh.UID != thinPoolLv.UID {
+			log.Info("not contradicting the Available stamp: the ThinPoolLv key now holds a different generation")
+			return nil
+		}
+		if fresh.DeletionTimestamp != nil {
+			// The deletion tail owns this object; it must not race a
+			// create on the way out.
+			return nil
+		}
+		if !meta.IsStatusConditionTrue(fresh.Status.Conditions, v1alpha1.ThinPoolLvConditionAvailable) {
+			return nil // another pass already corrected (or re-earned) the stamp
+		}
+		meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
+			Type:               v1alpha1.ThinPoolLvConditionAvailable,
+			Status:             metav1.ConditionFalse,
+			Reason:             "MissingOnStorage",
+			Message:            fmt.Sprintf("the thin pool LV %s/%s was absent on storage although the ThinPoolLv claimed Available; contradicting the stamp so the pool is re-created (issue #548)", thinPoolLv.Spec.VgName, thinPoolLv.Name),
+			ObservedGeneration: fresh.Generation,
+		})
+		fresh.Status.ObservedGeneration = fresh.Generation
+		if err := r.Status().Update(ctx, fresh); err != nil {
+			return err
+		}
+		repaired = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if repaired {
+		r.recorder.Event(thinPoolLv, corev1.EventTypeWarning, "PoolLvMissingOnStorage",
+			fmt.Sprintf("the thin pool LV %s/%s was absent on storage; the Available stamp was contradicted and the pool will be re-created (issue #548)", thinPoolLv.Spec.VgName, thinPoolLv.Name))
+	}
+	return repaired, nil
 }
 
 // createGenerationLive reports whether the ThinPoolLv behind
@@ -536,6 +663,33 @@ func (r *ThinPoolLvNodeReconciler) gatePoolActivation(
 	}
 	needsCheck, err := commands.LvmThinPoolNeedsCheck(thinPoolLv.Spec.VgName, thinPoolLv.Name)
 	if err != nil {
+		// Issue #548 live re-verification (OCP5, v0.25.11): when storage
+		// answers the probe AUTHORITATIVELY GONE, the Available stamp
+		// this pass is gating on is stale - a lagging deletion tail on
+		// another node lvremove'd the pool the stamp points at (the
+		// tail's own fence passed before its probe, or predates the
+		// not-found fix in removePoolLvIfUnused). The plain error then
+		// looped "could not read the needs-check state of thin pool …"
+		// for >20 min, because a create that could heal it is gated
+		// off by that very Available stamp, and CreateVolume piled up
+		// behind the volume. Contradict the stamp instead: the guarded
+		// write below releases ensurePoolLvCreated on this or any other
+		// node, whose fenced create pass re-creates the pool with the
+		// right generation tag.
+		if lvGoneError(err) {
+			if corrected, repairErr := r.repairStaleAvailableStamp(ctx, thinPoolLv); repairErr != nil {
+				return false, repairErr
+			} else if corrected {
+				log.Info("pool LV behind the Available stamp is absent on storage; contradicted the stamp, activation defers until the create pass re-creates it (issue #548)",
+					"pool", thinPoolLv.Spec.VgName+"/"+thinPoolLv.Name)
+				// Deferral, not error: the status write events the
+				// repairing pass; no backoff on a probe that can never
+				// succeed for an absent LV.
+				return false, nil
+			}
+			// Repair refused (recorded thin LVs guard below): fall
+			// through to the loud error - that shape needs an operator.
+		}
 		return false, fmt.Errorf("could not read the needs-check state of thin pool %s: %w", thinPoolLv.Name, err)
 	}
 	if needsCheck {

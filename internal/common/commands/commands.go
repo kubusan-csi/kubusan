@@ -1796,6 +1796,40 @@ func LvmLvAddTag(vgName string, lvName string, tag string) error {
 	return err
 }
 
+// LvAdoptGenerationTag stamps this generation's ownership tag onto an
+// LV this pass did not create (issue #548 adoption path) and clears
+// every FOREIGN generation tag, so at most one generation tag remains:
+// the tags stay an unambiguous ownership record for the pre-remove
+// fence. Stacking {old,new} would make the remove-side question "whose
+// LV is this?" unanswerable - the old generation's late tail must keep
+// the LV and the new generation's own deletion must not leak it, which
+// only a single authoritative tag guarantees.
+//
+// The own tag is added BEFORE foreign tags are pruned: a probe racing in
+// the middle sees both stamps, which LvCarriesForeignGeneration reads
+// as "a newer generation owns this" - fail-safe toward keeping the LV,
+// never toward a blind delete. A prune that fails (lockd contention)
+// returns the joined error so the pass retries into convergence.
+func LvAdoptGenerationTag(vgName string, lvName string, generation string) error {
+	tags, err := LvmLvGetTags(vgName, lvName)
+	if err != nil {
+		return err
+	}
+	own := LvGenerationTag(generation)
+	if err := LvmLvAddTag(vgName, lvName, own); err != nil {
+		return err
+	}
+	var errs []error
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, generationTagPrefix) && tag != own {
+			if err := LvmLvDelTag(vgName, lvName, tag); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Low-level removal of a complete tag.
 func LvmLvDelTag(vgName string, lvName string, tag string) error {
 	// lvchange succeeds if the tag is already removed
