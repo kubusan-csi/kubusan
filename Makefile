@@ -92,6 +92,10 @@ console-plugin: ## Rebuild the console plugin dist (needs node >= 22.18 and npm)
 console-plugin-check: ## Verify the checked-in console plugin dist matches the build.
 	./hack/check-console-plugin-dist.sh
 
+.PHONY: console-plugin-selftest
+console-plugin-selftest: ## Selftest the dist gate: location change passes, meaningful change fails.
+	bash hack/test-check-console-plugin-dist.sh
+
 # The console dashboard enabler embeds the canonical dashboard
 # (issue #495) because go:embed cannot reach deploy/; CI's
 # console-plugin job enforces the match (see

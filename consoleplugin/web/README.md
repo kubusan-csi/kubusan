@@ -52,10 +52,15 @@ binary embeds it (`consoleplugin/embed.go`), so PR CI runs the Go
 suite without any node toolchain.  The CI `console-plugin` job
 rebuilds it with `npm ci` and fails on any content difference
 (supply-chain transparency); the only normalisation is webpack's
-`[fullhash]`-derived federation-entry file name, which follows the
-absolute build directory — `hack/check-console-plugin-dist.sh`
-compares that file's content with hash strings folded and validates
-the manifest's `loadScripts` self-consistency instead.  The
+`[fullhash]`-derived federation-entry references — the buildHash and
+the entry file name derived from its first 20 characters, which
+follow the absolute build directory.  The gate normalises ONLY those
+known values (read from each compared tree's own manifest; entry
+content is otherwise byte-compared, the `version` stamp included) and
+validates the manifest's `loadScripts` self-consistency (issue #558);
+`make console-plugin-selftest` proves both directions — a harmless
+build-location change passes, meaningful module changes, tampered
+chunks and a missing stamp difference fail.  The
 Containerfile rebuilds the dist again into the image with the release
 version stamped in (see above).  Reviewers read
 `consoleplugin/web/src/` as the source of truth.

@@ -183,6 +183,14 @@ jobs:
           # normalisation.
           ./hack/check-console-plugin-dist.sh
 
+      - name: Dist-check selftest (issue #558)
+        # The gate must pass a harmless build-location change and fail
+        # a meaningful module change, a tampered chunk, an injected
+        # opaque token and a version-stamp difference - and it must
+        # prove that, on the pinned node and the installed lockfile
+        # tree, at two independently located copies.
+        run: bash hack/test-check-console-plugin-dist.sh
+
       - name: Embedded console dashboard must match the canonical manifest
         run: |
           # The console dashboard enabler ships
