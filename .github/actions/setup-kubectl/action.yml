@@ -1,0 +1,46 @@
+name: setup-kubectl
+description: >-
+  Install the pinned kubectl for the generator jobs, verified against the
+  published per-binary checksum (issue #322), plus PyYAML.  The bundle,
+  release-dry-run and deploy-overlays jobs ran byte-identical copies of
+  this setup; issue #557 consolidated them here so the checksum-verified
+  download exists exactly once (the version pin stays visible per job as
+  KUBECTL_VERSION because the rendered YAML must byte-match what
+  maintainers generate).
+inputs:
+  version:
+    description: kubectl version to install, e.g. v1.36.2
+    required: true
+  pyyaml:
+    description: Also install python3-yaml via apt (the generators' YAML dependency)
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Install PyYAML
+      if: inputs.pyyaml == 'true'
+      run: |
+        set -o errexit -o pipefail
+        sudo apt-get update
+        sudo apt-get install -y python3-yaml
+      shell: bash
+    - name: Install kubectl (checksum-verified)
+      run: |
+        set -o errexit -o pipefail
+        version="${{ inputs.version }}"
+        curl -fsSL -o kubectl \
+          "https://dl.k8s.io/release/${version}/bin/linux/amd64/kubectl"
+        # Verify against the published per-binary checksum (issue #322):
+        # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
+        # binary; feed it to sha256sum --check (exact single-file check,
+        # fails loudly on any mismatch).
+        expected=$(curl -fsSL \
+          "https://dl.k8s.io/release/${version}/bin/linux/amd64/kubectl.sha256" \
+          | tr -d '[:space:]')
+        printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
+          echo "::error::kubectl ${version} checksum mismatch"
+          exit 1
+        }
+        sudo install -m 0755 kubectl /usr/local/bin/kubectl
+      shell: bash

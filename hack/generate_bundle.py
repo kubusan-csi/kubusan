@@ -519,6 +519,115 @@ def merge_rules(existing, new_rules):
     return existing
 
 
+# ---------------------------------------------------------------------
+# Effective-grant model (issue #557)
+#
+# merge_rules() above removes only identical WHOLE rules, so rules
+# that overlap atomically - the same (apiGroup, resource, verb,
+# resourceNames) grant inside differently shaped rules, e.g. a sidecar
+# ClusterRole re-granting get/list/watch on a resource another bound
+# Role already opens up - shipped as demonstrably equivalent
+# duplicates: 8 repeated atomic grants in the operator's namespaced
+# CSV block, 13 in the CSI controller's cluster block (reassessment
+# 2026-12-20, reproduced on the committed CSV).
+#
+# rule_atoms() is the single classification of what a rule GRANTS:
+# the atomic tuples an API request is authorized against.  Everything
+# that merges or simplifies a per-ServiceAccount rule list works on
+# that model, and dedupe_rules() compares the before/after atom sets
+# so a simplification can neither widen nor narrow RBAC - it fails
+# the run instead.
+# ---------------------------------------------------------------------
+
+
+def rule_atoms(rule):
+    """The effective grants of one PolicyRule as atomic tuples.
+
+    Each atom is (kind, apiGroup, resource-or-URL, verb, sorted
+    resourceNames-tuple) - the granularity the API server authorizes
+    at.  resourceNames stay a tuple inside the atom on purpose: a
+    name-pinned get and an open get are DIFFERENT grants and must
+    never merge into one.  A rule's apiGroups apply to its
+    nonResourceURLs as well, so URL atoms carry their group."""
+    groups = [str(g) for g in rule.get("apiGroups") or [""]]
+    verbs = [str(v) for v in rule.get("verbs") or []]
+    names = tuple(sorted(str(n) for n in rule.get("resourceNames") or []))
+    atoms = set()
+    for group in groups:
+        for verb in verbs:
+            for resource in rule.get("resources") or []:
+                atoms.add(("resource", group, str(resource), verb, names))
+            for url in rule.get("nonResourceURLs") or []:
+                atoms.add(("url", group, str(url), verb, names))
+    return atoms
+
+
+def _subtract_grants(rule, remaining):
+    """Rebuild `rule` keeping exactly the atoms in `remaining`.
+
+    An untouched rule (remaining == its full atom set) is returned
+    unchanged - shape, key order and list order included - so the
+    dedupe pass only ever rewrites rules that actually carry overlap.
+    Rebuilt rules are canonical: one rule per (kind, apiGroup, verb
+    set) with sorted targets; clustering resources UNDER their group
+    keeps the cross-product of each emitted rule exactly the atoms it
+    covers, so no rebuild can introduce a grant the render did not
+    contain."""
+    if rule_atoms(rule) == remaining:
+        return [rule]
+    names = sorted({n for atom in remaining for n in atom[4]})
+    verbs_by_target = {}
+    for kind, group, target, verb, _names in remaining:
+        verbs_by_target.setdefault((kind, group, target), set()).add(verb)
+    clusters = {}
+    for (kind, group, target), verbs in verbs_by_target.items():
+        clusters.setdefault((kind, group, frozenset(verbs)), set()).add(target)
+    out = []
+    for (kind, group, verbs), targets in sorted(
+            clusters.items(), key=lambda kv: (kv[0][0], kv[0][1], sorted(kv[1]))):
+        rebuilt = {"apiGroups": [group],
+                   "verbs": sorted(verbs),
+                   "resources" if kind == "resource" else "nonResourceURLs":
+                       sorted(targets)}
+        if names:
+            rebuilt["resourceNames"] = names
+        out.append(rebuilt)
+    return out
+
+
+def dedupe_rules(rules, where):
+    """Project a per-ServiceAccount rule list onto the same effective
+    grants with the demonstrably equivalent overlap removed (issue
+    #557).
+
+    Rules are processed in order; a rule contributes only the atoms
+    its predecessors have not granted already.  The rebuild is
+    verified against the model: after != before means the simplifier
+    changed what the CSV would authorize - widen or narrow - and the
+    run aborts rather than shipping it."""
+    before = set()
+    for rule in rules:
+        before |= rule_atoms(rule)
+    granted = set()
+    out = []
+    for rule in rules:
+        keep = rule_atoms(rule) - granted
+        if not keep:
+            continue
+        out.extend(_subtract_grants(rule, keep))
+        granted |= keep
+    after = set()
+    for rule in out:
+        after |= rule_atoms(rule)
+    if after != before:
+        sys.exit(
+            f"ERROR: rule dedupe for {where} changed the effective grants "
+            f"(added: {sorted(after - before)}, dropped: {sorted(before - after)}); "
+            "the CSV must authorize exactly what the render grants "
+            "(issue #557)")
+    return out
+
+
 def split_objects(docs):
     """Dispatch rendered objects; fail loudly on unknown kinds."""
     out = {
@@ -967,11 +1076,18 @@ def build_csv(args, split, permissions, cluster_permissions):
                         workload_entry(d) for d in split["deployments"]
                     ],
                     "permissions": [
-                        {"serviceAccountName": sa, "rules": rules}
+                        # dedupe_rules, not just merge_rules: the per-SA
+                        # block merges every bound Role, and roles overlap
+                        # atomically far more often than as whole rules
+                        # (issue #557 - see the effective-grant model).
+                        {"serviceAccountName": sa,
+                         "rules": dedupe_rules(rules, f"permissions/{sa}")}
                         for sa, rules in sorted(permissions.items())
                     ],
                     "clusterPermissions": [
-                        {"serviceAccountName": sa, "rules": rules}
+                        {"serviceAccountName": sa,
+                         "rules": dedupe_rules(rules,
+                                               f"clusterPermissions/{sa}")}
                         for sa, rules in sorted(cluster_permissions.items())
                     ],
                 },

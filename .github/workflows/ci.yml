@@ -183,6 +183,14 @@ jobs:
           # normalisation.
           ./hack/check-console-plugin-dist.sh
 
+      - name: Dist-check selftest (issue #558)
+        # The gate must pass a harmless build-location change and fail
+        # a meaningful module change, a tampered chunk, an injected
+        # opaque token and a version-stamp difference - and it must
+        # prove that, on the pinned node and the installed lockfile
+        # tree, at two independently located copies.
+        run: bash hack/test-check-console-plugin-dist.sh
+
       - name: Embedded console dashboard must match the canonical manifest
         run: |
           # The console dashboard enabler ships
@@ -346,24 +354,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install generator dependencies
-        run: |
-          set -o errexit -o pipefail
-          sudo apt-get update
-          sudo apt-get install -y python3-yaml
-          curl -fsSL -o kubectl \
-            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
-          # Verify against the published per-binary checksum (issue #322):
-          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
-          # binary; feed it to sha256sum --check (exact single-file check,
-          # fails loudly on any mismatch).
-          expected=$(curl -fsSL \
-            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
-            | tr -d '[:space:]')
-          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
-            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
-            exit 1
-          }
-          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+        uses: ./.github/actions/setup-kubectl
+        with:
+          version: ${{ env.KUBECTL_VERSION }}
 
       - name: Regenerate and check for drift
         run: |
@@ -429,25 +422,12 @@ jobs:
           cache: true
 
       - name: Install generator dependencies
-        run: |
-          set -o errexit -o pipefail
-          sudo apt-get update
-          sudo apt-get install -y python3-yaml
-          curl -fsSL -o kubectl \
-            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
-          # Verify against the published per-binary checksum (issue #322):
-          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
-          # binary; feed it to sha256sum --check (exact single-file check,
-          # fails loudly on any mismatch).
-          expected=$(curl -fsSL \
-            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
-            | tr -d '[:space:]')
-          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
-            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
-            exit 1
-          }
-          sudo install -m 0755 kubectl /usr/local/bin/kubectl
-          rm kubectl   # the dry run insists on a clean worktree
+        uses: ./.github/actions/setup-kubectl
+        with:
+          version: ${{ env.KUBECTL_VERSION }}
+
+      - name: Remove the downloaded kubectl from the worktree
+        run: rm kubectl   # the dry run insists on a clean worktree
 
       - name: Dry-run the release script
         run: |
@@ -526,31 +506,16 @@ jobs:
     env:
       # Pinned to the same version as the existing bundle/release.sh
       # jobs' KUBECTL_VERSION (update all together with regenerated
-      # bundle commits; consolidating the duplicated install steps is a
-      # separate cleanup).
+      # bundle commits; the install itself is shared by the three jobs
+      # via .github/actions/setup-kubectl, issue #557).
       KUBECTL_VERSION: v1.36.2
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install kubectl and PyYAML
-        run: |
-          set -o errexit -o pipefail
-          sudo apt-get update
-          sudo apt-get install -y python3-yaml
-          curl -fsSL -o kubectl \
-            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
-          # Verify against the published per-binary checksum (issue #322):
-          # dl.k8s.io ships "<sha256>" as <binary>.sha256 next to each
-          # binary; feed it to sha256sum --check (exact single-file check,
-          # fails loudly on any mismatch).
-          expected=$(curl -fsSL \
-            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" \
-            | tr -d '[:space:]')
-          printf '%s  kubectl\n' "$expected" | sha256sum --check --status || {
-            echo "::error::kubectl ${KUBECTL_VERSION} checksum mismatch"
-            exit 1
-          }
-          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+        uses: ./.github/actions/setup-kubectl
+        with:
+          version: ${{ env.KUBECTL_VERSION }}
 
       - name: Kustomize the hand-maintained overlays
         run: |

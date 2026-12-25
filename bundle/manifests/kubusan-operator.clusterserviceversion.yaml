@@ -533,28 +533,17 @@ spec:
           verbs:
           - create
           - patch
-        - &id005
-          apiGroups:
+        - apiGroups:
           - ''
-          resources:
-          - configmaps
           verbs:
           - create
-          - get
           - list
           - patch
           - update
           - watch
-        - &id006
-          apiGroups:
-          - ''
           resources:
-          - events
-          - services
-          verbs:
-          - create
-          - patch
-        - &id007
+          - configmaps
+        - &id005
           apiGroups:
           - ''
           resources:
@@ -563,7 +552,7 @@ spec:
           - create
           - get
           - patch
-        - &id008
+        - &id006
           apiGroups:
           - apps
           resources:
@@ -572,7 +561,7 @@ spec:
           - create
           - get
           - patch
-        - &id009
+        - &id007
           apiGroups:
           - kubusan.io
           resources:
@@ -582,7 +571,7 @@ spec:
           - get
           - list
           - watch
-        - &id010
+        - &id008
           apiGroups:
           - kubusan.io
           resources:
@@ -591,17 +580,13 @@ spec:
           verbs:
           - get
           - patch
-        - &id011
-          apiGroups:
+        - apiGroups:
           - kubusan.io
+          verbs:
+          - update
           resources:
           - kubusanstorages
-          verbs:
-          - get
-          - list
-          - update
-          - watch
-        - &id012
+        - &id009
           apiGroups:
           - kubusan.io
           resources:
@@ -613,7 +598,7 @@ spec:
           - patch
           - update
           - watch
-        - &id013
+        - &id010
           apiGroups:
           - kubusan.io
           resources:
@@ -626,7 +611,7 @@ spec:
           - get
           - patch
           - update
-        - &id014
+        - &id011
           apiGroups:
           - kubusan.io
           resources:
@@ -642,7 +627,7 @@ spec:
           - patch
           - update
           - watch
-        - &id015
+        - &id012
           apiGroups:
           - kubusan.io
           resources:
@@ -690,21 +675,46 @@ spec:
           - patch
       - serviceAccountName: node-controller-manager
         rules:
+        - apiGroups:
+          - ''
+          resources:
+          - configmaps
+          verbs:
+          - create
+          - get
+          - list
+          - patch
+          - update
+          - watch
+        - apiGroups:
+          - ''
+          resources:
+          - events
+          - services
+          verbs:
+          - create
+          - patch
         - *id005
         - *id006
         - *id007
         - *id008
+        - apiGroups:
+          - kubusan.io
+          resources:
+          - kubusanstorages
+          verbs:
+          - get
+          - list
+          - update
+          - watch
         - *id009
         - *id010
         - *id011
         - *id012
-        - *id013
-        - *id014
-        - *id015
       clusterPermissions:
       - serviceAccountName: cluster-controller-manager
         rules:
-        - &id016
+        - &id013
           apiGroups:
           - ''
           resources:
@@ -716,14 +726,14 @@ spec:
           - list
           - patch
           - update
-        - &id017
+        - &id014
           apiGroups:
           - ''
           resources:
           - nodes
           verbs:
           - get
-        - &id018
+        - &id015
           apiGroups:
           - ''
           resources:
@@ -733,7 +743,7 @@ spec:
           verbs:
           - get
           - list
-        - &id019
+        - &id016
           apiGroups:
           - console.openshift.io
           resources:
@@ -742,7 +752,7 @@ spec:
           - create
           - delete
           - patch
-        - &id020
+        - &id017
           apiGroups:
           - kubusan.io
           resources:
@@ -751,7 +761,7 @@ spec:
           - get
           - list
           - watch
-        - &id021
+        - &id018
           apiGroups:
           - kubusan.io
           resources:
@@ -760,7 +770,7 @@ spec:
           - get
           - patch
           - update
-        - &id022
+        - &id019
           apiGroups:
           - operator.openshift.io
           resources:
@@ -768,7 +778,7 @@ spec:
           verbs:
           - get
           - patch
-        - &id023
+        - &id020
           apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -964,24 +974,18 @@ spec:
           - patch
         - apiGroups:
           - ''
+          verbs:
+          - create
+          - delete
+          - patch
           resources:
           - persistentvolumes
-          verbs:
-          - get
-          - list
-          - watch
-          - create
-          - patch
-          - delete
         - apiGroups:
           - ''
+          verbs:
+          - update
           resources:
           - persistentvolumeclaims
-          verbs:
-          - get
-          - list
-          - watch
-          - update
         - apiGroups:
           - storage.k8s.io
           resources:
@@ -992,14 +996,10 @@ spec:
           - watch
         - apiGroups:
           - ''
+          verbs:
+          - update
           resources:
           - events
-          verbs:
-          - list
-          - watch
-          - create
-          - update
-          - patch
         - apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -1033,15 +1033,6 @@ spec:
         - apiGroups:
           - ''
           resources:
-          - persistentvolumes
-          verbs:
-          - get
-          - list
-          - watch
-          - patch
-        - apiGroups:
-          - ''
-          resources:
           - persistentvolumeclaims/status
           verbs:
           - patch
@@ -1055,14 +1046,12 @@ spec:
           - watch
         - apiGroups:
           - snapshot.storage.k8s.io
+          verbs:
+          - patch
+          - update
+          - watch
           resources:
           - volumesnapshotcontents
-          verbs:
-          - get
-          - list
-          - watch
-          - update
-          - patch
         - apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -1097,7 +1086,7 @@ spec:
           - patch
       - serviceAccountName: csi-node-plugin
         rules:
-        - &id024
+        - &id021
           apiGroups:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
@@ -1109,15 +1098,15 @@ spec:
           - use
       - serviceAccountName: node-controller-manager
         rules:
+        - *id013
+        - *id014
+        - *id015
         - *id016
         - *id017
         - *id018
         - *id019
         - *id020
         - *id021
-        - *id022
-        - *id023
-        - *id024
   customresourcedefinitions:
     owned:
     - name: kubusanstorages.kubusan.io
@@ -1238,11 +1227,11 @@ spec:
         description: Last observed facts about the managed volume group itself;
           absent until some node reports seeing it.
       resources:
-      - &id025
+      - &id022
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id026
+      - &id023
         name: node-controller-manager
         version: v1
         kind: DaemonSet
@@ -1291,8 +1280,8 @@ spec:
           reflects; the GUI uses it to tell "accepted" from "not yet picked up"
           (60 s operand pass, no watch).
       resources:
-      - *id025
-      - *id026
+      - *id022
+      - *id023
     - name: kubusandeviceinventories.kubusan.io
       version: v1alpha1
       kind: KubuSanDeviceInventory
@@ -1326,8 +1315,8 @@ spec:
         description: Per-node scans, one entry per node that runs the operator's
           node workload. Each node-controller-manager writes only its own entry.
       resources:
-      - *id025
-      - *id026
+      - *id022
+      - *id023
     - name: linearlvs.kubusan.io
       version: v1alpha1
       kind: LinearLv
@@ -1404,8 +1393,8 @@ spec:
         description: The size the executor actually observed on the LV when it
           completed the observed generation (0 until LVMComplete).
       resources:
-      - *id025
-      - *id026
+      - *id022
+      - *id023
     - name: nbdexports.kubusan.io
       version: v1alpha1
       kind: NBDExport
@@ -1444,8 +1433,8 @@ spec:
         description: NBD URI for connecting to the NBD export, using IP address.
           write-once when Conditions["Available"] is first set
       resources:
-      - *id025
-      - *id026
+      - *id022
+      - *id023
     - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
@@ -1507,8 +1496,8 @@ spec:
         displayName: Size Bytes
         description: The size of the snapshot, immutable once set.
       resources:
-      - *id025
-      - *id026
+      - *id022
+      - *id023
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -1547,8 +1536,8 @@ spec:
         description: The status of each LVM thin LV that currently exists in the
           LVM thin pool LV.
       resources:
-      - *id025
-      - *id026
+      - *id022
+      - *id023
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -1632,8 +1621,8 @@ spec:
         displayName: Size Bytes
         description: Reflects the current size of the volume.
       resources:
-      - *id025
-      - *id026
+      - *id022
+      - *id023
     required: []
   apiservicedefinitions:
     owned: []

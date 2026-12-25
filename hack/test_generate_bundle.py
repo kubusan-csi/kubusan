@@ -29,6 +29,7 @@ Run: python3 hack/test_generate_bundle.py
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -838,8 +839,25 @@ subjects:
             return (default_ns, subject["name"])
         return (subject["namespace"], subject["name"])
 
+    @staticmethod
+    def _grant_keys(rules):
+        """Effective grants as atomic tuples (issue #557).
+
+        The comparison switched from whole-rule json to rule_atoms()
+        when the CSV projection started merging demonstrably equivalent
+        overlap (dedupe_rules): the CSV's rule SHAPES may then differ
+        from the render while every atomic (group, resource, verb,
+        resourceNames) grant must survive exactly.  Comparing atoms is
+        strictly stronger than comparing rule dicts - it catches
+        widening the render never granted, not just reshaping.
+        """
+        atoms = set()
+        for r in rules or []:
+            atoms |= generate_bundle.rule_atoms(r)
+        return sorted(json.dumps(a) for a in atoms)
+
     def _rendered_assignment(self):
-        """subject identity -> set(rule json) straight from the render."""
+        """subject identity -> effective grant keys straight from the render."""
         docs = [d for d in yaml.safe_load_all(RENDERED + self.RBAC) if d]
         roles = {(d["metadata"].get("namespace"), d["metadata"]["name"]): d
                  for d in docs if d["kind"] == "Role"}
@@ -848,8 +866,7 @@ subjects:
 
         def add(subject, rules, default_ns):
             key = self._subject_key(subject, default_ns)
-            assignment.setdefault(key, set()).update(
-                json.dumps(r, sort_keys=True) for r in rules or [])
+            assignment.setdefault(key, set()).update(self._grant_keys(rules))
 
         for d in docs:
             if d["kind"] == "RoleBinding":
@@ -868,8 +885,7 @@ subjects:
         assignment = {}
 
         def add(key, rules):
-            assignment.setdefault(key, set()).update(
-                json.dumps(r, sort_keys=True) for r in rules or [])
+            assignment.setdefault(key, set()).update(self._grant_keys(rules))
 
         for entry in self.csv["spec"]["install"]["spec"]["permissions"]:
             add((self.INSTALL_NS, entry["serviceAccountName"]), entry["rules"])
@@ -938,6 +954,163 @@ subjects:
                 self.assertIn(needle, proc.stderr)
                 # Rejected BEFORE writing: no published output.
                 self.assertFalse(os.path.exists(os.path.join(other, "manifests")))
+
+
+class RbacDedupeTest(unittest.TestCase):
+    """Issue #557: the CSV projection merges the Roles/ClusterRoles of
+    one ServiceAccount into a single rule list; merge_rules only
+    removed identical WHOLE rules, so rules overlapping atomically
+    (identical group/resource/verb/resourceNames tuples inside
+    differently shaped rules) shipped as demonstrably equivalent
+    duplicates - 8 in the operator's namespaced block, 13 in the CSI
+    controller's cluster block of the committed CSV.  dedupe_rules
+    must remove exactly the overlap: every atomic grant survives, no
+    grant is ever added."""
+
+    def test_atom_expansion_covers_every_field(self):
+        atoms = generate_bundle.rule_atoms({
+            "apiGroups": ["", "apps"],
+            "resources": ["deployments"],
+            "verbs": ["get", "list"],
+            "resourceNames": ["b", "a"],
+        })
+        self.assertEqual(atoms, {
+            ("resource", g, "deployments", v, ("a", "b"))
+            for g in ("", "apps") for v in ("get", "list")})
+        # nonResourceURLs keep their apiGroup (the verbs apply to the
+        # URLs WITHIN those groups).
+        atoms = generate_bundle.rule_atoms({
+            "apiGroups": [""],
+            "nonResourceURLs": ["/healthz"],
+            "verbs": ["get"],
+        })
+        self.assertEqual(atoms, {("url", "", "/healthz", "get", ())})
+
+    def test_overlap_removed_grants_identical(self):
+        rules = [
+            {"apiGroups": [""], "resources": ["services"],
+             "verbs": ["get", "list", "watch", "create", "update", "patch"]},
+            {"apiGroups": [""], "resources": ["services", "endpoints"],
+             "verbs": ["get", "list", "watch"]},
+        ]
+        out = generate_bundle.dedupe_rules(rules, "test")
+        # The overlap (core services get/list/watch) is gone...
+        self.assertNotIn(rules[1], out)
+        # ...but both grants survive atomically, and no atom appeared.
+        before = set().union(*(generate_bundle.rule_atoms(r) for r in rules))
+        after = set().union(*(generate_bundle.rule_atoms(r) for r in out))
+        self.assertEqual(before, after)
+        # The untouched first rule keeps its exact shape.
+        self.assertEqual(out[0], rules[0])
+        # The residue names only what the first rule did not grant.
+        self.assertEqual(out[1], {"apiGroups": [""],
+                                  "resources": ["endpoints"],
+                                  "verbs": ["get", "list", "watch"]})
+
+    def test_name_pinned_rules_never_merge_into_open_ones(self):
+        # Same group/resource/verbs, one rule name-pinned: the pinned
+        # atoms are DIFFERENT grants (the API server checks
+        # resourceNames); merging them into the open rule would widen
+        # the grant to every pod in the namespace.
+        pinned = {"apiGroups": [""], "resources": ["secrets"],
+                  "verbs": ["get"], "resourceNames": ["kubusan-nbd-tls"]}
+        open_rule = {"apiGroups": [""], "resources": ["secrets"],
+                     "verbs": ["create"]}
+        out = generate_bundle.dedupe_rules([pinned, open_rule], "test")
+        self.assertEqual(out, [pinned, open_rule])
+        # The pinned rule first, then one fully covered by it: dropped
+        # only because the atoms are identical, not because of shape.
+        out = generate_bundle.dedupe_rules(
+            [pinned, dict(pinned)], "test")
+        self.assertEqual(out, [pinned])
+
+    def test_whole_duplicates_and_empty_residue(self):
+        rules = [
+            {"apiGroups": [""], "resources": ["events"], "verbs": ["create"]},
+            {"apiGroups": [""], "resources": ["events"], "verbs": ["create"]},
+        ]
+        self.assertEqual(generate_bundle.dedupe_rules(rules, "test"),
+                         [rules[0]])
+
+    def test_simplification_guard_fails_closed(self):
+        # The before/after effective-grant comparison must catch a
+        # broken rebuild instead of shipping a widened (or narrowed)
+        # CSV: sabotage _subtract_grants and expect a hard exit.
+        original = generate_bundle._subtract_grants
+        generate_bundle._subtract_grants = lambda rule, remaining: [
+            {"apiGroups": [""], "resources": ["pods"], "verbs": ["delete"]}]
+        try:
+            with self.assertRaises(SystemExit):
+                generate_bundle.dedupe_rules(
+                    [{"apiGroups": [""], "resources": ["events"],
+                      "verbs": ["get"]}], "test/fixture")
+        finally:
+            generate_bundle._subtract_grants = original
+
+    def test_generator_output_grants_equal_render(self):
+        # End-to-end: for the RBAC fixture above, the CSV's merged
+        # per-SA blocks carry exactly the atoms the render assigned
+        # (RbacSplitterTest compares the same thing across rebasing).
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        bundle = os.path.join(tmp.name, "bundle")
+        csv_obj = generate(bundle, "0.99.0", f"{DRIVER_REPO}:v0.99.0",
+                           text=RENDERED + RbacSplitterTest.RBAC)
+        # Every CSV rule block must be free of atomic overlap:
+        # deduped rules never repeat a tuple across or within rules.
+        for section in ("permissions", "clusterPermissions"):
+            for entry in csv_obj["spec"]["install"]["spec"][section]:
+                seen = set()
+                for rule in entry["rules"]:
+                    atoms = generate_bundle.rule_atoms(rule)
+                    self.assertFalse(seen & atoms,
+                                     f"overlap survived in {section}/"
+                                     f"{entry['serviceAccountName']}: "
+                                     f"{sorted(seen & atoms)}")
+                    seen |= atoms
+
+
+class GatedKindsParityTest(unittest.TestCase):
+    """Issue #557: hack/generate_operands.py reports which operand kinds
+    the reconciler gates on API presence.  The report table and Go's
+    discovery behaviour (internal/operator/operands/reconciler.go
+    gatedResources plus the SCC kind handled by ensureNodeSCC) must
+    stay one inventory.  The robust enforcement is the go/ast version
+    in internal/operator/csvpolicy/gatedkinds_test.go; this side keeps
+    the Python suite self-contained - the CI bundle job runs this file
+    without a Go toolchain step for it."""
+
+    RECONCILER = os.path.join(REPO_ROOT, "internal", "operator", "operands",
+                              "reconciler.go")
+
+    def test_gated_kinds_match_the_reconciler(self):
+        import generate_operands
+        with open(self.RECONCILER) as fh:
+            src = fh.read()
+        kinds_block = re.search(
+            r"var gatedResources = map\[string\]struct\{[^}]*\}\{(.*?)\n\}",
+            src, re.S)
+        self.assertIsNotNone(
+            kinds_block,
+            "gatedResources not found - the reconciler's gate set moved; "
+            "update this inventory (issue #557)")
+        go_kinds = set()
+        for ident in re.findall(r"^\t(\w+Kind):", kinds_block.group(1), re.M):
+            const = re.search(
+                rf'\b{ident}\s*=\s*"([A-Za-z]+)"', src)
+            self.assertIsNotNone(
+                const, f"gatedResources key {ident} has no resolvable "
+                       f"string constant (issue #557)")
+            go_kinds.add(const.group(1))
+        # SCC is API-gated by the grant step (ensureNodeSCC), not the
+        # generic gated apply loop - the sccKind constant is its named
+        # coupling into the inventory.
+        scc = re.search(r'\bsccKind\s*=\s*"([A-Za-z]+)"', src)
+        self.assertIsNotNone(scc, "sccKind constant not found (issue #557)")
+        go_kinds.add(scc.group(1))
+        self.assertEqual(go_kinds, set(generate_operands.GATED_KINDS),
+                         "GATED_KINDS drifted from the reconciler's gate set "
+                         "(issue #557) - fix both sides together")
 
 
 if __name__ == "__main__":
