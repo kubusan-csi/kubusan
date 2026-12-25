@@ -813,3 +813,64 @@ the fix:
 * Guarantee level is filesystem-level quiescing on the single mounting
   node (FS-mode multi-node does not exist); guest-agent freeze remains
   the deeper option (docs/1).
+
+## #596 A/B — AUTO-REPAIR flush-before-table (v0.25.10 vs v0.25.11, OCP 5.0.5, 2026-12-25)
+
+A/B verification of issue #596 (silent write loss adjacent to a reality-sync
+AUTO-REPAIR in-place table reload; fixed by #599 / commit `56ddeba1`, first
+release v0.25.11) with `tests/t/vm-migration-zero-eio.sh` on the OCP 5.0.5
+trio (K8s 1.36.7, RHCOS 10.2, CNV, thin mode, VG `test-vg1`, driver deployed
+by the suite; images `ghcr.io/kubusan-csi/kubusan:v0.25.10` / `:v0.25.11`;
+artifacts `~/tmp/kubusan/vmrun-ab596/{alt,alt2,neu,neu2}`, logs
+`~/tmp/kubusan/ab596-{alt,alt2,neu,neu2}.log`).
+
+| Run | Image | Verdict | Writer (in-guest log) | AUTO-REPAIR in-place reload fired? |
+| --- | --- | --- | --- | --- |
+| alt | v0.25.10 | PASS 200.9 s | C=27 OK=27 ERR=0 IOERR=0, w1..w27 gap-free | no (0 events) |
+| alt2 | v0.25.10 | PASS 231.6 s (stats at [231.6]) | C=25 OK=25 ERR=0 IOERR=0, w1..w25 gap-free | **yes** — acm1 (consumer), 12:59:44Z, openCount=2 |
+| neu | v0.25.11 | PASS 223.9 s | C=34 OK=34 ERR=0 IOERR=0, w1..w34 gap-free | not in first run |
+| neu2 | v0.25.11 | PASS 203.8 s | C=29 OK=29 ERR=0 IOERR=0, w1..w29 gap-free | **yes** — acm1 (consumer), 12:49:49Z, openCount=2 |
+
+Behavioural difference observed live, same branch, same node role, same test
+phase (right after `stop_writer`, device still open):
+
+* **v0.25.10 (alt2, node-controller-manager on acm1, volume pvc-b7dec80d)** —
+  `reality-sync: AUTO-REPAIR leaving the wedged device in place, it is open on
+  this node; reloading its tables in place instead` (12:59:44Z) is followed
+  directly by the bare swap, **no flushing suspend**:
+  `dmsetup load kubusan-lower-<VOL>` → `dmsetup resume --noflush --nolockfs` →
+  `dmsetup load kubusan-upper-<VOL>` → `dmsetup resume --noflush --nolockfs`
+  (all 12:59:45Z).  This is the sequence issue #596 caught red-handed: the
+  original OCP 5 run (2026-12-23, full suite, volume pvc-36a609b5 = that run's
+  VM root disk) shows the identical bare `load`+`resume --noflush` pair after
+  the same AUTO-REPAIR message at 13:52:22Z (openCount=1) — and its writer
+  verdict was the silent loss `C=26 OK=26 ERR=0 IOERR=0, 26 lines but last is
+  'w27'`.
+* **v0.25.11 (neu2, node-controller-manager on acm1, volume pvc-1c5b8878)** —
+  the same AUTO-REPAIR message (12:49:49Z) routes through
+  `dm.RepairReloadTables` (issue #599 flush-before-table rule), raw order:
+  `dmsetup suspend kubusan-lower-<VOL> --nolockfs` → `load lower` →
+  `resume --noflush lower` → `dmsetup suspend kubusan-upper-<VOL> --nolockfs` →
+  `load upper` → `resume --noflush upper` (all 12:49:50Z).  Both suspends flush
+  (no `--noflush` on any suspend; `--noflush` only on the resumes that follow a
+  just-flushed suspend), lower fully before the upper's suspend.
+
+Non-reproducibility note (honest reading): the #596 FAIL did **not** reproduce
+on v0.25.10 today — 2/2 clean single-test runs passed.  The 2026-12-23
+incident required wedge state accumulated by the full suite (loop-device
+teardown relics of issue #354 wedging dm devices ahead of the repair); a clean
+single test hits the repair branch only occasionally (once per image today),
+and losing acknowledged buffered writes additionally requires the swap to land
+inside the writeback window — timing, as the issue itself described
+("several runs may be required").  Both runs' old-style bare reloads happened
+to land outside the loss window.  No spec drift: `git diff v0.25.10..HEAD` on
+`tests/t/vm-migration-zero-eio.sh` and `tests/kubevirt/lib.sh` is empty; all
+harness fixes predate v0.25.10.
+
+Verdict: **A/B bestanden** in the machine-observable sense — the AUTO-REPAIR
+in-place reload runs with the old (bare `resume --noflush`, no flush) and the
+new (flushing suspend per layer) sequence respectively, live on the same
+cluster with the same test in the same phase; guest writer logs stayed clean
+in all four runs.  The silent-loss window itself is closed by construction in
+v0.25.11 (`RepairReloadTables`, pinned by `repair_reload_test.go` and
+`reality_sync_flush_test.go`), and no EIO/writer gap appeared on v0.25.11.
