@@ -387,8 +387,90 @@ func (r *LinearLvNodeReconciler) execute(ctx context.Context, linearLv *v1alpha1
 		return err
 	}
 
+	// Issue #616: a cross-mode clone target is populated on the node
+	// where the SOURCE thin pool is active (lvmlockd whole-locks the pool
+	// and every LV in it there), and sanlock keeps a whole-LV active on
+	// exactly ONE node.  lvcreate brought this LV up HERE; the
+	// executor's own Volume-level release (reconcileLinear) only runs
+	// once the Volume is Available - which waits for that population -
+	// so holding on to the activation deadlocks the population node with
+	// "LV locked by other host" (OCP5 evidence in issue #616).  Release
+	// now, strictly before LVMComplete: at this point the generation
+	// provably has no consumer (the CSI CreateVolume blocks until
+	// Available, so no PV exists yet, hence no mount and no population
+	// label), and the release precedes publication and label by
+	// construction.  Gate on Create: Grow may converge an LV whose
+	// previous generation is still mounted elsewhere while Available is
+	// revoked, and non-clone/empty targets keep today's behaviour
+	// bit-for-bit (their population runs on THIS node and ends with
+	// lvchange -an).  Adoption of a crashed predecessor's create takes
+	// the same path under the same predicate: generation 1 of a clone
+	// target could never have been mounted, and a retry after a failed
+	// release must converge instead of silently keeping the LV active.
+	if linearLv.Spec.Mode == v1alpha1.LinearLvModeCreate {
+		cloneTarget, err := r.ownerIsCloneTarget(ctx, linearLv)
+		if err != nil {
+			return err
+		}
+		if cloneTarget {
+			if err := r.releaseCreateActivation(ctx, linearLv); err != nil {
+				return err // claim stays; the retry pass adopts and releases
+			}
+		}
+	}
+
 	log.Info("LinearLv LVM work done", "mode", linearLv.Spec.Mode, "sizeBytes", sizeBytes)
 	return r.stampComplete(ctx, linearLv, sizeBytes, lvPath)
+}
+
+// ownerIsCloneTarget answers whether the Volume owning this request was
+// created FROM a data source (CloneVolume / CloneSnapshot restore) and
+// will therefore be populated on the source pool's activation node, not
+// here (issue #616).  It reads through the uncached reader, like the
+// claim election.  A missing owner (deletion racing the create) is NOT a
+// clone target for release purposes: the deletion flow deactivates the LV
+// on every node anyway (deactivateLinearForDeletion), so releasing here
+// would be redundant guesswork.
+func (r *LinearLvNodeReconciler) ownerIsCloneTarget(ctx context.Context, linearLv *v1alpha1.LinearLv) (bool, error) {
+	for _, ref := range linearLv.OwnerReferences {
+		if ref.Kind != "Volume" {
+			continue
+		}
+		volume := &v1alpha1.Volume{}
+		if err := r.reader().Get(ctx, types.NamespacedName{
+			Name: ref.Name, Namespace: linearLv.Namespace,
+		}, volume); err != nil {
+			if errors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		switch volume.Spec.Contents.ContentsType {
+		case v1alpha1.VolumeContentsTypeCloneVolume, v1alpha1.VolumeContentsTypeCloneSnapshot:
+			return true, nil
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
+// releaseCreateActivation takes the freshly realized clone-target LV out
+// of activation on this node (issue #616).  An LV (or VG) that vanished
+// under us is clear as far as this release is concerned.  Everything else
+// is an error the caller fails the pass with: the claim stays and the
+// retry reaches the same release through the adoption path, so a transient
+// lockd hiccup cannot leave the activation dangling.
+func (r *LinearLvNodeReconciler) releaseCreateActivation(ctx context.Context, linearLv *v1alpha1.LinearLv) error {
+	log := log.FromContext(ctx).WithValues("linearLv", linearLv.Name, "nodeName", config.LocalNodeName)
+	output, err := commands.Lvm("lvchange",
+		"--devicesfile", linearLv.Spec.VgName,
+		"--activate", "n",
+		linearLv.Spec.VgName+"/"+linearLv.Spec.VolumeName)
+	if err != nil && !lvmLvGone(err, output.Combined) {
+		return err
+	}
+	log.Info("Released the create-time activation of the clone target LV (issue #616): the population node owns activation from here")
+	return nil
 }
 
 // ensureLinearLv realizes "an LV named VolumeName exists at
