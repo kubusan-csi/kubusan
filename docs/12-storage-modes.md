@@ -13,8 +13,27 @@ when a volume is populated or grown.
 
 ## Mode matrix
 
-Today's behavior (released v0.17.1). "Block" / "Filesystem"
+Today's behavior (released v0.25.10). "Block" / "Filesystem"
 refer to the PVC's `volumeMode`.
+
+### Matrix stamp and release gate (issue #566)
+
+The stamp in the line above records the version these rows were last
+validated against. `release.sh` checks it at every cut (the *release
+matrix gate*, issue #566): it refuses to release when the stamp names
+neither the cut version nor its predecessor — a release must not be
+approved ahead of the recorded matrix — and it fails whenever this
+table and the install-guide view in
+[docs/1](1-getting-started.md) contradict each other on their shared
+cells (snapshots, online/offline expansion, per-node read-only).
+Re-stamping deliberately is *not* one of `release.sh`'s version bumps:
+the stamp only moves with a full acceptance round recorded in
+[docs/10](10-test-status.md) that re-validates the rows. The
+v0.25.10 stamp restates the record for the row set current since the
+XFS-parity (2026-11-27) and quiescing (PR #98) rounds; its evidence
+anchor is the full acceptance of v0.25.10 (2026-12-21) in docs/10.
+The earlier stamp (v0.17.1) had lagged eight releases — the defect
+issue #566 describes.
 
 | Feature | Thin | Linear |
 |---|---|---|

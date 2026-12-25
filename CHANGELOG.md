@@ -5,6 +5,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## Unreleased
 
+### Changed
+
+- **The release cut is bound to the recorded compatibility matrix**
+  (issue #566): `release.sh` gained a release matrix gate next to the
+  acceptance gate.  The canonical Mode matrix in docs/12 now carries a
+  machine-checked "Today's behavior (released vX.Y.Z)" record stamp,
+  and the cut refuses to proceed when that stamp names neither the cut
+  version nor the predecessor release (it had lagged eight releases
+  behind at v0.25.11 — the very defect #566 describes) or whenever
+  docs/1's install-guide matrix contradicts the docs/12 canon on their
+  shared cells — a contradiction fails every mode including
+  `--dry-run`.  Re-stamping belongs to the acceptance round in docs/10
+  that re-validates the rows, never to the version bump;
+  `--matrix-override` approves an exception loudly and
+  `tests/lib/release_matrix_test.sh` selftests the gate offline via
+  the new `--check-matrix` verdict mode.
+
 ### Fixed
 
 - **A late provisioning retry cannot wedge a recreated volume**: the

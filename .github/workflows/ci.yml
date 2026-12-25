@@ -277,6 +277,16 @@ jobs:
       - name: Suite teardown selftest
         run: bash tests/lib/suite_teardown_test.sh
 
+      # Release matrix gate selftest (issue #566: release approval must
+      # not outpace the recorded compatibility matrix).  Offline: fake
+      # docs trees exercise the --check-matrix verdict modes (stamp
+      # currency, dry-run warning, override), a real cell flip in
+      # either docs/1 or docs/12 must block even --dry-run, reordered
+      # columns must trip the anchors, and the committed docs/1 +
+      # docs/12 pair must be consistent.
+      - name: Release matrix gate selftest
+        run: bash tests/lib/release_matrix_test.sh
+
       # Filesystem StorageClass selector matrix selftest against a
       # fake-kubectl stub (issue #561: the mode-blind fixture always
       # carried mode Thin -- a Linear run silently tested Thin -- and its

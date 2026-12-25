@@ -1760,7 +1760,11 @@ The following matrix documents setups that KubuSAN supports or plans to
 support in a future release.  It is the install-guide view of the
 canonical Thin/Linear capability matrix in [docs/12, Mode matrix](12-storage-modes.md#mode-matrix)
 — the matrix the test catalog is written against; when a cell here and
-there disagree, docs/12 wins and this table should be corrected.
+there disagree, docs/12 wins and this table should be corrected.  A
+release-time gate enforces exactly that: `release.sh` (issue #566)
+machine-checks the overlapping cells of the two tables and refuses a
+cut while they contradict — and while the docs/12 record stamp lags
+the release line behind acceptance evidence.
 
 | Description         | RWO  | RWX  | ROX     | Online Expand  | Offline Expand | Snapshots/Clonable | Creation by Contents    |
 | :------------------ | :--- | :--- | :------ | :------ | :------ | :--------- | :---------- |
