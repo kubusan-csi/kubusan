@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 	kubusanslices "kubusan.io/kubusan/internal/common/slices"
 	"kubusan.io/kubusan/internal/manager/common/blobs"
@@ -724,6 +725,13 @@ func (r *VolumeReconciler) reportInvalidSpec(ctx context.Context, volume *v1alph
 // verdict NOT terminal (the observedGeneration check in the CSI
 // client), until this reconcile re-reports it for the new generation.
 func (r *VolumeReconciler) setTerminalFailure(ctx context.Context, volume *v1alpha1.Volume, reason, message string) error {
+	// Issue #484: the verdict names the inventory gauge it was decided
+	// from (VolumeGroupMissing; docs/15 "From conditions to metrics"),
+	// so `kubectl describe volume` hands over the PromQL selector that
+	// proves it.  Reasons without a documented correlation - InvalidSpec
+	// explains itself - keep the bare message.
+	message = conditions.Message("Volume", v1alpha1.VolumeConditionFailed, reason,
+		map[string]string{"vg": volume.Spec.VgName}, message)
 	changed := meta.SetStatusCondition(&volume.Status.Conditions, metav1.Condition{
 		Type:    v1alpha1.VolumeConditionFailed,
 		Status:  metav1.ConditionTrue,

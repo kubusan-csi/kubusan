@@ -656,7 +656,9 @@ status:                     # system-written, never edited
   # vg: the size/free/PV aggregate across fresh reports
   # candidateWWIDs: LUNs EVERY expected node sees (the wizard's
   #   "safe to declare" list; empty while any node is silent)
-  # conditions: Covered / Configured / Setup / Abnormal
+  # conditions: Covered / Configured / Setup / Abnormal (pain verdicts
+  #   name the metric series that explains them - docs/15 "From
+  #   conditions to metrics")
 ```
 
 **Discovery** (always on): each node's controller probes its own view
@@ -874,6 +876,10 @@ resource manages.  The alert rules for pool high-water marks consume
 exactly these series: the shipped set (issues #484, plus the VG-space
 and status-drift alerts on the trio) and the runbook behind every
 `runbook_url` are in [docs/15-alert-runbooks.md](15-alert-runbooks.md).
+The direction back works too: pain conditions on the CRs open their
+message with the series their verdict reads (`see metric ...`),
+mapped reason by reason in
+[docs/15, "From conditions to metrics"](15-alert-runbooks.md#from-conditions-to-metrics).
 
 **Console dashboard.** `deploy/kubernetes/metrics/dashboard.yaml` ships
 a stock OpenShift console dashboard (VG capacity, per-node iostat

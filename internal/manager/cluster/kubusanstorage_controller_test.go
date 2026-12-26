@@ -150,6 +150,12 @@ func TestStatusGenerationBumpRestampsCovered(t *testing.T) {
 	if c.Status != metav1.ConditionFalse || c.Reason != "MissingNodeReports" {
 		t.Errorf("Covered = %+v, want False/MissingNodeReports for the silent node", c)
 	}
+	// Issue #484 gap 3: the pain verdict names the gauge the coverage
+	// story continues in (docs/15 "From conditions to metrics").
+	if !strings.Contains(c.Message,
+		`see metric kubusan_inventory_node_device_size_bytes{vg="kubusan-vg"}`) {
+		t.Errorf("Covered message must carry the metric reference: %q", c.Message)
+	}
 	if c.ObservedGeneration != 4 {
 		t.Errorf("Covered ObservedGeneration = %d, want 4", c.ObservedGeneration)
 	}
@@ -398,6 +404,11 @@ func TestStatusProbeErrorsAbnormal(t *testing.T) {
 	c := cond(t, status, StorageConditionAbnormal)
 	if c.Status != metav1.ConditionTrue || c.Reason != "ProbeErrors" || !strings.Contains(c.Message, "n1") {
 		t.Errorf("Abnormal = %+v", c)
+	}
+	// Issue #484 gap 3: reference into the distilled trio the probes write.
+	if !strings.Contains(c.Message,
+		`see metric kubusan_storage_vg_free_bytes{storage="wizard",vg="kubusan-vg"}`) {
+		t.Errorf("Abnormal message must carry the metric reference: %q", c.Message)
 	}
 }
 

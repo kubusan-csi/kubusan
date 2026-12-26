@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/manager/common/blobs"
 	"kubusan.io/kubusan/internal/manager/common/util"
@@ -1147,6 +1148,10 @@ func (r *SnapshotReconciler) statusUpdate(ctx context.Context, snapshot *v1alpha
 // terminal only while those match (issue #316, KSA-17).  See
 // VolumeReconciler.setTerminalFailure for the shared semantics.
 func (r *SnapshotReconciler) setTerminalFailure(ctx context.Context, snapshot *v1alpha1.Snapshot, reason, message string) error {
+	// Issue #484: same metric reference contract as the Volume
+	// reconciler (docs/15 "From conditions to metrics").
+	message = conditions.Message("Snapshot", v1alpha1.SnapshotConditionFailed, reason,
+		map[string]string{"vg": snapshot.Spec.VgName}, message)
 	changed := meta.SetStatusCondition(&snapshot.Status.Conditions, metav1.Condition{
 		Type:    v1alpha1.SnapshotConditionFailed,
 		Status:  metav1.ConditionTrue,

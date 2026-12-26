@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 )
 
 const miB = int64(1 << 20)
@@ -617,6 +619,34 @@ func TestCheck(t *testing.T) {
 
 func cond(status metav1.ConditionStatus, reason string) metav1.Condition {
 	return metav1.Condition{Type: ConditionExpandable, Status: status, Reason: reason}
+}
+
+// Issue #484 gap 3: the VGFreeExhausted verdict names the gauge the
+// autoextend poll itself writes for this node/VG, so `kubectl describe`
+// hands the operator the copy-paste-ready PromQL selector (docs/15
+// "From conditions to metrics"); the Warning event keeps the bare prose.
+func TestNotExpandableMessageCarriesMetricReference(t *testing.T) {
+	reader := &fakeReader{
+		usage:  &PoolUsage{SizeBytes: 100 * giB, DataPercent: 95, HasData: true},
+		vgFree: 0,
+	}
+	sink := &fakeSink{}
+	m := NewManager(DefaultConfig(), reader, &fakeExpander{}, sink)
+	m.NodeName = "w1"
+
+	if _, err := m.Check(context.Background(), testPool()); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(sink.conditions) != 1 {
+		t.Fatalf("conditions = %+v, want the one VGFreeExhausted verdict", sink.conditions)
+	}
+	got := sink.conditions[0].Message
+	if want := `see metric kubusan_vg_free_bytes{node="w1",vg="vg0"}: `; !strings.HasPrefix(got, want) {
+		t.Errorf("message = %q, want it to start with %q", got, want)
+	}
+	if len(sink.events) != 1 || strings.HasPrefix(sink.events[0].message, conditions.MessagePrefix) {
+		t.Errorf("the ThinPoolFull event must keep the bare prose, got %v", sink.events)
+	}
 }
 
 func TestFullEventRateLimit(t *testing.T) {
