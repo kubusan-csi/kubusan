@@ -176,6 +176,11 @@ type PoolUsage struct {
 	// MetadataPercent is the metadata usage percentage; valid only if
 	// HasMetadata.
 	MetadataPercent float64
+	// MetadataSizeBytes is the lv_metadata_size, i.e. the size of the LV
+	// holding the pool's metadata (`_tmeta`).  LVM reports it from on-disk
+	// metadata whenever the pool exists; it is 0 only for lvm versions or
+	// pool layouts that omit the field.
+	MetadataSizeBytes int64
 
 	HasData     bool
 	HasMetadata bool
@@ -186,6 +191,7 @@ type lvsRow struct {
 	LvSize          string `json:"lv_size"`
 	DataPercent     string `json:"data_percent"`
 	MetadataPercent string `json:"metadata_percent"`
+	MetadataSize    string `json:"lv_metadata_size"`
 }
 
 type lvsReport struct {
@@ -196,7 +202,7 @@ type lvsReport struct {
 
 // ParsePoolUsage parses the JSON report produced by
 //
-//	lvs --reportformat json --nosuffix --units b -o lv_name,lv_size,data_percent,metadata_percent
+//	lvs --reportformat json --nosuffix --units b -o lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size
 //
 // A report with no LV rows (pool gone from storage) yields (nil, nil).  Empty
 // percent fields (pool exists but is not active) produce a usage snapshot with
@@ -253,6 +259,16 @@ func ParsePoolUsage(out []byte) (*PoolUsage, error) {
 		usage.MetadataPercent = pct
 		usage.HasMetadata = true
 	}
+	// lv_metadata_size comes from on-disk metadata (the _tmeta LV size)
+	// and is reported whenever the field is supported; an empty value
+	// merely means "unknown", which the usage-bytes derivation tolerates.
+	if row.MetadataSize != "" {
+		size, err := strconv.ParseInt(row.MetadataSize, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("lvs JSON report for pool %q has an unparseable lv_metadata_size %q: %w", row.LVName, row.MetadataSize, err)
+		}
+		usage.MetadataSizeBytes = size
+	}
 
 	return usage, nil
 }
@@ -261,35 +277,56 @@ type vgsReport struct {
 	Report []struct {
 		Vgs []struct {
 			VgFree string `json:"vg_free"`
+			VgSize string `json:"vg_size"`
 		} `json:"vg"`
 	} `json:"report"`
 }
 
-// ParseVGFree parses the JSON report produced by
+// VGSpace is a point-in-time capacity snapshot of a volume group as
+// reported by `vgs`.  FreeBytes is the unallocated (extendable) space,
+// TotalBytes the VG's overall size; the node's thin-pool usage metrics
+// export both so alerting can derive the coverage ratio.
+type VGSpace struct {
+	FreeBytes  int64
+	TotalBytes int64
+}
+
+// ParseVGSpace parses the JSON report produced by
 //
-//	vgs --reportformat json --nosuffix --units b -o vg_name,vg_free
-func ParseVGFree(out []byte) (int64, error) {
+//	vgs --reportformat json --nosuffix --units b -o vg_name,vg_free,vg_size
+//
+// Both size fields come from on-disk VG metadata and are always
+// reported for an existing VG; an empty value means a malformed report.
+func ParseVGSpace(out []byte) (VGSpace, error) {
 	var report vgsReport
 	if err := json.Unmarshal(extractJSON(out), &report); err != nil {
-		return 0, fmt.Errorf("failed to parse vgs JSON report %q: %w", out, err)
+		return VGSpace{}, fmt.Errorf("failed to parse vgs JSON report %q: %w", out, err)
 	}
 
-	var free *string
+	var free, size *string
 	for i := range report.Report {
 		if len(report.Report[i].Vgs) > 0 {
 			free = &report.Report[i].Vgs[0].VgFree
+			size = &report.Report[i].Vgs[0].VgSize
 			break
 		}
 	}
 	if free == nil || *free == "" {
-		return 0, fmt.Errorf("vgs JSON report %q has no vg_free", out)
+		return VGSpace{}, fmt.Errorf("vgs JSON report %q has no vg_free", out)
+	}
+	if size == nil || *size == "" {
+		return VGSpace{}, fmt.Errorf("vgs JSON report %q has no vg_size", out)
 	}
 
-	size, err := strconv.ParseInt(*free, 10, 64)
+	freeBytes, err := strconv.ParseInt(*free, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("vgs JSON report has an unparseable vg_free %q: %w", *free, err)
+		return VGSpace{}, fmt.Errorf("vgs JSON report has an unparseable vg_free %q: %w", *free, err)
 	}
-	return size, nil
+	totalBytes, err := strconv.ParseInt(*size, 10, 64)
+	if err != nil {
+		return VGSpace{}, fmt.Errorf("vgs JSON report has an unparseable vg_size %q: %w", *size, err)
+	}
+	return VGSpace{FreeBytes: freeBytes, TotalBytes: totalBytes}, nil
 }
 
 // extractJSON returns the first complete JSON object embedded in the
@@ -358,11 +395,11 @@ func PlanMetadata(cfg Config, tmetaSizeBytes int64, vgFreeBytes int64) (extend b
 	return true, false, grow
 }
 
-// UsageReader reads on-disk pool state (usage probe, volume group free space,
+// UsageReader reads on-disk pool state (usage probe, volume group space,
 // individual LV sizes).
 type UsageReader interface {
 	ReadPoolUsage(ctx context.Context, vgName, poolName string) (*PoolUsage, error)
-	ReadVGFreeBytes(ctx context.Context, vgName string) (int64, error)
+	ReadVGSpace(ctx context.Context, vgName string) (VGSpace, error)
 	ReadLVSizeBytes(ctx context.Context, vgName, lvName string) (int64, error)
 }
 
@@ -434,10 +471,11 @@ func (m *Manager) Check(ctx context.Context, pool *v1alpha1.ThinPoolLv) (requeue
 		return false, nil
 	}
 
-	vgFree, err := m.Reader.ReadVGFreeBytes(ctx, pool.Spec.VgName)
+	space, err := m.Reader.ReadVGSpace(ctx, pool.Spec.VgName)
 	if err != nil {
 		return false, err
 	}
+	vgFree := space.FreeBytes
 
 	// Prefer metadata extensions over data: a full tmeta LV wedges the whole
 	// pool fatally, while data exhaustion only blocks new allocations.  Data

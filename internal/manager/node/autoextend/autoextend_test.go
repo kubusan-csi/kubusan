@@ -26,8 +26,13 @@ func TestParsePoolUsage(t *testing.T) {
 	}{
 		{
 			name: "active pool reports both percentages",
-			out:  `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1073741824","data_percent":"95.10","metadata_percent":"0.75"}]}]}`,
-			want: &PoolUsage{SizeBytes: 1073741824, DataPercent: 95.10, MetadataPercent: 0.75, HasData: true, HasMetadata: true},
+			out:  `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1073741824","data_percent":"95.10","metadata_percent":"0.75","lv_metadata_size":"4194304"}]}]}`,
+			want: &PoolUsage{SizeBytes: 1073741824, DataPercent: 95.10, MetadataPercent: 0.75, MetadataSizeBytes: 4194304, HasData: true, HasMetadata: true},
+		},
+		{
+			name: "lv_metadata_size absent stays zero",
+			out:  `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1073741824","data_percent":"10.00","metadata_percent":"1.50"}]}]}`,
+			want: &PoolUsage{SizeBytes: 1073741824, DataPercent: 10.00, MetadataPercent: 1.50, HasData: true, HasMetadata: true},
 		},
 		{
 			name: "inactive pool reports empty percentage strings",
@@ -90,6 +95,11 @@ func TestParsePoolUsage(t *testing.T) {
 			out:     `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1024","data_percent":"","metadata_percent":"NaN%"}]}]}`,
 			wantErr: true,
 		},
+		{
+			name:    "unparseable lv_metadata_size is an error",
+			out:     `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1024","data_percent":"50.00","metadata_percent":"","lv_metadata_size":"4m"}]}]}`,
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -120,27 +130,27 @@ func TestParsePoolUsage(t *testing.T) {
 	}
 }
 
-func TestParseVGFree(t *testing.T) {
+func TestParseVGSpace(t *testing.T) {
 	tests := []struct {
 		name    string
 		out     string
-		want    int64
+		want    VGSpace
 		wantErr bool
 	}{
 		{
-			name: "free space parsed",
-			out:  `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"1073741824"}]}]}`,
-			want: 1073741824,
+			name: "free and total parsed",
+			out:  `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"1073741824","vg_size":"10737418240"}]}]}`,
+			want: VGSpace{FreeBytes: 1073741824, TotalBytes: 10737418240},
 		},
 		{
 			name: "zero free space parsed",
-			out:  `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"0"}]}]}`,
-			want: 0,
+			out:  `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"0","vg_size":"10737418240"}]}]}`,
+			want: VGSpace{FreeBytes: 0, TotalBytes: 10737418240},
 		},
 		{
 			name: "warning lines stripped",
-			out:  "  WARNING: chatty\n" + `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"42"}]}]}`,
-			want: 42,
+			out:  "  WARNING: chatty\n" + `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"42","vg_size":"4096"}]}]}`,
+			want: VGSpace{FreeBytes: 42, TotalBytes: 4096},
 		},
 		{
 			name:    "no vg row is an error",
@@ -149,7 +159,17 @@ func TestParseVGFree(t *testing.T) {
 		},
 		{
 			name:    "empty vg_free is an error",
-			out:     `{"report":[{"vg":[{"vg_name":"vg0","vg_free":""}]}]}`,
+			out:     `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"","vg_size":"4096"}]}]}`,
+			wantErr: true,
+		},
+		{
+			name:    "missing vg_size is an error",
+			out:     `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"42"}]}]}`,
+			wantErr: true,
+		},
+		{
+			name:    "unparseable vg_size is an error",
+			out:     `{"report":[{"vg":[{"vg_name":"vg0","vg_free":"42","vg_size":"n/a"}]}]}`,
 			wantErr: true,
 		},
 		{
@@ -174,10 +194,10 @@ func TestParseVGFree(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseVGFree([]byte(tt.out))
+			got, err := ParseVGSpace([]byte(tt.out))
 			if tt.wantErr {
 				if err == nil {
-					t.Fatalf("expected error, got %d", got)
+					t.Fatalf("expected error, got %+v", got)
 				}
 				return
 			}
@@ -185,7 +205,7 @@ func TestParseVGFree(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if got != tt.want {
-				t.Fatalf("got %d, want %d", got, tt.want)
+				t.Fatalf("got %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -326,9 +346,9 @@ func (f *fakeReader) ReadPoolUsage(_ context.Context, _, _ string) (*PoolUsage, 
 	return f.usage, f.usageErr
 }
 
-func (f *fakeReader) ReadVGFreeBytes(_ context.Context, _ string) (int64, error) {
+func (f *fakeReader) ReadVGSpace(_ context.Context, _ string) (VGSpace, error) {
 	f.vgFreeCalls++
-	return f.vgFree, f.vgFreeErr
+	return VGSpace{FreeBytes: f.vgFree}, f.vgFreeErr
 }
 
 func (f *fakeReader) ReadLVSizeBytes(_ context.Context, vgName, lvName string) (int64, error) {

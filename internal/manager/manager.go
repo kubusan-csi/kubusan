@@ -156,6 +156,9 @@ func RunNodeControllers() error {
 		// Block I/O counters on the manager's metrics endpoint
 		// (issue #285; -metrics-bind-address, docs/5 "Metrics").
 		nodecontrollers.SetUpBlockIOMetrics,
+		// Thin-pool usage gauges fed by the autoextend poll
+		// (issue #484; same endpoint, docs/5 "Metrics").
+		nodecontrollers.SetUpThinPoolUsageMetrics,
 	})
 }
 
