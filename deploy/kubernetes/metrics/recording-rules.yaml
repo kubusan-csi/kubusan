@@ -9,6 +9,12 @@
 #
 # Multipath discipline lives in the collector (internal/manager/node/
 # blockio.go): what arrives here is already one row per LUN.
+#
+# The file additionally carries the Day-2 alert set (issue #484) on
+# top of the thin-pool/VG usage gauges (#484) and the cluster-side
+# inventory gauges (#286): every alert carries a severity label and a
+# runbook_url into docs/15-alert-runbooks.md, whose section anchors are
+# the lowercased alert names.
 
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -44,3 +50,131 @@ spec:
           expr: 1000 * (sum by (node) (rate(kubusan_disk_read_seconds_total[5m])) + sum by (node) (rate(kubusan_disk_write_seconds_total[5m]))) / clamp_min(sum by (node) (rate(kubusan_disk_reads_completed_total[5m])) + sum by (node) (rate(kubusan_disk_writes_completed_total[5m])), 1e-9)
         - record: kubusan:node_disk_max_percent_busy
           expr: max by (node) (100 * rate(kubusan_disk_io_seconds_total[5m]))
+    # Day-2 high-water alerts on the thin-pool usage gauges recorded by
+    # the autoextend poll (issue #484, docs/5 "Metrics").
+    #
+    # Deliberately NO absent() alert on kubusan_thinpool_*: those
+    # series exist only while a pool is active on a node - an absent or
+    # inactive pool drops its rows instead of pinning stale values
+    # (the inventory gauges' staleness rule) - so "series gone" is the
+    # NORMAL state for every node that hosts no active pool and an
+    # absent() alert would fire on day one of every linear-only
+    # cluster.  The high-water alerts work on the rows that do exist.
+    # The same honesty rule keeps NBD and lvmlockd out of this file
+    # entirely: they export no metrics yet (issue #484 tracks that
+    # gap), so there is nothing to alert on truthfully.
+    - name: kubusan.thinpool.alerts
+      rules:
+        - alert: KubuSanThinPoolDataHighWater
+          expr: kubusan_thinpool_data_usage_percent > 85
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Thin pool above 85% data usage
+            description: >-
+              The data LV of thin pool {{ $labels.pool }} in volume group
+              {{ $labels.vg }} on node {{ $labels.node }} has been
+              {{ $value | humanize }}% full for 10 minutes. The in-driver
+              auto-extend only grows the pool at 95% by default, so a
+              sustained reading above 85% means the growth headroom (free
+              space in the volume group) or the poller itself deserves a
+              look before writes start failing.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanthinpooldatahighwater
+        - alert: KubuSanThinPoolDataCritical
+          expr: kubusan_thinpool_data_usage_percent > 95
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: Thin pool above 95% data usage
+            description: >-
+              The data LV of thin pool {{ $labels.pool }} in volume group
+              {{ $labels.vg }} on node {{ $labels.node }} has been
+              {{ $value | humanize }}% full for 10 minutes - at or past
+              the default auto-extend trigger, so either the pool grows
+              on every pass or auto-extend cannot keep up (volume group
+              out of free space, poller disabled via
+              KUBUSAN_AUTOEXTEND_DISABLED). An exhausted thin pool
+              blocks writes in every volume on it.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanthinpooldatacritical
+        - alert: KubuSanThinPoolMetadataHighWater
+          expr: kubusan_thinpool_metadata_usage_percent > 85
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Thin pool above 85% metadata usage
+            description: >-
+              The _tmeta LV of thin pool {{ $labels.pool }} in volume
+              group {{ $labels.vg }} on node {{ $labels.node }} has been
+              {{ $value | humanize }}% full for 10 minutes. Metadata
+              exhaustion, not data exhaustion, is the classic
+              thin-provisioning outage: it wedges the whole pool for every
+              new allocation and snapshot regardless of free data
+              space. Auto-extend grows the metadata LV (ahead of data)
+              at 95% by default, so a sustained reading above 85% means
+              that headroom is running out.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanthinpoolmetadatahighwater
+        - alert: KubuSanThinPoolMetadataCritical
+          expr: kubusan_thinpool_metadata_usage_percent > 95
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: Thin pool above 95% metadata usage
+            description: >-
+              The _tmeta LV of thin pool {{ $labels.pool }} in volume
+              group {{ $labels.vg }} on node {{ $labels.node }} has been
+              {{ $value | humanize }}% full for 10 minutes. New
+              allocations and snapshots in this pool are about to fail;
+              the metadata LV needs growing (or snapshots and thin LVs
+              releasing) now, while the pool still takes writes.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanthinpoolmetadatacritical
+    # Volume-group space alerts.  KubuSanVGSpaceLow reads the node-local
+    # pair from the same autoextend poll (it therefore covers VGs no
+    # KubuSanStorage manages); KubuSanVGStatusDrift compares the
+    # cluster-side distillation (kubusan_storage_vg_* from
+    # KubuSanStorage status, issue #286) against the live node reading
+    # and catches a status view that has silently stopped tracking
+    # reality - the numbers the wizard, the `kubectl get kubusanstorage`
+    # columns and the console dashboard show.
+    - name: kubusan.vg.alerts
+      rules:
+        - alert: KubuSanVGSpaceLow
+          expr: kubusan_vg_free_bytes / kubusan_vg_size_bytes < 0.10
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Volume group below 10% free space
+            description: >-
+              Volume group {{ $labels.vg }} on node {{ $labels.node }}
+              has only {{ $value | humanizePercentage }} of its size
+              free (15 m). Thin-pool auto-extend consumes this space
+              when it grows pools, so a VG running dry turns the
+              data-usage alerts above into "cannot grow any more";
+              linear volume creation fails outright here. The device
+              list of KubuSanStorage is grow-only - extending means
+              adding LUNs (docs/1 Step 2), never removing them.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanvgspacelow
+        - alert: KubuSanVGStatusDrift
+          expr: (max by (vg) (kubusan_storage_vg_free_bytes) - max by (vg) (kubusan_vg_free_bytes)) / max by (vg) (kubusan_vg_size_bytes) > 0.1
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: KubuSanStorage status overstates volume group free space
+            description: >-
+              The KubuSanStorage status view of volume group
+              {{ $labels.vg }} reports at least {{ $value | humanizePercentage }}
+              of the group's size more free space than the nodes' live
+              `vgs` readings (30 m) - the aggregated status has stopped
+              tracking reality (stale node reports with a wedged
+              aggregation pass, patch failures on the status
+              subresource) while the wizard and console keep promising
+              capacity that is not there. Both sides carry the same
+              max-over-fresh-nodes semantics, so steady-state skew sits
+              far below this threshold; the aggregated result keeps
+              only the vg label.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanvgstatusdrift
