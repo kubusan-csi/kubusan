@@ -1,6 +1,7 @@
 # Day-2 operations: maintenance, evacuation, rebalance (design draft)
 
-> **Status: design draft, not implemented.** This document is the
+> **Status: accepted (owner sign-off 2026-12-26, decisions D1–D7 as
+> proposed); not implemented.** This document is the
 > proposal stage of issue [#483](https://github.com/kubusan-csi/kubusan/issues/483)
 > (capability level *Full Lifecycle*). No CRD, controller or CLI
 > described here ships today. It exists so that triage and future

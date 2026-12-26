@@ -1616,7 +1616,7 @@ releases newer than the OperatorHub catalog ships.* Quirks found with OLM v0.46:
 ## Upgrade contract (issue #482)
 
 What an OLM upgrade of this operator promises, level **"Seamless
-Upgrades"** of the capability ladder:
+Upgrades"** of the [capability ladder](capability-levels.md):
 
 * **No manual step, ever.** Upgrading from any catalog-reachable
   version to the newest is OLM's replaces chain alone; there is no
