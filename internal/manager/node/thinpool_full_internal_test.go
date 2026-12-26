@@ -64,7 +64,7 @@ func reconcileFullPool(t *testing.T, vgName string, vgFreeBytes string) (ctrl.Re
 		// autoextend usage probe (pass 1): data 100% >= threshold.
 		{ExitCode: 0, Stdout: `{"report":[{"lv":[{"lv_name":"pool-92","lv_size":"67108864","data_percent":"100.00","metadata_percent":""}]}]}`},
 		// volume group free space.
-		{ExitCode: 0, Stdout: `{"report":[{"vg":[{"vg_name":"` + vgName + `","vg_free":"` + vgFreeBytes + `"}]}]}`},
+		{ExitCode: 0, Stdout: `{"report":[{"vg":[{"vg_name":"` + vgName + `","vg_free":"` + vgFreeBytes + `","vg_size":"10737418240"}]}]}`},
 	}
 	if vgFreeBytes != "0" {
 		results = append(results,
@@ -335,7 +335,7 @@ func TestSnapshotOnDeactivatedPoolActivatesExtendsAndConverges(t *testing.T) {
 		// usage probe on the now-active pool: data at 100%.
 		fakeexec.Result{ExitCode: 0, Stdout: `{"report":[{"lv":[{"lv_name":"pool-f5","lv_size":"67108864","data_percent":"100.00","metadata_percent":""}]}]}`},
 		// volume group free space.
-		fakeexec.Result{ExitCode: 0, Stdout: `{"report":[{"vg":[{"vg_name":"vgf5","vg_free":"5368709120"}]}]}`},
+		fakeexec.Result{ExitCode: 0, Stdout: `{"report":[{"vg":[{"vg_name":"vgf5","vg_free":"5368709120","vg_size":"10737418240"}]}]}`},
 		// lvextend the pool data LV.
 		fakeexec.Result{ExitCode: 0, Stdout: ""},
 		// post-extension size read.
