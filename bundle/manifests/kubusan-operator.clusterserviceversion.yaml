@@ -25,13 +25,16 @@ metadata:
       "kind": "LinearLv", "metadata": {"name": "example-linearlv"}, "spec": {"vgName":
       "kubusan", "volumeName": "example-volume", "mode": "Create", "requestedSizeBytes":
       1073741824}}, {"apiVersion": "kubusan.io/v1alpha1", "kind": "KubuSanDeviceInventory",
-      "metadata": {"name": "device-inventory"}, "spec": {}}]'
+      "metadata": {"name": "device-inventory"}, "spec": {}}, {"apiVersion": "kubusan.io/v1alpha1",
+      "kind": "KubuSanNodeMaintenance", "metadata": {"name": "example-node-maintenance"},
+      "spec": {"nodeName": "worker-1", "action": "Evacuate", "evictionPolicy":
+      "Refuse"}}]'
     operatorframework.io/suggested-namespace: kubusan-system
     capabilities: Seamless Upgrades
     categories: Storage
     certified: 'false'
     containerImage: ghcr.io/kubusan-csi/kubusan:v0.25.12
-    createdAt: '2026-12-25T18:54:27Z'
+    createdAt: '2026-12-26T17:53:37Z'
     description: KubuSAN CSI turns a shared SAN LUN into a pool of LVM-backed
       Kubernetes volumes with thin provisioning, snapshots and NBD multi-node
       access.
@@ -576,17 +579,27 @@ spec:
           - kubusan.io
           resources:
           - kubusandeviceinventories/status
+          - kubusannodemaintenances/status
           - kubusanstorages/status
           verbs:
           - get
           - patch
+        - &id009
+          apiGroups:
+          - kubusan.io
+          resources:
+          - kubusannodemaintenances
+          verbs:
+          - get
+          - list
+          - watch
         - apiGroups:
           - kubusan.io
           verbs:
           - update
           resources:
           - kubusanstorages
-        - &id009
+        - &id010
           apiGroups:
           - kubusan.io
           resources:
@@ -598,7 +611,7 @@ spec:
           - patch
           - update
           - watch
-        - &id010
+        - &id011
           apiGroups:
           - kubusan.io
           resources:
@@ -611,7 +624,7 @@ spec:
           - get
           - patch
           - update
-        - &id011
+        - &id012
           apiGroups:
           - kubusan.io
           resources:
@@ -627,7 +640,7 @@ spec:
           - patch
           - update
           - watch
-        - &id012
+        - &id013
           apiGroups:
           - kubusan.io
           resources:
@@ -698,6 +711,7 @@ spec:
         - *id006
         - *id007
         - *id008
+        - *id009
         - apiGroups:
           - kubusan.io
           resources:
@@ -707,14 +721,14 @@ spec:
           - list
           - update
           - watch
-        - *id009
         - *id010
         - *id011
         - *id012
+        - *id013
       clusterPermissions:
       - serviceAccountName: cluster-controller-manager
         rules:
-        - &id013
+        - &id014
           apiGroups:
           - ''
           resources:
@@ -726,14 +740,14 @@ spec:
           - list
           - patch
           - update
-        - &id014
+        - &id015
           apiGroups:
           - ''
           resources:
           - nodes
           verbs:
           - get
-        - &id015
+        - &id016
           apiGroups:
           - ''
           resources:
@@ -743,7 +757,14 @@ spec:
           verbs:
           - get
           - list
-        - &id016
+        - &id017
+          apiGroups:
+          - ''
+          resources:
+          - pods/eviction
+          verbs:
+          - create
+        - &id018
           apiGroups:
           - console.openshift.io
           resources:
@@ -752,7 +773,7 @@ spec:
           - create
           - delete
           - patch
-        - &id017
+        - &id019
           apiGroups:
           - kubusan.io
           resources:
@@ -761,7 +782,7 @@ spec:
           - get
           - list
           - watch
-        - &id018
+        - &id020
           apiGroups:
           - kubusan.io
           resources:
@@ -770,7 +791,7 @@ spec:
           - get
           - patch
           - update
-        - &id019
+        - &id021
           apiGroups:
           - operator.openshift.io
           resources:
@@ -778,7 +799,7 @@ spec:
           verbs:
           - get
           - patch
-        - &id020
+        - &id022
           apiGroups:
           - snapshot.storage.k8s.io
           resources:
@@ -885,6 +906,7 @@ spec:
           - thinpoollvs
           - linearlvs
           - nbdexports
+          - kubusannodemaintenances
           verbs:
           - get
           - list
@@ -1086,7 +1108,7 @@ spec:
           - patch
       - serviceAccountName: csi-node-plugin
         rules:
-        - &id021
+        - &id023
           apiGroups:
           - security.openshift.io
           - securitycontextconstraints.openshift.io
@@ -1098,7 +1120,6 @@ spec:
           - use
       - serviceAccountName: node-controller-manager
         rules:
-        - *id013
         - *id014
         - *id015
         - *id016
@@ -1107,6 +1128,8 @@ spec:
         - *id019
         - *id020
         - *id021
+        - *id022
+        - *id023
   customresourcedefinitions:
     owned:
     - name: kubusanstorages.kubusan.io
@@ -1227,11 +1250,11 @@ spec:
         description: Last observed facts about the managed volume group itself;
           absent until some node reports seeing it.
       resources:
-      - &id022
+      - &id024
         name: cluster-controller-manager
         version: v1
         kind: Deployment
-      - &id023
+      - &id025
         name: node-controller-manager
         version: v1
         kind: DaemonSet
@@ -1280,8 +1303,8 @@ spec:
           reflects; the GUI uses it to tell "accepted" from "not yet picked up"
           (60 s operand pass, no watch).
       resources:
-      - *id022
-      - *id023
+      - *id024
+      - *id025
     - name: kubusandeviceinventories.kubusan.io
       version: v1alpha1
       kind: KubuSanDeviceInventory
@@ -1315,8 +1338,89 @@ spec:
         description: Per-node scans, one entry per node that runs the operator's
           node workload. Each node-controller-manager writes only its own entry.
       resources:
-      - *id022
-      - *id023
+      - *id024
+      - *id025
+    - name: kubusannodemaintenances.kubusan.io
+      version: v1alpha1
+      kind: KubuSanNodeMaintenance
+      displayName: Node Maintenance
+      description: 'A declarative Day-2 node operation (issue #483): one CR evacuates
+        or rebalances one node''s KubuSAN storage, with the full audit trail (conditions,
+        events, per-pool relocation targets, in-use blocker report). The default
+        Refuse stance blocks naming every in-use Volume and resumes by itself;
+        the explicit Evict stance asks the Eviction API (PDB-respecting) for the
+        pods backing those attachments. The driver sequences existing mechanisms
+        - detach, the claim-follows-attach election, the drain handshake - and
+        never bypasses them; cordon stays a node-lifecycle concern.'
+      specDescriptors:
+      - path: action
+        displayName: Action
+        description: MaintenanceAction selects the operation. Evacuate gets every
+          KubuSAN workload off the node; activation relocates wherever the workloads
+          re-attach (docs/14 "The activation reality"). Rebalance names an explicit
+          destination; see the MVP boundary notes in docs/14 for where the MVP
+          stops.
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:Evacuate
+        - urn:alm:descriptor:com.tectonic.ui:select:Rebalance
+      - path: assumptions
+        displayName: Assumptions
+        description: 'MaintenanceAssumptions carries the operator''s assertions
+          about the node. MVP: nodeFenced=true is refused at validation - the
+          forced takeover path needs the WaitingLeaseExpiry sequencing of docs/14
+          and is NOT implemented in the MVP; the manual runbook in docs/1 ("forced
+          takeover") is the supported procedure.'
+      - path: evictionPolicy
+        displayName: Eviction Policy
+        description: In-use stance of the Draining phase; see MaintenanceEvictionPolicy.
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:Refuse
+        - urn:alm:descriptor:com.tectonic.ui:select:Evict
+      - path: nodeName
+        displayName: Node Name
+        description: The node to evacuate / clear.
+      - path: pools
+        displayName: Pools
+        description: Optional restriction of the operation to these ThinPoolLvs;
+          default = every ThinPoolLv of the driver active on nodeName at validation
+          time. Named pools must exist and report activation on nodeName; naming
+          anything else (for example the PV of a Linear volume, which has no owner
+          node and nothing to relocate) fails validation.
+      - path: targetNode
+        displayName: Target Node
+        description: 'Rebalance: the explicit destination node. Evacuate: an optional
+          preference only - activation lands wherever the workload re-attaches,
+          the field is recorded, never guessed against.'
+      statusDescriptors:
+      - path: blockers
+        displayName: Blockers
+        description: 'The in-use refusal report while Blocked with reason VolumesInUse:
+          every Volume whose live or pending attachment set includes the node
+          under maintenance (the uninstall guard''s collector, docs/14 "Refusal
+          while in use"). Cleared when empty.'
+      - path: conditions
+        displayName: Conditions
+        description: 'Conditions (terminal-conditions style, issue #316 lineage):
+          Validated, Blocked, Complete, Failed.'
+      - path: observedGeneration
+        displayName: Observed Generation
+        description: The generation of the spec used to produce this status.
+      - path: phase
+        displayName: Phase
+        description: 'MaintenancePhase is the position of the CR in the docs/14
+          state machine. PartialDone and Aborted are declared now (schema- compatibility,
+          the D2c "reserved value" idiom) but no MVP code path sets them: PartialDone
+          needs the Rebalance relocation hook (a pool can only stall mid-relocation
+          once relocation is driven) and Aborted needs an abort surface with a
+          finalizer; deleting the CR mid-flight is already safe without one (docs/14
+          "Abort").'
+      - path: targets
+        displayName: Targets
+        description: Per-pool sub-state, claimed at validation time and maintained
+          until a terminal phase.
+      resources:
+      - *id024
+      - *id025
     - name: linearlvs.kubusan.io
       version: v1alpha1
       kind: LinearLv
@@ -1393,8 +1497,8 @@ spec:
         description: The size the executor actually observed on the LV when it
           completed the observed generation (0 until LVMComplete).
       resources:
-      - *id022
-      - *id023
+      - *id024
+      - *id025
     - name: nbdexports.kubusan.io
       version: v1alpha1
       kind: NBDExport
@@ -1433,8 +1537,8 @@ spec:
         description: NBD URI for connecting to the NBD export, using IP address.
           write-once when Conditions["Available"] is first set
       resources:
-      - *id022
-      - *id023
+      - *id024
+      - *id025
     - name: snapshots.kubusan.io
       version: v1alpha1
       kind: Snapshot
@@ -1496,8 +1600,8 @@ spec:
         displayName: Size Bytes
         description: The size of the snapshot, immutable once set.
       resources:
-      - *id022
-      - *id023
+      - *id024
+      - *id025
     - name: thinpoollvs.kubusan.io
       version: v1alpha1
       kind: ThinPoolLv
@@ -1536,8 +1640,8 @@ spec:
         description: The status of each LVM thin LV that currently exists in the
           LVM thin pool LV.
       resources:
-      - *id022
-      - *id023
+      - *id024
+      - *id025
     - name: volumes.kubusan.io
       version: v1alpha1
       kind: Volume
@@ -1621,8 +1725,8 @@ spec:
         displayName: Size Bytes
         description: Reflects the current size of the volume.
       resources:
-      - *id022
-      - *id023
+      - *id024
+      - *id025
     required: []
   apiservicedefinitions:
     owned: []

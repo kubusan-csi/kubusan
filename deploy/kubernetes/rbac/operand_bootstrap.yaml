@@ -144,7 +144,7 @@ rules:
   # it stays a subset of the reconciler's permissions — the
   # precondition for the escalate-free design above.  Read-only.
   - apiGroups: [kubusan.io]
-    resources: [volumes, snapshots, thinpoollvs, linearlvs, nbdexports]
+    resources: [volumes, snapshots, thinpoollvs, linearlvs, nbdexports, kubusannodemaintenances]
     verbs: [get, list, watch]
   # namespaces: add the privileged pod-security (and cluster-monitoring)
   # labels to the driver namespace (merge patch, labels only).  The

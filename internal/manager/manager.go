@@ -91,6 +91,10 @@ func RunClusterControllers() error {
 		clustercontrollers.SetUpVolumeReconciler,
 		clustercontrollers.SetUpKubuSanStorageReconciler,
 		clustercontrollers.SetUpDeviceInventoryReconciler,
+		// Declarative Day-2 node maintenance (issue #483, docs/14):
+		// gates the in-use guard per node and observes the relocation
+		// the node managers perform.
+		clustercontrollers.SetUpNodeMaintenanceReconciler,
 		// Device inventory and VG capacity as Prometheus gauges
 		// (issue #286; docs/5 "Metrics").
 		clustercontrollers.SetUpInventoryMetrics,

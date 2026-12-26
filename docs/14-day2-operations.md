@@ -1,14 +1,17 @@
 # Day-2 operations: maintenance, evacuation, rebalance (design draft)
 
 > **Status: accepted (owner sign-off 2026-12-26, decisions D1–D7 as
-> proposed); not implemented.** This document is the
-> proposal stage of issue [#483](https://github.com/kubusan-csi/kubusan/issues/483)
-> (capability level *Full Lifecycle*). No CRD, controller or CLI
-> described here ships today. It exists so that triage and future
-> implementation plans argue against a written design instead of
-> inventing one mid-PR. When something lands, this doc gets a
-> "shipped in v…" stamp per section, like the mode matrix in
-> [docs/12](12-storage-modes.md) does.
+> proposed); MVP shipped for the live-node paths (issue #483).** The
+> `KubuSanNodeMaintenance` kind (`kmaint`), the cluster-side
+> controller, the per-node in-use refusal (`Refuse` and PDB-gated
+> `Evict`) and the observational relocation are implemented. What
+> the MVP does NOT do is recorded in "MVP boundary (first
+> increment)" below, and every design section carries its stamp the
+> way the mode matrix in [docs/12](12-storage-modes.md) does.
+> Shipped code is not yet a claimed capability: the `tests/`-grade
+> lab proof sketched in "What acceptance would look like" still
+> gates the *Full Lifecycle* level (see "Relation to Seamless
+> Upgrades…" below).
 
 ## What this is about
 
@@ -92,6 +95,15 @@ Two consequences for the design:
 
 ## CR proposal: `KubuSanNodeMaintenance`
 
+> **MVP: shipped**, minus the two spec fields the MVP has no
+> consumer for: `force` and `timeoutSeconds` are deliberately absent
+> from the schema (their paths are reported as gaps in "MVP
+> boundary" - no half-implementation hides behind unused fields).
+> Namespaced kind, `kmaint` shortName, `status.targets`,
+> `status.blockers` and the conditions ship as designed; `pools`
+> names that are not `ThinPoolLv`s active on the node (for example
+> Linear volume names) are refused at validation.
+
 A new kind in `kubusan.io/v1alpha1`, namespaced in the driver's
 namespace like `Volume`/`ThinPoolLv` (it operates on those objects),
 categories `kubusan`, shortName `kmaint`. One CR = one node operation
@@ -134,6 +146,16 @@ Alternatives considered are in the open decisions (D1); the CR wins on
 audit trail, multi-object state, and the `kubectl describe` story.
 
 ### State machine
+
+> **MVP: shipped** except that `PartialDone` and `Aborted` are
+> reserved in the enum without a code path: `PartialDone` only
+> becomes meaningful once relocation can stall *initiated* (gap 1 in
+> "MVP boundary"), and `Aborted` needs an abort surface - deleting
+> the CR mid-flight is already safe without a finalizer (the
+> controller is pure observation), it just ends silently with
+> whatever already moved staying moved. Validation failure sets the
+> terminal `Failed` condition and phase; overlap is refused the way
+> the design prescribes (oldest live CR wins deterministically).
 
 ```
             ┌──────────── validation fails ────────────┐
@@ -192,6 +214,15 @@ Requested ──► Validating ──► Draining ──► Relocating ──►
 
 ### Events and conditions
 
+> **MVP: shipped** - `MaintenanceValidationFailed`,
+> `MaintenanceBlockedVolumesInUse`, `MaintenancePoolRelocated` and
+> `MaintenanceComplete` ride the condition edges (issue #484
+> discipline: transitions, never the loop); the MVP adds
+> `MaintenanceBlockedByDisruptionBudget`,
+> `MaintenanceBlockedRelocationHandoff` (gap 1) and
+> `MaintenanceResumed`. `MaintenanceForcedTakeover` waits for the
+> force path (gap 2).
+
 Terminal failures and recoveries fire Events on the maintenance CR
 (mirrors the terminal-conditions work of issue #316 and the
 uninstall guard's once-per-blocker-set Warning events), so
@@ -201,6 +232,19 @@ uninstall guard's once-per-blocker-set Warning events), so
 `MaintenanceComplete`.
 
 ## Refusal while in use — the uninstall guard, per node
+
+> **MVP: shipped** for both stances, reusing the uninstall guard's
+> collector (`collectInUseBlockers`, narrowed to one node):
+> `Refuse` reports `Blocked`/`VolumesInUse` with the blocker list on
+> `status.blockers` and resumes on its own; `Evict` resolves each
+> blocker Volume through its `spec.binding` claim and asks the
+> Eviction API for the pods on that node only — which pends
+> server-side while a PDB refuses, then answers 429, reported as
+> `Blocked`/`DisruptionBudget` with the pod untouched. The KubeVirt
+> owner-chain reading (D2c) is NOT in the MVP: pods are evicted via
+> the Eviction API regardless of their owner chain, whose outcome
+> the VMI's own eviction strategy then decides — on KubeVirt clusters
+> the honest stance until D2c is `Refuse`.
 
 The uninstall in-use guard (issue #347,
 [docs/5](5-operator.md)) is the explicit model: *"refuse while in-use
@@ -252,6 +296,21 @@ Open decision D3.
 
 ## Rebalance: the same CR, one action narrower
 
+> **MVP: partial.** Validation ships (CEL requires `targetNode` and
+> an explicit `pools` list for Rebalance; named pools must be
+> `ThinPoolLv`s active on the source node — Linear targets cannot
+> resolve and are refused with the explanation below; the target
+> node must exist), and so does the in-use half (local mounts on
+> the source refuse exactly like `Evacuate`). **The move itself
+> does not**: initiating the drain handshake toward a *chosen*
+> destination has no cluster-side hook, and inventing one would
+> bypass the "never steal `ActiveOnNode` from a live owner except
+> through the handshake itself" invariant — gap 1 in "MVP boundary".
+> The CR advances to the Relocating boundary and parks `Blocked`
+> with reason `RelocationHandoffUnavailable` until activation leaves
+> the node on its own terms (re-attach-driven), then converges
+> without edits.
+
 Rebalance = move activation of (a set of) pools from node A to a named
 node B while both are **alive**, without waiting for workloads to
 happen to reschedule. It is not a new mechanism — it is the drain
@@ -279,6 +338,19 @@ one:
   does not decide them.
 
 ## Safety invariants
+
+> **MVP: shipped where implemented.** Invariant 3 holds by
+> construction: the MVP controller never drives activation at all -
+> it observes attach, the claim following attach, and the handshake
+> the node managers run. Invariant 4 ships (validation refuses
+> overlapping live CRs; the oldest wins deterministically).
+> Invariant 5 ships (`Done` is one-shot: a terminal CR never
+> re-evaluates, never re-homes). Invariant 1 keeps its boundary loud
+> by *refusing* the force path (gap 2). Invariant 2 holds trivially.
+> Invariant 6 ships as plain operator RBAC (`pods/eviction` create
+> on the manager role); the separate aggregated Eviction ClusterRole
+> is a follow-up (gap 6). Invariant 7 (`timeoutSeconds`, `TimedOut`)
+> is not in the MVP schema (gap 4).
 
 Non-negotiables carried over from the existing design, spelled out
 because a "declarative maintenance" layer is exactly where such
@@ -318,6 +390,64 @@ invariants get quietly eroded:
 7. **Timeouts bound, they don't resolve.** `spec.timeoutSeconds`
    moves the CR to `TimedOut` (a terminal *attention* state, not a
    rollback) so automation waiting on the CR stops hanging forever.
+
+## MVP boundary (first increment, issue #483)
+
+What shipped, and what the MVP reports instead of faking. The
+controller lives on the cluster side
+(`internal/manager/cluster/nodemaintenance_controller.go`); schema
+validation is CRD CEL (the established pattern of this project), the
+runtime checks are the design's `Validating` phase.
+
+**Reported gaps (deliberate, loud, resumable):**
+
+1. **No cluster-side relocation *initiation* hook.** The drain
+   handshake has exactly one initiator today: the node-side
+   election when `Volume.spec.attachToNodes` changes — the claim
+   follows attach, the level-triggered `ActiveOnNode` idiom. Nothing
+   cluster-side may flip `ThinPoolLv.spec.activeOnNode` (design
+   D1(b), rejected: an internal claim field must not become a public
+   API; the claim queue would race). `Evacuate` converges *through*
+   the election: eviction or an external drain re-attaches the
+   workload and activation follows via the handshake. `Rebalance`
+   needs a *chosen* destination the election does not know about:
+   the CR parks `Blocked`/`RelocationHandoffUnavailable` at the
+   Relocating boundary instead of inventing a second claim path.
+   The follow-up is a node-side, election-compatible "preferred
+   activation node" input; until then the blocker message states the
+   manual move (re-attach on the target) that completes the goal.
+2. **No dead-node force path.** `assumptions.nodeFenced: true`
+   fails validation with `ForcedPathNotImplemented`. The takeover
+   building block exists on the node side (`kubusan.io/force-activate`,
+   issue #65), but the design's `WaitingLeaseExpiry` sequencing has
+   no driver automation and lease violence is a standing non-goal;
+   the docs/1 forced-takeover runbook stays the supported procedure.
+3. **No admission webhook.** Validation is CRD CEL plus the
+   `Validating` phase — matching every existing invariant of this
+   project, which validates through the schema and runs its managers
+   without a webhook server or certificate plumbing.
+4. **`spec.timeoutSeconds` / `TimedOut`** (invariant 7) and the
+   `PartialDone` / `Aborted` phases are reserved in the schema/enum
+   without a code path; deleting a CR mid-flight is safe (pure
+   observation, no finalizer) and already-relocated pools stay put.
+5. **VMI owner-chain reading (D2c) is out** — see the "Refusal while
+   in use" stamp above.
+6. **RBAC**: `pods/eviction` create rides the operator's own role;
+   the separate aggregated Eviction ClusterRole of invariant 6
+   (tenant-with-`kmaint`-write gets only `Refuse`) is a follow-up.
+   Blocked evictions pend server-side inside the Eviction API (that
+   is its semantics): at most one pending eviction per live
+   maintenance CR.
+
+**Envtest proof** (shipped with this increment): validation verdicts
+(missing node, fenced refusal, unresolvable/Linear pool name,
+overlap, CEL requirements), the Blocked→resume→Relocating→Done story
+with the full event chain, `Refuse` never touching pods, `Evict`
+hitting exactly the backing pods, the PDB-429 path reporting
+`DisruptionBudget` with the pod untouched, and the Rebalance
+Blocked-before-Relocate boundary including its resumable
+convergence. The `tests/`-grade lab proof below still gates the
+capability claim.
 
 ## Non-goals (and the backup position paper)
 
