@@ -3,7 +3,9 @@
 Numbered in reading order. The current guides (1, 2, 3, 5, 10, 12)
 describe the released driver; the dated records (4, 6, 7, 8, 9, 11, 13)
 capture investigations and the release runbook at the time they were
-written — kept for their evidence, not as living documentation.
+written — kept for their evidence, not as living documentation; the
+design draft (14) proposes work that is deliberately *not* implemented
+yet.
 
 ## Guides
 
@@ -15,6 +17,12 @@ written — kept for their evidence, not as living documentation.
 | [5-operator.md](5-operator.md) | The OLM operator: what is generated and embedded, how the operand reconciler works, Subscription semantics (the step-by-step install, including the self-served CatalogSource, is docs/1 Steps 1A/1B), upgrading, adoption from a kustomize install, clean uninstall ordering, and troubleshooting. |
 | [10-test-status.md](10-test-status.md) | The project's test memory: validation environments, current verdicts per test area, the latest full acceptance run, known non-product issues, and the validation history. A test result that is not in this file did not happen. |
 | [12-storage-modes.md](12-storage-modes.md) | Thin vs Linear in depth: the feature matrix, the pros and cons of each mode for plain and VM workloads, and where each is headed. |
+
+## Design drafts
+
+| Doc | What it proposes |
+|---|---|
+| [14-day2-operations.md](14-day2-operations.md) | Issue #483 design draft (**not implemented**): declarative node maintenance/evacuation and thin-pool rebalance as a `KubuSanNodeMaintenance` CR (state machine, in-use refusal mirroring the uninstall guard, drain-handshake reuse), plus the backup position paper (Velero/restic; `thin_delta` not pursued). |
 
 ## Dated records
 
