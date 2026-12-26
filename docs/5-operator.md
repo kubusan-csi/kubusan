@@ -871,7 +871,9 @@ inventory gauges):
 Unlike the cluster-side `kubusan_storage_vg_*` trio these are
 node-local readings - they also cover volume groups no KubuSanStorage
 resource manages.  The alert rules for pool high-water marks consume
-exactly these series.
+exactly these series: the shipped set (issues #484, plus the VG-space
+and status-drift alerts on the trio) and the runbook behind every
+`runbook_url` are in [docs/15-alert-runbooks.md](15-alert-runbooks.md).
 
 **Console dashboard.** `deploy/kubernetes/metrics/dashboard.yaml` ships
 a stock OpenShift console dashboard (VG capacity, per-node iostat
