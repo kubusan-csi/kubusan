@@ -35,6 +35,7 @@ rules:
   - thinpoollvs
   - linearlvs
   - nbdexports
+  - kubusannodemaintenances
   verbs:
   - get
   - list

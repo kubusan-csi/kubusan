@@ -27,3 +27,47 @@ const (
 	// for a CR that had a verdict to recover from.
 	EventReasonRecovered = "Recovered"
 )
+
+// KubuSanNodeMaintenance event reasons (issue #483, docs/14 "Events
+// and conditions").  Like the uninstall guard's once-per-blocker-set
+// Warning events, these ride the condition transitions of the
+// maintenance CR - never the reconcile loop - so `kubectl describe
+// kmaint <name>` tells the operation story end-to-end.
+const (
+	// EventReasonMaintenanceValidationFailed is the Warning event
+	// accompanying the terminal Failed validation verdict (docs/14:
+	// "the user edits or deletes, the driver never guesses").
+	EventReasonMaintenanceValidationFailed = "MaintenanceValidationFailed"
+
+	// EventReasonMaintenanceBlockedVolumesInUse is the Warning event
+	// fired once per distinct blocker set while the Draining phase
+	// refuses (docs/14 "Refusal while in use" - the uninstall guard
+	// shape, scoped to one node).
+	EventReasonMaintenanceBlockedVolumesInUse = "MaintenanceBlockedVolumesInUse"
+
+	// EventReasonMaintenanceBlockedByDisruptionBudget is the Warning
+	// event fired once when an Eviction attempt comes back refused
+	// by an unsatisfiable PodDisruptionBudget (HTTP 429): the CR
+	// reports the wait instead of forcing.
+	EventReasonMaintenanceBlockedByDisruptionBudget = "MaintenanceBlockedByDisruptionBudget"
+
+	// EventReasonMaintenanceResumed is the Normal event fired when a
+	// previously True Blocked condition is lifted - clearing a
+	// blocker is a normal follow-up (docs/14 state machine).
+	EventReasonMaintenanceResumed = "MaintenanceResumed"
+
+	// EventReasonMaintenanceRelocationBlocked is the Warning event
+	// fired once when the CR parks Blocked before Relocate because a
+	// pool needs an ACTIVELY initiated activation handoff toward a
+	// chosen destination and the cluster-side hook for that is not
+	// implemented in the MVP (docs/14 "MVP boundary").
+	EventReasonMaintenanceRelocationBlocked = "MaintenanceBlockedRelocationHandoff"
+
+	// EventReasonMaintenancePoolRelocated is the Normal event fired
+	// per pool exactly once when its target transitions to Done.
+	EventReasonMaintenancePoolRelocated = "MaintenancePoolRelocated"
+
+	// EventReasonMaintenanceComplete is the Normal event fired once
+	// when the CR reaches the terminal Done phase.
+	EventReasonMaintenanceComplete = "MaintenanceComplete"
+)

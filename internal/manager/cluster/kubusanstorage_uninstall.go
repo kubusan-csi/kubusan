@@ -83,19 +83,31 @@ type inUseObject struct {
 // activation request (spec.activeOnNode) or its reported activation
 // (status.activeOnNode).  Deterministically sorted.
 func (r *KubuSanStorageReconciler) collectUninstallBlockers(ctx context.Context, vgName string) ([]inUseObject, error) {
+	return collectInUseBlockers(ctx, r.Client, vgName, "")
+}
+
+// collectInUseBlockers is the guard's collector with the scope knobs
+// the two callers need (issue #483): vgName == "" matches every
+// volume group, nodeName == "" matches every node; otherwise only
+// objects whose node set contains nodeName are reported (with their
+// full node set, so the report names every co-attaching node).  The
+// KubuSanNodeMaintenance reconciler narrows to one node; the
+// uninstall guard keeps the whole-VG scope.  Deterministically
+// sorted.
+func collectInUseBlockers(ctx context.Context, c client.Client, vgName, nodeName string) ([]inUseObject, error) {
 	var volumes v1alpha1.VolumeList
-	if err := r.List(ctx, &volumes, client.InNamespace(config.Namespace)); err != nil {
+	if err := c.List(ctx, &volumes, client.InNamespace(config.Namespace)); err != nil {
 		return nil, err
 	}
 	var pools v1alpha1.ThinPoolLvList
-	if err := r.List(ctx, &pools, client.InNamespace(config.Namespace)); err != nil {
+	if err := c.List(ctx, &pools, client.InNamespace(config.Namespace)); err != nil {
 		return nil, err
 	}
 
 	var blockers []inUseObject
 	for i := range volumes.Items {
 		vol := &volumes.Items[i]
-		if vol.Spec.VgName != vgName {
+		if vgName != "" && vol.Spec.VgName != vgName {
 			continue
 		}
 		nodes := append([]string{}, vol.Status.AttachedToNodes...)
@@ -105,11 +117,14 @@ func (r *KubuSanStorageReconciler) collectUninstallBlockers(ctx context.Context,
 		}
 		slices.Sort(nodes)
 		nodes = slices.Compact(nodes)
+		if nodeName != "" && !slices.Contains(nodes, nodeName) {
+			continue
+		}
 		blockers = append(blockers, inUseObject{kind: "Volume", name: vol.Name, nodes: nodes})
 	}
 	for i := range pools.Items {
 		pool := &pools.Items[i]
-		if pool.Spec.VgName != vgName {
+		if vgName != "" && pool.Spec.VgName != vgName {
 			continue
 		}
 		var nodes []string
@@ -122,6 +137,9 @@ func (r *KubuSanStorageReconciler) collectUninstallBlockers(ctx context.Context,
 			continue
 		}
 		slices.Sort(nodes)
+		if nodeName != "" && !slices.Contains(nodes, nodeName) {
+			continue
+		}
 		blockers = append(blockers, inUseObject{kind: "ThinPoolLv", name: pool.Name, nodes: nodes})
 	}
 	slices.SortFunc(blockers, func(a, b inUseObject) int {

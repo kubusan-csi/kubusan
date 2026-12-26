@@ -35,6 +35,12 @@ rules:
   - get
   - list
 - apiGroups:
+  - ""
+  resources:
+  - pods/eviction
+  verbs:
+  - create
+- apiGroups:
   - console.openshift.io
   resources:
   - consoleplugins
@@ -127,10 +133,19 @@ rules:
   - kubusan.io
   resources:
   - kubusandeviceinventories/status
+  - kubusannodemaintenances/status
   - kubusanstorages/status
   verbs:
   - get
   - patch
+- apiGroups:
+  - kubusan.io
+  resources:
+  - kubusannodemaintenances
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups:
   - kubusan.io
   resources:

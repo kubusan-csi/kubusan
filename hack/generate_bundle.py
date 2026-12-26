@@ -152,6 +152,19 @@ CRD_DESCRIPTIONS = {
         "which LUNs are already in which pool'. Read-only, created "
         "by the operator itself."
     ),
+    "kubusannodemaintenances.kubusan.io": (
+        "A declarative Day-2 node operation (issue #483): one CR "
+        "evacuates or rebalances one node's KubuSAN storage, with "
+        "the full audit trail (conditions, events, per-pool "
+        "relocation targets, in-use blocker report). The default "
+        "Refuse stance blocks naming every in-use Volume and "
+        "resumes by itself; the explicit Evict stance asks the "
+        "Eviction API (PDB-respecting) for the pods backing those "
+        "attachments. The driver sequences existing mechanisms - "
+        "detach, the claim-follows-attach election, the drain "
+        "handshake - and never bypasses them; cordon stays a "
+        "node-lifecycle concern."
+    ),
 }
 
 CRD_DISPLAY_NAMES = {
@@ -163,6 +176,7 @@ CRD_DISPLAY_NAMES = {
     "kubusandeviceinventories.kubusan.io": "Device Inventory",
     "kubusanconfigs.kubusan.io": "Cluster Config",
     "linearlvs.kubusan.io": "Linear LV",
+    "kubusannodemaintenances.kubusan.io": "Node Maintenance",
 }
 
 # The workloads that reconcile the owned CRs, listed in every CRD's
@@ -389,6 +403,20 @@ ALM_EXAMPLES = [
         "kind": "KubuSanDeviceInventory",
         "metadata": {"name": "device-inventory"},
         "spec": {},
+    },
+    {
+        # Declarative Day-2 node operation (issue #483): one CR = one
+        # Evacuate (or Rebalance) of one node.  The example keeps the
+        # zero-privilege default stance: Refuse blocks naming the
+        # in-use volumes and resumes on its own.
+        "apiVersion": "kubusan.io/v1alpha1",
+        "kind": "KubuSanNodeMaintenance",
+        "metadata": {"name": "example-node-maintenance"},
+        "spec": {
+            "nodeName": "worker-1",
+            "action": "Evacuate",
+            "evictionPolicy": "Refuse",
+        },
     },
 ]
 
