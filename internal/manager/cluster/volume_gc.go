@@ -654,12 +654,18 @@ func reportAmbiguousGoneEvidence(
 	}
 }
 
+// EventReasonAbandonedVolumeCrRecovered is the Normal event that closes
+// the AbandonedVolumeCrSuspected story: the CR's PersistentVolume or
+// claim came back, the stale absence record is cleared, and the
+// reclamation window resets.
+const EventReasonAbandonedVolumeCrRecovered = "AbandonedVolumeCrRecovered"
+
 // clearPvGoneSince removes a stale absence record from a Volume CR whose
 // evidence says the volume is live again (a PV uses it, it was retained by
 // observation, or its claim came back): the record asserted a continuous
 // absence, and keeping a false one would shorten a future reclaim window.
 // Like the stamping, a failure only costs this pass - the next retries.
-func clearPvGoneSince(ctx context.Context, c client.Client, name string, log logr.Logger) {
+func clearPvGoneSince(ctx context.Context, c client.Client, recorder record.EventRecorder, name string, log logr.Logger) {
 	fresh := &v1alpha1.Volume{}
 	key := client.ObjectKey{Namespace: config.Namespace, Name: name}
 	if err := c.Get(ctx, key, fresh); err != nil {
@@ -675,6 +681,13 @@ func clearPvGoneSince(ctx context.Context, c client.Client, name string, log log
 		log.Error(err, "abandoned CR sweep: clearing the stale absence record failed; retrying next pass",
 			"volume", name)
 		return
+	}
+	// Issue #484: the recovery half of the AbandonedVolumeCrSuspected
+	// story, told on the CR: the absence the record asserted is over.
+	if recorder != nil {
+		recorder.Eventf(fresh, corev1.EventTypeNormal, EventReasonAbandonedVolumeCrRecovered,
+			"Volume CR %s is bound or claimed again; its stale PersistentVolume-absent record is cleared and the abandoned-CR reclamation window is reset",
+			name)
 	}
 	log.Info("abandoned CR sweep: cleared the stale PersistentVolume-absent record of a live Volume CR",
 		"volume", name)
@@ -798,7 +811,7 @@ func scanAbandonedVolumeCrs(ctx context.Context, c client.Client, recorder recor
 		// must start its grace from scratch.
 		if volume.Annotations[config.PvGoneSinceAnnotation] != "" &&
 			(in.PvObserved || in.PvForHandle || in.ClaimExists) {
-			clearPvGoneSince(ctx, c, volume.Name, log)
+			clearPvGoneSince(ctx, c, recorder, volume.Name, log)
 		}
 
 		if !mayDelete {

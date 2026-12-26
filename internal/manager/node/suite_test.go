@@ -16,6 +16,7 @@ import (
 
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/common/dm"
+	managernode "kubusan.io/kubusan/internal/manager/node"
 )
 
 // envtest-backed API server for the node reconcilers. External tools
@@ -71,6 +72,11 @@ func runSuite(m *testing.M) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Issue #484: internal tests of this package drive the unexported
+	// reclaim sweeps against this same API server and read Events back
+	// through it.
+	managernode.TestEnvClient = apiClient
+	managernode.TestEnvConfig = restCfg
 
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: config.Namespace}}
 	if err := apiClient.Create(context.Background(), ns); err != nil {

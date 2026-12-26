@@ -1156,7 +1156,16 @@ func (r *SnapshotReconciler) setTerminalFailure(ctx context.Context, snapshot *v
 	if !changed && snapshot.Status.ObservedGeneration == snapshot.Generation {
 		return nil
 	}
-	return r.statusUpdate(ctx, snapshot)
+	if err := r.statusUpdate(ctx, snapshot); err != nil {
+		return err
+	}
+	// Issue #484: the terminal verdict gets its Warning event on the
+	// CR (transition-triggered, exactly like the Volume reconciler's).
+	if changed && r.Recorder != nil {
+		r.Recorder.Eventf(snapshot, corev1.EventTypeWarning, v1alpha1.EventReasonTerminalFailure,
+			"terminal failure (%s): %s", reason, message)
+	}
+	return nil
 }
 
 // clearTerminalFailure transitions a previously set Failed condition
@@ -1167,11 +1176,21 @@ func (r *SnapshotReconciler) clearTerminalFailure(ctx context.Context, snapshot 
 	if cond == nil || cond.Status != metav1.ConditionTrue {
 		return nil
 	}
+	previous := cond.Reason
 	meta.SetStatusCondition(&snapshot.Status.Conditions, metav1.Condition{
 		Type:    v1alpha1.SnapshotConditionFailed,
 		Status:  metav1.ConditionFalse,
 		Reason:  v1alpha1.SnapshotConditionFailedReasonReconciling,
 		Message: "the terminal failure no longer applies; reconciliation continues",
 	})
-	return r.statusUpdate(ctx, snapshot)
+	if err := r.statusUpdate(ctx, snapshot); err != nil {
+		return err
+	}
+	// Issue #484: one Normal event per True->False transition - the
+	// recovery half of the verdict's story on the CR itself.
+	if r.Recorder != nil {
+		r.Recorder.Eventf(snapshot, corev1.EventTypeNormal, v1alpha1.EventReasonRecovered,
+			"the terminal failure (%s) no longer applies; reconciliation continues", previous)
+	}
+	return nil
 }

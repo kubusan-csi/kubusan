@@ -326,8 +326,15 @@ func TestScanStaleAttachKeepsVolumeInUseByPodChain(t *testing.T) {
 	if _, seen := staleAttachFirstSeen.Load("pvc-used"); seen {
 		t.Error("in-use volume kept its first-seen entry")
 	}
-	if events := drainSweepEvents(rec); len(events) != 0 {
-		t.Errorf("in-use volume produced events: %v", events)
+	// Issue #484: the recovery of a previously observed stale attach is
+	// told once on the CR - the clear of the annotation is the state
+	// transition this Normal event marks.
+	events := drainSweepEvents(rec)
+	if len(events) != 1 ||
+		!strings.Contains(events[0], "Normal") ||
+		!strings.Contains(events[0], EventReasonStaleAttachInUseAgain) {
+		t.Errorf("in-use recovery must produce exactly one %s Normal event, got: %v",
+			EventReasonStaleAttachInUseAgain, events)
 	}
 }
 
@@ -562,7 +569,10 @@ func TestScanStaleAttachKeepsGenericEphemeralVolume(t *testing.T) {
 	if _, ok := got.Annotations[config.StaleAttachSinceAnnotation]; ok {
 		t.Error("the ephemeral volume kept its stale observation")
 	}
-	if events := drainSweepEvents(rec); len(events) != 0 {
+	// Issue #484: exactly the one recovery Normal for the cleared
+	// observation - and nothing else.
+	events := drainSweepEvents(rec)
+	if len(events) != 1 || !strings.Contains(events[0], EventReasonStaleAttachInUseAgain) {
 		t.Errorf("events for a volume in use: %v", events)
 	}
 }

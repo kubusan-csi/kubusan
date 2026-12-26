@@ -201,10 +201,58 @@ func (r *KubuSanStorageReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	logger.V(1).Info("storage status updated", "nodes", len(newStatus.Nodes))
 
+	// Issue #484: every condition transition this controller just
+	// wrote gets exactly one event on the CR, so `kubectl describe`
+	// tells the coverage/configured/setup story end-to-end.
+	r.emitConditionTransitions(&cr, newStatus)
+
 	// The staleness of entries is time-based, not event-based: keep
 	// re-arming so a node falling silent flips Covered within the
 	// staleness window without waiting for anyone else to write.
 	return ctrl.Result{RequeueAfter: storageReconcileRequeue}, nil
+}
+
+// emitConditionTransitions fires one event per condition status
+// transition (issue #484).  Warning when the CR leaves a healthy
+// state, Normal when it arrives in one: Covered, Configured and Setup
+// are healthy when True; Abnormal is the mirror image (healthy when
+// False).  The event's Reason is the condition's own machine-readable
+// Reason, so event and condition can never drift apart.
+//
+// A condition appearing for the FIRST time is deliberately silent: a
+// freshly created CR opens with Covered/Configured/Setup False purely
+// because the inventory has not filled in yet - that is the normal
+// birth sequence, not a failure, and Warning events for it would
+// train operators to ignore Warnings.  Transitions after that are
+// exactly the states an operator wants told: covered -> silent nodes,
+// VG vanished, setup executor failed - and every recovery back.
+func (r *KubuSanStorageReconciler) emitConditionTransitions(
+	cr *v1alpha1.KubuSanStorage, newStatus v1alpha1.KubuSanStorageStatus,
+) {
+	if r.Recorder == nil {
+		return
+	}
+	for _, w := range []struct {
+		condType   string
+		healthyIsT bool
+	}{
+		{StorageConditionCovered, true},
+		{StorageConditionConfigured, true},
+		{StorageConditionSetup, true},
+		{StorageConditionAbnormal, false},
+	} {
+		old := meta.FindStatusCondition(cr.Status.Conditions, w.condType)
+		next := meta.FindStatusCondition(newStatus.Conditions, w.condType)
+		if old == nil || next == nil || old.Status == next.Status {
+			continue // no transition: nothing new to tell
+		}
+		eventType := corev1.EventTypeWarning
+		if (next.Status == metav1.ConditionTrue) == w.healthyIsT {
+			eventType = corev1.EventTypeNormal
+		}
+		r.Recorder.Eventf(cr, eventType, next.Reason,
+			"condition %s turned %s: %s", w.condType, next.Status, next.Message)
+	}
 }
 
 // storageStatusChanged reports whether the aggregate fields need a

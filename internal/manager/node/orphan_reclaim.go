@@ -166,6 +166,24 @@ func hasKubusanOwnershipTag(tags []string) bool {
 	return false
 }
 
+// Event reasons of the orphan scan (issue #484).  They ride the finding's
+// state transition on the involved CR: FoundUnmanagedVolumeLv fires once per
+// unmanaged LV, UnmanagedVolumeLvResolved fires once when the finding is gone
+// (the LV was deleted, tagged, or adopted by a CR).
+const (
+	EventReasonFoundUnmanagedVolumeLv    = "FoundUnmanagedVolumeLv"
+	EventReasonReclaimedOrphanLv         = "ReclaimedOrphanLv"
+	EventReasonUnmanagedVolumeLvResolved = "UnmanagedVolumeLvResolved"
+)
+
+// reportedUnmanagedLvs remembers which report-only findings already got
+// their Warning event (key: vgName + "/" + lvName), so the recurring scan
+// tells each story once instead of every pass (issue #484).  A finding
+// that disappears from consecutive scans gets its Normal resolution event
+// and is forgotten; a driver restart simply re-reports everything, which is
+// honest after a restart.
+var reportedUnmanagedLvs sync.Map // vgName + "/" + lvName -> struct{}
+
 // scanOrphanLvs runs one orphan pass over vgName. involved is the object
 // that hosts the emitted events (the ThinPoolLv whose reconcile triggered
 // the scan): events on the cluster-scoped Node object would land in a
@@ -228,19 +246,48 @@ func scanOrphanLvs(ctx context.Context, c client.Client, recorder record.EventRe
 		}
 	}
 
-	// Report-only findings (no ownership proof): loud, but hands off.
+	// Report-only findings (no ownership proof): loud, but hands off -
+	// once per finding (issue #484).  The recurring scan re-observes the
+	// same unmanaged LV every interval; re-warning about it would be the
+	// event flood this task exists to eliminate, and the aggregation
+	// layer would fold the repeats into one line anyway.  A finding that
+	// is gone in the next pass (deleted, tagged, or adopted by a CR)
+	// gets its Normal resolution event.
+	current := make(map[string]bool)
 	for i, lv := range lvs {
-		if actions[i] == orphanReport {
-			log.Error(fmt.Errorf("LV %s (%d bytes) matches a KubuSAN volume name pattern but has no Volume CR and no ownership tag",
-				lv.Name, lv.SizeBytes),
-				"orphan scan: unmanaged volume LV left in place (report only)")
-			if recorder != nil {
-				recorder.Eventf(involved, corev1.EventTypeWarning, "FoundUnmanagedVolumeLv",
-					"logical volume %s (%d bytes) in VG %s matches a KubuSAN volume name but has no Volume CR and no ownership tag; left in place",
-					lv.Name, lv.SizeBytes, vgName)
-			}
+		if actions[i] != orphanReport {
+			continue
+		}
+		key := vgName + "/" + lv.Name
+		current[key] = true
+		if _, reported := reportedUnmanagedLvs.LoadOrStore(key, struct{}{}); reported {
+			continue
+		}
+		log.Error(fmt.Errorf("LV %s (%d bytes) matches a KubuSAN volume name pattern but has no Volume CR and no ownership tag",
+			lv.Name, lv.SizeBytes),
+			"orphan scan: unmanaged volume LV left in place (report only)")
+		if recorder != nil {
+			recorder.Eventf(involved, corev1.EventTypeWarning, EventReasonFoundUnmanagedVolumeLv,
+				"logical volume %s (%d bytes) in VG %s matches a KubuSAN volume name but has no Volume CR and no ownership tag; left in place",
+				lv.Name, lv.SizeBytes, vgName)
 		}
 	}
+	reportedUnmanagedLvs.Range(func(key, _ any) bool {
+		name, ok := key.(string)
+		if !ok || !strings.HasPrefix(name, vgName+"/") || current[name] {
+			return true
+		}
+		reportedUnmanagedLvs.Delete(name)
+		lvName := strings.TrimPrefix(name, vgName+"/")
+		log.Info("orphan scan: a previously reported unmanaged volume LV is gone or adopted",
+			"lv", lvName)
+		if recorder != nil {
+			recorder.Eventf(involved, corev1.EventTypeNormal, EventReasonUnmanagedVolumeLvResolved,
+				"logical volume %s in VG %s is no longer reported as an unmanaged volume LV: it was deleted, tagged, or adopted by a CR",
+				lvName, vgName)
+		}
+		return true
+	})
 }
 
 func listOwnedCrNames(ctx context.Context, c client.Client) (volumeCRs map[string]bool, snapshotCRs map[string]bool, err error) {
@@ -305,7 +352,7 @@ func reclaimLv(
 		lv.Name, lv.SizeBytes, lv.CreatedAt.Format(time.RFC3339)),
 		"orphan reclaim: AUTO-REPAIR removed orphan logical volume", "vg", vgName)
 	if recorder != nil {
-		recorder.Eventf(involved, corev1.EventTypeWarning, "ReclaimedOrphanLv",
+		recorder.Eventf(involved, corev1.EventTypeWarning, EventReasonReclaimedOrphanLv,
 			"reclaimed orphan logical volume %s (%d bytes, created %s) from VG %s: no Volume CR and no PV (crash between lvcreate and PV persistence)",
 			lv.Name, lv.SizeBytes, lv.CreatedAt.Format(time.RFC3339), vgName)
 	}

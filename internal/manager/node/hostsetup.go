@@ -13,6 +13,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -141,6 +142,11 @@ const (
 	// ownership on the shared VG.  The provisioner restarts its own
 	// lock stack and retries until the daemon's view agrees.
 	EventReasonHostIDMismatch = "HostIDMismatch"
+	// EventReasonHostIDMismatchResolved is the Normal recovery event of
+	// EventReasonHostIDMismatch (issue #484): the daemon's view agrees
+	// with the reserved id again and the condition on the
+	// KubuSanStorage CRs is cleared.
+	EventReasonHostIDMismatchResolved = "HostIDMismatchResolved"
 	// EventReasonLockdNotReady keeps its historical name (dashboards
 	// and runbooks grep for it); "Sidecar" in the reason predates the
 	// dedicated kubusan-lockd DaemonSet.
@@ -200,18 +206,20 @@ var hostProvisionerSingleton *HostProvisioner
 // NewHostProvisioner builds the provisioner against the real host.
 func NewHostProvisioner(c client.Client, rec record.EventRecorder) *HostProvisioner {
 	return &HostProvisioner{
-		Client:               c,
-		Recorder:             rec,
-		moduleLoaded:         commands.KernelModuleLoaded,
-		loadModule:           commands.LoadKernelModule,
-		assignHostID:         func(ctx context.Context, node string) (int, error) { return reserveHostID(ctx, c, node) },
-		readLvmLocal:         commands.ReadLvmLocalConf,
-		writeLvmLocal:        commands.WriteLvmLocalConf,
-		pathExists:           commands.PathExistsOnHost,
-		daemonHostIDs:        sanlockDaemonHostIDs,
-		restartLockStack:     restartKubusanLockStack,
-		reportHostIDMismatch: func(ctx context.Context, message string) error { return applyHostIDMismatchCondition(ctx, c, message) },
-		ready:                make(chan struct{}),
+		Client:           c,
+		Recorder:         rec,
+		moduleLoaded:     commands.KernelModuleLoaded,
+		loadModule:       commands.LoadKernelModule,
+		assignHostID:     func(ctx context.Context, node string) (int, error) { return reserveHostID(ctx, c, node) },
+		readLvmLocal:     commands.ReadLvmLocalConf,
+		writeLvmLocal:    commands.WriteLvmLocalConf,
+		pathExists:       commands.PathExistsOnHost,
+		daemonHostIDs:    sanlockDaemonHostIDs,
+		restartLockStack: restartKubusanLockStack,
+		reportHostIDMismatch: func(ctx context.Context, message string) error {
+			return applyHostIDMismatchCondition(ctx, c, rec, message)
+		},
+		ready: make(chan struct{}),
 	}
 }
 
@@ -588,7 +596,16 @@ func sortedKeys(m map[string]int) []string {
 // node; the CRD's listType=map merges by condition type and the other
 // owners' entries are untouched - pinned against a real API server in
 // the SSA tests).  message "" clears the verdict to False.
-func applyHostIDMismatchCondition(ctx context.Context, c client.Client, message string) error {
+//
+// Issue #484: the verdict's condition lives on the CR, so its story
+// must be told there too - one Warning event when the CR's
+// HostIDMismatch condition turns True, one Normal event when it
+// recovers to False.  The transition is judged per CR against the
+// condition that CR currently shows (every node shares the one
+// conditions[type=HostIDMismatch] key, and mismatching nodes
+// re-apply True on every pass, so a steady mismatch never re-warns
+// and only the visible True->False edge reads as recovered).
+func applyHostIDMismatchCondition(ctx context.Context, c client.Client, rec record.EventRecorder, message string) error {
 	var list v1alpha1.KubuSanStorageList
 	if err := c.List(ctx, &list, client.InNamespace(config.Namespace)); err != nil {
 		return fmt.Errorf("could not list KubuSanStorage resources: %w", err)
@@ -596,28 +613,41 @@ func applyHostIDMismatchCondition(ctx context.Context, c client.Client, message 
 	var errs []error
 	for i := range list.Items {
 		cr := &list.Items[i]
+		wasMismatch := meta.IsStatusConditionTrue(cr.Status.Conditions, v1alpha1.StorageConditionHostIDMismatch)
 		apply := &v1alpha1.KubuSanStorage{}
 		apply.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("KubuSanStorage"))
 		apply.Name = cr.Name
 		apply.Namespace = cr.Namespace
 		status := metav1.ConditionTrue
 		reason := "SanlockDaemonStaleHostID"
+		eventMessage := message
 		if message == "" {
 			status = metav1.ConditionFalse
 			reason = "DaemonHostIDAgrees"
-			message = fmt.Sprintf("the sanlock daemon on node %s uses the reserved host_id", config.LocalNodeName)
+			eventMessage = fmt.Sprintf("the sanlock daemon on node %s uses the reserved host_id", config.LocalNodeName)
 		}
 		apply.Status.Conditions = []metav1.Condition{{
 			Type:               v1alpha1.StorageConditionHostIDMismatch,
 			Status:             status,
 			Reason:             reason,
-			Message:            message,
+			Message:            eventMessage,
 			LastTransitionTime: metav1.Now(),
 		}}
 		if err := c.Status().Patch(ctx, apply, client.Apply,
 			client.FieldOwner(hostProvisionerFieldOwnerPrefix+config.LocalNodeName),
-			client.ForceOwnership); err != nil && !k8serror.IsNotFound(err) {
-			errs = append(errs, err)
+			client.ForceOwnership); err != nil {
+			if !k8serror.IsNotFound(err) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if rec == nil {
+			continue
+		}
+		if status == metav1.ConditionTrue && !wasMismatch {
+			rec.Eventf(cr, corev1.EventTypeWarning, EventReasonHostIDMismatch, "%s", eventMessage)
+		} else if status == metav1.ConditionFalse && wasMismatch {
+			rec.Eventf(cr, corev1.EventTypeNormal, EventReasonHostIDMismatchResolved, "%s", eventMessage)
 		}
 	}
 	return errors.Join(errs...)
