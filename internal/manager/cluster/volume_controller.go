@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -732,7 +733,19 @@ func (r *VolumeReconciler) setTerminalFailure(ctx context.Context, volume *v1alp
 	if !changed && volume.Status.ObservedGeneration == volume.Generation {
 		return nil
 	}
-	return r.statusUpdate(ctx, volume)
+	if err := r.statusUpdate(ctx, volume); err != nil {
+		return err
+	}
+	// Issue #484: the terminal verdict gets its Warning event on the CR
+	// so `kubectl describe` tells the story end-to-end.  The event
+	// rides the condition transition (changed), not the reconcile: a
+	// verdict merely re-observed for a new generation is the same story
+	// already told.
+	if changed && r.Recorder != nil {
+		r.Recorder.Eventf(volume, corev1.EventTypeWarning, v1alpha1.EventReasonTerminalFailure,
+			"terminal failure (%s): %s", reason, message)
+	}
+	return nil
 }
 
 // clearTerminalFailure transitions a previously set Failed condition
@@ -745,11 +758,22 @@ func (r *VolumeReconciler) clearTerminalFailure(ctx context.Context, volume *v1a
 	if cond == nil || cond.Status != metav1.ConditionTrue {
 		return nil
 	}
+	previous := cond.Reason
 	meta.SetStatusCondition(&volume.Status.Conditions, metav1.Condition{
 		Type:    v1alpha1.VolumeConditionFailed,
 		Status:  metav1.ConditionFalse,
 		Reason:  v1alpha1.VolumeConditionFailedReasonReconciling,
 		Message: "the terminal failure no longer applies; reconciliation continues",
 	})
-	return r.statusUpdate(ctx, volume)
+	if err := r.statusUpdate(ctx, volume); err != nil {
+		return err
+	}
+	// Issue #484: the recovery half of the terminal verdict's story -
+	// one Normal event per True->False transition, naming the verdict
+	// that was lifted.
+	if r.Recorder != nil {
+		r.Recorder.Eventf(volume, corev1.EventTypeNormal, v1alpha1.EventReasonRecovered,
+			"the terminal failure (%s) no longer applies; reconciliation continues", previous)
+	}
+	return nil
 }
