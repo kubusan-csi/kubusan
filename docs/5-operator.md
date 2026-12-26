@@ -854,6 +854,25 @@ kubusan:disk_percent_busy
 (kubusan_inventory_device_size_bytes * 0 + 1)
 ```
 
+**Thin pool usage** (issue #484) is recorded by the node manager's
+autoextend poll: each 30 s probe of an active pool (`lvs`/`vgs`) doubles
+as the source of these gauges, so no second lvm invocation runs on the
+scrape path.  The series exist only while the pool is active on the
+node - an absent or inactive pool drops its rows instead of pinning
+stale values (the same "stale nodes export nothing" rule as the
+inventory gauges):
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `kubusan_thinpool_data_usage_bytes` / `..._percent` | `node,vg,pool` | allocated data in the pool's data LV (`lv_size` x `data_percent`) |
+| `kubusan_thinpool_metadata_usage_bytes` / `..._percent` | `node,vg,pool` | allocated metadata in the pool's `_tmeta` LV (`lv_metadata_size` x `metadata_percent`; the `_bytes` row needs `lv_metadata_size`, the percent is exported regardless) |
+| `kubusan_vg_free_bytes` / `kubusan_vg_size_bytes` | `node,vg` | the node's own `vgs` reading of any VG hosting one of its active pools (alerting derives the free/total coverage ratio) |
+
+Unlike the cluster-side `kubusan_storage_vg_*` trio these are
+node-local readings - they also cover volume groups no KubuSanStorage
+resource manages.  The alert rules for pool high-water marks consume
+exactly these series.
+
 **Console dashboard.** `deploy/kubernetes/metrics/dashboard.yaml` ships
 a stock OpenShift console dashboard (VG capacity, per-node iostat
 columns, per-LUN utilization/await/throughput) as a ConfigMap labelled

@@ -31,6 +31,10 @@ var (
 // The JSON-report parsing pattern (usage fields are empty strings for
 // inactive pools) follows openshift/topolvm's lvmd (Apache-2.0), see
 // https://github.com/openshift/topolvm/blob/main/internal/lvmd/command/lvm.go
+//
+// Every successful probe doubles as the source of the node's thin-pool
+// usage metrics (issue #484): recording here reuses the autoextend
+// poll's data instead of adding a scrape-time lvm invocation.
 func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*autoextend.PoolUsage, error) {
 	output, err := commands.Lvm(
 		"lvs",
@@ -38,7 +42,7 @@ func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*
 		"--reportformat", "json",
 		"--nosuffix",
 		"--units", "b",
-		"--options", "lv_name,lv_size,data_percent,metadata_percent",
+		"--options", "lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size",
 		vgName+"/"+poolName,
 	)
 	if err != nil {
@@ -47,6 +51,10 @@ func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*
 		if strings.Contains(string(output.Combined), "ailed to find") {
 			log.FromContext(ctx).Info("thin pool LV not found on storage; skipping usage probe",
 				"pool", vgName+"/"+poolName)
+			// The pool is gone from this node's storage: its usage
+			// series must disappear with it, not linger at the last
+			// observed value.
+			poolUsageRecorder.recordPoolUsage(vgName, poolName, nil)
 			//nolint:nilnil // "absent pool" is a valid probe result meaning skip
 			return nil, nil
 		}
@@ -54,23 +62,33 @@ func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*
 	}
 	// Stdout only: with DM_DISABLE_UDEV=1 LVM writes its udev warning to
 	// stderr, which must never enter the JSON report (lab3 incident).
-	return autoextend.ParsePoolUsage(output.Stdout)
+	usage, err := autoextend.ParsePoolUsage(output.Stdout)
+	if err != nil {
+		return nil, err
+	}
+	poolUsageRecorder.recordPoolUsage(vgName, poolName, usage)
+	return usage, nil
 }
 
-func (lvmPoolOps) ReadVGFreeBytes(ctx context.Context, vgName string) (int64, error) {
+func (lvmPoolOps) ReadVGSpace(ctx context.Context, vgName string) (autoextend.VGSpace, error) {
 	output, err := commands.Lvm(
 		"vgs",
 		"--devicesfile", vgName,
 		"--reportformat", "json",
 		"--nosuffix",
 		"--units", "b",
-		"--options", "vg_name,vg_free",
+		"--options", "vg_name,vg_free,vg_size",
 		vgName,
 	)
 	if err != nil {
-		return 0, err
+		return autoextend.VGSpace{}, err
 	}
-	return autoextend.ParseVGFree(output.Stdout)
+	space, err := autoextend.ParseVGSpace(output.Stdout)
+	if err != nil {
+		return autoextend.VGSpace{}, err
+	}
+	poolUsageRecorder.recordVGSpace(vgName, space)
+	return space, nil
 }
 
 func (lvmPoolOps) ReadLVSizeBytes(ctx context.Context, vgName, lvName string) (int64, error) {
