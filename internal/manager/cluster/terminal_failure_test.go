@@ -143,7 +143,10 @@ func TestVolumeTerminalFailureWhenVolumeGroupMissing(t *testing.T) {
 		t.Fatalf("reconcile err = %v, want nil (terminal verdict)", err)
 	}
 	requireVolumeTerminalFailure(t, "vol-vgmissing",
-		v1alpha1.VolumeConditionFailedReasonVolumeGroupMissing, "vg-missing")
+		v1alpha1.VolumeConditionFailedReasonVolumeGroupMissing,
+		// Issue #484 gap 3: the verdict names the inventory gauge it
+		// was decided from (docs/15 "From conditions to metrics").
+		`see metric kubusan_storage_vg_exists{vg="vg-missing"}`)
 
 	// Re-reconciling keeps the verdict stable (no flicker) and never
 	// starts blob work: no ThinPoolLv was created behind the verdict.
@@ -151,7 +154,8 @@ func TestVolumeTerminalFailureWhenVolumeGroupMissing(t *testing.T) {
 		t.Fatalf("second reconcile err = %v, want nil", err)
 	}
 	requireVolumeTerminalFailure(t, "vol-vgmissing",
-		v1alpha1.VolumeConditionFailedReasonVolumeGroupMissing, "vg-missing")
+		v1alpha1.VolumeConditionFailedReasonVolumeGroupMissing,
+		`see metric kubusan_storage_vg_exists{vg="vg-missing"}`)
 	pool := &v1alpha1.ThinPoolLv{}
 	err := apiClient.Get(context.Background(),
 		client.ObjectKey{Name: "vol-vgmissing", Namespace: config.Namespace}, pool)
@@ -197,6 +201,12 @@ func TestSnapshotTerminalFailureWhenVolumeGroupMissing(t *testing.T) {
 	}
 	if !strings.Contains(cond.Message, "vg-snapmissing") {
 		t.Errorf("message = %q, want it to name the volume group", cond.Message)
+	}
+	// Issue #484 gap 3: same metric reference contract as the Volume
+	// verdict (docs/15 "From conditions to metrics").
+	if !strings.Contains(cond.Message,
+		`see metric kubusan_storage_vg_exists{vg="vg-snapmissing"}`) {
+		t.Errorf("message must carry the metric reference: %q", cond.Message)
 	}
 	if updated.Status.ObservedGeneration != updated.Generation {
 		t.Errorf("observedGeneration = %d, want generation %d",

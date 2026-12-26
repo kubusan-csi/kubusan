@@ -42,6 +42,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
+	"kubusan.io/kubusan/internal/common/config"
 )
 
 const (
@@ -428,6 +430,12 @@ type Manager struct {
 	Expander Expander
 	Sink     Sink
 
+	// NodeName labels the VG-free gauge rows of this node (the
+	// metric reference on the VGFreeExhausted condition, issue #484).
+	// The zero value resolves to config.LocalNodeName at use time -
+	// same live default as the thin-pool usage recorder.
+	NodeName string
+
 	// now is injectable for deterministic rate-limit tests.
 	now func() time.Time
 
@@ -584,12 +592,27 @@ func (m *Manager) reportNotExpandable(ctx context.Context, pool *v1alpha1.ThinPo
 		m.Sink.Eventf(pool, corev1.EventTypeWarning, EventReasonThinPoolFull, "%s", message)
 	}
 
+	// Issue #484: the condition names the gauge the verdict reads
+	// (this node's `vgs` free-space row), so `kubectl describe` hands
+	// the operator the exact PromQL selector - no guessing.  The event
+	// above keeps the bare prose: events are the story, the condition
+	// is the pointer into Prometheus.
 	return m.Sink.SetExpandable(ctx, pool, metav1.Condition{
-		Type:    ConditionExpandable,
-		Status:  metav1.ConditionFalse,
-		Reason:  ConditionReasonVGFreeExhausted,
-		Message: message,
+		Type:   ConditionExpandable,
+		Status: metav1.ConditionFalse,
+		Reason: ConditionReasonVGFreeExhausted,
+		Message: conditions.Message("ThinPoolLv", ConditionExpandable, ConditionReasonVGFreeExhausted,
+			map[string]string{"node": m.nodeName(), "vg": pool.Spec.VgName}, message),
 	})
+}
+
+// nodeName resolves the metric label for this node (see the NodeName
+// field).
+func (m *Manager) nodeName() string {
+	if m.NodeName != "" {
+		return m.NodeName
+	}
+	return config.LocalNodeName
 }
 
 // emitFullEvent returns true at most once per VGFullEventInterval per pool.

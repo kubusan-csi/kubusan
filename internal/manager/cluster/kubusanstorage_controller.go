@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/manager/common/storageplan"
 )
@@ -333,11 +334,19 @@ func computeKubuSanStorageStatus(cr *v1alpha1.KubuSanStorage, expected []string,
 	case len(missingReports) > 0:
 		setCond(&status, StorageConditionCovered, metav1.ConditionFalse,
 			"MissingNodeReports",
-			"no fresh storage report from: "+strings.Join(missingReports, ", "))
+			// Issue #484: name the gauge the coverage verdict reads -
+			// the missing nodes are exactly the ones whose per-node
+			// inventory rows stop refreshing (docs/15 "From conditions
+			// to metrics").
+			conditions.Message("KubuSanStorage", StorageConditionCovered, "MissingNodeReports",
+				map[string]string{"vg": cr.Spec.VgName},
+				"no fresh storage report from: "+strings.Join(missingReports, ", ")))
 	case len(notVisible) > 0:
 		setCond(&status, StorageConditionCovered, metav1.ConditionFalse,
 			"DevicesNotVisible",
-			"device:node pairs where the device is not visible: "+strings.Join(notVisible, ", "))
+			conditions.Message("KubuSanStorage", StorageConditionCovered, "DevicesNotVisible",
+				map[string]string{"vg": cr.Spec.VgName},
+				"device:node pairs where the device is not visible: "+strings.Join(notVisible, ", ")))
 	default:
 		setCond(&status, StorageConditionCovered, metav1.ConditionTrue,
 			"AllNodesCovered",
@@ -379,11 +388,18 @@ func computeKubuSanStorageStatus(cr *v1alpha1.KubuSanStorage, expected []string,
 	case len(errored) > 0:
 		setCond(&status, StorageConditionAbnormal, metav1.ConditionTrue,
 			"ProbeErrors",
-			"storage probe reported problems on: "+strings.Join(errored, ", "))
+			// Issue #484: the distilled trio is what the probes write;
+			// KubuSanVGStatusDrift watches it against the nodes' own
+			// reading (docs/15).
+			conditions.Message("KubuSanStorage", StorageConditionAbnormal, "ProbeErrors",
+				map[string]string{"storage": cr.Name, "vg": cr.Spec.VgName},
+				"storage probe reported problems on: "+strings.Join(errored, ", ")))
 	case len(setupFailed) > 0:
 		setCond(&status, StorageConditionAbnormal, metav1.ConditionTrue,
 			"SetupFailures",
-			"storage setup actions failed on: "+strings.Join(setupFailed, ", "))
+			conditions.Message("KubuSanStorage", StorageConditionAbnormal, "SetupFailures",
+				map[string]string{"storage": cr.Name, "vg": cr.Spec.VgName},
+				"storage setup actions failed on: "+strings.Join(setupFailed, ", ")))
 	default:
 		setCond(&status, StorageConditionAbnormal, metav1.ConditionFalse,
 			"AsExpected", "no storage probe reports problems")

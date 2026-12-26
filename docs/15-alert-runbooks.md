@@ -332,3 +332,70 @@ kubectl -n kubusan-system logs deploy/cluster-controller-manager --since=30m | g
 - Do **not** "fix" the numbers by patching `status` - both fields
   are owned by their controllers; the alert exists to catch writers
   that stopped, not to be silenced.
+
+## From conditions to metrics
+
+Conditions answer "what does the manager see?"; this page answers
+"what do I chart next?".  Issue [#484](https://github.com/kubusan-csi/kubusan/issues/484)
+gap 3 closes that last step: the pain conditions below open their
+`message` with the metric reference of the verdict, so `kubectl
+describe` hands the operator the copy-paste-ready PromQL selector
+instead of a guess:
+
+```
+Type:    Blocked
+Reason:  VolumesInUse
+Message: see metric kubusan:node_disk_megabytes_per_second{node="worker-1"}: volume
+         p1 is still attached on worker-1 ...
+```
+
+The selector's label values come from the very object carrying the
+condition, and the chain continues without inventing anything: chart
+the series, and the alerts over it carry the `runbook_url` annotation
+into the sections above.
+
+The mapping lives in `internal/common/conditions/correlations.go` -
+one map, code-side single source of truth, pinned by its unit test in
+both directions.  The table is its documented mirror:
+
+| Condition | Reason | Reference (`see metric ...`) | Alerting on it | Runbook |
+|---|---|---|---|---|
+| `ThinPoolLv` `Expandable=False` | `VGFreeExhausted` | `kubusan_vg_free_bytes{node,vg}` | `KubuSanVGSpaceLow` | [#kubusanvgspacelow](#kubusanvgspacelow) |
+| `KubuSanStorage` `Covered=False` | `MissingNodeReports` | `kubusan_inventory_node_device_size_bytes{vg}` | — | — |
+| `KubuSanStorage` `Covered=False` | `DevicesNotVisible` | `kubusan_inventory_device_seen_on_nodes{vg}` | — | — |
+| `KubuSanStorage` `Abnormal=True` | `ProbeErrors` | `kubusan_storage_vg_free_bytes{storage,vg}` | `KubuSanVGStatusDrift` | [#kubusanvgstatusdrift](#kubusanvgstatusdrift) |
+| `KubuSanStorage` `Abnormal=True` | `SetupFailures` | `kubusan_storage_vg_exists{storage,vg}` | — | — |
+| `Volume`/`Snapshot` `Failed=True` | `VolumeGroupMissing` | `kubusan_storage_vg_exists{vg}` | — | — |
+| `KubuSanNodeMaintenance` `Blocked=True` | `VolumesInUse` | `kubusan:node_disk_megabytes_per_second{node}` | — | — |
+| `KubuSanNodeMaintenance` `Blocked=True` | `DisruptionBudget` | `kubusan:node_disk_megabytes_per_second{node}` | — | — |
+
+Each reference names the series the verdict itself reads, not a
+thematically adjacent dashboard: `VGFreeExhausted` is decided from
+this node's `vgs` free-space row, `VolumeGroupMissing` from the fleet
+inventory gauge, `MissingNodeReports` from the per-node inventory rows
+(a silent node is exactly a node whose rows stop refreshing), and a
+maintenance blocker is a volume still doing I/O - the per-node
+throughput record shows whether the wait has anything left to drain.
+
+**Reasons deliberately without a reference** (their message stays
+bare):
+
+- `Volume`/`Snapshot` `Failed` `InvalidSpec`: no series explains a
+  spec rejection; the message is the whole story.
+- `KubuSanNodeMaintenance` `Blocked` `RelocationHandoffUnavailable`:
+  the handoff is NBD-export territory and NBD exports no metrics yet
+  (out-of-scope note at the top of this page).
+- healthy-side verdicts (`AllNodesCovered`, `VGFreeAvailable`, ...):
+  an "everything is fine" condition needs no pointer.
+
+Degradation rule: a reference is rendered only when every label the
+selector pins has a usable value - an empty or unquotable value drops
+the whole reference rather than emitting a selector that would lie.
+
+**Extending the map**: a new pain reason that a metric can genuinely
+explain gets a map entry, a row here, and a row in
+`internal/common/conditions/correlations_test.go` (the table test
+rebuilds keys from the API constants, so a renamed condition strands
+its mapping loudly).  A reason no metric explains gets a bullet above
+- never silence, because "no reference" must stay as informative as
+"reference".

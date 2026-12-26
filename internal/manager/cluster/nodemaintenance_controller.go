@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 )
 
@@ -398,6 +399,12 @@ func (r *NodeMaintenanceReconciler) blockForBlockers(
 	}
 
 	desired.Status.Phase = v1alpha1.MaintenancePhaseBlocked
+	// Issue #484: the wait names the record that shows whether the
+	// blockers still have I/O to drain on the node (docs/15 "From
+	// conditions to metrics"); the edge-triggered event below rides
+	// the same message, so both `describe` views point at Prometheus.
+	message = conditions.Message("KubuSanNodeMaintenance", v1alpha1.MaintenanceConditionBlocked, reason,
+		map[string]string{"node": cr.Spec.NodeName}, message)
 	meta.SetStatusCondition(&desired.Status.Conditions, metav1.Condition{
 		Type:               v1alpha1.MaintenanceConditionBlocked,
 		Status:             metav1.ConditionTrue,

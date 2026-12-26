@@ -363,6 +363,13 @@ func TestNodeMaintenanceEvacuateRefuseBlocksResumesAndCompletes(t *testing.T) {
 		!strings.Contains(cond.Message, "evac-refuse-pool") || !strings.Contains(cond.Message, node) {
 		t.Errorf("Blocked condition = %+v", cond)
 	}
+	// Issue #484 gap 3: the wait names the record an operator charts to
+	// see whether the blocker still has I/O to drain (docs/15 "From
+	// conditions to metrics").
+	if cond != nil && !strings.Contains(cond.Message,
+		`see metric kubusan:node_disk_megabytes_per_second{node="evac-refuse-w1"}`) {
+		t.Errorf("Blocked message must carry the metric reference: %q", cond.Message)
+	}
 	if err := apiClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{}); err != nil {
 		t.Errorf("Refuse policy must never touch the pod: %v", err)
 	}
