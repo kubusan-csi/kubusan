@@ -216,6 +216,7 @@ A documented StorageClass example for xfs lives in
 | Test | Purpose | Modes | StorageClass(es) | Runner |
 |---|---|---|---|---|
 | t/migrate.sh | RWX volume with continuous fio writers on two nodes; deleting the first pod moves the LV activation (dm status on test-vg1) to the other node while the second writer keeps going undisturbed (features `test-image`, `test-vg1`). | Linear, Thin | kubusan-\<mode\> | Suite |
+| t/node-maintenance.sh | Live proof of the KubuSanNodeMaintenance (kmaint) MVP (issue #483, docs/14 "MVP boundary"): Evacuate with `Refuse` while an RWO thin volume is in use parks the CR Blocked (blocker report naming the Volume + Warning event MaintenanceBlockedVolumesInUse; deleting the CR is an abort that leaves the live volume untouched — the writer pod keeps running error-free on the same PV, pool still active on the node), clearing the blocker (deleting the pod) resumes it (Normal event MaintenanceResumed) and converges through the node-side election to Done (pool deactivates; target Done + MaintenancePoolRelocated + MaintenanceComplete), and an Evacuate of a ghost node fails validation terminally (Failed/NodeNotFound + Warning event MaintenanceValidationFailed). | Thin | kubusan-\<mode\> | Suite |
 
 ## 7. Pool & thin metadata
 
