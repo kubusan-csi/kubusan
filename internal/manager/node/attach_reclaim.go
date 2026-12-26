@@ -267,6 +267,15 @@ func staleAttachUsedHandles(ctx context.Context, clusterClient client.Client) (m
 	return used, nil
 }
 
+// Event reasons of the stale-attach sweep (issue #484).  ReclaimedStaleAttach
+// predates the constants and keeps its exact string; StaleAttachInUseAgain is
+// the recovery half of that story: the volume is used by a pod on this node
+// again, the stale observation goes away and the attach entry stays.
+const (
+	EventReasonReclaimedStaleAttach  = "ReclaimedStaleAttach"
+	EventReasonStaleAttachInUseAgain = "StaleAttachInUseAgain"
+)
+
 // scanStaleAttach runs one sweep over the Volume CRs attached to this node
 // and reports whether any observation is still pending (so the caller should
 // arrange a follow-up reconcile).  Events land on the Volume CR itself:
@@ -313,7 +322,15 @@ func scanStaleAttach(ctx context.Context, c client.Client, clusterClient client.
 					"volume", volume.Name)
 			}
 			if ann != "" {
-				clearStaleAttachAnnotation(ctx, clusterClient, volume.Name, log)
+				// Issue #484: the recovery of a previously observed stale
+				// attach is a story worth telling once on the CR - the
+				// annotation existed (that IS the state transition) and
+				// clearing it is the recovery.
+				if clearStaleAttachAnnotation(ctx, clusterClient, volume.Name, log) && recorder != nil {
+					recorder.Eventf(volume, corev1.EventTypeNormal, EventReasonStaleAttachInUseAgain,
+						"Volume %s is used by a pod on node %s again; the stale-attach observation is cleared and the attach entry stays",
+						volume.Name, config.LocalNodeName)
+				}
 			}
 
 		case staleAttachMark:
@@ -454,7 +471,7 @@ func reclaimStaleAttach(
 		volume.Name, config.LocalNodeName, staleSince),
 		"stale attach sweep: AUTO-REPAIR removed stale attachToNodes entry")
 	if recorder != nil {
-		recorder.Eventf(fresh, corev1.EventTypeWarning, "ReclaimedStaleAttach",
+		recorder.Eventf(fresh, corev1.EventTypeWarning, EventReasonReclaimedStaleAttach,
 			"removed stale attachToNodes entry %s from Volume %s: no pod on this node uses the volume"+
 				" (stale since %s; NodeUnstageVolume never ran after a force-deleted pod or skipped teardown);"+
 				" normal detach and deletion can now proceed",
@@ -501,22 +518,26 @@ func setStaleAttachAnnotation(ctx context.Context, clusterClient client.Client, 
 
 // clearStaleAttachAnnotation removes the observation timestamp after the
 // volume came back into use (or the entry went away by other means).
-// Conflict-tolerant like everything else here.
-func clearStaleAttachAnnotation(ctx context.Context, clusterClient client.Client, name string, log logr.Logger) {
+// Conflict-tolerant like everything else here.  It reports whether the
+// annotation was actually removed, so the caller can mark the recovery of
+// a previously observed stale attach with one Normal event (issue #484).
+func clearStaleAttachAnnotation(ctx context.Context, clusterClient client.Client, name string, log logr.Logger) bool {
 	fresh := &v1alpha1.Volume{}
 	key := types.NamespacedName{Namespace: config.Namespace, Name: name}
 	if err := clusterClient.Get(ctx, key, fresh); err != nil {
 		log.Error(client.IgnoreNotFound(err), "stale attach sweep: could not read the Volume CR to clear the observation",
 			"volume", name)
-		return
+		return false
 	}
 	if _, ok := fresh.Annotations[config.StaleAttachSinceAnnotation]; !ok {
-		return
+		return false
 	}
 	delete(fresh.Annotations, config.StaleAttachSinceAnnotation)
 	if err := clusterClient.Update(ctx, fresh); err != nil && !errors.IsNotFound(err) {
 		log.Error(err, "stale attach sweep: clearing the observation failed; retrying next pass", "volume", name)
+		return false
 	}
+	return true
 }
 
 // staleAttachNodeTeardown performs the node-local cleanup the missed
