@@ -291,7 +291,10 @@ fi
 t_heal="$( date -u +%s )"
 
 # Evidence gathering runs in BOTH outcomes (the report needs it even on FAIL).
-escal_evt="$( event_line HostIDLockdPodDeleted "$node_b" )"
+# The escalation event's message names the lockd POD it deleted (the
+# node name is NOT in the message, only in the node-scoped mismatch
+# events) - match on the pod that stood before the shuffle.
+escal_evt="$( event_line HostIDLockdPodDeleted "$pod_b_before" )"
 restarts_b_after="$( lockd_restart_count "$node_b" )"
 pod_b_after="$( lockd_pod_of "$node_b" )"
 reg_after="$( sanlock_lockspace_ids "$node_b" | tr '\n' ' ' )"
