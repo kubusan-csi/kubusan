@@ -71,9 +71,10 @@ cm_id() { # <node> -> id
 }
 
 cm_patch() { # <node> <id>
-    local esc=${1//./\\.}
+    # NB: dots inside a JSON key need no escaping (and backslash-dot is
+    # invalid JSON) - the node name goes in verbatim.
     kubectl --namespace kubusan-system patch configmap kubusan-host-ids \
-        --type merge -p "{\"data\":{\"$esc\":\"$2\"}}" --request-timeout=20s > /dev/null
+        --type merge -p "{\"data\":{\"$1\":\"$2\"}}" --request-timeout=20s > /dev/null
 }
 
 # --- per-node probes -------------------------------------------------------
@@ -101,12 +102,16 @@ sanlock_lockspace_ids() { # <node> -> "<lockspace>:<id>" lines of the daemon's r
         sanlock client status 2> /dev/null | sed -n 's/^s \([^ ]*\):\([0-9]*\):.*/\1:\2/p'
 }
 
-lease_owner_lines() { # <node> -> "Owner <name> host_id <id>" lines from lvmlockctl --info
+# The field's lvm2 prints no per-lease Owner lines in lvmlockctl
+# --info (live finding on OCP 5.0.5, issue #637) - the sanlock
+# registration lines above are the lease truth.  The dump is captured
+# as raw evidence for the report, not parsed.
+lockctl_info_dump() { # <node> -> raw lvmlockctl --info
     local pod
     pod="$( lockd_pod_of "$1" )" || return 1
     [[ -n "$pod" ]] || return 1
     kubectl --namespace kubusan-system exec "$pod" -c lockd --request-timeout=30s -- \
-        lvmlockctl --info 2> /dev/null | grep -E "^[[:space:]]*Owner " | tr -s ' '
+        lvmlockctl --info 2> /dev/null
 }
 
 mismatch_gauge() { # <node> -> the gauge line when set, empty when not
@@ -230,14 +235,12 @@ for (( cand = 1; cand <= 50; cand++ )); do
 done
 [[ -n "$free_id" ]] || fail "no free host_id found in 1..50"
 
-# B's daemon must know the lockspace under id_b_orig (registration)
-# and the lease dump must attribute a live lease to B under it -
-# without this, the shuffle would hit nothing and prove nothing.
+# B's daemon must know the lockspace under id_b_orig (registration) -
+# the registration line IS the lease-renewal id (sanlock), so without
+# this the shuffle would hit nothing and prove nothing.
 ksan-poll 5 24 "sanlock_lockspace_ids '$node_b' | grep -qE ':${id_b_orig}\$'" ||
     fail "node $node_b never registered a lockspace under its reserved id $id_b_orig: [$( sanlock_lockspace_ids "$node_b" | tr '\n' ' ' )]"
-if ! lease_owner_lines "$node_b" | grep -q "Owner $node_b host_id $id_b_orig"; then
-    echo "NOTE: no Owner line for $node_b yet ($( ts )) - the shuffle still splits registration from reservation"
-fi
+echo "[$( ts )] baseline registrations on $node_b: $( sanlock_lockspace_ids "$node_b" | tr '\n' ' ' )"
 
 pod_b_before="$( lockd_pod_of "$node_b" )"
 restarts_b_before="$( lockd_restart_count "$node_b" )"
@@ -275,7 +278,6 @@ if ksan-poll 10 "$(( heal_deadline / 10 ))" "
         ids=\$( sanlock_lockspace_ids '$node_b' | sed -n 's/.*://p' | sort -un | tr -d '\n' )
         # converged iff the daemon's registrations sit on EXACTLY the new reservation
         [[ \"\$ids\" == \"$free_id\" ]] &&
-        ! lease_owner_lines '$node_b' | grep -q \"Owner $node_b host_id $id_b_orig\" &&
         [[ -z \"\$( mismatch_gauge '$node_b' )\" ]]"; then
     healed=yes
 fi
@@ -286,14 +288,14 @@ escal_evt="$( event_line HostIDLockdPodDeleted "$node_b" )"
 restarts_b_after="$( lockd_restart_count "$node_b" )"
 pod_b_after="$( lockd_pod_of "$node_b" )"
 reg_after="$( sanlock_lockspace_ids "$node_b" | tr '\n' ' ' )"
-owners_after="$( lease_owner_lines "$node_b" | tr '\n' ';' )"
+dump_after="$( lockctl_info_dump "$node_b" | tr '\n' ';' )"
 echo "[$( ts )] self-heal window closed after $(( t_heal - t_shuffle ))s"
 echo "  lockd pod on B: $pod_b_before -> $pod_b_after (restartCount $restarts_b_before -> $restarts_b_after)"
 echo "  escalation event: ${escal_evt:-none}"
 echo "  registrations on B after: ${reg_after:-<none>}"
-echo "  lease owner lines on B after: ${owners_after:-<none>}"
+echo "  lvmlockctl --info on B after: ${dump_after:-<none>}"
 
-[[ -n "$healed" ]] || fail "no convergence on $node_b within ${heal_deadline}s of the shuffle: registrations [$reg_after], owners [$owners_after], gauge [$( mismatch_gauge "$node_b" )] - PRODUCT FINDING for Main (see the evidence lines above)"
+[[ -n "$healed" ]] || fail "no convergence on $node_b within ${heal_deadline}s of the shuffle: registrations [$reg_after], gauge [$( mismatch_gauge "$node_b" )] - PRODUCT FINDING for Main (see the evidence lines above)"
 echo "[$( ts )] CONVERGED: node $node_b re-registered under the reserved id $free_id, no foreign-id leases, verdict cleared"
 
 # --- (6) A's I/O was uninterrupted THROUGHOUT ---
@@ -326,7 +328,6 @@ restored=
 if ksan-poll 10 "$(( restore_deadline / 10 ))" "
         ids=\$( sanlock_lockspace_ids '$node_b' | sed -n 's/.*://p' | sort -un | tr -d '\n' )
         [[ \"\$ids\" == \"$id_b_orig\" ]] &&
-        ! lease_owner_lines '$node_b' | grep -q \"Owner $node_b host_id $free_id\" &&
         [[ -z \"\$( mismatch_gauge '$node_b' )\" ]]"; then
     restored=yes
 fi
