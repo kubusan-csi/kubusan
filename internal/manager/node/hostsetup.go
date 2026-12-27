@@ -490,6 +490,7 @@ func (p *HostProvisioner) passHostIDEffective(ctx context.Context, logger logr.L
 		}
 	}
 	if len(stale) == 0 {
+		lockdMetrics.recordHostIDMismatch(false)
 		if p.mismatchReported {
 			if err := p.clearHostIDMismatch(ctx); err != nil {
 				logger.Error(err, "could not clear the HostIDMismatch condition; will retry")
@@ -519,6 +520,9 @@ func (p *HostProvisioner) passHostIDEffective(ctx context.Context, logger logr.L
 	}
 	if !now().Before(p.nextRestartAt) {
 		restarted, restartErr = p.restartLockStack()
+		if restarted {
+			lockdMetrics.recordLockStackRestart(lockStackRestartHostIDMismatch)
+		}
 		backoff := hostIDRestartBaseBackoff << p.mismatchStreak
 		if backoff > hostIDRestartMaxBackoff || backoff <= 0 {
 			backoff = hostIDRestartMaxBackoff
@@ -548,6 +552,7 @@ func (p *HostProvisioner) passHostIDEffective(ctx context.Context, logger logr.L
 			return false
 		}
 	}
+	lockdMetrics.recordHostIDMismatch(true)
 	if p.mismatchReported && !restarted && restartErr == nil {
 		// Steady-state mismatch: the condition and the log carry it;
 		// no event flood per pass.

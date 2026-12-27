@@ -60,9 +60,12 @@ spec:
     # NORMAL state for every node that hosts no active pool and an
     # absent() alert would fire on day one of every linear-only
     # cluster.  The high-water alerts work on the rows that do exist.
-    # The same honesty rule keeps NBD and lvmlockd out of this file
-    # entirely: they export no metrics yet (issue #484 tracks that
-    # gap), so there is nothing to alert on truthfully.
+    # The same honesty rule applies to the wave-2 NBD and lockd groups
+    # below: no absent() anywhere.  The counters there only exist after
+    # their first event (absence is the healthy state), and the two
+    # state gauges (kubusan_nbd_export_degraded, kubusan_host_id_mismatch)
+    # exist only while their verdict stands, so "row gone" is never a
+    # page and "row present" is never stale.
     - name: kubusan.thinpool.alerts
       rules:
         - alert: KubuSanThinPoolDataHighWater
@@ -178,3 +181,187 @@ spec:
               far below this threshold; the aggregated result keeps
               only the vg label.
             runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanvgstatusdrift
+    # NBD transport and export-server alerts (issue #484, alert wave
+    # 2).  The series are recorded by the node manager itself - the
+    # counters on the event paths of internal/common/nbd (dead-
+    # transport auto-repair #86, failed connects, failed export
+    # starts) and the degraded gauge mirrored from the export
+    # controller's DeviceError verdict - so every alert here reads the
+    # moment the driver PROVED reality differs from bookkeeping, never
+    # the bookkeeping itself.  Counter series exist only after their
+    # first event; the degraded gauge exists only while the verdict
+    # stands: absence is health, exactly as the honesty rule above.
+    - name: kubusan.nbd.alerts
+      rules:
+        - alert: KubuSanNBDExportDegraded
+          expr: kubusan_nbd_export_degraded > 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: NBD export degraded while clients attached
+            description: >-
+              The export-server health check on node {{ $labels.node }}
+              keeps failing for NbdExport {{ $labels.export }} while
+              clients are still attached (10 m): the
+              qemu-storage-daemon no longer confirms it serves the
+              export (the DeviceError condition's metric face), so the
+              attached nodes' block devices hang off a transport that
+              lost its backing. Open the export's conditions and the
+              node's companion qemu-storage-daemon before the
+              workloads time their devices out.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusannbdexportdegraded
+        - alert: KubuSanNBDConnectFailures
+          expr: sum by (node) (rate(kubusan_nbd_client_connect_failures_total[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: NBD client connects failing on this node
+            description: >-
+              This node's NBD client failed at least one connect in
+              every 15 m window for 5 minutes: volumes cannot finish
+              staging while the export server's node refuses or drops
+              connections (an export merely not ready yet is waited
+              for as WatchPending and never counts here). The node's
+              logs name the URI that failed - check that node's
+              qemu-storage-daemon and the port-10809 NetworkPolicy
+              before the attach timeouts pile up.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusannbdconnectfailures
+        - alert: KubuSanNBDClientReconnects
+          expr: sum by (node) (rate(kubusan_nbd_client_reconnects_total[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: NBD transports died on this node (issue #86 auto-repair)
+            description: >-
+              The driver proved at least one of this node's NBD client
+              connections dead within 15 m, five minutes running: the
+              kernel still showed the device configured while no data
+              connection to the export server stood behind it, and the
+              auto-repair released it for a fresh reconnect. A single
+              event is the stale-nbd0 state docs/8 describes, caught
+              and healed; a sustained rate names a flaky path between
+              two nodes - follow the AUTO-REPAIR log lines and look at
+              the network and the export server's node, not at the
+              volumes.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusannbdclientreconnects
+        - alert: KubuSanNBDExportStartFailures
+          expr: sum by (node) (rate(kubusan_nbd_export_start_failures_total[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: NBD export start failing on this node
+            description: >-
+              Starting an NBD export on this node's server failed
+              repeatedly (15 m window, sustained 5 m): the companion
+              qemu-storage-daemon could not add the block device or
+              the export, so every volume whose staging waits on that
+              export stays unattached. The node manager's log names
+              the failing export and the QMP answer - verify the
+              backing device the NbdExport spec carries still exists
+              and the companion container is the healthy one.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusannbdexportstartfailures
+    # lvmlockd/sanlock alerts (issue #484, alert wave 2).  Everything
+    # alertable about the lock stack is recorded by the node manager,
+    # which observes it through the LockspaceStarter (start/loss
+    # failures), the issue #491 stale-lockspace self-heal and the
+    # HostProvisioner's effective-host_id verification; the lockd
+    # DaemonSet itself opens no port and stays unscraped by design.
+    # The lease-keeper internals inside the lockd container (REFUSING
+    # lines, foreign-daemon takeover) have no metric surface - that
+    # would need an endpoint on that pod and is deliberately not part
+    # of this wave.
+    - name: kubusan.lockd.alerts
+      rules:
+        - alert: KubuSanLockspaceStartFailures
+          expr: sum by (node, vg) (rate(kubusan_lockspace_start_failures_total[15m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: lvmlockd lockspace failing to start on this node
+            description: >-
+              The lockspace pass on node {{ $labels.node }} kept
+              failing for volume group {{ $labels.vg }} for 10
+              minutes - a refused lock-start, a takeover-sized window
+              that expired waiting on sanlock, or a previously
+              confirmed lockspace that is gone. Until the lockspace
+              is up, this node cannot activate shared volumes in
+              {{ $labels.vg }} (and take their leases); look at the
+              kubusan-lockd pod on the node and the daemon's own view
+              (`lvmlockctl --info`) before blaming the volumes.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanlockspacestartfailures
+        - alert: KubuSanStaleLockspaceRefused
+          expr: sum by (node) (rate(kubusan_stale_lockspace_refusals_total[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: stale-lockspace self-heal refused on this node (issue #491)
+            description: >-
+              A setup verb on node {{ $labels.node }} failed on
+              lvmlockd's global lock and the self-heal refused to
+              clear any registration it could not prove dead (live or
+              unreadable VG), repeatedly within 15 m (5 m sustained).
+              The poison stays and the setup step keeps failing; only
+              the manual cure spelled out in the node's
+              StaleLockspaceRefused event resolves it - read that
+              event before touching any sanlock state by hand.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanstalelockspacerefused
+        - alert: KubuSanStaleLockspaceClearFailures
+          expr: sum by (node) (rate(kubusan_stale_lockspace_clear_failures_total[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: stale lockspace resisted clearing on this node (issue #491)
+            description: >-
+              Clearing a ghost lockspace on node {{ $labels.node }}
+              failed or could not be verified repeatedly (15 m window,
+              5 m sustained): the dead lease carrier is still written
+              where sanlock reads it, and the automatic cure cannot
+              finish. The StaleLockspaceClearFailed event names the VG
+              and the full manual sequence - complete it by hand on
+              that node instead of waiting for the automatic retries.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanstalelockspaceclearfailures
+        - alert: KubuSanLockStackRestarted
+          expr: sum by (node) (rate(kubusan_lock_stack_restarts_total[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: driver restarted the lock stack on this node
+            description: >-
+              The KubuSAN-managed lvmlockd/sanlock pair on node
+              {{ $labels.node }} was restarted by the driver within
+              the last 15 minutes - after a host_id re-key (reason
+              hostid-mismatch) or the issue #491 global-lock
+              escalation (reason stale-lockspace). Every restart
+              briefly leaves this node's still-active volumes without
+              leases until the lockd keeper re-takes them: confirm in
+              the lockd pod's log that the keeper reported all leases
+              held again, and find out why the restart was needed -
+              it is a symptom, not a routine operation.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanlockstackrestarted
+        - alert: KubuSanHostIDMismatch
+          expr: kubusan_host_id_mismatch > 0
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: sanlock host_id disagrees with the reservation on this node
+            description: >-
+              For 15 minutes the sanlock daemon on node
+              {{ $labels.node }} has held lockspace registrations
+              under a host_id other than the one reserved for the
+              node - leases would be renewed under one id and claimed
+              under another (the issue #351 split-VG shape). The
+              driver self-heals its own lock stack by restarting it
+              with a doubling backoff, so a row standing this long
+              means the disagreement survives that: on a
+              host-managed sanlock/lvmlockd (the usual case) restart
+              the host daemons, otherwise reconcile the node's
+              /etc/lvm/lvmlocal.conf with the host-id ConfigMap.
+            runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanhostidmismatch

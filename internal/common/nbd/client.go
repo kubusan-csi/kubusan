@@ -90,6 +90,7 @@ func ConnectClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExp
 	if cachedOK && connectionGone(ctx, export.Status.URI, cached) {
 		log.FromContext(ctx).Info("AUTO-REPAIR: releasing dead NBD client connection for a fresh reconnect",
 			"device", "/dev/"+cached, "uri", export.Status.URI)
+		recordClientReconnect()
 		clients.Lock()
 		// Re-check under the mutex: whoever won the race between the
 		// probe and this lock knows best.
@@ -116,6 +117,7 @@ func ConnectClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExp
 		var err error
 		dev, err = commands.NBDClientConnect(export.Status.URI)
 		if err != nil {
+			recordClientConnectFailure()
 			// If we failed to connect, make a best effort to
 			// undo the Spec change; but the design works even
 			// if the spec claim lives on.
