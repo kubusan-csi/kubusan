@@ -24,8 +24,10 @@ import (
 // Volume.spec.attachToNodes (the claim queue the election follows)
 // to put spec.targetNode first, but it never adds, removes or
 // fabricates an entry - attach entries stay the CSI writers' own.
-// The dead-node force path is a documented gap, not a
-// half-implementation.
+// The dead-node force path (issue #630) runs through
+// WaitingLeaseExpiry to the honest takeover of issue #65: the
+// controller waits the documented sanlock lease window before arming
+// it and never touches the lease itself.
 
 // MaintenanceAction selects the operation. Evacuate gets every KubuSAN
 // workload off the node; activation relocates wherever the workloads
@@ -68,13 +70,28 @@ const (
 // can only stall mid-relocation once relocation is driven) and
 // Aborted needs an abort surface with a finalizer; deleting the CR
 // mid-flight is already safe without one (docs/14 "Abort").
-// +kubebuilder:validation:Enum:=Requested;Validating;Draining;Relocating;Blocked;PartialDone;Done;Aborted;Failed
+// WaitingLeaseExpiry (issue #630) belongs only to the fenced-node
+// force path (assumptions.nodeFenced): the honest wait for the dead
+// owner's sanlock lease to expire by timeout - the only release path
+// of a crashed activation owner (docs/14 invariant 2, "No lease
+// violence") - before the force-activate takeover of issue #65 is
+// armed.
+// +kubebuilder:validation:Enum:=Requested;Validating;Draining;WaitingLeaseExpiry;Relocating;Blocked;PartialDone;Done;Aborted;Failed
 type MaintenancePhase string
 
 const (
-	MaintenancePhaseRequested   MaintenancePhase = "Requested"
-	MaintenancePhaseValidating  MaintenancePhase = "Validating"
-	MaintenancePhaseDraining    MaintenancePhase = "Draining"
+	MaintenancePhaseRequested  MaintenancePhase = "Requested"
+	MaintenancePhaseValidating MaintenancePhase = "Validating"
+	MaintenancePhaseDraining   MaintenancePhase = "Draining"
+
+	// MaintenancePhaseWaitingLeaseExpiry is the fenced-node force
+	// path's honest wait (issue #630, docs/14 invariant 2): the
+	// controller refuses to arm a takeover while the dead owner's
+	// sanlock lease could still be live, and documents the earliest
+	// takeover time on status.leaseExpiresAt instead of touching the
+	// lease itself.
+	MaintenancePhaseWaitingLeaseExpiry MaintenancePhase = "WaitingLeaseExpiry"
+
 	MaintenancePhaseRelocating  MaintenancePhase = "Relocating"
 	MaintenancePhaseBlocked     MaintenancePhase = "Blocked"
 	MaintenancePhasePartialDone MaintenancePhase = "PartialDone"
@@ -193,14 +210,20 @@ type KubuSanNodeMaintenanceSpec struct {
 }
 
 // MaintenanceAssumptions carries the operator's assertions about the
-// node. MVP: nodeFenced=true is refused at validation - the forced
-// takeover path needs the WaitingLeaseExpiry sequencing of docs/14
-// and is NOT implemented in the MVP; the manual runbook in docs/1
-// ("forced takeover") is the supported procedure.
+// node. nodeFenced=true acknowledges that the node under maintenance
+// is confirmed powered off / fenced and takes the operation onto the
+// docs/14 force path (issue #630): validation refuses while the
+// kubelet heartbeat is still fresh (invariant 1 "No fencing-by-
+// assumption" - the assertion must match observable evidence), an
+// explicit targetNode is required (the takeover destination), and the
+// controller then waits the sanlock lease window (phase
+// WaitingLeaseExpiry, docs/14 invariant 2 "No lease violence") before
+// arming the issue #65 force-activate takeover on the pool Volumes.
 type MaintenanceAssumptions struct {
 	// Must be set true to acknowledge that the node is confirmed
-	// powered off / fenced. No MVP path consumes it; any CR asserting
-	// it fails validation with ForcedPathNotImplemented.
+	// powered off / fenced. With it false (the default) the dead-node
+	// force path never runs: the ordinary paths keep their in-use
+	// blockers and the drain handshake unchanged.
 	// +kubebuilder:validation:XValidation:rule=oldSelf==self
 	// +optional
 	NodeFenced bool `json:"nodeFenced,omitempty"`
@@ -265,8 +288,29 @@ const (
 	// (docs/14): only a spec fix (new CR) or deletion turns it
 	// around. Reason is the definitive cause (NodeNotFound,
 	// TargetNodeNotFound, PoolNotActiveOnNode, OverlappingMaintenance,
-	// ForcedPathNotImplemented).
+	// ForceTargetRequired, NodeNotFenced).
 	MaintenanceConditionFailed = "Failed"
+
+	// MaintenanceConditionWaitingLeaseExpiry is the fenced-node
+	// force path's honest wait (issue #630, docs/14 invariant 2):
+	// True while the controller lets the dead owner's sanlock lease
+	// expire by timeout - status.leaseExpiresAt carries the earliest
+	// takeover time - before it arms the force-activate takeover.
+	// The False transition (Reason ForcedTakeoverArmed) marks the
+	// arming itself.
+	MaintenanceConditionWaitingLeaseExpiry = "WaitingLeaseExpiry"
+)
+
+// WaitingLeaseExpiry condition reasons (issue #630).
+const (
+	// MaintenanceReasonLeaseExpiryPending: waiting out the lease.
+	MaintenanceReasonLeaseExpiryPending = "LeaseExpiryPending"
+
+	// MaintenanceReasonForcedTakeoverArmed: the lease window has
+	// passed and the force-activate annotation (issue #65) is armed
+	// on the pool Volumes toward the target node; the takeover
+	// establishes when a workload stages there.
+	MaintenanceReasonForcedTakeoverArmed = "ForcedTakeoverArmed"
 )
 
 // Blocked condition reasons.
@@ -282,7 +326,7 @@ type KubuSanNodeMaintenanceStatus struct {
 	// +required
 	ObservedGeneration int64 `json:"observedGeneration"`
 
-	// +kubebuilder:validation:Enum:=Requested;Validating;Draining;Relocating;Blocked;PartialDone;Done;Aborted;Failed
+	// +kubebuilder:validation:Enum:=Requested;Validating;Draining;WaitingLeaseExpiry;Relocating;Blocked;PartialDone;Done;Aborted;Failed
 	// +required
 	Phase MaintenancePhase `json:"phase"`
 
@@ -307,6 +351,18 @@ type KubuSanNodeMaintenanceStatus struct {
 	// +optional
 	// +listType=atomic
 	Blockers []MaintenanceBlocker `json:"blockers,omitempty"`
+
+	// The earliest time the fenced-node force path may arm the
+	// force-activate takeover (issue #630): the sanlock lease window
+	// counted from the controller's first observation that the fenced
+	// node still holds a claimed pool active - conservative, since
+	// the fencing itself precedes that observation. Written on entry
+	// to WaitingLeaseExpiry and kept for the audit trail; the live
+	// takeover may land later (the node-side lock-start remains the
+	// sanlock authority on when the dead owner's lease is really
+	// gone - docs/14 invariant 2).
+	// +optional
+	LeaseExpiresAt *metav1.Time `json:"leaseExpiresAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true

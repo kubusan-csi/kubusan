@@ -81,4 +81,20 @@ const (
 	// EventReasonMaintenanceComplete is the Normal event fired once
 	// when the CR reaches the terminal Done phase.
 	EventReasonMaintenanceComplete = "MaintenanceComplete"
+
+	// EventReasonMaintenanceLeaseExpiryWait is the Warning event
+	// fired once when the fenced-node force path enters
+	// WaitingLeaseExpiry (issue #630): the message names the lease
+	// window and the earliest takeover time - the driver letting the
+	// sanlock lease expire instead of touching it (docs/14 invariant
+	// 2).
+	EventReasonMaintenanceLeaseExpiryWait = "MaintenanceWaitingLeaseExpiry"
+
+	// EventReasonMaintenanceForcedTakeoverArmed is the Warning event
+	// fired once when the lease window has passed and the controller
+	// arms the issue #65 force-activate annotation on the claimed
+	// pool Volumes toward the target node (issue #630). Loud by
+	// design: from here on, a wrong fencing assertion is the only
+	// thing standing between the takeover and on-storage corruption.
+	EventReasonMaintenanceForcedTakeoverArmed = "MaintenanceForcedTakeoverArmed"
 )
