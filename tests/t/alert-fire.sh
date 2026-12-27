@@ -321,6 +321,7 @@ printf 'EVIDENCE|info|vg-baseline %s|%s\n' "$VG_BASE" "$( date -u +%FT%TZ )" >>"
 # the lab's test-vg1 PV (read from /etc/lvm/devices/test-vg1 pre-flight).
 ksan-stage 'S0: discovery-only KubuSanStorage view CR for the fleet-side gauges ...'
 vg_wwid="$( node_sh "$n2" "sed -n 's/^.*IDNAME=\\(naa[^ ]*\\).*PVID.*/\\1/p' /etc/lvm/devices/$VG" | head -n 1 )"
+vg_wwid="${vg_wwid#naa.}"   # the canonical storage id drops the naa. prefix
 [[ -n "$vg_wwid" ]] || fail "could not read the WWID of $VG from /etc/lvm/devices/$VG on $n2"
 kubectl create -f - <<EOF >/dev/null
 apiVersion: kubusan.io/v1alpha1
@@ -332,7 +333,10 @@ spec:
   vgName: $VG
   enableSetup: false
   devices:
-    - $vg_wwid
+    - wwid: $vg_wwid
+      # The PV label exists (this IS the suite VG); without the flag a
+      # content-carrying device would block the CR's conditions.
+      allowExistingContent: true
 EOF
 if ksan-poll 10 180 "metric_present 'kubusan_storage_vg_free_bytes{vg=\"$VG\"}'"; then
     echo "[$( ts )] fleet-side vg rows up"
