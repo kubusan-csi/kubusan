@@ -58,10 +58,21 @@ const (
 
 	// EventReasonMaintenanceRelocationBlocked is the Warning event
 	// fired once when the CR parks Blocked before Relocate because a
-	// pool needs an ACTIVELY initiated activation handoff toward a
-	// chosen destination and the cluster-side hook for that is not
-	// implemented in the MVP (docs/14 "MVP boundary").
+	// pool needs its activation handoff toward a chosen destination
+	// the initiator cannot arm for: the target is not a consumer of
+	// that pool (issue #629 - activation only lands where a workload
+	// attaches, and the cluster side never fabricates attach
+	// entries).
 	EventReasonMaintenanceRelocationBlocked = "MaintenanceBlockedRelocationHandoff"
+
+	// EventReasonMaintenanceRelocationInitiated is the Normal event
+	// fired per pool whenever the issue #629 initiator actually
+	// re-orders that pool's claim queue (Volume spec.attachToNodes)
+	// to put the maintenance CR's target node first.  Re-orders are
+	// by construction rare (writes happen only when the order
+	// differs), so this is the audit edge of the initiation without
+	// needing a latch.
+	EventReasonMaintenanceRelocationInitiated = "MaintenanceRelocationInitiated"
 
 	// EventReasonMaintenancePoolRelocated is the Normal event fired
 	// per pool exactly once when its target transitions to Done.

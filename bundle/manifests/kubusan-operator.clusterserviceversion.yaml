@@ -1390,7 +1390,12 @@ spec:
         displayName: Target Node
         description: 'Rebalance: the explicit destination node. Evacuate: an optional
           preference only - activation lands wherever the workload re-attaches,
-          the field is recorded, never guessed against.'
+          the field is recorded, never guessed against. Either way, when the target
+          is a consumer of a claimed pool''s Volume, the controller keeps that
+          node at the head of the Volume''s spec.attachToNodes (the claim queue
+          the node-side election follows, issue #629), so the drain handshake
+          lands the activation there; a target that is not yet a consumer is reported
+          as a resumable blocker, never fabricated into the list.'
       statusDescriptors:
       - path: blockers
         displayName: Blockers
