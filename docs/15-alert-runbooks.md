@@ -645,14 +645,16 @@ kubectl -n kubusan-system exec ds/kubusan-lockd -c lockd -- lvmlockctl --info
 ### Symptom
 
 The driver restarted this node's KubuSAN-managed lvmlockd/sanlock
-pair within the last 15 minutes. Two legitimate drivers exist,
+pair within the last 15 minutes. Three legitimate drivers exist,
 visible on the raw series' `reason` label: **`hostid-mismatch`**
 (the host_id was re-keyed and the running daemons fixed the old id,
-issue #351) and **`stale-lockspace`** (the #491 global-lock
-escalation). Every restart briefly releases this node's LV leases
-while the lockd keeper re-takes them for the still-active volumes -
-a window the keeper closes in seconds, but a restart is a symptom,
-not routine.
+issue #351), **`stale-lockspace`** (the #491 global-lock escalation)
+and **`lockd-pod`** (the issue #637 escalation: a mismatch survived
+the pair restarts, so the driver deleted this node's kubusan-lockd
+pod and the DaemonSet re-ran the whole stack). Every restart briefly
+releases this node's LV leases while the lockd keeper re-takes them
+for the still-active volumes - a window the keeper closes in seconds,
+but a restart is a symptom, not routine.
 
 ### What to check
 
@@ -678,6 +680,11 @@ kubectl -n kubusan-system get events --field-selector reason=HostIDMismatch --so
   a re-key against a VG whose lease area still carries the old id -
   that needs a lease reset of the VG); follow
   [KubuSanHostIDMismatch](#kubusanhostidmismatch).
+- **`lockd-pod` reasons**: the mismatch survived the pair restarts and
+  the driver escalated by deleting this node's lockd pod (issue #637,
+  event `HostIDLockdPodDeleted`); a single escalation is self-heal,
+  repeats every ~4 minutes mean the mismatch survives even a fresh
+  stack - the lease-area case of the previous bullet.
 - **`stale-lockspace` reasons**: the #491 sweep kept failing; see
   [KubuSanStaleLockspaceRefused](#kubusanstalelockspacerefused) and
   [KubuSanStaleLockspaceClearFailures](#kubusanstalelockspaceclearfailures).
@@ -695,9 +702,15 @@ written out to `/etc/lvm/lvmlocal.conf`). Leases would be renewed
 under one id and claimed under another - the split shared-VG shape
 of issue #351 (takeover stalls, D-state cascades), which is why
 this is `critical` even though the driver is fighting it. On
-KubuSAN-managed daemons the driver restarts the lock stack with a
-doubling backoff, so a row standing 15+ minutes means the
-disagreement survives that.
+KubuSAN-managed daemons the driver escalates on its own: it restarts
+the lock stack with a doubling backoff and, when that does not
+converge (a streak, or its lease dump already names this node under
+a foreign id - the issue #637 phantom), it deletes THIS node's
+kubusan-lockd pod so the DaemonSet re-runs the stack and the lease
+keeper re-registers under the reserved id (event
+`HostIDLockdPodDeleted`, metric reason `lockd-pod`). A row standing
+15+ minutes therefore usually means a host-managed stack the driver
+never signals, or a re-key the escalation cannot reach (below).
 
 ### What to check
 
@@ -726,6 +739,17 @@ oc debug node/<node> -- chroot /host sanlock client status   # or in the lockd c
   entries survive node deletion on purpose; deleting a stale entry
   and re-issuing its id onto a node whose VG leases still carry it
   is precisely the collision sanlock rejects.
+- **An id edited onto a node OTHER than the alerting one** (the
+  issue #637 shuffle: `lvmlockctl -i` shows live leases under an id
+  no reservation matches): every node only ever heals ITSELF - the
+  node whose reservation changed runs this same self-heal for its
+  own lockd pod, and nobody reaches across nodes (docs/14 invariant
+  2, "No lease violence"). Check `kubectl -n kubusan-system get
+  events --field-selector reason=HostIDLockdPodDeleted` and the
+  per-node `kubusan_host_id_mismatch` rows for WHERE the driver
+  acts; if a foreign node's leases sit under an id its own row does
+  not flag, that node runs a host-managed stack - restart ITS
+  sanlock/lvmlockd per the first bullet, by hand, on that node.
 
 ## From conditions to metrics
 
