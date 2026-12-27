@@ -114,7 +114,8 @@ Roadmap:
 
 The [documentation index](docs/README.md) is the map: numbered guides
 (getting started, architecture, development, operator, test status,
-storage modes) and the dated investigation records.
+storage modes, alert runbooks, backup positioning) and the dated
+investigation records.
 
 ### Reporting issues
 

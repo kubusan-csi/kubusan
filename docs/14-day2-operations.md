@@ -42,9 +42,10 @@ steps):
 2. **Rebalance.** Move thin-pool activation between two *live* nodes
    (e.g. to spread load off a hot owner node) has no declarative path
    at all.
-3. **Backup story.** Position vs Velero/restic is implicit. The
-   positioning section below makes it explicit — including what we
-   deliberately do *not* build.
+3. **Backup story.** Position vs Velero/restic was implicit; it is
+   now documented for users in [docs/16](16-backup-positioning.md).
+   The positioning section below carries this design's rationale —
+   including what we deliberately do *not* build.
 
 The issue itself gates the whole level: *"Only pursue when there is
 real community demand; the level is then a byproduct."*
@@ -466,6 +467,11 @@ capability claim.
 
 ### Position paper: backup is Velero's (or restic's), not KubuSAN's
 
+> The user-facing home of this position is
+> [docs/16](16-backup-positioning.md) — what the released driver
+> covers, where the tools dock, and the concrete recipe. This
+> section is the design-side rationale.
+
 KubuSAN's promise is *instant, crash-consistent, on-cluster snapshots*
 with sparse-copy restore (docs/12 has the numbers and the quiescing
 semantics). "Backup" in the operator sense — off-cluster copies,
@@ -570,5 +576,6 @@ Verdicts land in [docs/10](10-test-status.md) like every other test.
 - [docs/2, "Activation handoff (drain handshake)"](2-architecture.md#activation-handoff-drain-handshake) and [docs/2, "Distributed locking"](2-architecture.md#distributed-locking) — the mechanisms being made declarative
 - [docs/5, "Upgrade contract (issue #482)"](5-operator.md#upgrade-contract-issue-482) — the Seamless Upgrades level and its proof discipline; the template for the ladder doc
 - [docs/12-storage-modes.md](12-storage-modes.md) — Thin vs Linear activation semantics; the backup-automation facts for Velero/restic sizing
+- [docs/16-backup-positioning.md](16-backup-positioning.md) — the user-facing backup position this design's position paper underlies (issue #483 gap 3)
 - [docs/10-test-status.md](10-test-status.md) — where the acceptance verdicts above would be recorded
 - Issue [#483](https://github.com/kubusan-csi/kubusan/issues/483) — the driving issue; issue [#347](https://github.com/kubusan-csi/kubusan/issues/347) — the uninstall in-use guard this design mirrors

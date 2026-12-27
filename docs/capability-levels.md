@@ -98,6 +98,11 @@ condition.
 **Status.** Not held, not claimed anywhere a user could read as a
 claim. docs/14 describes a design, and the issue gates the whole
 level on real community demand (*"the level is then a byproduct"*).
+Issue gap 3 (the backup story) is documentation work and is
+delivered: the position vs Velero/restic is written down and linked
+for users in [docs/16](16-backup-positioning.md) — *documented,
+positioned*, not a capability claim; gaps 1 and 2 and this level's
+proof obligation are unchanged.
 
 **Gate.** [#483](https://github.com/kubusan-csi/kubusan/issues/483).
 
