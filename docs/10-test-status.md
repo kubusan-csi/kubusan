@@ -874,3 +874,34 @@ cluster with the same test in the same phase; guest writer logs stayed clean
 in all four runs.  The silent-loss window itself is closed by construction in
 v0.25.11 (`RepairReloadTables`, pinned by `repair_reload_test.go` and
 `reality_sync_flush_test.go`), and no EIO/writer gap appeared on v0.25.11.
+
+## Node maintenance MVP live verification — #483 (main build `main483`, OCP 5.0.5, 2026-12-27)
+
+Live verification of `tests/t/node-maintenance.sh` (PR #632) against the
+`KubuSanNodeMaintenance` controller from PR #628 on the OCP 5.0.5 trio
+(iac-acm1..3, K8s 1.36.7, thin mode, VG `test-vg1`, driver deployed by the
+suite; artifacts `~/tmp/kubusan/vmrun-maintlive3/`).  Image:
+`default-route-openshift-image-registry.apps.ocp4bm.ocponbm.infra-as-code.org/kubusan-catalog/kubusan:main483`,
+built from `main` at `43953cd2`, config digest
+`70821350f520144ef7420cd60eb34527ca4deb44bc073f1d98a7da7cdadcac07` (verified
+against the local build before the skopeo push).  Node-side registry trust was
+established *without* touching crio: the ingress-operator CA was dropped into
+`/etc/containers/certs.d/<default-route>/ca.crt` on all three nodes
+(pull-time read, no restart; removed again after the run).
+
+| Case | Expectation | Verdict | Evidence (run.log) |
+| --- | --- | --- | --- |
+| 1 | Evacuate with `Refuse` while a thin pool is in use parks the CR in `Blocked` | PASS | `Blocked` condition True, reason `VolumesInUse`, Warning event `MaintenanceBlockedVolumesInUse`; deleting the Blocked CR aborts cleanly (PVC stays Bound, pod keeps Running) |
+| 2 | Clearing the blocker resumes the maintenance and converges to `Done` | PASS | phase `Done`, `Complete` condition True, `Blocked` back to False, target state `Done`, event `MaintenanceResumed`; detach + node-side election moved the pool off the node |
+| 3 | Evacuate of a nonexistent node fails validation terminally | PASS | phase `Failed`, `Failed` condition True, reason `NodeNotFound`, Warning event `MaintenanceValidationFailed` |
+
+Suite summary: `TOTAL 1 passed, 0 failed, 0 skipped` (92.5 s), leak check
+`no run-owned storage objects leaked`, full undeploy afterwards, 3/3 nodes
+Ready at the end.
+
+Round history (for honest reading): RUNDE1 failed with image v0.25.12 which
+predates the kmaint controller - a test-side mistake, not a product bug;
+RUNDE2 was blocked by a self-inflicted cluster incident (a malformed
+`registries.conf.d` drop-in with `prefix` but no `location` bricked crio on
+reboot); RUNDE3 retest with the corrected certs.d trust pattern passed as
+tabled above.
