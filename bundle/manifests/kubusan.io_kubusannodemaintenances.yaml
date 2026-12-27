@@ -109,21 +109,37 @@ spec:
                 description: 'MaintenanceAssumptions carries the operator''s assertions
                   about the
 
-                  node. MVP: nodeFenced=true is refused at validation - the forced
+                  node. nodeFenced=true acknowledges that the node under maintenance
 
-                  takeover path needs the WaitingLeaseExpiry sequencing of docs/14
+                  is confirmed powered off / fenced and takes the operation onto
+                  the
 
-                  and is NOT implemented in the MVP; the manual runbook in docs/1
+                  docs/14 force path (issue #630): validation refuses while the
 
-                  ("forced takeover") is the supported procedure.'
+                  kubelet heartbeat is still fresh (invariant 1 "No fencing-by-
+
+                  assumption" - the assertion must match observable evidence),
+                  an
+
+                  explicit targetNode is required (the takeover destination),
+                  and the
+
+                  controller then waits the sanlock lease window (phase
+
+                  WaitingLeaseExpiry, docs/14 invariant 2 "No lease violence")
+                  before
+
+                  arming the issue #65 force-activate takeover on the pool Volumes.'
                 properties:
                   nodeFenced:
                     description: 'Must be set true to acknowledge that the node
                       is confirmed
 
-                      powered off / fenced. No MVP path consumes it; any CR asserting
+                      powered off / fenced. With it false (the default) the dead-node
 
-                      it fails validation with ForcedPathNotImplemented.'
+                      force path never runs: the ordinary paths keep their in-use
+
+                      blockers and the drain handshake unchanged.'
                     type: boolean
                     x-kubernetes-validations:
                     - rule: oldSelf==self
@@ -334,6 +350,27 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              leaseExpiresAt:
+                description: 'The earliest time the fenced-node force path may
+                  arm the
+
+                  force-activate takeover (issue #630): the sanlock lease window
+
+                  counted from the controller''s first observation that the fenced
+
+                  node still holds a claimed pool active - conservative, since
+
+                  the fencing itself precedes that observation. Written on entry
+
+                  to WaitingLeaseExpiry and kept for the audit trail; the live
+
+                  takeover may land later (the node-side lock-start remains the
+
+                  sanlock authority on when the dead owner''s lease is really
+
+                  gone - docs/14 invariant 2).'
+                format: date-time
+                type: string
               observedGeneration:
                 description: The generation of the spec used to produce this status.
                 format: int64
@@ -346,6 +383,7 @@ spec:
                   - Requested
                   - Validating
                   - Draining
+                  - WaitingLeaseExpiry
                   - Relocating
                   - Blocked
                   - PartialDone
@@ -356,6 +394,7 @@ spec:
                   - Requested
                   - Validating
                   - Draining
+                  - WaitingLeaseExpiry
                   - Relocating
                   - Blocked
                   - PartialDone
@@ -378,7 +417,22 @@ spec:
                   Aborted needs an abort surface with a finalizer; deleting the
                   CR
 
-                  mid-flight is already safe without one (docs/14 "Abort").'
+                  mid-flight is already safe without one (docs/14 "Abort").
+
+                  WaitingLeaseExpiry (issue #630) belongs only to the fenced-node
+
+                  force path (assumptions.nodeFenced): the honest wait for the
+                  dead
+
+                  owner''s sanlock lease to expire by timeout - the only release
+                  path
+
+                  of a crashed activation owner (docs/14 invariant 2, "No lease
+
+                  violence") - before the force-activate takeover of issue #65
+                  is
+
+                  armed.'
                 type: string
               targets:
                 description: 'Per-pool sub-state, claimed at validation time and
