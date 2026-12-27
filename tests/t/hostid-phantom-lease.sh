@@ -121,7 +121,12 @@ mismatch_gauge() { # <node> -> the gauge line when set, empty when not
         --field-selector "spec.nodeName=$1" \
         -o jsonpath='{.items[0].metadata.name}' --request-timeout=20s 2> /dev/null )"
     [[ -n "$pod" ]] || return 0
+    # NB --request-timeout: a pods/.../proxy request can hang when the
+    # node's kubelet stream hiccups (third live run stalled the whole
+    # watch window on one hung raw call); kubectl defaults to no
+    # timeout, which a poll must never inherit.
     kubectl get --raw "/api/v1/namespaces/kubusan-system/pods/${pod}:8080/proxy/metrics" \
+        --request-timeout=15s \
         2> /dev/null | grep -E '^kubusan_host_id_mismatch\{' | grep -F "\"$1\"" || true
 }
 
