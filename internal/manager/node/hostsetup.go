@@ -86,11 +86,6 @@ type HostProvisioner struct {
 	// restartKubusanLockStack); it reports whether it acted.
 	restartLockStack func() (bool, error)
 
-	// leaseDump reads this node's raw "lvmlockctl --info" dump
-	// (production: lvmlockctlInfoDump from stalelock.go): the
-	// phantom-lease probe of the issue #637 escalation.
-	leaseDump func() (string, error)
-
 	// deleteLockdPod deletes THIS node's kubusan-lockd pod so the
 	// DaemonSet re-runs the lock stack and re-registers under the
 	// reserved id (production: deleteOwnLockdPod; lockdpod.go,
@@ -139,6 +134,11 @@ type HostProvisioner struct {
 	// KubuSAN-managed and the escalation ladder applies (a
 	// host-managed stack is reported, never churned, docs/1).
 	sawStackRestart bool
+	// lastStaleSig is the mismatching-registration signature of the
+	// pass that last ran an ACTED restart; the same signature again
+	// means the restart changed nothing (the #637 phantom trigger,
+	// lockdpod.go).
+	lastStaleSig string
 	// nextLockdDeleteAt is the earliest next lockd-pod deletion
 	// (lockdPodDeleteBackoff); a successful escalation also paces
 	// nextRestartAt to it, so the replacement pod settles first.
@@ -238,7 +238,6 @@ func NewHostProvisioner(c client.Client, rec record.EventRecorder) *HostProvisio
 		pathExists:       commands.PathExistsOnHost,
 		daemonHostIDs:    sanlockDaemonHostIDs,
 		restartLockStack: restartKubusanLockStack,
-		leaseDump:        lvmlockctlInfoDump,
 		reportHostIDMismatch: func(ctx context.Context, message string) error {
 			return applyHostIDMismatchCondition(ctx, c, rec, message)
 		},
@@ -381,6 +380,7 @@ func (p *HostProvisioner) passHostID(ctx context.Context, logger logr.Logger) bo
 		// escalation ladder (issue #637) starts from scratch, the
 		// previous one's backoffs describe the previous id.
 		p.sawStackRestart = false
+		p.lastStaleSig = ""
 		p.nextLockdDeleteAt = time.Time{}
 	}
 	p.hostID = id
@@ -481,13 +481,16 @@ func (p *HostProvisioner) passLockdSocket(logger logr.Logger) bool {
 // message telling the administrator to restart sanlock/lvmlockd.
 //
 // Issue #637 adds the rung above the restart: when the restarts stop
-// converging (a streak, or the daemon's own lease dump already names
-// THIS node under a foreign host_id - the phantom lease), the pass
-// deletes this node's kubusan-lockd pod so the DaemonSet re-runs the
-// whole stack and the lease keeper re-registers under the reserved
-// id.  Never a foreign node's pod (docs/14 invariant 2): a shuffle
-// that hit another live node is healed by THAT node's own provisioner.
-// See lockdpod.go for the triggers, bounds and RBAC.
+// converging - the SAME stale registrations stand across a restart
+// that acted (the daemon kept the foreign ids; "sanlock client
+// status" per-lockspace host_id is exactly the id live renewals are
+// written under), or an acted-restart streak crosses the threshold
+// while the mismatch stands - the pass deletes this node's kubusan-
+// lockd pod so the DaemonSet re-runs the whole stack and the lease
+// keeper re-registers under the reserved id.  Never a foreign node's
+// pod (docs/14 invariant 2): a shuffle that hit another live node is
+// healed by THAT node's own provisioner.  See lockdpod.go for the
+// triggers, bounds and RBAC.
 func (p *HostProvisioner) passHostIDEffective(ctx context.Context, logger logr.Logger) bool {
 	if p.socketGaveUp && !p.socketSeen {
 		// The bounded lockd wait expired without a daemon ever
@@ -543,6 +546,7 @@ func (p *HostProvisioner) passHostIDEffective(ctx context.Context, logger logr.L
 		p.mismatchStreak = 0
 		p.nextRestartAt = time.Time{}
 		p.sawStackRestart = false
+		p.lastStaleSig = ""
 		p.nextLockdDeleteAt = time.Time{}
 		return true
 	}
@@ -569,7 +573,7 @@ func (p *HostProvisioner) passHostIDEffective(ctx context.Context, logger logr.L
 		now = p.now
 	}
 	if !now().Before(p.nextRestartAt) {
-		if reason := p.escalationWarrantsLockdDelete(logger); reason != "" && !now().Before(p.nextLockdDeleteAt) {
+		if reason := p.escalationWarrantsLockdDelete(stale, logger); reason != "" && !now().Before(p.nextLockdDeleteAt) {
 			escalatedNow = true
 			escalated = p.forceLockdReregistration(ctx, reason)
 			p.nextLockdDeleteAt = now().Add(lockdPodDeleteBackoff)
@@ -580,6 +584,10 @@ func (p *HostProvisioner) passHostIDEffective(ctx context.Context, logger logr.L
 			restarted, restartErr = p.restartLockStack()
 			if restarted {
 				p.sawStackRestart = true
+				// Remember what the daemon looked like when this
+				// restart fired: the same signature again means it
+				// changed nothing (the #637 phantom).
+				p.lastStaleSig = staleSignature(stale)
 				lockdMetrics.recordLockStackRestart(lockStackRestartHostIDMismatch)
 			}
 			backoff := hostIDRestartBaseBackoff << p.mismatchStreak

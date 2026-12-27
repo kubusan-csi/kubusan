@@ -5,7 +5,6 @@ package node
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,11 +24,11 @@ import (
 // renewing leases under the OLD id while the operator drives the NEW
 // reservation - the #351 mismatch the HostProvisioner already names
 // and fights with lock-stack restarts.  The #637 field finding is
-// that the restart alone does not always clear it: the lease table
-// keeps renewing leases attributed to this node under the foreign id
-// (lvmlockctl --info names them), and the mismatch stands until the
-// old id's lease finally dies out or a lockd pod restart re-registers
-// the host cleanly.
+// that the restart alone does not always clear it: the daemon keeps
+// holding its lockspace registrations (and with them every lease
+// renewal) under the foreign id, and the mismatch stands until that
+// id's lease finally dies out or a lockd pod restart re-registers the
+// host cleanly.
 //
 // The escalation therefore finishes what the restart started, in
 // Kubernetes' own hands: the node manager deletes THIS node's
@@ -50,13 +49,27 @@ import (
 // operator error AT that node; there is no cross-node cure and this
 // code does not pretend there is one).
 //
+// The evidence channel is sanlock's own daemon query, not the
+// lvmlockctl dump: the field's lvm2 (live-verified on OCP 5.0.5,
+// issue #637) prints per-VG stanzas ("VG <vg> lock_type=sanlock",
+// LS/LK lines) but NO per-lease "Owner <name> host_id <n>" lines, so
+// "sanlock client status"'s per-lockspace host_id (sanlockDaemonHostIDs,
+// the #351 channel) IS the lease truth - it is exactly the id live
+// renewals are written under.  A stale registration that stands
+// UNCHANGED across a restart that ACTED is therefore the daemon
+// refusing to give the foreign id up - the phantom, and the fastest
+// escalation trigger there is.
+//
 // Escalation stays deliberately rare and bounded:
 //
 //   - it requires the KubuSAN-managed pair (a restart that ACTED -
 //     host-managed stacks are honoured, never fought, docs/1),
-//   - a restart-success streak proving the restart is not converging,
-//     or an observed live lease this node's own name holds under a
-//     foreign id (the #637 phantom),
+//   - evidence the restart is not converging: the same stale
+//     registrations standing across an acted restart (trigger
+//     "stale-registration", fires at the earliest re-check ~30 s in),
+//     or a plain streak of acted restarts crossed with the mismatch
+//     still standing (trigger "restart-streak", ~90 s in) for a
+//     daemon whose registrations move around without ever agreeing,
 //   - its own backoff, and a restraint window that refuses to delete
 //     a lockd pod younger than lockdPodMinAge - a just-recreated
 //     replacement is re-registering RIGHT NOW, killing it would undo
@@ -86,11 +99,14 @@ const (
 	// hostIDForceLockdAfterRestarts is how many stack restarts that
 	// ACTED (reported restarted=true) may pass with the mismatch
 	// still standing before the provisioner escalates to deleting the
-	// lockd pod.  One restart is #351's cure and stays untouched; the
-	// second is the courtesy of a slow re-registration.  At the 30 s
-	// pass cadence the escalation lands roughly 90 s into a non-
-	// converging mismatch - far inside the 15 m KubuSanHostIDMismatch
-	// alert window.
+	// lockd pod, for a daemon whose stale registrations keep CHANGING
+	// (a daemon that merely re-registers late re-keys under the
+	// changed signature and stays inside the #351 ladder; one that
+	// flaps between wrong ids never converges and reaches this rung).
+	// One restart is #351's cure and stays untouched; the second is
+	// the courtesy of a slow re-registration.  At the 30 s pass
+	// cadence this lands roughly 90 s into a non-converging mismatch
+	// - far inside the 15 m KubuSanHostIDMismatch alert window.
 	hostIDForceLockdAfterRestarts = 2
 
 	// lockdPodDeleteBackoff bounds repeat escalations against a
@@ -112,82 +128,32 @@ const (
 	lockdPodMinAge = 90 * time.Second
 )
 
-// parseLockctlLeaseOwners extracts the lease-holder lines of an
-// "lvmlockctl --info" dump.  lvmlockd prints one indented
-// "Owner <lease-name> host_id <id> LV <lv> <mode>" line per held
-// resource lock (lvmlockd's sanlock lock dump; the lease name is what
-// the supervisor exports as NODE_NAME, i.e. the Kubernetes node name,
-// so owner lines are attributable to nodes without a second mapping).
-// Lines other than an Owner line, "Owner none" placeholders and
-// unparsable ids are dropped: a misread dump must not fake a phantom
-// lease, and the caller treats "no phantoms" as the safe direction
-// (same posture as parseSanlockStatusLockspaceIDs).
-func parseLockctlLeaseOwners(dump string) (owners []string, ids []int) {
-	for _, line := range strings.Split(dump, "\n") {
-		f := strings.Fields(line)
-		// "Owner <name> host_id <id> ..." - the name never contains
-		// whitespace (it is a hostname-derived lease name), so field
-		// positions are stable.
-		if len(f) < 4 || f[0] != "Owner" || f[2] != "host_id" {
-			continue
-		}
-		id, err := strconv.Atoi(f[3])
-		if err != nil || f[1] == "none" {
-			continue
-		}
-		owners = append(owners, f[1])
-		ids = append(ids, id)
-	}
-	return owners, ids
-}
-
-// ownsForeignIDLease answers whether the dump shows a live lease
-// owned by THIS node (lease name == config.LocalNodeName) under a
-// host_id other than the reserved one - the issue #637 phantom.  This
-// is deliberately not "any lease under an id no reservation matches":
-// foreign nodes' leases are theirs to heal (file header), and their
-// presence here is not evidence that deleting THIS pod helps them.
-func ownsForeignIDLease(dump string, hostID int) bool {
-	owners, ids := parseLockctlLeaseOwners(dump)
-	for i, owner := range owners {
-		if owner == config.LocalNodeName && ids[i] != hostID {
-			return true
-		}
-	}
-	return false
-}
+// staleSignature renders the mismatching registrations of one pass
+// (the #351 "stale" verdict, "<lockspace>=<id>" entries) into a
+// comparable signature.  Two consecutive mismatching passes with the
+// SAME signature across an acted restart mean the daemon did not give
+// a single registration up - the file header's phantom evidence.
+func staleSignature(stale []string) string { return strings.Join(stale, ",") }
 
 // escalationWarrantsLockdDelete decides whether this mismatching pass
 // escalates to deleting the lockd pod, and for what reason (recorded
 // on the metric/event trail).  "" means no escalation this pass.
-//
-// Trigger A is the streak: at least hostIDForceLockdAfterRestarts
-// restarts that ACTED have gone by with the mismatch standing.
-// Trigger B is the phantom: the daemon's own lease dump already names
-// this node under a foreign id - the direct #637 evidence, escalated
-// after a single acted restart (the restart is what proves the pair
-// is ours and the mismatch is real).  Both require sawStackRestart,
-// so a host-managed stack (docs/1 adoption mode, where the lockd pod
-// merely stands by and never holds the leases) is never churned.
-func (p *HostProvisioner) escalationWarrantsLockdDelete(logger logr.Logger) string {
+// `stale` is the pass's mismatching registrations (non-empty - the
+// caller only asks on a mismatch).
+func (p *HostProvisioner) escalationWarrantsLockdDelete(stale []string, logger logr.Logger) string {
 	if p.deleteLockdPod == nil || !p.sawStackRestart {
 		return ""
 	}
+	sig := staleSignature(stale)
+	if p.mismatchStreak >= 1 && sig == p.lastStaleSig {
+		// An acted restart changed NOTHING: the same lockspaces are
+		// still registered under the same foreign ids.
+		logger.Info("the lock stack restart did not change the stale registrations; escalating to a lockd pod delete",
+			"registrations", sig)
+		return "stale-registration"
+	}
 	if p.mismatchStreak >= hostIDForceLockdAfterRestarts {
 		return "restart-streak"
-	}
-	if p.mismatchStreak >= 1 && p.leaseDump != nil {
-		dump, err := p.leaseDump()
-		if err != nil {
-			// Cannot tell is not permission to churn the lock stack;
-			// the streak trigger still carries the situation.
-			logger.Info("could not query the lease dump for the phantom-lease check; will retry",
-				"error", err.Error())
-			return ""
-		}
-		if ownsForeignIDLease(dump, p.hostID) {
-			return "phantom-lease"
-		}
 	}
 	return ""
 }

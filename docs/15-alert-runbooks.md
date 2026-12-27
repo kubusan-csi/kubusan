@@ -703,12 +703,14 @@ under one id and claimed under another - the split shared-VG shape
 of issue #351 (takeover stalls, D-state cascades), which is why
 this is `critical` even though the driver is fighting it. On
 KubuSAN-managed daemons the driver escalates on its own: it restarts
-the lock stack with a doubling backoff and, when that does not
-converge (a streak, or its lease dump already names this node under
-a foreign id - the issue #637 phantom), it deletes THIS node's
-kubusan-lockd pod so the DaemonSet re-runs the stack and the lease
-keeper re-registers under the reserved id (event
-`HostIDLockdPodDeleted`, metric reason `lockd-pod`). A row standing
+the lock stack with a doubling backoff and, when an acted restart
+changes nothing - the same lockspaces still registered under the same
+foreign ids in `sanlock client status` (exactly the ids live lease
+renewals are written under) - or a restart streak passes without
+agreement, it deletes THIS node's kubusan-lockd pod so the DaemonSet
+re-runs the stack and the lease keeper re-registers under the
+reserved id (event `HostIDLockdPodDeleted`, metric reason
+`lockd-pod`). A row standing
 15+ minutes therefore usually means a host-managed stack the driver
 never signals, or a re-key the escalation cannot reach (below).
 
