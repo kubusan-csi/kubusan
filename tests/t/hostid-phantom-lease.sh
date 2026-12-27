@@ -126,10 +126,12 @@ mismatch_gauge() { # <node> -> the gauge line when set, empty when not
 }
 
 event_line() { # <reason> <substring> -> newest matching event line or empty
+    # NB the trailing `|| true`: a no-match grep would fail the pipeline
+    # (pipefail) and errexit-kill the CALLER's assignment.
     kubectl --namespace kubusan-system get events --request-timeout=20s \
         --field-selector "reason=$1" --no-headers \
         -o custom-columns=TS:.lastTimestamp,OBJ:.involvedObject.name,MSG:.message 2> /dev/null |
-        grep -F -- "$2" | sort | tail -n 1
+        { grep -F -- "$2" || true; } | sort | tail -n 1
 }
 
 writer_ticks() { # <pod> -> the counter value the writer last synced
