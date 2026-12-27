@@ -137,9 +137,24 @@ writer_restarts() { # <pod> -> restartCount
 }
 
 cleanup() {
-    # Idempotent teardown regardless of where the test bailed out.
+    # Idempotent teardown regardless of where the test bailed out.  The
+    # cascade is ORDERED and WAITED: pvc first (the normal path deletes
+    # the PV and releases the Volume CR through the controllers); only a
+    # PV that outlives a gone claim by minutes gets deleted by hand,
+    # and the suite's leak check runs strictly after everything is
+    # actually gone (the controller pass cadence is seconds, the leak
+    # check does not wait).
     kubectl delete pod "$writer_a" "$writer_b" --ignore-not-found --wait=false > /dev/null 2>&1 || true
     kubectl delete pvc "$pvc_a" "$pvc_b" --ignore-not-found --wait=false > /dev/null 2>&1 || true
+    ksan-poll 5 36 \
+        "[[ -z \"\$( kubectl get pvc '$pvc_a' '$pvc_b' --ignore-not-found 2> /dev/null )\" ]]" > /dev/null || true
+    ksan-poll 5 36 \
+        "[[ -z \"\$( kubectl get pv --no-headers -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.name 2> /dev/null | awk -v a='$pvc_a' -v b='$pvc_b' '\$2 == a || \$2 == b' )\" ]]" > /dev/null || true
+    for pv in $( kubectl get pv --no-headers \
+            -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.name 2> /dev/null |
+            awk -v a="$pvc_a" -v b="$pvc_b" '$2 == a || $2 == b { print $1 }' ); do
+        kubectl delete pv "$pv" --ignore-not-found --wait=true > /dev/null 2>&1 || true
+    done
 }
 trap cleanup EXIT
 
@@ -209,7 +224,10 @@ id_c="$( cm_id "$node_c" )"
     fail "reservations are not distinct: $ids_before"
 
 # free id for the shuffle: lowest positive integer no node claims
-free_id="$( comm -13 <( cm_ids | sed 's/.*=//' | sort -n -u ) <( seq 1 50 ) | head -n 1 )"
+free_id=
+for (( cand = 1; cand <= 50; cand++ )); do
+    cm_ids | grep -q "=${cand}\$" || { free_id=$cand; break; }
+done
 [[ -n "$free_id" ]] || fail "no free host_id found in 1..50"
 
 # B's daemon must know the lockspace under id_b_orig (registration)
