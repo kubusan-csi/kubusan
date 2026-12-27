@@ -115,14 +115,14 @@ wait_kmaint_event() {
         fail "event $2 on kmaint $1 has type ${line##* }, expected $3"
 }
 
-# Usage: volume_field <jsonpath>   (the test's own Volume CR)
-volume_field() {
+# The raw claim-queue order, one node per line (go-template, not the
+# JSON-array rendering jsonpath produces, so head/length/membership
+# parse cleanly).
+attach_queue() {
     kubectl get --namespace kubusan-system "volumes.kubusan.io" "$pv" \
-        -o "jsonpath=$1" --request-timeout=20s
+        -o go-template='{{range .spec.attachToNodes}}{{.}}{{"\n"}}{{end}}' \
+        --request-timeout=20s
 }
-
-# The raw claim-queue order (space-separated, exactly as stored).
-attach_queue() { volume_field '{.spec.attachToNodes}'; }
 
 pool_active_on() {
     kubectl get --namespace kubusan-system thinpoollv "$pv" \
@@ -198,7 +198,7 @@ ksan-wait-for-pod-to-start-running 120 test-pod-c
 ksan-stage 'Steady state: activation on the source, all three readers reading...'
 ksan-poll 2 150 "[[ \"\$( pool_active_on 2> /dev/null )\" == \"$node_a\" ]]" ||
     fail "thin pool $pv never activated on the first-attaching node $node_a (found: $( pool_active_on 2> /dev/null || echo unreadable))"
-ksan-poll 2 60 "[ \"\$( attach_queue 2> /dev/null | awk '{print \$1}' )\" == \"$node_a\" ]" ||
+ksan-poll 2 60 "[ \"\$( attach_queue 2> /dev/null | head -n 1 )\" == \"$node_a\" ]" ||
     fail "claim queue does not start with the source: [$( attach_queue 2> /dev/null )]"
 sleep 10
 for p in test-pod-a test-pod-b test-pod-c; do
@@ -231,19 +231,19 @@ wait_kmaint_event "$cr" MaintenanceBlockedVolumesInUse Warning 60
 
 ksan-stage 'Case 1: the initiator arms the claim queue for the target (inertly while the owner is pinned)...'
 wait_kmaint_event "$cr" MaintenanceRelocationInitiated Normal 60
-ksan-poll 2 60 "[ \"\$( attach_queue 2> /dev/null | awk '{print \$1}' )\" == \"$node_c\" ]" ||
+ksan-poll 2 60 "[ \"\$( attach_queue 2> /dev/null | head -n 1 )\" == \"$node_c\" ]" ||
     fail "the claim queue was not armed for $node_c: [$( attach_queue 2> /dev/null )]"
 # The entry SET is untouched (reorder only, issue #629): all three
 # consumers are still in the queue, and the activation, the source's
 # attachment and every reader are undisturbed.
 queue="$( attach_queue )"
 for n in "$node_a" "$node_b" "$node_c"; do
-    [[ " $queue " == *" $n "* ]] ||
-        fail "arming must not drop queue entries: [$queue] misses $n"
+    grep -Fxq "$n" <<<"$queue" ||
+        fail "arming must not drop queue entries: [$( tr '\n' ' ' <<<"$queue" )] misses $n"
 done
-assert_eq 'queue length' 3 "$( attach_queue | wc -w )"
+assert_eq 'queue length' 3 "$( wc -l <<<"$queue" )"
 assert_eq 'activation still on the pinned owner' "$node_a" "$( pool_active_on )"
-[[ "$( volume_field '{.spec.attachToNodes}' )" == *"$node_a"* ]] ||
+grep -Fxq "$node_a" <<<"$queue" ||
     fail "the source's own attach entry was removed during Blocked (only CSI staging may remove entries)"
 for p in test-pod-a test-pod-b test-pod-c; do
     assert_reader_progressing "$p" 15
