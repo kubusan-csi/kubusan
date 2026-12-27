@@ -348,6 +348,7 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 			s.eventf(targets[vg], corev1.EventTypeWarning, EventReasonLockspaceStartFailed,
 				"lvmlockd lockspace for VG %s on node %s is no longer started (lvmlockd restarted or lockspace stopped?): %s",
 				vg, config.LocalNodeName, combined)
+			lockdMetrics.recordLockspaceStartFailure(vg)
 			continue
 		}
 		if s.skipped[vg] {
@@ -395,6 +396,7 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 			s.eventf(targets[vg], corev1.EventTypeWarning, EventReasonLockspaceStartFailed,
 				"lvmlockd lockspace for VG %s on node %s was still waiting on sanlock (lease takeover?) when its takeover-sized window expired: %s; check shared storage latency and LVM scan noise on this node",
 				vg, config.LocalNodeName, combined)
+			lockdMetrics.recordLockspaceStartFailure(vg)
 			continue
 		}
 		hint := lockspaceFailureHint(string(output.Combined))
@@ -403,6 +405,7 @@ func (s *LockspaceStarter) pass(ctx context.Context, logger logr.Logger) error {
 		s.eventf(targets[vg], corev1.EventTypeWarning, EventReasonLockspaceStartFailed,
 			"could not start lvmlockd lockspace for VG %s on node %s: %s; %s",
 			vg, config.LocalNodeName, combined, hint)
+		lockdMetrics.recordLockspaceStartFailure(vg)
 	}
 	return nil
 }

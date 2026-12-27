@@ -428,8 +428,16 @@ func syncServerState(ctx context.Context) error {
 	return syncBlockdevState(ctx, qsd)
 }
 
-// Returns success only once the server is serving the export.
-func StartExport(ctx context.Context, export string, devicePathOnHost string) (string, error) {
+// Returns success only once the server is serving the export.  Every
+// failed attempt is counted on kubusan_nbd_export_start_failures_total
+// (issue #484 alert wave 2) - volumes waiting on the export stay
+// unattached while these accumulate.
+func StartExport(ctx context.Context, export string, devicePathOnHost string) (uri string, err error) {
+	defer func() {
+		if err != nil {
+			RecordExportStartFailure()
+		}
+	}()
 	qsd, err := connectQmp(ctx)
 	if err != nil {
 		return "", err

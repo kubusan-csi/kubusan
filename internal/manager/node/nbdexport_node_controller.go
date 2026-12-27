@@ -171,6 +171,13 @@ func (r *NBDExportNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	export := &v1alpha1.NBDExport{}
 	if err := r.Get(ctx, req.NamespacedName, export); err != nil {
+		// The degraded gauge is verdict-owned: a GONE CR can never be
+		// degraded, and this is the pass that forgets its row (delete
+		// is idempotent).  A transient read error keeps the row - the
+		// verdict still stands until proven otherwise.
+		if client.IgnoreNotFound(err) == nil {
+			nbd.RecordExportDegraded(req.Name, false)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -226,6 +233,10 @@ func (r *NBDExportNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if len(export.Spec.Clients) > 0 {
 		log.Info("Checking NBD export status")
 		if err := nbd.CheckExportHealth(ctx, export.Spec.Export); err != nil {
+			// Mirror the verdict onto the metric surface (issue #484
+			// wave 2): a serving export whose health check failed is
+			// exactly what the degraded gauge pins while it stands.
+			nbd.RecordExportDegraded(export.Name, true)
 			// Don't check prior state of condition["available"],
 			// because this Reason takes priority even if the
 			// export had already started clean shutdown
@@ -242,6 +253,8 @@ func (r *NBDExportNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			}
 			return ctrl.Result{}, err
 		}
+		// Health confirmed: unpin the row (idempotent delete).
+		nbd.RecordExportDegraded(export.Name, false)
 	}
 
 	return ctrl.Result{}, nil

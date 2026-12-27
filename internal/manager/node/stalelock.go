@@ -230,6 +230,7 @@ func (r *KubuSanStorageNodeReconciler) healStaleLockspaces(
 			forbidden = true
 			if triggered {
 				r.eventf(cr, corev1.EventTypeWarning, EventReasonStaleLockspaceRefused, "%s", blocked)
+				lockdMetrics.recordStaleLockspaceRefusal()
 			}
 			continue
 		}
@@ -242,6 +243,7 @@ func (r *KubuSanStorageNodeReconciler) healStaleLockspaces(
 				blocked = fmt.Sprintf("the registered lockspace %s on node %s is a live volume group (readable here): not a stale ghost - not clearing it",
 					name, config.LocalNodeName)
 				r.eventf(cr, corev1.EventTypeWarning, EventReasonStaleLockspaceRefused, "%s", blocked)
+				lockdMetrics.recordStaleLockspaceRefusal()
 			}
 			forbidden = true
 			continue
@@ -252,6 +254,7 @@ func (r *KubuSanStorageNodeReconciler) healStaleLockspaces(
 			forbidden = true
 			if triggered {
 				r.eventf(cr, corev1.EventTypeWarning, EventReasonStaleLockspaceRefused, "%s", blocked)
+				lockdMetrics.recordStaleLockspaceRefusal()
 			}
 			continue
 		}
@@ -264,6 +267,7 @@ func (r *KubuSanStorageNodeReconciler) healStaleLockspaces(
 			forbidden = true
 			if triggered {
 				r.eventf(cr, corev1.EventTypeWarning, EventReasonStaleLockspaceRefused, "%s", blocked)
+				lockdMetrics.recordStaleLockspaceRefusal()
 			}
 			continue
 		}
@@ -278,6 +282,7 @@ func (r *KubuSanStorageNodeReconciler) healStaleLockspaces(
 		if err := r.clearStaleVG(name); err != nil {
 			blocked = fmt.Sprintf("clearing the stale lockspace %s on node %s failed: %s", name, config.LocalNodeName, err)
 			r.eventf(cr, corev1.EventTypeWarning, EventReasonStaleLockspaceClearFailed, "%s", blocked)
+			lockdMetrics.recordStaleLockspaceClearFailure()
 			logger.Error(err, "stale-lockspace clear failed; the next setup pass will retry it", "vg", name)
 			continue
 		}
@@ -286,6 +291,7 @@ func (r *KubuSanStorageNodeReconciler) healStaleLockspaces(
 		r.eventf(cr, corev1.EventTypeNormal, EventReasonStaleLockspaceCleared,
 			"cleared the stale lockspace of ghost VG %s on node %s (lvmlockctl --drop, removed the stale /etc/lvm/devices/%s and the %s dm device, re-checked the daemon's dump): its dead lease carrier poisoned lvmlockd's global lock (issue #491)",
 			name, config.LocalNodeName, name, strings.Join(staleLockDmNames(name), "/"))
+		lockdMetrics.recordStaleLockspaceClear()
 	}
 	return cleared, blocked, forbidden
 }
@@ -362,6 +368,7 @@ func (r *KubuSanStorageNodeReconciler) healAndRetryVerb(ctx context.Context,
 	r.eventf(cr, corev1.EventTypeNormal, EventReasonStaleLockspaceLockStackRestart,
 		"the global lock still failed on node %s after the stale-lockspace sweep%s, so the KubuSAN lock stack was restarted; %s retries on the next setup pass (issue #491)",
 		config.LocalNodeName, clearedPhrase(cleared), args[0])
+	lockdMetrics.recordLockStackRestart(lockStackRestartStaleLockspace)
 	if blocked != "" {
 		// A clear that failed (post-verification residual): say so in
 		// the failure too, so the operator sees WHICH ghost resisted.
