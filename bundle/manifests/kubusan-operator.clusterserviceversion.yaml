@@ -707,6 +707,12 @@ spec:
           verbs:
           - create
           - patch
+        - apiGroups:
+          - ''
+          resources:
+          - pods
+          verbs:
+          - delete
         - *id005
         - *id006
         - *id007

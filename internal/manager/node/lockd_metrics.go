@@ -37,6 +37,12 @@ const (
 	// lock still refused verbs, so a fresh daemon pair became the cure
 	// (stalelock.go).
 	lockStackRestartStaleLockspace = "stale-lockspace"
+	// lockStackRestartLockdPod labels the issue #637 escalation: the
+	// host_id mismatch survived the pair restarts, so this node's
+	// kubusan-lockd pod was deleted and the DaemonSet re-ran the
+	// whole stack - a fresh pair is a lock-stack restart seen from
+	// the API side, which is why it counts here (lockdpod.go).
+	lockStackRestartLockdPod = "lockd-pod"
 )
 
 // lockdMetricsRecorder holds the fixed lock-stack metric set;
@@ -79,11 +85,11 @@ func newLockdMetricsRecorder() *lockdMetricsRecorder {
 		}, nodeOnly),
 		lockStackRestarts: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: blockIONamespace, Name: "lock_stack_restarts_total",
-			Help: "Times this node's KubuSAN-managed lvmlockd/sanlock pair was restarted by the driver (reason: hostid-mismatch after a host_id re-key, stale-lockspace after the issue #491 global-lock escalation). Every restart briefly releases this node's leases until the lockd keeper re-takes them.",
+			Help: "Times this node's KubuSAN-managed lvmlockd/sanlock pair was restarted by the driver (reason: hostid-mismatch after a host_id re-key, stale-lockspace after the issue #491 global-lock escalation, lockd-pod after the issue #637 escalation that deleted this node's lockd pod to force re-registration under the reserved id). Every restart briefly releases this node's leases until the lockd keeper re-takes them.",
 		}, []string{thinPoolLabelNode, "reason"}),
 		hostIDMismatch: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: blockIONamespace, Name: "host_id_mismatch",
-			Help: "1 while the running sanlock daemon on this node holds lockspace registrations under a host_id other than the one reserved for the node (split renewal/claim ids, issue #351); the row exists only while a mismatch verdict stands. On KubuSAN-managed daemons the driver self-heals by restarting the lock stack; a persistent row means the mismatch survives that (usually a host-managed stack the driver never signals).",
+			Help: "1 while the running sanlock daemon on this node holds lockspace registrations under a host_id other than the one reserved for the node (split renewal/claim ids, issue #351); the row exists only while a mismatch verdict stands. On KubuSAN-managed daemons the driver self-heals by restarting the lock stack and, when that does not converge, by deleting this node's lockd pod (issue #637); a persistent row means a host-managed stack the driver never signals.",
 		}, nodeOnly),
 	}
 }
