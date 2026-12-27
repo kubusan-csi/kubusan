@@ -107,6 +107,32 @@ func createBoundVolume(t *testing.T, ctx context.Context, name, vgName, binding 
 	setVolumeAttachments(t, ctx, vol, nodes)
 }
 
+// setVolumeSpecAttach stamps spec.attachToNodes - the CSI staging
+// list, whose ORDER is the claim queue the node-side election
+// follows (issue #629).  Unlike setVolumeAttachments (the status
+// half), this is the input the maintenance initiator writes.
+func setVolumeSpecAttach(t *testing.T, ctx context.Context, name string, nodes ...string) {
+	t.Helper()
+	fresh := &v1alpha1.Volume{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: name}, fresh); err != nil {
+		t.Fatalf("get Volume %s: %v", name, err)
+	}
+	fresh.Spec.AttachToNodes = nodes
+	if err := apiClient.Update(ctx, fresh); err != nil {
+		t.Fatalf("stamp spec.attachToNodes %v on Volume %s: %v", nodes, name, err)
+	}
+}
+
+// getVolumeSpecAttach reads back the raw claim-queue order.
+func getVolumeSpecAttach(t *testing.T, ctx context.Context, name string) []string {
+	t.Helper()
+	fresh := &v1alpha1.Volume{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: name}, fresh); err != nil {
+		t.Fatalf("get Volume %s: %v", name, err)
+	}
+	return fresh.Spec.AttachToNodes
+}
+
 // requireExactlyOne asserts the FakeRecorder drain produced exactly
 // one event of the given type and reason (format "Type Reason
 // Message"); every event belongs to a condition transition, so test
@@ -555,12 +581,15 @@ func TestNodeMaintenanceEvictHonorsDisruptionBudget(t *testing.T) {
 	requireEvent(t, events, "Warning", "MaintenanceBlockedByDisruptionBudget")
 }
 
-// The honest MVP boundary for Rebalance (docs/14 "MVP boundary"):
-// with no local mount left but remote consumers, the handoff toward
-// the CHOSEN destination cannot be initiated cluster-side - the CR
-// advances to the boundary and parks Blocked (reason
-// RelocationHandoffUnavailable), then converges normally once the
-// activation leaves the node (re-attach-driven).
+// The one park the issue #629 initiator cannot arm its way out of:
+// remote consumers exist, but the chosen target is not among them -
+// activation only lands where a workload attaches, and fabricating
+// the target's attach entry is out of the question (attach entries
+// are the CSI writers' single-writer truth, and the issue #44 sweep
+// would reclaim a fabricated one).  The CR parks Blocked (reason
+// RelocationHandoffUnavailable) naming the re-attach that would
+// resume it, then converges normally once the activation leaves the
+// node (re-attach-driven).
 func TestNodeMaintenanceRebalanceBlocksBeforeRelocate(t *testing.T) {
 	ctx := context.Background()
 	const src, dst = "rebal-w1", "rebal-w2"
@@ -568,7 +597,8 @@ func TestNodeMaintenanceRebalanceBlocksBeforeRelocate(t *testing.T) {
 	createNodeObject(t, ctx, dst)
 	createActivePool(t, ctx, "rebal-pool", "vg-rebal", src)
 	// Consumers are remote only: no blocker on src, activation still
-	// on src, destination is the CR's chosen rebal-w2.
+	// on src, destination is the CR's chosen rebal-w2 - which is NOT
+	// one of those consumers.
 	createBoundVolume(t, ctx, "rebal-pool", "vg-rebal", "default/rebal-claim", "rebal-w3")
 
 	cr := createMaintenance(t, ctx, "rebal-op", v1alpha1.KubuSanNodeMaintenanceSpec{
@@ -593,11 +623,25 @@ func TestNodeMaintenanceRebalanceBlocksBeforeRelocate(t *testing.T) {
 		!strings.Contains(cond.Message, "rebal-pool") || !strings.Contains(cond.Message, dst) {
 		t.Fatalf("Blocked condition = %+v", cond)
 	}
+	if !strings.Contains(cond.Message, "re-attach") {
+		t.Errorf("park message %q must name the re-attach that resumes the operation", cond.Message)
+	}
 	if len(got.Status.Targets) != 1 || got.Status.Targets[0].State != v1alpha1.MaintenanceTargetHandoff {
 		t.Errorf("targets = %+v, want the pool observed as Handoff", got.Status.Targets)
 	}
+	// The initiation only re-orders entries that exist; a target
+	// without an entry leaves the Volume untouched (fabrication is
+	// the forbidden move, not the unfilled one).
+	if len(getVolumeSpecAttach(t, ctx, "rebal-pool")) != 0 {
+		t.Errorf("the initiator must not fabricate a spec.attachToNodes entry for a non-consumer target")
+	}
 	events := drainEvents(t, rec)
 	requireEvent(t, events, "Warning", "MaintenanceBlockedRelocationHandoff")
+	for _, e := range events {
+		if strings.Contains(e, "MaintenanceRelocationInitiated") {
+			t.Errorf("no arming event may fire for a target that is not a consumer: %v", events)
+		}
+	}
 
 	// The gap is resumable: when the activation leaves the node
 	// (here: the consumers detach and the node side deactivates),
@@ -618,4 +662,127 @@ func TestNodeMaintenanceRebalanceBlocksBeforeRelocate(t *testing.T) {
 	}
 	events = drainEvents(t, rec)
 	requireEvent(t, events, "Normal", "MaintenanceResumed")
+}
+
+// The issue #629 cluster-side relocation initiator: a Rebalance CR
+// arms each claimed pool's CLAIM QUEUE for its target node - the
+// order of Volume.spec.attachToNodes, which is exactly the input the
+// node-side election follows (the first interested node claims
+// activation; the status owner stays pinned to the head while it
+// remains attached).  envtest has no node managers, so the test
+// plays them: it performs the election's claim write (claim = queue
+// head) and the drain-handshake landing the way reconcileThin-
+// Attaching / reconcileThinDetaching do, and asserts every step the
+// initiator must NOT take (no claim writes, no fabricated entries).
+func TestNodeMaintenanceRebalanceInitiatesHandoff(t *testing.T) {
+	ctx := context.Background()
+	const src, dst, other = "rebal2-w1", "rebal2-w2", "rebal2-w3"
+	createNodeObject(t, ctx, src)
+	createNodeObject(t, ctx, dst)
+	createNodeObject(t, ctx, other)
+	createActivePool(t, ctx, "rebal2-pool", "vg-rebal2", src)
+	// status: remote consumer plus a live local mount on src (the
+	// in-use blocker); spec: CSI staging order - src attached first,
+	// which is why it holds activation.
+	createBoundVolume(t, ctx, "rebal2-pool", "vg-rebal2", "default/rebal2-claim", other, src)
+	setVolumeSpecAttach(t, ctx, "rebal2-pool", src, other, dst)
+
+	cr := createMaintenance(t, ctx, "rebal2-op", v1alpha1.KubuSanNodeMaintenanceSpec{
+		NodeName:   src,
+		Action:     v1alpha1.MaintenanceActionRebalance,
+		TargetNode: dst,
+		Pools:      []string{"rebal2-pool"},
+	})
+
+	rec := record.NewFakeRecorder(32)
+	r := maintenanceReconciler(rec)
+
+	// Pass 1: the source is still attached - Draining refuses
+	// (Blocked/VolumesInUse) AND the queue is armed.  The reorder is
+	// provably inert while the attached status owner is pinned to
+	// the head, so arming during Blocked is what makes the NEXT
+	// election - the one that hands the claim on when the source
+	// detaches - land on the chosen target without a race.
+	reconcileMaintOK(t, r, cr)
+	got := getMaint(t, ctx, cr.Name)
+	if got.Status.Phase != v1alpha1.MaintenancePhaseBlocked {
+		t.Fatalf("phase = %q, want Blocked (source still in use)", got.Status.Phase)
+	}
+	if cond := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.MaintenanceConditionBlocked); cond == nil ||
+		cond.Reason != "VolumesInUse" {
+		t.Fatalf("Blocked condition = %+v, want VolumesInUse", cond)
+	}
+	if q := getVolumeSpecAttach(t, ctx, "rebal2-pool"); len(q) != 3 || q[0] != dst || q[1] != src || q[2] != other {
+		t.Errorf("claim queue = %v, want the target armed at the head [%s %s %s]", q, dst, src, other)
+	}
+	events := drainEvents(t, rec)
+	requireEvent(t, events, "Warning", "MaintenanceBlockedVolumesInUse")
+	requireEvent(t, events, "Normal", "MaintenanceRelocationInitiated")
+
+	// Idempotent: re-asserting an armed queue writes nothing and
+	// fires nothing (the level-triggered shape, no event spam).
+	reconcileMaintOK(t, r, cr)
+	if again := drainEvents(t, rec); len(again) != 0 {
+		t.Errorf("a steady-state pass must be silent, got %v", again)
+	}
+
+	// The source unstages: its own kubelet removed the entry (the
+	// set shrinks, order preserved - the head stays the target).
+	// Nothing else happens node-side yet: the pool still reports
+	// activation on src.
+	vol := &v1alpha1.Volume{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: "rebal2-pool"}, vol); err != nil {
+		t.Fatalf("get volume: %v", err)
+	}
+	setVolumeAttachments(t, ctx, vol, []string{other})
+	setVolumeSpecAttach(t, ctx, "rebal2-pool", dst, other)
+
+	// The armed wait is NOT a park: the target is attached, the
+	// queue is armed, and the only remaining step belongs to the
+	// node side.  Blocked lifts (the in-use blocker is gone).
+	reconcileMaintOK(t, r, cr)
+	got = getMaint(t, ctx, cr.Name)
+	if got.Status.Phase != v1alpha1.MaintenancePhaseRelocating {
+		t.Fatalf("phase = %q, want Relocating (armed wait, no park for an attached target)", got.Status.Phase)
+	}
+	if cond := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.MaintenanceConditionBlocked); cond == nil ||
+		cond.Status != metav1.ConditionFalse {
+		t.Errorf("Blocked condition = %+v, want False once the blocker is gone", cond)
+	}
+	if len(got.Status.Targets) != 1 || got.Status.Targets[0].State != v1alpha1.MaintenanceTargetHandoff ||
+		got.Status.Targets[0].ActiveOnNode != src {
+		t.Errorf("targets = %+v, want the pool in Handoff still on %s", got.Status.Targets, src)
+	}
+	events = drainEvents(t, rec)
+	requireEvent(t, events, "Normal", "MaintenanceResumed")
+
+	// The node side does its half: the election runs on the armed
+	// queue (claim = nodes[0]) and the drain handshake lands the
+	// activation on the target.  The initiator never wrote either
+	// field itself.
+	pool := &v1alpha1.ThinPoolLv{}
+	if err := apiClient.Get(ctx, client.ObjectKey{Namespace: config.Namespace, Name: "rebal2-pool"}, pool); err != nil {
+		t.Fatalf("get pool: %v", err)
+	}
+	if pool.Spec.ActiveOnNode != "" {
+		t.Fatalf("the maintenance controller must never write pool claims, found %q", pool.Spec.ActiveOnNode)
+	}
+	pool.Spec.ActiveOnNode = dst
+	if err := apiClient.Update(ctx, pool); err != nil {
+		t.Fatalf("node-side claim write: %v", err)
+	}
+	setActivePoolNode(t, ctx, pool, dst)
+
+	reconcileMaintOK(t, r, cr)
+	got = getMaint(t, ctx, cr.Name)
+	if got.Status.Phase != v1alpha1.MaintenancePhaseDone {
+		t.Fatalf("phase = %q, want Done after the handoff landed on the target", got.Status.Phase)
+	}
+	if len(got.Status.Targets) != 1 || got.Status.Targets[0].State != v1alpha1.MaintenanceTargetDone ||
+		got.Status.Targets[0].ActiveOnNode != dst {
+		t.Errorf("targets = %+v, want Done on %s", got.Status.Targets, dst)
+	}
+	events = drainEvents(t, rec)
+	requireEvent(t, events, "Normal", "MaintenancePoolRelocated")
+	requireEvent(t, events, "Normal", "MaintenanceComplete")
 }

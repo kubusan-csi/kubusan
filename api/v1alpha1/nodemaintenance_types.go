@@ -17,10 +17,15 @@ import (
 //
 // MVP scope (docs/14 "MVP boundary"): the live-node paths only. The
 // controller gates and sequences EXISTING mechanisms - it never
-// bypasses detach or the drain handshake, never cordons (D3), and
-// never touches spec.attachToNodes. The dead-node force path and the
-// cluster-side activation-handoff hook for Rebalance are documented
-// gaps, not half-implementations.
+// bypasses detach or the drain handshake and never cordons (D3).
+// It never writes ThinPoolLv.spec.activeOnNode (rejected variant
+// D1(b)); the cluster-side relocation initiator of issue #629 works
+// through the node-side election's own input: it may RE-ORDER
+// Volume.spec.attachToNodes (the claim queue the election follows)
+// to put spec.targetNode first, but it never adds, removes or
+// fabricates an entry - attach entries stay the CSI writers' own.
+// The dead-node force path is a documented gap, not a
+// half-implementation.
 
 // MaintenanceAction selects the operation. Evacuate gets every KubuSAN
 // workload off the node; activation relocates wherever the workloads
@@ -113,10 +118,12 @@ const (
 	// the source node (re-attached elsewhere, or cleanly deactivated).
 	MaintenanceTargetDone MaintenanceTargetState = "Done"
 
-	// MaintenanceTargetBlocked: the pool needs an ACTIVELY initiated
-	// handoff the cluster side cannot yet request (the Rebalance
-	// relocation gap of docs/14 "MVP boundary"); it resumes when the
-	// gap closes or the operator resolves it.
+	// MaintenanceTargetBlocked: the pool needs its activation handoff
+	// toward a chosen destination the initiator cannot arm for (the
+	// target is not a consumer of this pool - issue #629 narrowed
+	// the docs/14 "MVP boundary" gap to this case); it resumes when
+	// the target attaches and the CR re-arms, or the operator
+	// resolves it.
 	MaintenanceTargetBlocked MaintenanceTargetState = "Blocked"
 )
 
@@ -144,6 +151,13 @@ type KubuSanNodeMaintenanceSpec struct {
 	// Rebalance: the explicit destination node. Evacuate: an optional
 	// preference only - activation lands wherever the workload
 	// re-attaches, the field is recorded, never guessed against.
+	// Either way, when the target is a consumer of a claimed pool's
+	// Volume, the controller keeps that node at the head of the
+	// Volume's spec.attachToNodes (the claim queue the node-side
+	// election follows, issue #629), so the drain handshake lands
+	// the activation there; a target that is not yet a consumer is
+	// reported as a resumable blocker, never fabricated into the
+	// list.
 	// + This rule must permit RFC 1123 DNS subdomain names.
 	// +kubebuilder:validation:XValidation:rule=oldSelf==self
 	// +kubebuilder:validation:MaxLength=253

@@ -46,15 +46,33 @@ import (
 //
 // MVP boundary (docs/14 "MVP boundary", reported honestly):
 //
-//   - Relocation initiation hook: none exists cluster-side, by
-//     design ("never stolen ActiveOnNode from a live owner except
-//     through the handshake itself"; the only existing initiator is
-//     the node-side election on attach change).  Evacuate converges
-//     through that election.  Rebalance - a CHOSEN destination while
-//     consumers stay remote - cannot be requested from the cluster
-//     side yet: the CR advances to the Relocating boundary and parks
-//     there Blocked with reason RelocationHandoffUnavailable instead
-//     of inventing a second claim path.
+//   - Relocation initiation (issue #629): the drain handshake's
+//     only EXECUTOR remains the node-side election, and its input is
+//     the Volume's attach ORDER - spec.attachToNodes is the claim
+//     queue ("the ThinPoolLv plans to activate the first returned
+//     node", thinpoollv.InterestedNodes; the status owner is pinned
+//     to the head while it stays attached, pinActivationOwnerNode).
+//     The cluster-side initiator therefore ARMS that queue instead
+//     of writing claims: it moves spec.targetNode to the head of the
+//     claimed pool Volumes' spec.attachToNodes, and it never adds,
+//     removes or fabricates an entry (attach is each node's own
+//     single-writer truth - a fabricated entry would be swept as a
+//     wedge by the issue #44 stale-attach sweep, and only CSI
+//     staging may write entries).  Writing spec.activeOnNode from
+//     here remains the rejected variant D1(b): it would race the
+//     election and bypass the handshake.
+//     While the source node is itself still attached the reorder is
+//     inert (the owner pin outranks queue order - the in-use guard
+//     blocks anyway), so arming during Blocked is safe and makes the
+//     election land the handoff on the CHOSEN target the moment the
+//     source's last attach entry goes away.  For a pool whose source
+//     already detached, the reorder IS the initiation event: it
+//     wakes the node managers, whose election then moves the claim
+//     to the target through the drain handshake.  A pool the target
+//     is not a consumer of cannot be armed (that would be
+//     fabrication): it parks Blocked with reason
+//     RelocationHandoffUnavailable, and the message names the
+//     re-attach on the target that lets the initiator take over.
 //   - Dead-node force path (assumptions.nodeFenced): refused at
 //     validation (ForcedPathNotImplemented).  The forced-takeover
 //     building block exists on the NODE side (kubusan.io/force-activate
@@ -232,6 +250,29 @@ func (r *NodeMaintenanceReconciler) advance(ctx context.Context, cr, desired *v1
 		desired.Status.Targets = targets
 	}
 
+	// --- Rebalance initiation (issue #629): arm the claim queue ---
+	// Runs before the Draining gate.  While the source node is still
+	// attached the reorder is provably inert: the node-side election
+	// pins the attached status owner to the head of the queue no
+	// matter what the raw order says.  What it buys is the
+	// deterministic landing point: the very election that hands the
+	// claim on when the source's last attach entry goes away
+	// (volume_node_controller's detach branch, or any consumer's
+	// attach pass) claims nodes[0] = the chosen target, and the
+	// drain handshake executes the move.  For a source that already
+	// detached, the reorder is itself the wake-up event that lets
+	// those elections run at all.  Evacuate with targetNode set
+	// (the optional preference, docs/14) arms the same way: a
+	// preference the CR may act on is not a preference it guesses
+	// against - activation still lands wherever a workload attaches,
+	// the arm only decides which attachment the election reads
+	// first.
+	if cr.Spec.TargetNode != "" {
+		if err := r.initiateRelocation(ctx, cr, desired); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// --- Draining: the per-node in-use guard (docs/14) ---
 	blockers, err := collectInUseBlockers(ctx, r.Client, "", cr.Spec.NodeName)
 	if err != nil {
@@ -374,6 +415,79 @@ func (r *NodeMaintenanceReconciler) validate(ctx context.Context, cr *v1alpha1.K
 	return "", "", targets, nil
 }
 
+// initiateRelocation arms every claimed pool's claim queue for
+// cr.Spec.TargetNode: it moves the target to the head of the pool
+// Volume's spec.attachToNodes, the order the node-side election
+// already follows ("Order matters; the ThinPoolLv plans to activate
+// the first returned node").  This is the cluster-side relocation
+// initiator of issue #629 - the honest shape of the "election-
+// compatible preferred activation node" input from docs/14 "MVP
+// boundary": it feeds the EXISTING election instead of inventing a
+// second claim path, and it never writes ThinPoolLv.spec.activeOnNode
+// (rejected variant D1(b)).
+//
+// The entry set is left exactly as CSI staging wrote it: an entry is
+// only ever reordered, never added or removed.  Fabricating the
+// target's entry would lie about attach (activation only lands where
+// a workload attaches), and the issue #44 stale-attach sweep would
+// reclaim the fabricated entry the moment the export opens nothing,
+// flipping the pool back off the target behind the CR's back.  A pool
+// the target is not (yet) a consumer of is therefore simply not
+// armed; relocate() reports that gap honestly.
+//
+// Writes happen only when the order actually changes, so the audit
+// event (MaintenanceRelocationInitiated, Normal) fires exactly once
+// per real re-arm, and a node-manager staging write racing the reorder
+// costs nothing but a retry on the next bounded pass (the level-
+// triggered re-assertion is what keeps the queue armed while the CR
+// is non-terminal).
+func (r *NodeMaintenanceReconciler) initiateRelocation(ctx context.Context, cr, desired *v1alpha1.KubuSanNodeMaintenance) error {
+	target := cr.Spec.TargetNode
+	logger := log.FromContext(ctx)
+
+	for i := range desired.Status.Targets {
+		t := &desired.Status.Targets[i]
+		if t.State == v1alpha1.MaintenanceTargetDone {
+			continue // a pool that already left the node needs no queue
+		}
+		var vol v1alpha1.Volume
+		if err := r.Get(ctx, types.NamespacedName{Name: t.Pool, Namespace: config.Namespace}, &vol); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue // the pool is going away; observePool reports Done
+			}
+			return err
+		}
+		attach := vol.Spec.AttachToNodes
+		if len(attach) == 0 || attach[0] == target || !slices.Contains(attach, target) {
+			continue // already armed, or the target is not a consumer (see above)
+		}
+		ordered := make([]string, 0, len(attach))
+		ordered = append(ordered, target)
+		for _, n := range attach {
+			if n != target {
+				ordered = append(ordered, n)
+			}
+		}
+		vol.Spec.AttachToNodes = ordered
+		if err := r.Update(ctx, &vol); err != nil {
+			if apierrors.IsConflict(err) {
+				// A node manager staged/unstaged concurrently; the
+				// next pass re-asserts against fresh state.
+				return nil
+			}
+			return err
+		}
+		logger.Info("relocation initiated: pool claim queue ordered for the target node",
+			"pool", t.Pool, "targetNode", target, "queue", ordered)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(cr, corev1.EventTypeNormal, v1alpha1.EventReasonMaintenanceRelocationInitiated,
+				"pool %s: moved target node %s to the head of Volume %s's attach order (the claim queue the node-side election follows); activation lands on %s when node %q hands the claim on through the drain handshake",
+				t.Pool, target, vol.Name, target, cr.Spec.NodeName)
+		}
+	}
+	return nil
+}
+
 // blockForBlockers holds the operation in Blocked (resumable) with
 // the blocker report on status and the edge-triggered Warning event.
 // With evictionPolicy Evict it first asks the Eviction API (PDB-
@@ -510,17 +624,21 @@ func ownerKind(pod *corev1.Pod, kind string) bool {
 func (r *NodeMaintenanceReconciler) relocate(ctx context.Context, cr, desired *v1alpha1.KubuSanNodeMaintenance) (ctrl.Result, error) {
 	desired.Status.Phase = v1alpha1.MaintenancePhaseRelocating
 
-	// The relocation hook gap (package comment) is action-specific:
-	// Evacuate's destination is wherever the workloads re-attach, so
-	// the node-side election drives it; only a CHOSEN destination
-	// needs an initiator that does not exist cluster-side yet.
+	// The gap this phase can still park on is action-specific and,
+	// since issue #629, narrower: Rebalance pools whose target IS a
+	// consumer have been armed by initiateRelocation (advance), and
+	// the node-side election lands the handoff there - what remains
+	// here is the observable wait, not a missing hook.  Only a pool
+	// the target cannot take (target not attached to its Volume:
+	// arming it would mean fabricating an attach entry) parks
+	// Blocked.
 	rebalance := cr.Spec.Action == v1alpha1.MaintenanceActionRebalance
 
 	var gapPools []string
 	allDone := true
 	for i := range desired.Status.Targets {
 		target := &desired.Status.Targets[i]
-		state, activeOn, gap, err := r.observePool(ctx, cr.Spec.NodeName, target.Pool, rebalance)
+		state, activeOn, gap, err := r.observePool(ctx, cr.Spec.NodeName, cr.Spec.TargetNode, target.Pool, rebalance)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -533,19 +651,19 @@ func (r *NodeMaintenanceReconciler) relocate(ctx context.Context, cr, desired *v
 	}
 
 	if len(gapPools) > 0 {
-		// Blocked-before-Relocate (docs/14 "MVP boundary"): the pool
-		// needs an ACTIVELY initiated handoff toward the chosen
-		// destination while its consumers stay remote.  No cluster-
-		// side hook exists for that (inventing one would race the
-		// claim queue and the "never steal ActiveOnNode" invariant),
-		// so the CR parks here truthfully instead of forcing.
+		// Blocked-before-Relocate, the one move the initiator may
+		// not make (see initiateRelocation): activation only lands
+		// where a workload attaches, so a target that is not a
+		// consumer of the pool can only be reached by a re-attach
+		// the operator (or the workload's own placement) performs.
+		// The CR says exactly that instead of forcing or fabricating.
 		desired.Status.Phase = v1alpha1.MaintenancePhaseBlocked
 		meta.SetStatusCondition(&desired.Status.Conditions, metav1.Condition{
 			Type:   v1alpha1.MaintenanceConditionBlocked,
 			Status: metav1.ConditionTrue,
 			Reason: v1alpha1.MaintenanceReasonRelocationHandoffGaps,
-			Message: fmt.Sprintf("pool(s) %s still activate on node %q and need a handoff toward the chosen target %q; the cluster-side hook to initiate that handoff is not implemented in the MVP (docs/14 'MVP boundary') - activation moves only follow actual detach, so re-attaching the workloads on the target node relocates them through the drain handshake",
-				strings.Join(gapPools, ", "), cr.Spec.NodeName, cr.Spec.TargetNode),
+			Message: fmt.Sprintf("pool(s) %s still activate on node %q, and the chosen target %q is not a consumer of them (no entry in the volumes' spec.attachToNodes): activation only lands where a workload attaches, and the cluster-side initiator never fabricates attach entries (docs/14) - re-attach a workload of pool(s) %s on node %q and the maintenance arms the claim queue there, completing the move through the drain handshake",
+				strings.Join(gapPools, ", "), cr.Spec.NodeName, cr.Spec.TargetNode, strings.Join(gapPools, ", "), cr.Spec.TargetNode),
 			ObservedGeneration: cr.Generation,
 		})
 		return ctrl.Result{RequeueAfter: nodeMaintenanceRequeue}, nil
@@ -588,13 +706,16 @@ func (r *NodeMaintenanceReconciler) relocate(ctx context.Context, cr, desired *v
 
 // observePool computes one target's sub-state from the pool's spec
 // and status plus its Volume (a thin pool is named after its volume).
-// The returned gap is the Rebalance relocation hook gap of the
-// package comment: the pool is still active on the node with no
-// local mount left, its consumers are remote, and the CR demands a
-// CHOSEN destination the node-side election does not know about.
-// Evacuate has no gap: its destination is wherever the workloads
-// re-attach, which is exactly what the election follows.
-func (r *NodeMaintenanceReconciler) observePool(ctx context.Context, nodeName, poolName string, rebalance bool) (v1alpha1.MaintenanceTargetState, string, bool, error) {
+// The returned gap is the one move the issue #629 initiator cannot
+// make for itself: the pool is still active on the source with no
+// local mount left, remote consumers exist, and the chosen target is
+// not among them - arming it would mean fabricating an attach entry.
+// When the target IS attached there is no gap: initiateRelocation has
+// already moved it to the head of the claim queue and the node-side
+// election lands the handoff there (the wait is observable, not a
+// park).  Evacuate has no gap either: its destination is wherever the
+// workloads re-attach, which is exactly what the election follows.
+func (r *NodeMaintenanceReconciler) observePool(ctx context.Context, nodeName, targetNode, poolName string, rebalance bool) (v1alpha1.MaintenanceTargetState, string, bool, error) {
 	var pool v1alpha1.ThinPoolLv
 	err := r.Get(ctx, types.NamespacedName{Name: poolName, Namespace: config.Namespace}, &pool)
 	if apierrors.IsNotFound(err) {
@@ -619,7 +740,11 @@ func (r *NodeMaintenanceReconciler) observePool(ctx context.Context, nodeName, p
 	// Activation is still on the node.  A local mount keeps it pinned
 	// (and is a Draining blocker anyway); with remote consumers only,
 	// the node-side election moves the claim when attach changes -
-	// unless the CR demands a CHOSEN destination, which is the gap.
+	// and since issue #629 the maintenance CR itself can make that
+	// change by ordering the queue for the target (initiate-
+	// Relocation).  The gap remains exactly where the initiator's arm
+	// cannot reach: remote consumers exist, but the chosen target is
+	// not one of them.
 	var vol v1alpha1.Volume
 	err = r.Get(ctx, types.NamespacedName{Name: poolName, Namespace: config.Namespace}, &vol)
 	switch {
@@ -633,7 +758,7 @@ func (r *NodeMaintenanceReconciler) observePool(ctx context.Context, nodeName, p
 	if slices.Contains(attach, nodeName) {
 		return v1alpha1.MaintenanceTargetLocalDrain, activeOn, false, nil
 	}
-	gap := rebalance && len(attach) > 0
+	gap := rebalance && len(attach) > 0 && !slices.Contains(attach, targetNode)
 	return v1alpha1.MaintenanceTargetHandoff, activeOn, gap, nil
 }
 
