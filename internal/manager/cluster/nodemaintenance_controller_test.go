@@ -200,11 +200,11 @@ func createPodOnNode(t *testing.T, ctx context.Context, name, namespace, node, c
 	return pod
 }
 
-func createClaim(t *testing.T, ctx context.Context, name, namespace string) {
+func createClaim(t *testing.T, ctx context.Context, name string) {
 	t.Helper()
 	pvc := &corev1.PersistentVolumeClaim{}
 	pvc.Name = name
-	pvc.Namespace = namespace
+	pvc.Namespace = "default"
 	pvc.Spec = corev1.PersistentVolumeClaimSpec{
 		AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
 		Resources: corev1.VolumeResourceRequirements{
@@ -212,16 +212,15 @@ func createClaim(t *testing.T, ctx context.Context, name, namespace string) {
 		},
 	}
 	if err := apiClient.Create(ctx, pvc); err != nil {
-		t.Fatalf("create PVC %s/%s: %v", namespace, name, err)
+		t.Fatalf("create PVC %s: %v", name, err)
 	}
 	t.Cleanup(func() { _ = apiClient.Delete(ctx, pvc) })
 }
 
 // Validation failures are terminal: Failed condition, Warning event,
 // no requeue - "the user edits or deletes, the driver never guesses"
-// (docs/14).  The dead-node assumption is the MVP's loud refusal:
-// the forced takeover path is not implemented, the docs/1 runbook is
-// the supported procedure.
+// (docs/14).  The fenced-node force path's own verdicts live in
+// TestNodeMaintenanceFencedValidationFailures (issue #630).
 func TestNodeMaintenanceValidationFailures(t *testing.T) {
 	ctx := context.Background()
 
@@ -249,30 +248,6 @@ func TestNodeMaintenanceValidationFailures(t *testing.T) {
 		reconcileMaintOK(t, maintenanceReconciler(rec), cr)
 		if again := drainEvents(t, rec); len(again) != 0 {
 			t.Errorf("terminal CR re-fired events: %v", again)
-		}
-	})
-
-	t.Run("nodeFenced refused - forced path not implemented in MVP", func(t *testing.T) {
-		createNodeObject(t, ctx, "vmaint-fenced")
-		cr := createMaintenance(t, ctx, "vmaint-fenced-cr", v1alpha1.KubuSanNodeMaintenanceSpec{
-			NodeName:    "vmaint-fenced",
-			Action:      v1alpha1.MaintenanceActionEvacuate,
-			Assumptions: v1alpha1.MaintenanceAssumptions{NodeFenced: true},
-		})
-		rec := record.NewFakeRecorder(16)
-		reconcileMaintOK(t, maintenanceReconciler(rec), cr)
-		got := getMaint(t, ctx, cr.Name)
-		if got.Status.Phase != v1alpha1.MaintenancePhaseFailed {
-			t.Fatalf("phase = %q, want Failed", got.Status.Phase)
-		}
-		cond := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.MaintenanceConditionFailed)
-		if cond == nil || cond.Reason != "ForcedPathNotImplemented" {
-			t.Fatalf("Failed condition = %+v, want ForcedPathNotImplemented", cond)
-		}
-		for _, want := range []string{"not implemented in the MVP", "forced-takeover runbook"} {
-			if !strings.Contains(cond.Message, want) {
-				t.Errorf("message %q missing %q", cond.Message, want)
-			}
 		}
 	})
 
@@ -355,7 +330,7 @@ func TestNodeMaintenanceEvacuateRefuseBlocksResumesAndCompletes(t *testing.T) {
 	createNodeObject(t, ctx, node)
 	createActivePool(t, ctx, "evac-refuse-pool", "vg-evac-refuse", node)
 	createBoundVolume(t, ctx, "evac-refuse-pool", "vg-evac-refuse", "default/evac-refuse-claim", node)
-	createClaim(t, ctx, "evac-refuse-claim", "default")
+	createClaim(t, ctx, "evac-refuse-claim")
 	pod := createPodOnNode(t, ctx, "evac-refuse-pod", "default", node, "evac-refuse-claim", true)
 
 	cr := createMaintenance(t, ctx, "evac-refuse", v1alpha1.KubuSanNodeMaintenanceSpec{
@@ -476,7 +451,7 @@ func TestNodeMaintenanceEvictEvictsBackingPodOnly(t *testing.T) {
 	createNodeObject(t, ctx, node)
 	createActivePool(t, ctx, "evict-pool", "vg-evict", node)
 	createBoundVolume(t, ctx, "evict-pool", "vg-evict", "default/evict-claim", node)
-	createClaim(t, ctx, "evict-claim", "default")
+	createClaim(t, ctx, "evict-claim")
 	pod := createPodOnNode(t, ctx, "evict-pod", "default", node, "evict-claim", true)
 	// A pod NOT backing a KubuSAN volume must survive (docs/14:
 	// "Never evicts pods unrelated to KubuSAN volumes").
@@ -541,7 +516,7 @@ func TestNodeMaintenanceEvictHonorsDisruptionBudget(t *testing.T) {
 	const node = "evict-pdb-w1"
 	createNodeObject(t, ctx, node)
 	createBoundVolume(t, ctx, "evict-pdb-pool", "vg-evict-pdb", "default/evict-pdb-claim", node)
-	createClaim(t, ctx, "evict-pdb-claim", "default")
+	createClaim(t, ctx, "evict-pdb-claim")
 	createPodOnNode(t, ctx, "evict-pdb-pod", "default", node, "evict-pdb-claim", true)
 
 	pdb := &policyv1.PodDisruptionBudget{}
