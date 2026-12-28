@@ -8,7 +8,7 @@
 # the fifteen alerts in deploy/kubernetes/metrics/recording-rules.yaml the
 # run manufactures the alert's REAL trigger condition (never a rule edit,
 # never a synthetic series), watches ALERTS{alertname=...,alertstate=
-# "firing"} through the user-workload Prometheus, restores reality, and
+# "firing"} through the platform Prometheus, restores reality, and
 # watches the alert fall back.  Triggers that cannot exist while the
 # product's own self-heal works, or that need equipment this lab lacks,
 # are reported honestly as not fireable here (docs/10, "Alert fire demo
@@ -71,18 +71,22 @@
 # untouched throughout.
 #
 # Evidence: a background monitor samples ALERTS{alertname=~"KubuSan.+"}
-# every 15 s and appends `EVIDENCE|<alert>|<state>|<UTC ts>` per
+# every 15 s and appends one `EVIDENCE|<alert>|<state>|<UTC ts>` line per
 # transition (plus EVIDENCE|info|... lines: VG headroom, per-round meta%,
-# squeeze parameters).  No route to the user-workload Prometheus exists
-# on OCP clusters (only federate/thanos-ruler are routed), so queries run
-# through a self-healing `kubectl port-forward` to the Prometheus pod's
-# plain 9090.  A baseline query must come back empty before the first
-# scenario.  The run ends with a fall-back sweep: every alert that fired
-# must return to inactive.
+# squeeze parameters).  The series live in the PLATFORM Prometheus (the
+# cluster-monitoring=true scrape convention routes kubusan-system to
+# prometheus-k8s; the user-workload stack excludes that namespace), so
+# queries run through a self-healing `kubectl port-forward` to the
+# prometheus-k8s pod's plain 9090, rotating between the two replicas.
+# Any residual fires carried into the run (a lab self-healing through an
+# outage leaves e.g. KubuSanLockStackRestarted, which has no `for:`) are
+# logged and drained before the first scenario.  The run ends with a
+# fall-back sweep: every alert that fired must return to inactive.
 #
 # Requirements: --vg test-vg1 (LVM names inspected), --feature alert-fire
 # (this script is destructive on purpose), --feature test-vg1,
-# user-workload monitoring enabled, `oc` on PATH.  Run owned (the EXIT
+# OpenShift cluster monitoring enabled (series land on prometheus-k8s),
+# `oc` on PATH.  Run owned (the EXIT
 # trap removes all of it, idempotent): the metrics manifests of
 # deploy/kubernetes/metrics, a KubuSanStorage view CR, two demo
 # NbdExports, one snapshot pair, demo PVC/pods, one holder LV in the VG,
@@ -97,8 +101,13 @@ ksan-requires-feature alert-fire
 
 VG=test-vg1
 NS=kubusan-system
-UWM=openshift-user-workload-monitoring
-PQ_POD=prometheus-user-workload-0
+# The shipped scrape convention (openshift.io/cluster-monitoring=true on
+# kubusan-system, scrape-rbac subject openshift-monitoring/prometheus-k8s)
+# routes the KubuSAN series to the PLATFORM Prometheus, not the
+# user-workload one (whose namespace selector explicitly excludes
+# cluster-monitoring namespaces) - verified live on the OCP5 lab.
+PQ_NS=openshift-monitoring
+PQ_POD=prometheus-k8s-0
 EVID_FILE="${artifacts_dir:-/tmp}/alert-fire-evidence.log"
 WRITER_IMAGE="${TEST_IMAGE:-quay.io/fedora/fedora:44}"
 
@@ -167,15 +176,21 @@ node_sh() { # <node> <sh -c command> -> filtered output (never fails the caller)
 
 # --- Prometheus queries --------------------------------------------------------
 #
-# promq runs an instant query against the user-workload Prometheus through
-# a lazily (re)started port-forward.  Foreground and monitor use separate
-# local ports so the two loops never fight over one tunnel.
+# promq runs an instant query against the platform (prometheus-k8s)
+# Prometheus through a lazily (re)started port-forward.  Foreground and
+# monitor use separate local ports so the two loops never fight.
 
 pf_ensure() { # uses/updates PF_PID, PF_OK, PQ_PORT
     if (( PF_OK )) && kill -0 "$PF_PID" 2>/dev/null; then return 0; fi
     [[ -n "$PF_PID" ]] && kill "$PF_PID" 2>/dev/null || true
+    # Rotate replicas on every (re)start so one restarted Prometheus pod
+    # cannot wedge the query loops.
+    case "$PQ_POD" in
+        prometheus-k8s-0) PQ_POD=prometheus-k8s-1 ;;
+        *) PQ_POD=prometheus-k8s-0 ;;
+    esac
     # shellcheck disable=SC2086
-    kubectl port-forward -n "$UWM" pod/$PQ_POD ${PQ_PORT}:9090 >/dev/null 2>&1 &
+    kubectl port-forward -n "$PQ_NS" pod/$PQ_POD ${PQ_PORT}:9090 >/dev/null 2>&1 &
     PF_PID=$!
     PF_OK=1
     sleep 2
@@ -283,12 +298,21 @@ kubectl apply -k "$metrics_dir" >/dev/null ||
     fail "kubectl apply -k $metrics_dir failed (monitoring.coreos.com API present?)"
 printf 'EVIDENCE|info|rules-applied|%s\n' "$( date -u +%FT%TZ )" >>"$EVID_FILE"
 
-ksan-stage 'S0: Prometheus reachability + empty BASELINE of all 15 KubuSAN alerts ...'
+ksan-stage 'S0: Prometheus reachability + drained BASELINE of all 15 KubuSAN alerts ...'
 alerts_query >/dev/null || fail 'ALERTS query does not answer through the port-forward'
+# Residual fires from before the run (a lab that self-healed through an
+# outage carries them - e.g. KubuSanLockStackRestarted without a for:)
+# must drain first, or no fire could be attributed honestly.  Log them,
+# wait out their windows, and refuse the run only if they persist.
 baseline="$( alerts_query )"
 if [[ -n "$baseline" ]]; then
-    printf 'baseline ALERTS (must be empty):\n%s\n' "$baseline" >&2
-    fail 'refusing to attribute fires over a non-empty ALERTS baseline'
+    echo "[$( ts )] residual ALERTS rows at start (draining up to 20 min):"
+    printf '%s\n' "$baseline"
+    printf 'EVIDENCE|baseline|residual:%s|%s\n' "$( printf '%s' "$baseline" | tr '\n' ';' )" "$( date -u +%FT%TZ )" >>"$EVID_FILE"
+    if ! ksan-poll 30 40 '! alerts_query 2>/dev/null | grep -q .'; then
+        printf 'still active after the drain:\n%s\n' "$( alerts_query )" >&2
+        fail 'refusing to attribute fires over persistent pre-existing ALERTS rows'
+    fi
 fi
 printf 'EVIDENCE|baseline|empty|%s\n' "$( date -u +%FT%TZ )" >>"$EVID_FILE"
 
@@ -312,7 +336,7 @@ printf 'EVIDENCE|baseline|empty|%s\n' "$( date -u +%FT%TZ )" >>"$EVID_FILE"
 ) &
 MON_PID=$!
 
-VG_BASE="$( node_sh "$n2" "vgs --units b --nosuffix --noheadings -o vg_size,vg_free $VG" | tr -dc '0-9\n' | tr '\n' ' ' )"
+VG_BASE="$( node_sh "$n2" "lvm vgs --config 'global { use_lvmlockd = 1 }' --devicesfile $VG --units b --nosuffix --noheadings -o vg_size,vg_free $VG" | tr -dc '0-9\n' | tr '\n' ' ' )"
 echo "[$( ts )] $VG baseline size/free (bytes): $VG_BASE"
 printf 'EVIDENCE|info|vg-baseline %s|%s\n' "$VG_BASE" "$( date -u +%FT%TZ )" >>"$EVID_FILE"
 
@@ -478,7 +502,7 @@ ksan-wait-for-pod-to-start-running 180 "$POD_S2"
 ksan-wait-for-pod-to-start-running 180 "$POD_S34"
 
 lvs_name_of() { # <pv name> -> its thin LV name (the V-attr LV of that PV)
-    node_sh "$n2" "lvs --noheadings -o lv_name,lv_attr $VG" |
+    node_sh "$n2" "lvm lvs --config 'global { use_lvmlockd = 1 }' --devicesfile $VG --noheadings -o lv_name,lv_attr $VG" |
         awk -v p="$1" 'index($1, p) > 0 && substr($2, 1, 1) ~ /[vV]/ { print $1; exit }'
 }
 
@@ -491,7 +515,7 @@ meta_round() { # <tag>
     kubectl exec "$POD_S34" -- sh -c 'for i in 0 1 2 3 4 5 6 7; do dd if=/dev/urandom of=/data/m34 bs=32M count=1 seek=$i oflag=direct,conv=notrunc 2>/dev/null; done; sync' >/dev/null 2>&1 || true
     sleep 35
     lv="$( lvs_name_of "$pv3" )"
-    m="$( node_sh "$n2" "lvs --noheadings --nosuffix --units b -o metadata_percent,lv_metadata_size,data_percent $VG/$lv" 2>/dev/null | head -n 1 | tr -s ' ' )"
+    m="$( node_sh "$n2" "lvm lvs --config 'global { use_lvmlockd = 1 }' --devicesfile $VG --noheadings --nosuffix --units b -o metadata_percent,lv_metadata_size,data_percent $VG/$lv" 2>/dev/null | head -n 1 | tr -s ' ' )"
     echo "[$( ts )] meta round $tag: meta% / tmeta-bytes / data% = ${m:-<unreadable>}"
     printf 'EVIDENCE|info|meta-round-%s %s|%s\n' "$tag" "${m:-unreadable}" "$( date -u +%FT%TZ )" >>"$EVID_FILE"
 }
@@ -527,14 +551,14 @@ spec:
   policyName: $VAP
   validationActions: [Deny]
 EOF
-VG_FREE_NOW="$( node_sh "$n2" "vgs --units b --nosuffix --noheadings -o vg_free $VG" | tr -dc '0-9' )"
+VG_FREE_NOW="$( node_sh "$n2" "lvm vgs --config 'global { use_lvmlockd = 1 }' --devicesfile $VG --units b --nosuffix --noheadings -o vg_free $VG" | tr -dc '0-9' )"
 holder_mib="$( awk -v f="$VG_FREE_NOW" -v k="$HOLDER_FLOOR_BYTES" 'BEGIN { b = int((f - k) / 1048576); if (b < 0) b = 0; print b }' )"
 echo "[$( ts )] vg_free=$VG_FREE_NOW bytes -> holder ${holder_mib} MiB (floor ${HOLDER_FLOOR_BYTES} bytes)"
 printf 'EVIDENCE|info|squeeze vg_free=%s holder_mib=%s|%s\n' "$VG_FREE_NOW" "$holder_mib" "$( date -u +%FT%TZ )" >>"$EVID_FILE"
 if (( holder_mib > 64 )); then
     node_sh "$n2" "lvm lvcreate --config 'global { use_lvmlockd = 1 }' --devicesfile $VG --zero n --wipesignatures n --activate n -n $HOLDER_LV -L ${holder_mib}m $VG" |
         grep -iE 'logical volume|failed|insufficient' | head -2
-    node_sh "$n2" "lvs --noheadings -o lv_name $VG/$HOLDER_LV" | grep -q "$HOLDER_LV" ||
+    node_sh "$n2" "lvm lvs --config 'global { use_lvmlockd = 1 }' --devicesfile $VG --noheadings -o lv_name $VG/$HOLDER_LV" | grep -q "$HOLDER_LV" ||
         echo "[$( ts )] NOTE: holder LV $HOLDER_LV not visible after lvcreate - VG alerts may miss their window"
 fi
 # Finish the fill: extensions now cap at the floor, the pool pins >95%.
