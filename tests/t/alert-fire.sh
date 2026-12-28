@@ -353,7 +353,7 @@ fi
 ksan-stage 'S10: NbdExport with a non-existent backing path on %s ...' "$n0"
 kubectl create -f - <<EOF >/dev/null
 apiVersion: kubusan.io/v1alpha1
-kind: NbdExport
+kind: NBDExport
 metadata:
   name: $EXP_START
   namespace: $NS
@@ -426,7 +426,7 @@ FIRE484_LOOP="$( printf '%s' "$loop_line" | sed -n 's/.*LOOP=\(\/dev\/loop[0-9]*
 [[ -n "$FIRE484_LOOP" ]] || fail "no loop device on $n2 for the demo backing ($loop_line)"
 kubectl create -f - <<EOF >/dev/null
 apiVersion: kubusan.io/v1alpha1
-kind: NbdExport
+kind: NBDExport
 metadata:
   name: $EXP_DEG
   namespace: $NS
