@@ -174,3 +174,54 @@ func TestHostCmdTimeoutFromEnv(t *testing.T) {
 		})
 	}
 }
+
+// TestReserveFloorBytes pins the hybrid floor of issue #641: the
+// absolute GiB floor wins on small groups, the percent term wins when
+// it computes more, invalid knob values keep the defaults (never a
+// silently disabled floor), and a zero-size group cannot make the
+// percent term drop below the floor.
+func TestReserveFloorBytes(t *testing.T) {
+	const (
+		gib int64 = 1 << 30
+	)
+
+	// Defaults: 10 GiB floor, no percent term.
+	if got := ReserveFloorBytes(20 * gib); got != 10*gib {
+		t.Errorf("default floor = %d, want %d", got, 10*gib)
+	}
+
+	t.Run("percent term wins when larger", func(t *testing.T) {
+		t.Setenv(ReservePctEnvVar, "20")
+		if got := ReserveFloorBytes(100 * gib); got != 20*gib {
+			t.Errorf("reserve = %d, want %d", got, 20*gib)
+		}
+		// On the small group the floor still wins (20% of 20 GiB < 10).
+		if got := ReserveFloorBytes(20 * gib); got != 10*gib {
+			t.Errorf("reserve = %d, want %d", got, 10*gib)
+		}
+	})
+
+	t.Run("floor knob overrides default", func(t *testing.T) {
+		t.Setenv(ReserveFloorEnvVar, "2.5")
+		if got := ReserveFloorBytes(0); got != int64(2.5*float64(gib)) {
+			t.Errorf("reserve = %d, want %d", got, int64(2.5*float64(gib)))
+		}
+		t.Setenv(ReserveFloorEnvVar, "0")
+		if got := ReserveFloorBytes(0); got != 0 {
+			t.Errorf("explicit 0 floor = %d, want 0 (opt-out must work)", got)
+		}
+	})
+
+	t.Run("invalid values keep defaults", func(t *testing.T) {
+		t.Setenv(ReserveFloorEnvVar, "ten")
+		t.Setenv(ReservePctEnvVar, "-5")
+		if got := ReserveFloorBytes(100 * gib); got != 10*gib {
+			t.Errorf("reserve = %d, want %d", got, 10*gib)
+		}
+		// A percent above 100 clamps to the whole group.
+		t.Setenv(ReservePctEnvVar, "400")
+		if got := ReserveFloorBytes(100 * gib); got != 100*gib {
+			t.Errorf("reserve = %d, want %d", got, 100*gib)
+		}
+	})
+}

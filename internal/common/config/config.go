@@ -4,6 +4,7 @@ package config
 
 import (
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -44,6 +45,35 @@ const (
 	// or negative value falls back to the default.  Read per call through
 	// HostCmdTimeout so tests can tune it with t.Setenv.
 	HostCmdTimeoutEnvVar = "KUBUSAN_HOST_CMD_TIMEOUT"
+
+	// ReserveFloorEnvVar, ReservePctEnvVar and ForecastWindowEnvVar
+	// tune the absolute free-space floor of issue #641.  Percentage
+	// thresholds alone are the wrong anchor for a thin pool ladder -
+	// 5% of a 20 GiB pool is seconds of burst headroom while 5% of a
+	// 10 TiB pool is years - so the CreateVolume admission (see
+	// internal/csi/controller) reserves a hybrid floor of free space
+	// in the volume group:
+	//
+	//	reserve = max(RESERVE_FLOOR_GB, RESERVE_PCT% of the group)
+	//
+	// The ForecastWindow knob names the third term of the issue's
+	// formula, observed_write_rate x forecast_window.  It deliberately
+	// contributes nothing yet: the CSI controller has no per-volume-
+	// group write-rate source (the rate lives in Prometheus counters
+	// and node-local probes; plumbing it to the admission point is
+	// the open part of issue #641 layer 3), so the shipped floor is
+	// the static hybrid above.  The variable is declared and reserved
+	// here so operators and manifests can set it without breaking on
+	// the release that finally reads it.
+	ReserveFloorEnvVar   = "KUBUSAN_RESERVE_FLOOR_GB"
+	ReservePctEnvVar     = "KUBUSAN_RESERVE_PCT"
+	ForecastWindowEnvVar = "KUBUSAN_FORECAST_WINDOW"
+
+	// DefaultReserveFloorGiB is the absolute reserve floor of issue
+	// #641: 10 GiB is minutes-to-hours of auto-extend headroom on
+	// every pool size, where a percent ring is only meaningful
+	// relative to one.
+	DefaultReserveFloorGiB = 10
 
 	// DefaultHostCmdTimeout bounds every host/container command run
 	// through internal/common/commands (without it, one hung `lvs` wedged
@@ -475,6 +505,35 @@ func KubeletRootDir() string {
 		return DefaultKubeletRootDir
 	}
 	return raw
+}
+
+// ReserveFloorBytes returns the hybrid reserve floor of issue #641 for
+// a volume group of vgTotalBytes: max(KUBUSAN_RESERVE_FLOOR_GB in
+// bytes, KUBUSAN_RESERVE_PCT percent of the group), so a small pool
+// keeps an absolute cushion and a huge one a proportional one.  Like
+// HostCmdTimeout the knobs are read per call so tests can tune them
+// with t.Setenv; invalid values fall back to the defaults instead of
+// silently disabling the floor.  The rate term (KUBUSAN_FORECAST_
+// WINDOW) contributes 0 - see ReserveFloorEnvVar for why the rate
+// source is not wired to this decision point yet.
+func ReserveFloorBytes(vgTotalBytes int64) int64 {
+	reserve := int64(DefaultReserveFloorGiB) << 30
+	if raw := os.Getenv(ReserveFloorEnvVar); raw != "" {
+		if gib, err := strconv.ParseFloat(raw, 64); err == nil && gib >= 0 {
+			reserve = int64(math.Round(gib * float64(int64(1)<<30)))
+		}
+	}
+	// A negative or unparsable percent keeps the floor; clamping above
+	// 100 keeps a typo from reserving more than the group has.
+	if raw := os.Getenv(ReservePctEnvVar); raw != "" && vgTotalBytes > 0 {
+		if pct, err := strconv.ParseFloat(raw, 64); err == nil && pct > 0 {
+			pct = math.Min(pct, 100)
+			if pctBytes := int64(math.Round(float64(vgTotalBytes) * pct / 100)); pctBytes > reserve {
+				reserve = pctBytes
+			}
+		}
+	}
+	return reserve
 }
 
 func getNamespace() (string, error) {

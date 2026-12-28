@@ -14,6 +14,13 @@ rules:
   - apiGroups: [kubusan.io]
     resources: [snapshots]
     verbs: [get, list, watch, create, delete]
+  # Issue #641 capacity-floor admission: CreateVolume reads the
+  # aggregated status.vg free space from the KubuSanStorage CRs (read
+  # only; the cluster controller owns the status).  Without this rule
+  # the admission fails open (see internal/csi/controller/admission.go).
+  - apiGroups: [kubusan.io]
+    resources: [kubusanstorages]
+    verbs: [get, list, watch]
 
 ---
 kind: RoleBinding

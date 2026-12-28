@@ -158,6 +158,16 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	} else {
 		// The create path: only here must the live source exist, be
 		// ready, and match the destination.
+		//
+		// Issue #641 capacity-floor admission runs first and only on
+		// this path: a retry whose target already exists must never
+		// be refused after the fact (the issue #311 idempotency
+		// contract), while a genuinely new commitment may not drive
+		// the volume group under its reserve floor.
+		if err := s.admitCapacityFloor(ctx, lvmVolumeGroup, capacity); err != nil {
+			return nil, err
+		}
+
 		volumeContents, cErr := s.getVolumeContents(ctx, req, lvmVolumeGroup, capacity, volumeType)
 		if cErr != nil {
 			return nil, cErr

@@ -1937,6 +1937,9 @@ invalid value is logged at startup and the default is kept.
 | `KUBUSAN_AUTOEXTEND_INTERVAL` | `30s` (Go duration) | `node-controller-manager` | How often each node re-probes thin-pool usage (data and metadata counters). |
 | `KUBUSAN_AUTOEXTEND_THRESHOLD` | `95.0` (percent) | `node-controller-manager` | Usage percentage at which a thin pool is grown. |
 | `KUBUSAN_AUTOEXTEND_PERCENT` | `20.0` (percent) | `node-controller-manager` | Geometric growth step per pass, capped by the free space in the volume group. |
+| `KUBUSAN_AUTOEXTEND_RESERVE_BYTES` | unset (off) | `node-controller-manager` | Minimum headroom the pool's data LV keeps after an extension: the target becomes max(current × (1 + percent), used + reserve), still capped by the volume group's free space (issue #641). |
+| `KUBUSAN_RESERVE_FLOOR_GB` | `10` (GiB, float ok) | `csi-controller-plugin` | Absolute floor of the CreateVolume capacity admission: refuse a new volume when the volume group's reported free space minus the grant would fall below this (issue #641). `0` reserves nothing (grants still must fit). Fails open when no node reports the group. |
+| `KUBUSAN_RESERVE_PCT` | unset | `csi-controller-plugin` | Percent term of the same admission floor (percent of the volume group); the max of floor and percent wins. |
 | `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `node-controller-manager` | `true`/`1`/`yes`/`on` turns in-driver auto-extension off (for hosts where `dmeventd` runs the LVM policy itself). |
 | `KUBUSAN_HOST_CMD_TIMEOUT` | `300` (whole seconds) | all workloads running LVM commands | Hard bound on every host command — one hung `lvs` must not wedge a volume's reconciles forever. `0` removes the bound; commands that legitimately run for hours (large `dd` clone population, `blkdiscard`) are exempt. |
 | `KUBUSAN_DEV_LOGS` | unset | all workloads | `true` selects development-mode logging (stack traces on warnings); intended for debugging, not for production. |
@@ -1955,6 +1958,27 @@ trigger is rewriting a volume whose old blocks a snapshot pins
 (copy-on-write demand can roughly double the pool's needs).  Growth
 then heals the pressure on the interval/percent pace above; steady
 capacity planning stays PVC expansion or growing the volume group.
+
+Percentage thresholds alone are the wrong anchor next to a thin
+pool's performance cliff - 5% of a 20 GiB pool is seconds of burst
+headroom while 5% of a 10 TiB pool is years - so issue
+[#641](https://github.com/kubusan-csi/kubusan/issues/641) adds an
+absolute **reserve floor** to both capacity decisions.  `CreateVolume`
+rejects a new volume (`FailedPrecondition`, visible as a
+`FailedProvisioning` event on the PVC) when the cluster's
+`KubuSanStorage` view says granting it would leave the volume group
+below `max(KUBUSAN_RESERVE_FLOOR_GB, KUBUSAN_RESERVE_PCT percent of
+the group)` free; nothing is ever refused when no node reports the
+group's free space (the check fails open).  The rejection stops *new*
+commitments only - running workloads are never blocked, and the
+kernel's own error semantics at 100% remain the last resort.
+`KUBUSAN_AUTOEXTEND_RESERVE_BYTES` is the pool-side sibling: with it
+set, an auto-extension raises its target so the pool keeps at least
+that much headroom after growing, still capped by the group's free
+space; the percent trigger itself stays the always-on backstop.  The
+two floor knobs are read by the `csi-controller-plugin` workload, the
+reserve by the node DaemonSet; the operand-managed note below applies
+to both.
 
 For a raw-manifests (kustomize) install, set the variables in
 `deploy/kubernetes/manager/node.yaml` (and the other workload manifests

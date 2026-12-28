@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/config"
+	csiclient "kubusan.io/kubusan/internal/csi/common/client"
+	"kubusan.io/kubusan/internal/csi/controller"
+)
+
+const gib = int64(1 << 30)
+
+// makeStorage builds a KubuSanStorage CR whose aggregated status reports
+// volume group vgName with the given size/free space (mutate may override
+// further, e.g. clear status.vg).
+func makeStorage(name, vgName string, sizeBytes, freeBytes int64, mutate func(*v1alpha1.KubuSanStorage)) *v1alpha1.KubuSanStorage {
+	s := &v1alpha1.KubuSanStorage{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: config.Namespace},
+		Spec:       v1alpha1.KubuSanStorageSpec{VgName: vgName},
+		Status: v1alpha1.KubuSanStorageStatus{
+			Vg: &v1alpha1.VolumeGroupState{Exists: true, SizeBytes: sizeBytes, FreeBytes: freeBytes},
+		},
+	}
+	if mutate != nil {
+		mutate(s)
+	}
+	return s
+}
+
+func newAdmissionServer(t *testing.T, objects ...client.Object) *controller.ControllerServer {
+	t.Helper()
+	fake := crfake.NewClientBuilder().
+		WithScheme(config.Scheme).
+		WithObjects(objects...).
+		WithStatusSubresource(&v1alpha1.Volume{}, &v1alpha1.Snapshot{}, &v1alpha1.KubuSanStorage{}).
+		Build()
+	return controller.NewControllerServer(&csiclient.CsiK8sClient{Client: fake})
+}
+
+// createOutcome runs CreateVolume against a fake cluster nobody reconciles
+// and reports whether the call rejected the request outright (the
+// admission verdict) versus passed admission (then it only runs into the
+// watch timeout, with the Volume CR created).
+func createOutcome(t *testing.T, s *controller.ControllerServer, requiredBytes int64) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, err := s.CreateVolume(ctx, createReq(safeName, requiredBytes))
+	return err
+}
+
+// The fail-open half of issue #641: without a trustworthy vg_free reading
+// the admission must never refuse provisioning.
+func TestCreateVolumeAdmissionFailsOpen(t *testing.T) {
+	tests := map[string][]client.Object{
+		"no KubuSanStorage at all": nil,
+		"other volume group":       {makeStorage("kstorages-other", "vg-other", 100*gib, 1*gib, nil)},
+		"no aggregated vg status": {makeStorage("kstorages-a", vg, 0, 0, func(s *v1alpha1.KubuSanStorage) {
+			s.Status.Vg = nil
+		})},
+		"vg not visible anywhere": {makeStorage("kstorages-a", vg, 100*gib, 0, func(s *v1alpha1.KubuSanStorage) {
+			s.Status.Vg.Exists = false
+		})},
+	}
+
+	for name, objects := range tests {
+		t.Run(name, func(t *testing.T) {
+			// Even the default 10 GiB floor must not fire: the data is missing.
+			s := newAdmissionServer(t, objects...)
+			err := createOutcome(t, s, 50*gib)
+			if status.Code(err) == codes.FailedPrecondition {
+				t.Fatalf("admission must fail open without vg data, got %v", err)
+			}
+		})
+	}
+}
+
+// codeOf maps the CreateVolume outcome onto the admission question: a
+// FailedPrecondition can only come from the floor (the watch-timeout path
+// returns a plain context error, which status.Code reports as Unknown).
+func codeOf(err error) codes.Code {
+	return status.Code(err)
+}
+
+func TestCreateVolumeAdmissionFloor(t *testing.T) {
+	const (
+		size = 100 * gib
+	)
+	tests := []struct {
+		name     string
+		free     int64
+		required int64
+		env      map[string]string
+		wantOK   bool
+	}{
+		{
+			// Default floor 10 GiB: 20 - 15 = 5 GiB remain < 10.
+			name: "reject below floor", free: 20 * gib, required: 15 * gib, wantOK: false,
+		},
+		{
+			name: "allow exactly at floor", free: 25 * gib, required: 15 * gib, wantOK: true,
+		},
+		{
+			// free - requested < 0 can only mean below floor.
+			name: "reject over-commitment", free: 1 * gib, required: 2 * gib, wantOK: false,
+		},
+		{
+			name: "floor knob opens the gate", free: 12 * gib, required: 10 * gib,
+			env: map[string]string{"KUBUSAN_RESERVE_FLOOR_GB": "1"}, wantOK: true,
+		},
+		{
+			name: "floor knob closes the gate", free: 50 * gib, required: 10 * gib,
+			env: map[string]string{"KUBUSAN_RESERVE_FLOOR_GB": "50"}, wantOK: false,
+		},
+		{
+			// 20% of the 100 GiB group = 20 GiB > 10 GiB default floor.
+			name: "percent term raises the floor", free: 30 * gib, required: 15 * gib,
+			env: map[string]string{"KUBUSAN_RESERVE_PCT": "20"}, wantOK: false,
+		},
+		{
+			// Zero floor and zero percent: the reservation is off, but
+			// the grant still has to fit into the reported free space.
+			name: "opt-out reserves nothing but still needs space", free: 100 * gib, required: 95 * gib,
+			env: map[string]string{"KUBUSAN_RESERVE_FLOOR_GB": "0"}, wantOK: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			s := newAdmissionServer(t, makeStorage("kstorages-a", vg, size, tc.free, nil))
+			err := createOutcome(t, s, tc.required)
+			if rejected := codeOf(err) == codes.FailedPrecondition; rejected == tc.wantOK {
+				t.Fatalf("rejected = %v (err %v), want accepted = %v", rejected, err, tc.wantOK)
+			}
+			if !tc.wantOK {
+				msg := err.Error()
+				for _, want := range []string{vg, "reserve floor", "KUBUSAN_RESERVE_FLOOR_GB"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("rejection message %q must name %q", msg, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Multiple CRs may name the same VG; the admission admits against the
+// smallest reported free space.
+func TestCreateVolumeAdmissionMultipleStorages(t *testing.T) {
+	s := newAdmissionServer(t,
+		makeStorage("kstorages-a", vg, 100*gib, 90*gib, nil),
+		makeStorage("kstorages-b", vg, 100*gib, 5*gib, nil),
+	)
+	err := createOutcome(t, s, 1*gib)
+	if codeOf(err) != codes.FailedPrecondition {
+		t.Fatalf("expected rejection against the smallest reported free space, got %v", err)
+	}
+}
+
+// The floor guards new commitments only: an idempotent retry of a volume
+// that was already granted must pass even when the VG has meanwhile sunk
+// below the floor (issue #311's retry contract).
+func TestCreateVolumeAdmissionIdempotentRetry(t *testing.T) {
+	existing := makeVolume(safeName, 100*mib, nil)
+	s := newAdmissionServer(t, existing, makeStorage("kstorages-a", vg, 10*gib, 1*mib, nil))
+
+	if _, err := s.CreateVolume(context.Background(), createReq(safeName, 100*mib)); err != nil {
+		t.Fatalf("idempotent retry rejected by admission: %v", err)
+	}
+}
