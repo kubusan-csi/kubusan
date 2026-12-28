@@ -323,6 +323,10 @@ ksan-stage 'S0: discovery-only KubuSanStorage view CR for the fleet-side gauges 
 vg_wwid="$( node_sh "$n2" "sed -n 's/^.*IDNAME=\\(naa[^ ]*\\).*PVID.*/\\1/p' /etc/lvm/devices/$VG" | head -n 1 )"
 vg_wwid="${vg_wwid#naa.}"   # the canonical storage id drops the naa. prefix
 [[ -n "$vg_wwid" ]] || fail "could not read the WWID of $VG from /etc/lvm/devices/$VG on $n2"
+# Re-runs must not trip over a view CR an earlier aborted run left behind
+# (its delete could not finish while the API was unreachable).
+kubectl delete kubusanstorage -n "$NS" "$STORAGE_CR" --ignore-not-found \
+    --wait=true --timeout=120s >/dev/null 2>&1 || true
 kubectl create -f - <<EOF >/dev/null
 apiVersion: kubusan.io/v1alpha1
 kind: KubuSanStorage
