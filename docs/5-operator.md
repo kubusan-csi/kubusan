@@ -867,6 +867,7 @@ inventory gauges):
 | Metric | Labels | Meaning |
 |---|---|---|
 | `kubusan_thinpool_data_usage_bytes` / `..._percent` | `node,vg,pool` | allocated data in the pool's data LV (`lv_size` x `data_percent`) |
+| `kubusan_thinpool_data_free_bytes` / `kubusan_thinpool_metadata_free_bytes` | `node,vg,pool` | lvm's direct `data_free` / `metadata_free` readings - the absolute headroom of the data and metadata LVs (issue #641); absent when lvm omits those fields, zero meaning genuinely full |
 | `kubusan_thinpool_metadata_usage_bytes` / `..._percent` | `node,vg,pool` | allocated metadata in the pool's `_tmeta` LV (`lv_metadata_size` x `metadata_percent`; the `_bytes` row needs `lv_metadata_size`, the percent is exported regardless) |
 | `kubusan_vg_free_bytes` / `kubusan_vg_size_bytes` | `node,vg` | the node's own `vgs` reading of any VG hosting one of its active pools (alerting derives the free/total coverage ratio) |
 

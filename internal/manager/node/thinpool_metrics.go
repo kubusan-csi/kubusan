@@ -27,6 +27,11 @@ import (
 // recorder deletes the pool's series instead of pinning stale values
 // (same "stale nodes export nothing" rule as the inventory gauges).
 //
+// Issue #641 added the two *_free_bytes pool gauges from lvm's direct
+// `data_free`/`metadata_free` fields: absolute headroom for alerting
+// and dashboards, precise next to the full mark where a 2-decimal
+// percent quantizes gigabytes on a big pool.
+//
 // kubusan_vg_* complements the cluster-side kubusan_storage_vg_*
 // trio: those distill KubuSanStorage status across fresh reporters,
 // these are the node's own `vgs` reading of any VG hosting one of its
@@ -47,8 +52,10 @@ type thinPoolUsageRecorder struct {
 
 	dataUsageBytes   *prometheus.GaugeVec
 	dataUsagePercent *prometheus.GaugeVec
+	dataFreeBytes    *prometheus.GaugeVec
 	metaUsageBytes   *prometheus.GaugeVec
 	metaUsagePercent *prometheus.GaugeVec
+	metaFreeBytes    *prometheus.GaugeVec
 	vgFreeBytes      *prometheus.GaugeVec
 	vgTotalBytes     *prometheus.GaugeVec
 }
@@ -71,10 +78,14 @@ func newThinPoolUsageRecorder() *thinPoolUsageRecorder {
 			"Bytes allocated in the thin pool's data LV; recorded by the autoextend usage poll, so the series exist only while the pool is active on this node."),
 		dataUsagePercent: pool("data_usage_percent",
 			"lvs data_percent of the thin pool's data LV; recorded by the autoextend usage poll, so the series exist only while the pool is active on this node."),
+		dataFreeBytes: pool("data_free_bytes",
+			"lvs data_free of the thin pool's data LV (absolute headroom, issue #641); recorded by the autoextend usage poll, so the series exist only while the pool is active on this node."),
 		metaUsageBytes: pool("metadata_usage_bytes",
 			"Bytes allocated in the thin pool's metadata LV (_tmeta); recorded by the autoextend usage poll, so the series exist only while the pool is active on this node."),
 		metaUsagePercent: pool("metadata_usage_percent",
 			"lvs metadata_percent of the thin pool's metadata LV; recorded by the autoextend usage poll, so the series exist only while the pool is active on this node."),
+		metaFreeBytes: pool("metadata_free_bytes",
+			"lvs metadata_free of the thin pool's metadata LV (_tmeta; absolute headroom, issue #641); recorded by the autoextend usage poll, so the series exist only while the pool is active on this node."),
 		vgFreeBytes: vg("free_bytes",
 			"Free (unallocated) volume group space in bytes as this node's autoextend poll read it; one row per node and volume group hosting one of the node's active thin pools."),
 		vgTotalBytes: vg("size_bytes",
@@ -88,8 +99,8 @@ var poolUsageRecorder = newThinPoolUsageRecorder()
 // unit tests' private registries) and recording share exactly these.
 func (r *thinPoolUsageRecorder) collectors() []prometheus.Collector {
 	return []prometheus.Collector{
-		r.dataUsageBytes, r.dataUsagePercent,
-		r.metaUsageBytes, r.metaUsagePercent,
+		r.dataUsageBytes, r.dataUsagePercent, r.dataFreeBytes,
+		r.metaUsageBytes, r.metaUsagePercent, r.metaFreeBytes,
 		r.vgFreeBytes, r.vgTotalBytes,
 	}
 }
@@ -133,9 +144,18 @@ func (r *thinPoolUsageRecorder) recordPoolUsage(vgName, poolName string, usage *
 	if usage.HasData {
 		r.dataUsagePercent.With(labels).Set(usage.DataPercent)
 		r.dataUsageBytes.With(labels).Set(usageBytes(usage.SizeBytes, usage.DataPercent))
+		// data_free is lvm's direct reading (issue #641); an lvm that
+		// omits the field exports nothing rather than a percent-
+		// derived approximation that rounds gigabytes away near full.
+		if usage.HasDataFree {
+			r.dataFreeBytes.With(labels).Set(float64(usage.DataFreeBytes))
+		} else {
+			r.dataFreeBytes.Delete(labels)
+		}
 	} else {
 		r.dataUsagePercent.Delete(labels)
 		r.dataUsageBytes.Delete(labels)
+		r.dataFreeBytes.Delete(labels)
 	}
 
 	if usage.HasMetadata {
@@ -148,9 +168,15 @@ func (r *thinPoolUsageRecorder) recordPoolUsage(vgName, poolName string, usage *
 		} else {
 			r.metaUsageBytes.Delete(labels)
 		}
+		if usage.HasMetadataFree {
+			r.metaFreeBytes.With(labels).Set(float64(usage.MetadataFreeBytes))
+		} else {
+			r.metaFreeBytes.Delete(labels)
+		}
 	} else {
 		r.metaUsagePercent.Delete(labels)
 		r.metaUsageBytes.Delete(labels)
+		r.metaFreeBytes.Delete(labels)
 	}
 }
 
@@ -166,8 +192,10 @@ func (r *thinPoolUsageRecorder) recordVGSpace(vgName string, space autoextend.VG
 func (r *thinPoolUsageRecorder) dropPool(labels prometheus.Labels) {
 	r.dataUsageBytes.Delete(labels)
 	r.dataUsagePercent.Delete(labels)
+	r.dataFreeBytes.Delete(labels)
 	r.metaUsageBytes.Delete(labels)
 	r.metaUsagePercent.Delete(labels)
+	r.metaFreeBytes.Delete(labels)
 }
 
 // usageBytes converts (total, percent) - the only form lvm reports

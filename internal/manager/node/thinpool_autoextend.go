@@ -42,7 +42,7 @@ func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*
 		"--reportformat", "json",
 		"--nosuffix",
 		"--units", "b",
-		"--options", "lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size",
+		"--options", "lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size,data_free,metadata_free",
 		vgName+"/"+poolName,
 	)
 	if err != nil {

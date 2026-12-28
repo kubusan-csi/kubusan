@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -106,6 +107,17 @@ type Config struct {
 	// Percent is the growth ratio applied per extension, in percent of the
 	// current size.
 	Percent float64
+	// ReserveBytes is the minimum free space (headroom) the data LV
+	// should still have after a data extension (issue #641): the
+	// extension target becomes max(currentSize * (1 + Percent/100),
+	// used + ReserveBytes), still capped by the volume group's free
+	// space.  A percent-only step is the wrong anchor next to the
+	// performance cliff - 20% of a small pool is seconds of burst
+	// headroom - while a flat floor says nothing on a huge one; this
+	// knob is the pool-side sibling of the CreateVolume admission
+	// floor (config.ReserveFloorBytes).  0 (default) keeps the
+	// historical dmeventd-mirroring behavior untouched.
+	ReserveBytes int64
 	// Interval is the polling interval for active pools.
 	Interval time.Duration
 }
@@ -125,6 +137,7 @@ func DefaultConfig() Config {
 //	KUBUSAN_AUTOEXTEND_DISABLED=true   -> Enabled=false (feature fully skipped)
 //	KUBUSAN_AUTOEXTEND_THRESHOLD=<pct> -> Threshold (float)
 //	KUBUSAN_AUTOEXTEND_PERCENT=<pct>   -> Percent (float)
+//	KUBUSAN_AUTOEXTEND_RESERVE_BYTES=<bytes> -> ReserveBytes (int64)
 //	KUBUSAN_AUTOEXTEND_INTERVAL=<dur>  -> Interval (Go duration, e.g. "45s")
 //
 // Invalid values are logged and ignored (the default is kept).
@@ -164,6 +177,18 @@ func ConfigFromEnv() Config {
 		}
 	}
 
+	if v := os.Getenv("KUBUSAN_AUTOEXTEND_RESERVE_BYTES"); v != "" {
+		reserve, err := strconv.ParseInt(v, 10, 64)
+		if err == nil && reserve < 0 {
+			err = errors.New("reserve must be non-negative")
+		}
+		if err != nil {
+			logger.Error(err, "invalid KUBUSAN_AUTOEXTEND_RESERVE_BYTES, using default", "value", v, "default", cfg.ReserveBytes)
+		} else {
+			cfg.ReserveBytes = reserve
+		}
+	}
+
 	return cfg
 }
 
@@ -184,8 +209,21 @@ type PoolUsage struct {
 	// pool layouts that omit the field.
 	MetadataSizeBytes int64
 
-	HasData     bool
-	HasMetadata bool
+	// DataFreeBytes / MetadataFreeBytes are lvm's direct `data_free` /
+	// `metadata_free` readings (issue #641): the absolute headroom of
+	// the pool's data and metadata LVs.  They are reported exactly
+	// when the pool is active and empty otherwise (HasDataFree /
+	// HasMetadataFree false) - unlike the percent-derived byte gauges,
+	// they stay precise next to the full mark, where a 2-decimal
+	// percent quantizes gigabytes on a big pool.  An lvm that omits
+	// the fields entirely leaves them unknown rather than guessing.
+	DataFreeBytes     int64
+	MetadataFreeBytes int64
+
+	HasData         bool
+	HasMetadata     bool
+	HasDataFree     bool
+	HasMetadataFree bool
 }
 
 type lvsRow struct {
@@ -194,6 +232,8 @@ type lvsRow struct {
 	DataPercent     string `json:"data_percent"`
 	MetadataPercent string `json:"metadata_percent"`
 	MetadataSize    string `json:"lv_metadata_size"`
+	DataFree        string `json:"data_free"`
+	MetadataFree    string `json:"metadata_free"`
 }
 
 type lvsReport struct {
@@ -204,7 +244,7 @@ type lvsReport struct {
 
 // ParsePoolUsage parses the JSON report produced by
 //
-//	lvs --reportformat json --nosuffix --units b -o lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size
+//	lvs --reportformat json --nosuffix --units b -o lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size,data_free,metadata_free
 //
 // A report with no LV rows (pool gone from storage) yields (nil, nil).  Empty
 // percent fields (pool exists but is not active) produce a usage snapshot with
@@ -270,6 +310,25 @@ func ParsePoolUsage(out []byte) (*PoolUsage, error) {
 			return nil, fmt.Errorf("lvs JSON report for pool %q has an unparseable lv_metadata_size %q: %w", row.LVName, row.MetadataSize, err)
 		}
 		usage.MetadataSizeBytes = size
+	}
+	// data_free / metadata_free (issue #641) track the percent fields'
+	// activity semantics: empty (or absent) means "not reported",
+	// never zero free space, so the presence flags guard the export.
+	if row.DataFree != "" {
+		free, err := strconv.ParseInt(row.DataFree, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("lvs JSON report for pool %q has an unparseable data_free %q: %w", row.LVName, row.DataFree, err)
+		}
+		usage.DataFreeBytes = free
+		usage.HasDataFree = true
+	}
+	if row.MetadataFree != "" {
+		free, err := strconv.ParseInt(row.MetadataFree, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("lvs JSON report for pool %q has an unparseable metadata_free %q: %w", row.LVName, row.MetadataFree, err)
+		}
+		usage.MetadataFreeBytes = free
+		usage.HasMetadataFree = true
 	}
 
 	return usage, nil
@@ -357,11 +416,27 @@ func extractJSON(out []byte) []byte {
 // When the volume group has no free space left, lvextend cannot grow the pool
 // at all and full=true is returned instead so the caller can surface the
 // situation to an operator.
+//
+// With cfg.ReserveBytes set (issue #641), the target is additionally raised
+// so the data LV keeps at least that much free space after the extension
+// (used + ReserveBytes), still capped by the volume group's free space: the
+// Percent step alone leaves a small pool with seconds of headroom right at
+// the performance cliff.  The 95%-style Threshold trigger itself is
+// unchanged - the reserve shapes the target, never the trigger, so it keeps
+// acting as the always-on backstop.
 func PlanData(cfg Config, usage *PoolUsage, vgFreeBytes int64) (extend bool, full bool, newTotalBytes int64) {
 	if vgFreeBytes <= 0 {
 		return false, true, 0
 	}
 	newTotal := int64(math.Ceil(float64(usage.SizeBytes) * (1 + cfg.Percent/100)))
+	if cfg.ReserveBytes > 0 && usage.HasData {
+		// Ceil the used amount so the reserve holds even when lvm's
+		// 2-decimal percent rounds the usage down.
+		used := int64(math.Ceil(float64(usage.SizeBytes) * usage.DataPercent / 100))
+		if withReserve := used + cfg.ReserveBytes; withReserve > newTotal {
+			newTotal = withReserve
+		}
+	}
 	if maxTotal := usage.SizeBytes + vgFreeBytes; newTotal > maxTotal {
 		newTotal = maxTotal
 	}

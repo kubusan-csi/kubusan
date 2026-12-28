@@ -52,6 +52,24 @@ func TestParsePoolUsage(t *testing.T) {
 			want: &PoolUsage{SizeBytes: 512, DataPercent: 12.34, HasData: true},
 		},
 		{
+			name: "active pool reports absolute free headroom (issue #641)",
+			out:  `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1073741824","data_percent":"99.30","metadata_percent":"7.00","lv_metadata_size":"4194304","data_free":"7516192","metadata_free":"3892838"}]}]}`,
+			want: &PoolUsage{SizeBytes: 1073741824, DataPercent: 99.30, MetadataPercent: 7.00, MetadataSizeBytes: 4194304,
+				DataFreeBytes: 7516192, MetadataFreeBytes: 3892838,
+				HasData: true, HasMetadata: true, HasDataFree: true, HasMetadataFree: true},
+		},
+		{
+			name: "zero free space is reported, not confused with unknown",
+			out:  `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1073741824","data_percent":"100.00","metadata_percent":"99.00","data_free":"0","metadata_free":"4194304"}]}]}`,
+			want: &PoolUsage{SizeBytes: 1073741824, DataPercent: 100.00, MetadataPercent: 99.00, DataFreeBytes: 0, MetadataFreeBytes: 4194304,
+				HasData: true, HasMetadata: true, HasDataFree: true, HasMetadataFree: true},
+		},
+		{
+			name: "inactive pool reports empty free fields",
+			out:  `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1073741824","data_percent":"","metadata_percent":"","data_free":"","metadata_free":""}]}]}`,
+			want: &PoolUsage{SizeBytes: 1073741824},
+		},
+		{
 			name: "pool gone: empty lv list",
 			out:  `{"report":[{"lv":[]}]}`,
 			want: nil,
@@ -100,6 +118,16 @@ func TestParsePoolUsage(t *testing.T) {
 		{
 			name:    "unparseable lv_metadata_size is an error",
 			out:     `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1024","data_percent":"50.00","metadata_percent":"","lv_metadata_size":"4m"}]}]}`,
+			wantErr: true,
+		},
+		{
+			name:    "unparseable data_free is an error",
+			out:     `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1024","data_percent":"50.00","metadata_percent":"","data_free":"4m"}]}]}`,
+			wantErr: true,
+		},
+		{
+			name:    "unparseable metadata_free is an error",
+			out:     `{"report":[{"lv":[{"lv_name":"pool0","lv_size":"1024","data_percent":"50.00","metadata_percent":"","metadata_free":"4m"}]}]}`,
 			wantErr: true,
 		},
 	}
@@ -276,6 +304,87 @@ func TestPlanData(t *testing.T) {
 			if extend != tt.wantExtend || full != tt.wantFull || newTotal != tt.wantNewTotal {
 				t.Fatalf("got (extend=%v full=%v newTotal=%d), want (extend=%v full=%v newTotal=%d)",
 					extend, full, newTotal, tt.wantExtend, tt.wantFull, tt.wantNewTotal)
+			}
+		})
+	}
+}
+
+// TestPlanDataReserve covers the issue #641 reserve target: with
+// cfg.ReserveBytes set the data LV keeps at least that much headroom
+// after the extension (used + ReserveBytes wins over the Percent step
+// when bigger), still capped by the volume group's free space and
+// sector-aligned; the trigger behavior (caller's Threshold check) is
+// untouched, and an unset reserve keeps the historical math.
+func TestPlanDataReserve(t *testing.T) {
+	tests := []struct {
+		name         string
+		reserveBytes int64
+		usage        PoolUsage
+		vgFreeBytes  int64
+		wantExtend   bool
+		wantFull     bool
+		wantNewTotal int64
+	}{
+		{
+			// The fire-demo shape: a small pool near the cliff where the
+			// 20% step leaves seconds of headroom.  10 GiB at 95% used is
+			// 9.5 GiB; reserve 8 GiB lifts the target from 12 to 17.5 GiB.
+			name:         "reserve raises the target above the percent step",
+			reserveBytes: 8 * giB,
+			usage:        PoolUsage{SizeBytes: 10 * giB, DataPercent: 95, HasData: true},
+			vgFreeBytes:  20 * giB,
+			wantExtend:   true, wantNewTotal: 17*giB + 512*miB,
+		},
+		{
+			name:         "percent step already covers the reserve",
+			reserveBytes: 4 * giB,
+			usage:        PoolUsage{SizeBytes: 10 * giB, DataPercent: 50, HasData: true},
+			vgFreeBytes:  20 * giB,
+			wantExtend:   true, wantNewTotal: 12 * giB,
+		},
+		{
+			name:         "reserve target still capped by vg free",
+			reserveBytes: 8 * giB,
+			usage:        PoolUsage{SizeBytes: 10 * giB, DataPercent: 95, HasData: true},
+			vgFreeBytes:  3 * giB,
+			wantExtend:   true, wantNewTotal: 13 * giB,
+		},
+		{
+			name:         "exhausted vg reports full regardless of reserve",
+			reserveBytes: 8 * giB,
+			usage:        PoolUsage{SizeBytes: 10 * giB, DataPercent: 95, HasData: true},
+			vgFreeBytes:  0,
+			wantFull:     true,
+		},
+		{
+			// Metadata-driven probe without a data reading: the reserve
+			// term needs used bytes and stays out; Percent math applies.
+			name:         "no data reading keeps the historical step",
+			reserveBytes: 100 * giB,
+			usage:        PoolUsage{SizeBytes: 10 * giB},
+			vgFreeBytes:  20 * giB,
+			wantExtend:   true, wantNewTotal: 12 * giB,
+		},
+		{
+			name:         "zero reserve is byte-for-byte the historical math",
+			reserveBytes: 0,
+			usage:        PoolUsage{SizeBytes: 10 * giB, DataPercent: 99.7, HasData: true},
+			vgFreeBytes:  20 * giB,
+			wantExtend:   true, wantNewTotal: 12 * giB,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.ReserveBytes = tt.reserveBytes
+			extend, full, newTotal := PlanData(cfg, &tt.usage, tt.vgFreeBytes)
+			if extend != tt.wantExtend || full != tt.wantFull || newTotal != tt.wantNewTotal {
+				t.Fatalf("got (extend=%v full=%v total=%d), want (extend=%v full=%v total=%d)",
+					extend, full, newTotal, tt.wantExtend, tt.wantFull, tt.wantNewTotal)
+			}
+			if extend && newTotal%SectorSizeBytes != 0 {
+				t.Errorf("newTotal %d is not sector aligned", newTotal)
 			}
 		})
 	}
@@ -727,6 +836,16 @@ func TestConfigFromEnv(t *testing.T) {
 			env:     map[string]string{"KUBUSAN_AUTOEXTEND_THRESHOLD": "high", "KUBUSAN_AUTOEXTEND_PERCENT": ""},
 			wantCfg: DefaultConfig(),
 		},
+		{
+			name:    "reserve bytes override (issue #641)",
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_RESERVE_BYTES": "8589934592"},
+			wantCfg: Config{Enabled: true, Threshold: DefaultThreshold, Percent: DefaultPercent, Interval: DefaultInterval, ReserveBytes: 8 * giB},
+		},
+		{
+			name:    "invalid or negative reserve keeps the default",
+			env:     map[string]string{"KUBUSAN_AUTOEXTEND_RESERVE_BYTES": "-1"},
+			wantCfg: DefaultConfig(),
+		},
 	}
 
 	envVars := []string{
@@ -734,6 +853,7 @@ func TestConfigFromEnv(t *testing.T) {
 		"KUBUSAN_AUTOEXTEND_INTERVAL",
 		"KUBUSAN_AUTOEXTEND_THRESHOLD",
 		"KUBUSAN_AUTOEXTEND_PERCENT",
+		"KUBUSAN_AUTOEXTEND_RESERVE_BYTES",
 	}
 
 	for _, tt := range tests {
