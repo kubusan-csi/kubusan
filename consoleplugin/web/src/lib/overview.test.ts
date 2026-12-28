@@ -134,3 +134,40 @@ test("unloaded volumes do not block the storage verdict", () => {
   assert.match(h.message ?? "", /devices missing on some nodes/);
   assert.doesNotMatch(h.message ?? "", /volumes/);
 });
+
+test("warning alerts degrade an OK verdict and add counts", () => {
+  const storages = loaded([obj("s", "ns", { Covered: "True", Configured: "True" })]);
+  const h = kubusanOverviewHealth({ storages, volumes: notLoaded() }, { warnings: 2, errors: 0 });
+  assert.equal(h.state, "WARNING");
+  assert.match(h.message ?? "", /1 storage, 2 warnings/);
+});
+
+test("critical alerts outrank warnings in the tally", () => {
+  const storages = loaded([obj("s", "ns", { Covered: "True", Configured: "True" })]);
+  const h = kubusanOverviewHealth({ storages, volumes: notLoaded() }, { warnings: 1, errors: 3 });
+  assert.equal(h.state, "ERROR");
+  assert.match(h.message ?? "", /3 errors, 1 warning\b/);
+});
+
+test("CR ERROR wins over alert warnings", () => {
+  const storages = loaded([obj("bad", "ns", { Configured: "False" })]);
+  const h = kubusanOverviewHealth({ storages, volumes: notLoaded() }, { warnings: 1, errors: 0 });
+  assert.equal(h.state, "ERROR");
+  assert.match(h.message ?? "", /1 warning/);
+});
+
+test("zero-count alerts keep the summary clean", () => {
+  const storages = loaded([obj("s", "ns", { Covered: "True", Configured: "True" })]);
+  const h = kubusanOverviewHealth({ storages, volumes: loaded([]) }, { warnings: 0, errors: 0 });
+  assert.equal(h.state, "OK");
+  assert.equal(h.message, "1 storage, 0 volumes");
+});
+
+test("alert counts survive the empty-storage branch", () => {
+  const h = kubusanOverviewHealth(
+    { storages: loaded([]), volumes: notLoaded() },
+    { warnings: 0, errors: 1 },
+  );
+  assert.equal(h.state, "ERROR");
+  assert.match(h.message ?? "", /no KubuSAN storage configured, 1 error, 0 warnings/);
+});

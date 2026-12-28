@@ -1,10 +1,11 @@
 [
   {
-    "type": "console.dashboards/overview/health/resource",
+    "type": "console.dashboards/overview/health/url",
     "properties": {
       "title": "KubuSAN storage",
-      "resources": {
-        "$codeRef": "overviewHealthResources"
+      "url": "apis/kubusan.io/v1alpha1/kubusanstorages",
+      "fetch": {
+        "$codeRef": "overviewHealthFetch"
       },
       "healthHandler": {
         "$codeRef": "overviewHealthHandler"

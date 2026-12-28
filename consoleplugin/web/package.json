@@ -18,7 +18,7 @@
     "description": "Device-inventory-driven KubuSanStorage create form for the OpenShift Console (KubuSAN operator).",
     "exposedModules": {
       "deviceForm": "./components/DeviceForm",
-      "overviewHealthResources": "./overview/resources",
+      "overviewHealthFetch": "./overview/healthFetch",
       "overviewHealthHandler": "./overview/healthHandler",
       "overviewHealthPopup": "./overview/healthPopup",
       "storageUtilizationQuery": "./overview/storageUtilization",

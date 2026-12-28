@@ -7,6 +7,8 @@ import { strict as assert } from "node:assert";
 import test from "node:test";
 
 import {
+  alertDeepLink,
+  alertSeverityTally,
   conditionRows,
   firingAlerts,
   isStorageGraphLink,
@@ -143,4 +145,29 @@ test("isStorageGraphLink matches only the console's KubuSAN storage query-browse
     "our dashboard path must never be re-redirected",
   );
   assert.equal(isStorageGraphLink(href, null), false, "no label, no claim");
+});
+
+test("alertSeverityTally counts critical as errors and warning as warnings", () => {
+  const tally = alertSeverityTally([
+    { name: "A", severity: "critical", storage: "" },
+    { name: "B", severity: "warning", storage: "" },
+    { name: "C", severity: "warning", storage: "" },
+    { name: "D", severity: "info", storage: "" },
+    { name: "E", severity: "", storage: "" },
+  ]);
+  assert.deepEqual(tally, { warnings: 2, errors: 1 });
+});
+
+test("alertDeepLink targets the query browser with a firing-selector", () => {
+  const link = alertDeepLink("KubuSanVGSpaceLow");
+  assert.ok(link.startsWith("/monitoring/query-browser?query0="));
+  assert.equal(
+    decodeURIComponent(link.slice("/monitoring/query-browser?query0=".length)),
+    'ALERTS{alertname="KubuSanVGSpaceLow",alertstate="firing"}',
+  );
+});
+
+test("alertDeepLink stays selector-safe for hostile names", () => {
+  const link = alertDeepLink('x",y');
+  assert.ok(!decodeURIComponent(link).includes('",y'));
 });
