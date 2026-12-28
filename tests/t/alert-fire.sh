@@ -287,7 +287,7 @@ cleanup() {
         st_del n2_id_orig
     fi
 
-    node_sh "$n2" "losetup -j $BACKING_FILE | cut -d: -f1 | xargs -r losetup -d; rm -f $BACKING_FILE" >/dev/null
+    node_sh "$n2" "losetup -a | awk -v f=$BACKING_FILE 'index($0,f){sub(/:.*/,\"\",$2); print $2}' | xargs -r losetup -d; rm -f $BACKING_FILE" >/dev/null
     node_sh "$n2" "lvm lvremove --config 'global { use_lvmlockd = 1 }' --devicesfile $VG -y $VG/$HOLDER_LV" >/dev/null
     node_sh "$n0" 'pid=$(pgrep -f -- "--nbd-server" | head -1); [ -n "$pid" ] && nsenter -n -t "$pid" -- iptables -D INPUT -p tcp --dport 10809 -j REJECT --reject-with tcp-reset' >/dev/null
 
@@ -345,7 +345,7 @@ run_scenario() { # <tag> <fn>  (abort = finding, never a failed run)
 tail_s7() { # the degraded demo export must never outlive the scenario
     kubectl patch -n "$NS" nbdexport "$EXP_DEG" --type merge -p '{"spec":{"clients":[]}}' >/dev/null 2>&1 || true
     kubectl delete nbdexport -n "$NS" "$EXP_DEG" --ignore-not-found --wait=false >/dev/null 2>&1
-    node_sh "$n2" "losetup -j $BACKING_FILE | cut -d: -f1 | xargs -r losetup -d; rm -f $BACKING_FILE" >/dev/null
+    node_sh "$n2" "losetup -a | awk -v f=$BACKING_FILE 'index($0,f){sub(/:.*/,\"\",$2); print $2}' | xargs -r losetup -d; rm -f $BACKING_FILE" >/dev/null
 }
 
 tail_s8() { # the netns REJECT rule must never outlive the scenario
@@ -550,7 +550,7 @@ for e in d["items"]:
         print(e["metadata"]["name"])' "$n2" "$EXP_DEG" )"
 [[ -z "$others" ]] || { echo "ABORT: NbdExports on $n2 besides the demo (would be hit by the daemon kill): $others" >&2; return 1; }
 loop_line="$( node_sh "$n2" "dd if=/dev/zero of=$BACKING_FILE bs=1M count=64 2>/dev/null && losetup --find --show $BACKING_FILE" )"
-FIRE484_LOOP="$( printf '%s\n' "$loop_line" | sed -n 's|^(/dev/loop[0-9]*)$|\1|p' | tail -n 1 )"
+FIRE484_LOOP="$( printf '%s\n' "$loop_line" | sed -nE 's|^(/dev/loop[0-9]*)$|\1|p' | tail -n 1 )"
 [[ -n "$FIRE484_LOOP" ]] || { echo "ABORT: no loop device on $n2 for the demo backing ($loop_line)" >&2; return 1; }
 kubectl create -f - <<EOF >/dev/null
 apiVersion: kubusan.io/v1alpha1
@@ -754,7 +754,15 @@ cand="$( node_sh "$n1" "for d in /sys/block/nbd*; do b=\$(cat \$d/backend 2>/dev
 dev_sys="$( printf '%s' "$cand" | awk '{print $1}' )"
 nbd_pid="$( printf '%s' "$cand" | awk '{print $NF}' )"
 if [[ -n "$dev_sys" && -n "$nbd_pid" && "$nbd_pid" != 0 ]]; then
-    node_sh "$n1" "kill -9 $nbd_pid && echo killed" | grep -q killed || { echo "ABORT: could not kill nbd-client pid $nbd_pid on $n1" >&2; return 1; }
+    # One node_sh round (oc debug) failing to echo is NOT evidence the kill
+    # failed - send the signal up to three times and PROVE it through sysfs
+    # instead (the pid file must stop naming $nbd_pid).
+    for _sig_attempt in 1 2 3; do
+        node_sh "$n1" "kill -9 $nbd_pid 2>/dev/null; echo sig" >/dev/null
+        if ksan-poll 5 12 "[ \"\$( node_sh $n1 'cat $dev_sys/pid 2>/dev/null' | tr -dc 0-9 )\" != $nbd_pid ]"; then break; fi
+    done
+    ksan-poll 5 12 "[ \"\$( node_sh $n1 'cat $dev_sys/pid 2>/dev/null' | tr -dc 0-9 )\" != $nbd_pid ]" ||
+        { echo "ABORT: nbd-client pid $nbd_pid still owns $( basename "$dev_sys" ) on $n1 after three signals" >&2; return 1; }
     echo "[$( ts )] killed nbd-client $nbd_pid on $( basename "$dev_sys" ); restarting the consumer node manager to force the probe"
     nm_pod="$( kubectl -n "$NS" get pods -l app.kubernetes.io/component=node-controller-manager --field-selector "spec.nodeName=$n1" -o jsonpath='{.items[0].metadata.name}' )"
     kubectl delete pod -n "$NS" "$nm_pod" --wait=false >/dev/null
