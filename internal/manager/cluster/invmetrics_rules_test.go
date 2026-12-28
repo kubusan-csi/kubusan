@@ -1074,3 +1074,30 @@ func TestRuleContractAllExpressionsParse(t *testing.T) {
 		}
 	}
 }
+
+// The absolute free-space marker of issue #641: the 10 GiB floor fires
+// regardless of the group's percent ring (10% of a 50 GiB group is 5 GiB -
+// below the floor - yet its percent alert stays quiet), and it fires per
+// (node, vg) row exactly like KubuSanVGSpaceLow.
+func TestRuleContractVGFreeAbsoluteLow(t *testing.T) {
+	prod := loadRuleExprs(t, prodRulesPath)
+	expr := prod["KubuSanVGFreeAbsoluteLow"]
+
+	const gib = 1 << 30
+	rows := map[string][]vecSample{
+		"kubusan_vg_free_bytes": {
+			sampleOf(map[string]string{"node": "n1", "vg": "vg0"}, 9*gib),
+			sampleOf(map[string]string{"node": "n2", "vg": "vg0"}, 11*gib),
+		},
+	}
+	fired := evalVector(t, expr, ruleEnv{instants: rows})
+	if len(fired) != 1 || fired[0].labels["node"] != "n1" || fired[0].labels["vg"] != "vg0" {
+		t.Errorf("want exactly the 9 GiB row firing, got %+v", fired)
+	}
+	// A fully free group stays quiet (no scalar/vector leak either).
+	if got := evalVector(t, expr, ruleEnv{instants: map[string][]vecSample{
+		"kubusan_vg_free_bytes": {sampleOf(map[string]string{"node": "n1", "vg": "vg0"}, 100*gib)},
+	}}); len(got) != 0 {
+		t.Errorf("want no firing on a free group, got %+v", got)
+	}
+}

@@ -17,6 +17,7 @@ What the alerts read (metric reference in
 |---|---|---|
 | `kubusan_thinpool_data_usage_bytes` / `..._percent` | the node manager's autoextend poll (`lvs`, every 30 s) | a pool is **active** on that node |
 | `kubusan_thinpool_metadata_usage_bytes` / `..._percent` | same poll | same |
+| `kubusan_thinpool_data_free_bytes` / `..._metadata_free_bytes` | same poll (lvm's direct `data_free` / `metadata_free` fields, issue #641) | a pool is **active** on that node and lvm reports the fields |
 | `kubusan_vg_free_bytes` / `kubusan_vg_size_bytes` | same poll (`vgs`) | the node hosts an active pool in that VG |
 | `kubusan_storage_vg_free_bytes` / `..._size_bytes` (and the rest of the trio) | the cluster controller, distilled from `KubuSanStorage status.vg` | a `KubuSanStorage` names that VG (issue #286) |
 | `kubusan_nbd_client_connect_failures_total` / `..._reconnects_total` / `kubusan_nbd_export_start_failures_total` | the node manager's NBD client/server paths (failed `nbd-client` connect, issue #86 dead-transport auto-repair, failed export start) | from the first event on that node |
@@ -282,6 +283,50 @@ kubectl -n kubusan-system get kubusanstorage -o wide   # SIZE / FREE / USED% col
 - **Deferral is a real option** when the VG holds only thin pools and
   the growth rate is flat: `KubuSanThinPool*` pressure still needs
   the extents eventually, so treat this as plan-now, not ignore.
+
+## KubuSanVGFreeAbsoluteLow
+
+`warning` — `kubusan_vg_free_bytes < 10 * 1024 * 1024 * 1024` for 15m
+
+### Symptom
+
+Volume group `<vg>` on node `<node>` has been below the **absolute**
+reserve floor - 10 GiB free by default - for 15 minutes. This is the
+same floor the `CreateVolume` capacity admission of issue #641 stops
+new volumes behind: the last gigabytes of a volume group are where
+thin-pool auto-extend runs out of room and a pool crawls into its
+performance cliff (writes slowing by orders of magnitude) long
+before the group is literally full. The percent ring
+([#kubusanvgspacelow](#kubusanvgspacelow)) is relative and stays
+silent exactly when a small group's 10% is less than one auto-extend
+step; this marker is about absolute time-to-full, not proportion.
+
+### What to check
+
+Whether provisioning is already refusing:
+
+```console
+kubectl get events --field-selector reason=FailedProvisioning -A   # FailedPrecondition: reserve floor
+vgs -o vg_name,vg_size,vg_free <vg>                                # the same reading the alert uses
+```
+
+Then the growth pressure that consumed the floor, as in
+[#kubusanvgspacelow](#kubusanvgspacelow) (`lvs` data/metadata
+percentages, snapshot churn).
+
+### Action
+
+- **Grow the group** - the documented path of
+  [#kubusanvgspacelow](#kubusanvgspacelow) (append a device to
+  `spec.devices`, grow-only). This is the intended cure; the alert
+  and the admission rejections end with it.
+- **Retuning `KUBUSAN_RESERVE_FLOOR_GB` / `KUBUSAN_RESERVE_PCT`**
+  (docs/1, "Tuning") is legitimate when 10 GiB does not fit the
+  group's size - setting it to `0` turns the admission (and this
+  floor's meaning) off deliberately; document why.
+- **Do not** free space by deleting snapshots you have not verified
+  as expendable: metadata pressure elsewhere usually means something
+  still depends on them.
 
 ## KubuSanVGStatusDrift
 
