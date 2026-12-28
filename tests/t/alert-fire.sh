@@ -109,7 +109,9 @@ NS=kubusan-system
 PQ_NS=openshift-monitoring
 PQ_POD=prometheus-k8s-0
 EVID_FILE="${artifacts_dir:-/tmp}/alert-fire-evidence.log"
-WRITER_IMAGE="${TEST_IMAGE:-quay.io/fedora/fedora:44}"
+# Plain fedora (pull-verified on this lab): the driver image is not a
+# shell toolbox and TEST_IMAGE in external mode equals it.
+WRITER_IMAGE=quay.io/fedora/fedora:44
 
 # The shipped alert set (wave 1 + wave 2, issue #484).
 ALERTS_ALL=(
@@ -407,8 +409,8 @@ spec:
   containers:
     - name: writer
       image: $WRITER_IMAGE
-      command: ["sh", "-c", "echo fire484 > /data/owner.txt && sync; while :; do sleep 5; done"]
-      volumeMounts: [{ name: data, mountPath: /data }]
+      command: ["sh", "-c", "printf 'fire484%.0s' \\$( seq 20000 ) | dd of=/var/pvc bs=64k count=1 oflag=direct 2>/dev/null && sync; while :; do sleep 5; done"]
+      volumeDevices: [{ name: data, devicePath: /var/pvc }]
   volumes: [{ name: data, persistentVolumeClaim: { claimName: $PVC_RWX } }]
 EOF
 ksan-wait-for-pod-to-start-running 180 "$POD_OWN"
@@ -424,8 +426,8 @@ spec:
   containers:
     - name: reader
       image: $WRITER_IMAGE
-      command: ["sh", "-c", "for i in \$( seq 400 ); do [ -f /data/owner.txt ] && echo READER-OK && break; sleep 5; done; while :; do sleep 10; done"]
-      volumeMounts: [{ name: data, mountPath: /data }]
+      command: ["sh", "-c", "for i in \$( seq 400 ); do dd if=/var/pvc bs=64k count=1 iflag=direct 2>/dev/null | grep -q fire484 && echo READER-OK && break; sleep 5; done; while :; do sleep 10; done"]
+      volumeDevices: [{ name: data, devicePath: /var/pvc }]
   volumes: [{ name: data, persistentVolumeClaim: { claimName: $PVC_RWX } }]
 EOF
 fire_of KubuSanNBDConnectFailures 660 S8 || true
@@ -692,7 +694,7 @@ printf '%-36s | %-20s | %-20s | %s\n' ALERT FIRST-FIRING FALL-BACK VERDICT
 misses=0
 for a in "${ALERTS_ALL[@]}"; do
     fired="$( grep "^EVIDENCE|$a|FIRED" "$EVID_FILE" | head -n 1 | sed -E 's/.*observed=//' )"
-    inact="$( grep "^EVIDENCE|$a|inactive-after" "$EVID_FILE" | tail -n 1 | awk -F'|' '{print $NF}' )"
+    inact="$( grep "^EVIDENCE|$a|inactive-after-firing" "$EVID_FILE" | tail -n 1 | awk -F'|' '{print $NF}' )"
     verdict='NOT ATTEMPTED'
     if [[ -n "$fired" ]]; then
         verdict='FIRED'
