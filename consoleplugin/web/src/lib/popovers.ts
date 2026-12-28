@@ -57,6 +57,40 @@ export function firingAlerts(resp: VectorResponse | undefined): FiringAlert[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// Severity roll-up behind the status-card icon and subtitle counts.
+// The KubuSAN rule contract uses the console's two degrading severities
+// ("critical" and "warning"); anything else (info, an absent label) is
+// listed in the popup but never degrades the icon - guessing a severity
+// we cannot see would be a wrong verdict, not a cautious one.
+export interface AlertTally {
+  warnings: number;
+  errors: number;
+}
+
+export function alertSeverityTally(alerts: FiringAlert[]): AlertTally {
+  let warnings = 0;
+  let errors = 0;
+  for (const a of alerts) {
+    if (a.severity === "critical") errors += 1;
+    else if (a.severity === "warning") warnings += 1;
+  }
+  return { warnings, errors };
+}
+
+// Deep link for one alert: the console's query browser pre-filled with
+// that alert's firing series.  Deliberately not /monitoring/alerts -
+// the alert details route keys on the Alertmanager fingerprint, which
+// the ALERTS Prometheus series does not carry, and the list page offers
+// no URL-filterable name.  The query browser always exists and always
+// shows exactly this alert's data.
+export function alertDeepLink(name: string): string {
+  // A quoted alertname label value would break the selector; the label
+  // set comes from our own rules, but stay selector-safe anyway.
+  const safe = name.replace(/["\\]/g, "");
+  const query = `ALERTS{alertname="${safe}",alertstate="firing"}`;
+  return `/monitoring/query-browser?query0=${encodeURIComponent(query)}`;
+}
+
 // ---------------------------------------------------------------------------
 // Per-volume-group rows
 // ---------------------------------------------------------------------------

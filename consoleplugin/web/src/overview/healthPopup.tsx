@@ -14,8 +14,8 @@ import * as React from "react";
 import {
   PrometheusEndpoint,
   usePrometheusPoll,
+  useK8sWatchResources,
   type PrometheusResponse,
-  type WatchK8sResults,
 } from "@openshift-console/dynamic-plugin-sdk";
 import { Stack, StackItem } from "@patternfly/react-core";
 import {
@@ -30,9 +30,11 @@ import {
 import { storageIssue, type OverviewObject } from "../lib/overview.ts";
 import {
   FIRING_ALERTS_QUERY,
+  alertDeepLink,
   conditionRows,
   firingAlerts,
 } from "../lib/popovers.ts";
+import resources from "./resources.ts";
 
 const STORAGES_LIST_PATH = "/k8s/all-namespaces/kubusan.io~v1alpha1~kubusanstorages";
 const VOLUMES_LIST_PATH = "/k8s/all-namespaces/kubusan.io~v1alpha1~volumes";
@@ -51,13 +53,29 @@ const CONDITION_ICONS: Record<string, typeof CogIcon> = {
 };
 const DEFAULT_CONDITION_ICON: typeof CogIcon = InfoCircleIcon;
 
-type ResultsLike = {
-  storages: OverviewObject[];
-  volumes: OverviewObject[];
-};
-
 const heading: React.CSSProperties = { fontWeight: 600, marginTop: 12 };
 const conditionLine: React.CSSProperties = { fontSize: "0.85rem", marginLeft: 12 };
+
+// Severity icon per firing alert, same visual language as the row
+// icon: critical red, warning yellow, anything else informational.
+function alertSeverity(severity: string): {
+  Icon: typeof InfoCircleIcon;
+  color: string;
+} {
+  if (severity === "critical") {
+    return {
+      Icon: ExclamationCircleIcon,
+      color: "var(--pf-t--global--color--status--danger--default)",
+    };
+  }
+  if (severity === "warning") {
+    return {
+      Icon: ExclamationTriangleIcon,
+      color: "var(--pf-t--global--color--status--warning--default)",
+    };
+  }
+  return { Icon: InfoCircleIcon, color: "inherit" };
+}
 
 function alertData(resp: PrometheusResponse | undefined) {
   // The SDK response wraps the vector in data; the pure helper reads
@@ -66,18 +84,20 @@ function alertData(resp: PrometheusResponse | undefined) {
   return firingAlerts(data);
 }
 
-const HealthPopup: React.FC<WatchK8sResults<ResultsLike>> = ({
-  storages,
-  volumes,
-}) => {
+const HealthPopup: React.FC = () => {
+  // The URL-variant subsystem hands the popup only its fetch payload;
+  // the popup keeps its own live watches (same definitions the previous
+  // resource subsystem used) so conditions and volumes stay watch-live
+  // while the popup is open.
+  const { storages, volumes } = useK8sWatchResources(resources);
   const [alertsResp, alertsLoaded] = usePrometheusPoll({
     endpoint: PrometheusEndpoint.QUERY,
     query: FIRING_ALERTS_QUERY,
     delay: 60 * 1000,
   });
   const alerts = alertData(alertsResp);
-  const storageList = storages?.data ?? [];
-  const volumeList = volumes?.data ?? [];
+  const storageList: OverviewObject[] = storages?.data ?? [];
+  const volumeList: OverviewObject[] = volumes?.data ?? [];
   const degraded = volumeList.filter(
     (v) =>
       (v.status?.conditions ?? []).some(
@@ -95,13 +115,19 @@ const HealthPopup: React.FC<WatchK8sResults<ResultsLike>> = ({
           ) : alerts.length === 0 ? (
             <div>No firing alerts.</div>
           ) : (
-            alerts.map((a) => (
-              <div key={`${a.name}/${a.storage}`} style={conditionLine}>
-                <strong>{a.name}</strong>
-                {a.severity ? ` (${a.severity})` : ""}
-                {a.storage ? ` — storage ${a.storage}` : ""}
-              </div>
-            ))
+            alerts.map((a) => {
+              const { Icon, color } = alertSeverity(a.severity);
+              return (
+                <div key={`${a.name}/${a.storage}`} style={conditionLine}>
+                  <Icon aria-hidden style={{ marginRight: 6, color }} />
+                  <a href={alertDeepLink(a.name)}>
+                    <strong>{a.name}</strong>
+                  </a>
+                  {a.severity ? ` (${a.severity})` : ""}
+                  {a.storage ? ` — storage ${a.storage}` : ""}
+                </div>
+              );
+            })
           )}
         </StackItem>
         <StackItem>

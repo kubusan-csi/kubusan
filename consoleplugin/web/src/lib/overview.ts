@@ -93,6 +93,7 @@ const RANK: Record<SubsystemHealthState, number> = {
 
 export function kubusanOverviewHealth(
   input: OverviewInput<OverviewObject, OverviewObject>,
+  alerts?: { warnings: number; errors: number },
 ): SubsystemHealth {
   const { storages, volumes } = input;
   if (storages.loadError) {
@@ -105,7 +106,19 @@ export function kubusanOverviewHealth(
     return { state: "LOADING" };
   }
   if (storages.data.length === 0) {
-    return { state: "OK", message: "no KubuSAN storage configured" };
+    // Even with nothing configured, firing KubuSAN alerts (e.g. a
+    // storage just deleted under a live rule) must not stay green.
+    const state: SubsystemHealthState =
+      alerts && alerts.errors > 0
+        ? "ERROR"
+        : alerts && alerts.warnings > 0
+          ? "WARNING"
+          : "OK";
+    const extra =
+      alerts && alerts.errors + alerts.warnings > 0
+        ? `, ${alerts.errors} error${alerts.errors === 1 ? "" : "s"}, ${alerts.warnings} warning${alerts.warnings === 1 ? "" : "s"}`
+        : "";
+    return { state, message: `no KubuSAN storage configured${extra}` };
   }
 
   let worst: Exclude<SubsystemHealthState, "LOADING"> = "OK";
@@ -115,6 +128,17 @@ export function kubusanOverviewHealth(
     if (!issue) continue;
     if (RANK[issue.state] > RANK[worst]) worst = issue.state;
     problems.push(`${fullName(storage)}: ${issue.reason}`);
+  }
+
+  // Firing-alert severities ride on the same verdict (status-card icon
+  // request): a critical alert is an ERROR, a warning alert at least a
+  // WARNING, and a worse CR problem still wins.  An alert-load failure
+  // never reaches here as a tally - the caller passes none - so the
+  // icon keeps telling the CR truth instead of flashing an unrelated
+  // "monitoring is down" verdict.
+  if (alerts) {
+    if (alerts.errors > 0 && RANK.ERROR > RANK[worst]) worst = "ERROR";
+    else if (alerts.warnings > 0 && RANK.WARNING > RANK[worst]) worst = "WARNING";
   }
 
   // Volume degradation only counts once the list actually loaded; a
@@ -137,6 +161,11 @@ export function kubusanOverviewHealth(
       `${volumes.data.length} volume${volumes.data.length === 1 ? "" : "s"}` +
         (degradedVolumes > 0 ? ` (${degradedVolumes} degraded)` : ""),
     );
+  }
+  if (alerts) {
+    if (alerts.errors > 0) parts.push(`${alerts.errors} error${alerts.errors === 1 ? "" : "s"}`);
+    if (alerts.warnings > 0)
+      parts.push(`${alerts.warnings} warning${alerts.warnings === 1 ? "" : "s"}`);
   }
   const summary = parts.join(", ");
   if (worst !== "OK") {
