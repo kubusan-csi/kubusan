@@ -905,3 +905,129 @@ RUNDE2 was blocked by a self-inflicted cluster incident (a malformed
 `registries.conf.d` drop-in with `prefix` but no `location` bricked crio on
 reboot); RUNDE3 retest with the corrected certs.d trust pattern passed as
 tabled above.
+
+## Alert fire demo — live firing of the shipped alert rules, #484 (build `fire484`, OCP 5.0.5, 2026-12-28)
+
+Live proof, alert by alert, that the 15 alert rules shipped in
+`deploy/kubernetes/metrics/recording-rules.yaml` actually fire on a real
+cluster when their trigger condition is provoked - and that they fall back
+to inactive once the provocation is removed.  Test: `tests/t/alert-fire.sh`
+(new).  Cluster: OCP 5.0.5 trio iac-acm1..3, thin mode, VG `test-vg1`,
+driver image `…/kubusan-catalog/kubusan:fire484`; artifacts
+`~/tmp/kubusan/vmrun-fire484/` (evidence log + xtrace + diagnostics).
+Alerts are evaluated by the **platform** Prometheus (`openshift-monitoring/
+prometheus-k8s`) - the user-workload stack does not select KubuSAN's
+`cluster-monitoring=true` namespace; queries via port-forward with replica
+rotation.  Each scenario's verdict is a poll directly against
+`ALERTS{alertname=…}`, cross-checked by a 15 s transition monitor
+(`EVIDENCE|<alert>|<state>|<ts>`).  Scenario failures are recorded
+(`…-setup-aborted rc=N`) and the run continues - NOFIRE is a finding, never
+an abort; only broken harness plumbing can fail the test.
+
+Main run (`vmrun-fire484`, PASS, 19 528 s, leak check clean, 3/3 nodes
+Ready).  Table as emitted by the test (UTC, main run; follow-up rounds
+spliced below):
+
+| Alert | First firing | Fall-back | Verdict |
+| --- | --- | --- | --- |
+| KubuSanThinPoolDataHighWater | 15:03:25 | 16:30:21 | FIRED |
+| KubuSanThinPoolDataCritical | 17:27:52 (b) | — | FIRED (follow-up) |
+| KubuSanThinPoolMetadataHighWater | — | — | scenario ran, no fire (meta peaked 93.84 %) |
+| KubuSanThinPoolMetadataCritical | — | — | scenario ran, no fire |
+| KubuSanVGSpaceLow | 15:44:26 | cleanup | FIRED |
+| KubuSanVGStatusDrift | 20:03:44 (d) | — | FIRED (follow-up) |
+| KubuSanNBDExportDegraded | 18:32:16 (c) | — | FIRED (follow-up) |
+| KubuSanNBDConnectFailures | 11:38:35 | 11:53:36 | FIRED |
+| KubuSanNBDClientReconnects | — | — | NOT REACHABLE (finding, below) |
+| KubuSanNBDExportStartFailures | 11:32:43 | 11:47:32 | FIRED |
+| KubuSanLockspaceStartFailures | 15:44:19 | 15:59:17 | FIRED |
+| KubuSanStaleLockspaceRefused | — | — | NOT ATTEMPTED (ghost LUN, below) |
+| KubuSanStaleLockspaceClearFailures | — | — | NOT ATTEMPTED (ghost LUN, below) |
+| KubuSanLockStackRestarted | 15:22:15 | 15:46:20 | FIRED |
+| KubuSanHostIDMismatch | — | — | pending-only (self-heal < for:15m, below) |
+
+**Nine of fifteen alerts observed firing** across the main run and three
+follow-up rounds (letter in the First-firing column: b = `vmrun-fire484b`,
+c = `vmrun-fire484c`, d = `vmrun-fire484d`), each with the honest dwell of
+its `for:` duration (e.g. VGStatusDrift pending→firing in 30:04 against
+`for: 30m`; DataCritical pending 17:17:55 → firing 17:27:52 against
+`for: 10m`) and with fall-back to inactive proven wherever the provocation
+was removed inside the run.  Follow-up rounds were lab-scratch replays of
+the remainders with code-derived levers, not part of the repo.
+
+Honest non-fireables:
+
+- **StaleLockspaceRefused / ClearFailures** — need a *ghost* LUN (a LUN
+  that passed the stale-lockspace check and then vanished mid-release);
+  sanlock's lease makes a controlled ghost on a 3-node real-metal trio a
+  lab engineering project of its own.  Not attempted, honestly marked.
+- **HostIDMismatch** — fired live *while the test was being written*
+  (`~/tmp/kubusan/fire484/hostid-mismatch-livefire.md`, bonus evidence for
+  #15: ConfigMap host-id shuffle → pending → cleared by the #637 self-heal
+  before `for: 15m` elapsed).  The test records it `pending-only`: the
+  rule works; its dwell cannot complete because the product self-heals
+  faster than the alert window - arguably the correct product behavior.
+- **NBDClientReconnects** — the counter increments *only* inside
+  `ConnectClient` when a fresh attach probes a dead-but-still-cached
+  connection of the same node-manager process
+  (`internal/common/nbd/client.go`).  Five independent provocations (kill
+  nbd-client; kill + second-pod attach; node-manager restart + trigger;
+  server-side q-s-d kill with a concurrent attach; server kill + status
+  wake *inside* the confirmed-EIO window) all failed to produce one
+  increment: the product's own recovery either re-establishes the
+  transport or clears the cache before any attach probes it - dead
+  transports self-heal without ever passing through the counted branch
+  (server kill -> EIO confirmed in 2 s -> transport healthy again
+  within minutes, counter still absent).  Verdict: not observably
+  reachable in lab conditions; the recovery path should count its own
+  auto-reconnects (metrics-completeness follow-up of #86 within #484).
+
+Method notes (findings worth keeping):
+
+- **S8 lever history**: the first three NBD levers failed for provable
+  reasons - host iptables never see the traffic because the node-manager
+  pod is *not* hostNetwork (qemu-storage-daemon URI = pod IP); the
+  connect failures must be produced inside the q-s-d pod's netns
+  (`nsenter -n -t $(pgrep -f -- '--nbd-server')` + REJECT 10809).  That
+  lever fired `ConnectFailures` (684 counter increments in ~90 s) with the
+  export staying Available (QMP is a unix socket).  Related: killing the
+  nbd-client *process* does not kill the kernel NBD socket; only a
+  server-side kill produces the dead transport (`dd` EIO, device stays
+  configured while the dm stack references it).
+- **Fill-rate collapse**: pushing a 10 GiB thin pool past 95 % on a VG
+  squeezed to its 300 MiB floor degrades from ~3 MiB/s to ~2 MiB/min
+  (auto-extend thrashing against the floor); the fill was aborted at
+  99.7 % (`lvs`) once both HighWater alerts had proven firing.  The
+  follow-up adopted the fix: a dedicated ~2 GiB pool crossed >95 % within
+  ~4 min and DataCritical fired on schedule.
+- **Degraded needs a reconcile behind the kill**: the health check that
+  pins `kubusan_nbd_export_degraded` runs only inside a reconcile, and a
+  bare daemon-kill is swallowed by the `GenerationChangedPredicate`.
+  Toggle `spec.clients` after the restarted-empty daemon is back - the
+  post-toggle health check finds the export gone, pins the gauge (1 at
+  18:21:51) and the failing requeues keep it pinned through `for: 10m`.
+- **VGStatusDrift needs the status to lie, not to be stale-but-true**:
+  both sides of the expression carry `max by (vg)`, and freezing the
+  status at the *true* value can never open the gap.  The rule watches
+  for the status *overstating* free space, so the honest provocation is
+  to freeze the controller's writes (ValidatingAdmissionPolicy on the
+  status subresource) and then write a lying `status.vg.freeBytes`
+  (+45 % of group size) past a non-controller user; the cluster gauges
+  read `status.vg` verbatim (`internal/manager/cluster/invmetrics.go`),
+  and the alert pending-ed 28 s later and fired after exactly its dwell.
+- **Node-side VG gauges only move on pool-hosting nodes**: during the
+  same experiment `kubusan_vg_free_bytes` stayed pinned at its birth
+  value on a node without an active pool and did not exist on a second
+  one for 58 min while the pool-hosting node tracked a 190 GiB squeeze
+  precisely - a fleet without pool-hosting per node would blind every
+  node-side VG alert.  Candidate follow-up issue for #484.
+- Run-8 script defects fixed in `8087872b`: ERE-parens-in-BRE sed (GNU sed
+  rejects `\1` in BRE), `losetup -j` prints `FILE: DEV` not `DEV`
+  (teardown never detached), and S9 treated one silent `oc debug` round
+  as a failed kill (now signal ×3 + sysfs proof).
+
+Cleanup after the full experiment: undeploy, no PV/PVC/Volume-CR/LV
+leftovers, `kubusan-host-ids` ConfigMap back at baseline, certs.d CA
+removed on all three nodes, host-side loop devices and backing files
+detached/removed, holder LVs removed (VG back at ~199 GiB free), 3/3
+nodes Ready.
