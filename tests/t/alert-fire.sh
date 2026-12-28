@@ -409,7 +409,7 @@ spec:
   containers:
     - name: writer
       image: $WRITER_IMAGE
-      command: ["sh", "-c", "printf 'fire484%.0s' \\$( seq 20000 ) | dd of=/var/pvc bs=64k count=1 oflag=direct 2>/dev/null && sync; while :; do sleep 5; done"]
+      command: ["sh", "-c", "yes fire484fire484fire484 | head -c 65536 | dd of=/var/pvc bs=64k count=1 oflag=direct 2>/dev/null && sync; while :; do sleep 5; done"]
       volumeDevices: [{ name: data, devicePath: /var/pvc }]
   volumes: [{ name: data, persistentVolumeClaim: { claimName: $PVC_RWX } }]
 EOF
