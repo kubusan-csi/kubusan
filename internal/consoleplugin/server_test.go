@@ -118,6 +118,10 @@ type manifestExtension struct {
 		Resources struct {
 			CodeRef string `json:"$codeRef"`
 		} `json:"resources"`
+		URL   string `json:"url"`
+		Fetch struct {
+			CodeRef string `json:"$codeRef"`
+		} `json:"fetch"`
 		HealthHandler struct {
 			CodeRef string `json:"$codeRef"`
 		} `json:"healthHandler"`
@@ -223,10 +227,16 @@ func assertManifestExtensions(t *testing.T, manifest pluginManifest) {
 			if ext.Properties.Component.CodeRef != "deviceForm" {
 				t.Fatalf("$codeRef = %q, want deviceForm", ext.Properties.Component.CodeRef)
 			}
-		case "console.dashboards/overview/health/resource":
+		case "console.dashboards/overview/health/url":
 			overviewHealth++
-			if ext.Properties.Resources.CodeRef != "overviewHealthResources" {
-				t.Fatalf("health resources $codeRef = %q, want overviewHealthResources", ext.Properties.Resources.CodeRef)
+			// The URL variant is deliberate: alert severities can only
+			// reach the status-card icon through a custom fetch (the
+			// resource variant never sees Prometheus in console 4.23).
+			if ext.Properties.URL == "" {
+				t.Fatal("health url subsystem lacks the proxied storages URL")
+			}
+			if ext.Properties.Fetch.CodeRef != "overviewHealthFetch" {
+				t.Fatalf("health fetch $codeRef = %q, want overviewHealthFetch", ext.Properties.Fetch.CodeRef)
 			}
 			if ext.Properties.HealthHandler.CodeRef != "overviewHealthHandler" {
 				t.Fatalf("health healthHandler $codeRef = %q, want overviewHealthHandler", ext.Properties.HealthHandler.CodeRef)
