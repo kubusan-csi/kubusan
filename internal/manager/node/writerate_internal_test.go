@@ -354,3 +354,26 @@ func TestQuantizeWriteRate(t *testing.T) {
 		}
 	}
 }
+
+// TestPVSReportArgsNoPositionalVG pins the issue #652 live lesson:
+// `pvs ... <vg>` (positional VG) answers an empty PV list with rc 0
+// on shared-VG hosts (lvmlockd + per-VG devices file), which reads as
+// "no PVs" and blinds the rate recorder forever.  The VG must be
+// named through --select instead.
+func TestPVSReportArgsNoPositionalVG(t *testing.T) {
+	args := pvsReportArgs("test-vg1")
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--select vg_name=test-vg1") {
+		t.Errorf("args must select the VG by vg_name, got %q", joined)
+	}
+	// The VG name may only appear as a value (--devicesfile,
+	// vg_name=...), never as a bare positional argument.
+	for i, a := range args {
+		if a != "test-vg1" {
+			continue
+		}
+		if i == 0 || (args[i-1] != "--devicesfile" && !strings.HasPrefix(args[i-1], "vg_name=")) {
+			t.Errorf("VG name %q at position %d is a positional argument: %q", a, i, joined)
+		}
+	}
+}
