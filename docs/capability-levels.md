@@ -199,7 +199,7 @@ release on an unvalidated mode matrix.
 | Date | Release | Annotation change | Evidence (docs/10 anchor) | Flip commit |
 |---|---|---|---|---|
 | 2026-12-17 | v0.25.0 | `Basic Install` → `Seamless Upgrades` | `tests/olm-upgrade.sh` formal run 25, PASS from zero state (v0.24.1 → v0.25.0) | `a62bbaea` ("release: raise the capability bar…") |
-| 2026-12-29 | v0.25.15 | `Seamless Upgrades` → `Full Lifecycle` | five Day-2 scenarios of docs/14 green in the v0.25.15 round: canon 36/0/8 (`node-maintenance.sh`, `node-rebalance.sh`) + dedicated takeover round (`node-force-takeover.sh` PASS, anchor above) | `FLIPCUT` |
+| 2026-12-29 | v0.25.15 | `Seamless Upgrades` → `Full Lifecycle` | five Day-2 scenarios of docs/14 green in the v0.25.15 round: canon 36/0/8 (`node-maintenance.sh`, `node-rebalance.sh`) + dedicated takeover round (`node-force-takeover.sh` PASS, anchor above) | `c6870117` ("docs: record v0.25.15 full acceptance…", generator contract moved here) |
 
 Rows are added only through the flip rule above. An unregistered
 annotation change is a defect by construction.
