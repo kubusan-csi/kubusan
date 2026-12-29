@@ -4,15 +4,19 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/testutil/apievents"
 	"kubusan.io/kubusan/internal/testutil/fakeexec"
@@ -199,6 +203,28 @@ func TestHostIDMismatchEventsOnStorageCrViaApi(t *testing.T) {
 		t.Fatalf("apply mismatch: %v", err)
 	}
 	apievents.Require(t, TestEnvClient, storage, corev1.EventTypeWarning, EventReasonHostIDMismatch)
+
+	// Issue #484 gap 3: the condition (and the Warning carrying the
+	// same message) names the mismatch gauge the provisioner pins
+	// while this verdict stands, plus the alert's runbook
+	// (docs/15 "From conditions to metrics").
+	var annotated v1alpha1.KubuSanStorage
+	if err := TestEnvClient.Get(ctx, client.ObjectKeyFromObject(storage), &annotated); err != nil {
+		t.Fatalf("get storage CR: %v", err)
+	}
+	hostIDCond := meta.FindStatusCondition(annotated.Status.Conditions, v1alpha1.StorageConditionHostIDMismatch)
+	if hostIDCond == nil {
+		t.Fatalf("HostIDMismatch condition missing: %+v", annotated.Status.Conditions)
+	}
+	if want := fmt.Sprintf(`see metric kubusan_host_id_mismatch{node=%q}`, config.LocalNodeName); !containsString(hostIDCond.Message, want) {
+		t.Errorf("condition message %q must reference %q", hostIDCond.Message, want)
+	}
+	if want := `(runbook ` + conditions.RunbookBase + `#kubusanhostidmismatch)`; !containsString(hostIDCond.Message, want) {
+		t.Errorf("condition message %q must name the runbook %q", hostIDCond.Message, want)
+	}
+	if !containsString(hostIDCond.Message, message) {
+		t.Errorf("condition message %q must keep the prose %q", hostIDCond.Message, message)
+	}
 
 	// The provisioner re-applies the standing verdict on every pass
 	// (shared condition key across nodes); the story stays told once.

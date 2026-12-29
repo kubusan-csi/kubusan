@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/common/nbd"
 )
@@ -56,6 +57,11 @@ type NBDExportNodeReconciler struct {
 	// no wire connection (issue #448).  Zero means the shared
 	// ActivationHandoffTimeout; tests shorten it, production does not.
 	DeletionWireGrace time.Duration
+
+	// CheckExportHealth probes the serving health of this node's export
+	// server.  Nil uses nbd.CheckExportHealth; tests stub the verdict
+	// (the WireClientIPs seam pattern).
+	CheckExportHealth func(context.Context, string) error
 }
 
 func SetUpNBDExportNodeReconciler(mgr ctrl.Manager) error {
@@ -232,7 +238,11 @@ func (r *NBDExportNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	if len(export.Spec.Clients) > 0 {
 		log.Info("Checking NBD export status")
-		if err := nbd.CheckExportHealth(ctx, export.Spec.Export); err != nil {
+		checkHealth := r.CheckExportHealth
+		if checkHealth == nil {
+			checkHealth = nbd.CheckExportHealth
+		}
+		if err := checkHealth(ctx, export.Spec.Export); err != nil {
 			// Mirror the verdict onto the metric surface (issue #484
 			// wave 2): a serving export whose health check failed is
 			// exactly what the degraded gauge pins while it stands.
@@ -240,11 +250,18 @@ func (r *NBDExportNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			// Don't check prior state of condition["available"],
 			// because this Reason takes priority even if the
 			// export had already started clean shutdown
+			//
+			// Issue #484 gap 3: the verdict message names the degraded
+			// gauge it just pinned and the KubuSanNBDExportDegraded
+			// runbook, so `kubectl describe nbdexport` resolves the
+			// whole chain (docs/15 "From conditions to metrics").
 			condition := metav1.Condition{
-				Type:    v1alpha1.NBDExportConditionAvailable,
-				Status:  metav1.ConditionFalse,
-				Reason:  "DeviceError",
-				Message: "unexpected NBD server error",
+				Type:   v1alpha1.NBDExportConditionAvailable,
+				Status: metav1.ConditionFalse,
+				Reason: "DeviceError",
+				Message: conditions.Message("NBDExport", v1alpha1.NBDExportConditionAvailable, "DeviceError",
+					map[string]string{thinPoolLabelNode: config.LocalNodeName, "export": export.Name},
+					"unexpected NBD server error"),
 			}
 			if meta.SetStatusCondition(&export.Status.Conditions, condition) {
 				if err := r.statusUpdate(ctx, export); err != nil {

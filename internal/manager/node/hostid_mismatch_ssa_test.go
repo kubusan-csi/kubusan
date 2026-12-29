@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 )
 
@@ -53,12 +54,14 @@ func TestHostIDMismatchConditionSSA(t *testing.T) {
 	}
 
 	// node-a's provisioner reports the mismatch (the exact shape
-	// applyHostIDMismatchCondition sends).
+	// applyHostIDMismatchCondition sends, gap-3 correlation included).
 	applyConditions("kubusan-host-provisioner/node-a", metav1.Condition{
-		Type:               v1alpha1.StorageConditionHostIDMismatch,
-		Status:             metav1.ConditionTrue,
-		Reason:             "SanlockDaemonStaleHostID",
-		Message:            "the sanlock daemon on node node-a still holds stale registrations [lvm_vg=2] while the reserved host_id is 3",
+		Type:   v1alpha1.StorageConditionHostIDMismatch,
+		Status: metav1.ConditionTrue,
+		Reason: "SanlockDaemonStaleHostID",
+		Message: "see metric kubusan_host_id_mismatch{node=\"node-a\"}: the sanlock daemon " +
+			"on node node-a still holds stale registrations [lvm_vg=2] while the reserved host_id is 3 " +
+			"(runbook " + conditions.RunbookBase + "#kubusanhostidmismatch)",
 		LastTransitionTime: metav1.Now(),
 	})
 
