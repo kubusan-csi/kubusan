@@ -878,8 +878,9 @@ exactly these series: the shipped set (issues #484, plus the VG-space
 and status-drift alerts on the trio) and the runbook behind every
 `runbook_url` are in [docs/15-alert-runbooks.md](15-alert-runbooks.md).
 The direction back works too: pain conditions on the CRs open their
-message with the series their verdict reads (`see metric ...`),
-mapped reason by reason in
+message with the series their verdict reads (`see metric ...`) and -
+where an alert rules over that series - close it with the alert's
+runbook (`runbook <URL>`), mapped reason by reason in
 [docs/15, "From conditions to metrics"](15-alert-runbooks.md#from-conditions-to-metrics).
 
 **Console dashboard.** `deploy/kubernetes/metrics/dashboard.yaml` ships
