@@ -147,92 +147,47 @@ func TestApplyStorageTuningFullInjection(t *testing.T) {
 		"KUBUSAN_AUTOEXTEND_THRESHOLD": "90",
 		"KUBUSAN_AUTOEXTEND_PERCENT":   "15",
 		"KUBUSAN_HOST_CMD_TIMEOUT":     "1m30s",
-		// Issue #663: the capacity reserve knobs travel with every
-		// pass too - the node poller reads the forecast window, and
-		// keeping the injection workload-agnostic keeps it stable.
-		"KUBUSAN_RESERVE_FLOOR_GB": "20",
-		"KUBUSAN_RESERVE_PCT":      "5",
-		"KUBUSAN_FORECAST_WINDOW":  "30m0s",
+		// Issue #663: the forecast window travels here (the node
+		// auto-extend reads it from its own environment); the
+		// admission-only terms reserveFloorGB/reservePct are read
+		// from the CR directly and must NOT appear as environment.
+		"KUBUSAN_FORECAST_WINDOW": "30m0s",
 	}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("env %s = %q, want %q (all: %v)", k, got[k], v, got)
 		}
 	}
+	for _, k := range []string{"KUBUSAN_RESERVE_FLOOR_GB", "KUBUSAN_RESERVE_PCT"} {
+		if _, leaked := got[k]; leaked {
+			t.Errorf("%s must not be injected (the admission reads the CR directly)", k)
+		}
+	}
 }
 
-// csiDeployment builds the second tuning target (issue #663): the
-// Deployment whose csi-plugin container runs the CreateVolume
-// capacity admission.
-func csiDeployment(env ...[2]string) *unstructured.Unstructured {
+// TestApplyStorageTuningIgnoresInstallerOwnedDeployments pins the
+// issue #663 boundary: the csi-controller-plugin Deployment belongs to
+// the installer (like the operator Deployment); an identically shaped
+// workload must still never be rewritten by the operand pass.
+func TestApplyStorageTuningIgnoresInstallerOwnedDeployments(t *testing.T) {
+	r := tuningReconciler(t, true, storageCR("wizard", time.Unix(100, 0), &v1alpha1.StorageTuning{
+		ForecastWindow: dur("15m"),
+	}))
 	d := &unstructured.Unstructured{}
 	d.SetKind("Deployment")
 	d.SetAPIVersion("apps/v1")
-	d.SetName(controllerTuningName)
+	d.SetName("csi-controller-plugin")
 	d.SetNamespace("kubusan-system")
-	container := map[string]any{"name": csiPluginContainerName, "image": "op"}
-	if len(env) > 0 {
-		envList := make([]any, 0, len(env))
-		for _, kv := range env {
-			envList = append(envList, map[string]any{"name": kv[0], "value": kv[1]})
-		}
-		container["env"] = envList
-	}
+	container := map[string]any{"name": "csi-plugin", "image": "op"}
 	if err := unstructured.SetNestedSlice(d.Object, []any{container}, "spec", "template", "spec", "containers"); err != nil {
 		panic(err)
 	}
-	return d
-}
-
-func TestApplyStorageTuningReachesCSIControllerAdmission(t *testing.T) {
-	r := tuningReconciler(t, true, storageCR("wizard", time.Unix(100, 0), &v1alpha1.StorageTuning{
-		ReserveFloorGB: i32(0),
-		ForecastWindow: dur("15m"),
-	}))
-	csi, ds := csiDeployment([2]string{"NODE_NAME", "n1"}), nodeDS()
-
-	out, err := r.applyStorageTuning(context.Background(), []*unstructured.Unstructured{csi, ds})
+	out, err := r.applyStorageTuning(context.Background(), []*unstructured.Unstructured{d})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := containerEnv(t, out[0])
-	if got["KUBUSAN_RESERVE_FLOOR_GB"] != "0" || got["KUBUSAN_FORECAST_WINDOW"] != "15m0s" {
-		t.Errorf("admission knobs must reach csi-plugin: %v", got)
-	}
-	if got["NODE_NAME"] != "n1" {
-		t.Errorf("foreign env must survive: %v", got)
-	}
-	// A zero floor is a REAL value (reserve nothing) - it must be
-	// injected, not skipped as if unset.
-	if len(got) != 3 {
-		t.Errorf("exactly floor+window+foreign env, got %v", got)
-	}
-	// The node DS is a target too (same knobs, one mechanism).
-	if e := containerEnv(t, out[1]); e["KUBUSAN_FORECAST_WINDOW"] != "15m0s" {
-		t.Errorf("node workload must carry the same tuning: %v", e)
-	}
-}
-
-func TestApplyStorageTuningRemovalConvergesOnCSIDeployment(t *testing.T) {
-	r := tuningReconciler(t, true, storageCR("wizard", time.Unix(100, 0), nil))
-	csi := csiDeployment(
-		[2]string{"NODE_NAME", "n1"},
-		[2]string{"KUBUSAN_RESERVE_FLOOR_GB", "30"},
-		[2]string{"KUBUSAN_FORECAST_WINDOW", "30m0s"},
-	)
-	out, err := r.applyStorageTuning(context.Background(), []*unstructured.Unstructured{csi})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := containerEnv(t, out[0])
-	if _, leaked := got["KUBUSAN_RESERVE_FLOOR_GB"]; leaked {
-		t.Error("withdrew floor must vanish")
-	}
-	if _, leaked := got["KUBUSAN_FORECAST_WINDOW"]; leaked {
-		t.Error("withdrew window must vanish")
-	}
-	if got["NODE_NAME"] != "n1" {
-		t.Errorf("foreign env must survive removal: %v", got)
+	if out[0] != d {
+		t.Error("installer-owned Deployments must be passed through untouched")
 	}
 }
 

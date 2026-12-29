@@ -28,15 +28,20 @@ import (
 // - the workloads re-converge to their built-in defaults without an
 // administrator touching the DaemonSet.
 //
-// Targets: the node-controller-manager DaemonSet (the autoextend
-// watcher and every host command run there) and the
-// csi-controller-plugin Deployment's csi-plugin container, which
-// since issues #641/#652 reads the capacity reserve knobs for its
-// CreateVolume admission (issue #663 extends the tuning section with
-// exactly those three).  The lock-manager pods read none of these.
-// The CRD being absent (fresh install before CRDs land) or listing
-// failing is never fatal for the operand pass - the untuned pass
-// proceeds and the next pass retries.
+// Targets: the node-controller-manager DaemonSet - the autoextend
+// watcher and every host command run there.  The CSI controller
+// Deployment is deliberately NOT an operand (like the operator
+// Deployment it belongs to the installer; the operand pass must not
+// rewrite installer-owned objects), so the capacity knobs the
+// CreateVolume admission reads (reserveFloorGB, reservePct) do not
+// travel as environment at all: the admission reads the KubuSanStorage
+// CRs directly (issue #663, internal/csi/controller/admission.go),
+// with the env variables as the fallback for installs without wizard
+// CRs.  forecastWindow is the one capacity knob injected here, because
+// the node auto-extend consumes it from its own environment.  The CRD
+// being absent (fresh install before CRDs land) or listing failing is
+// never fatal for the operand pass - the untuned pass proceeds and the
+// next pass retries.
 
 const (
 	// Autoextend knob variables, matching the parser in
@@ -49,14 +54,6 @@ const (
 	// tuningContainerName is the operand container running the node
 	// controller manager binary (deploy/kubernetes/manager/node.yaml).
 	tuningContainerName = "manager"
-
-	// The CSI controller workload carrying the capacity admission
-	// (deploy/kubernetes/csi/controller-plugin.yaml); issue #663
-	// routes spec.tuning.reserveFloorGB/reservePct/forecastWindow to
-	// it, because that is where CreateVolume consults them.
-	controllerDeploymentKind = "Deployment"
-	controllerTuningName     = "csi-controller-plugin"
-	csiPluginContainerName   = "csi-plugin"
 )
 
 // tuningTarget is one operand container that receives the managed
@@ -71,24 +68,26 @@ type tuningTarget struct {
 	container string
 }
 
-// tuningTargets lists every workload the tuning section owns.
+// tuningTargets lists every workload the tuning section owns: today
+// the node DaemonSet alone (the CSI admission reads the CRs directly,
+// see the package comment).
 var tuningTargets = []tuningTarget{
 	{daemonSetKind, nodeDaemonSetName, tuningContainerName},
-	{controllerDeploymentKind, controllerTuningName, csiPluginContainerName},
 }
 
 // tuningEnvNames is the COMPLETE managed environment set: these names
 // are exclusively owned by the tuning injection - removed from the
 // workload when the CR does not set them (and never otherwise), so an
 // administrator's own variables in the same container are untouched.
+// The admission-only capacity terms (reserveFloorGB, reservePct) are
+// NOT in this set - they never travel as environment (see the package
+// comment); forecastWindow is, for the node auto-extend.
 var tuningEnvNames = []string{
 	autoextendDisabledEnv,
 	autoextendIntervalEnv,
 	autoextendThresholdEnv,
 	autoextendPercentEnv,
 	config.HostCmdTimeoutEnvVar,
-	config.ReserveFloorEnvVar,
-	config.ReservePctEnvVar,
 	config.ForecastWindowEnvVar,
 }
 
@@ -184,12 +183,6 @@ func effectiveStorageTuning(items []v1alpha1.KubuSanStorage) (map[string]string,
 		}
 		if t.HostCmdTimeout != nil {
 			set(config.HostCmdTimeoutEnvVar, t.HostCmdTimeout.Duration.String(), from)
-		}
-		if t.ReserveFloorGB != nil {
-			set(config.ReserveFloorEnvVar, strconv.Itoa(int(*t.ReserveFloorGB)), from)
-		}
-		if t.ReservePct != nil {
-			set(config.ReservePctEnvVar, strconv.Itoa(int(*t.ReservePct)), from)
 		}
 		if t.ForecastWindow != nil {
 			set(config.ForecastWindowEnvVar, t.ForecastWindow.Duration.String(), from)
