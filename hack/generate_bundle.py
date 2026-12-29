@@ -981,15 +981,20 @@ def build_csv(args, split, permissions, cluster_permissions):
             "namespace": "placeholder",
             "annotations": {
                 "alm-examples": json.dumps(ALM_EXAMPLES),
-                # Seamless Upgrades is backed, not claimed: docs/5
-                # "Upgrade contract" + tests/olm-upgrade.sh, whose green
-                # run gates this flip (issue #482).
+                # Full Lifecycle is backed, not claimed: the ladder
+                # contract is docs/capability-levels.md (flip rule), the
+                # proof obligation the five scenarios of
+                # docs/14#what-acceptance-would-look-like
+                # (tests/t/node-maintenance.sh, tests/t/node-rebalance.sh,
+                # tests/t/node-force-takeover.sh); their green run in a
+                # release acceptance round gates this flip (issue #483,
+                # recorded v0.25.15 in docs/10).
                 # The console pre-selects this namespace on the OperatorHub
                 # install page (issue #485's other half: OwnNamespace-only
                 # alone still left the console asking - live UAT 2026-12-18
                 # showed the empty dropdown + manual "Create Project").
                 "operatorframework.io/suggested-namespace": "kubusan-system",
-                "capabilities": "Seamless Upgrades",
+                "capabilities": "Full Lifecycle",
                 "categories": "Storage",
                 "certified": "false",
                 "containerImage": args.image,

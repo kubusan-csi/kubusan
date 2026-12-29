@@ -28,7 +28,7 @@ annotation requires Seamless Upgrades first"*).
 |---|---|---|---|
 | 1 | Basic Install | **yes — claimed** | — |
 | 2 | Seamless Upgrades | **yes — claimed since v0.25.0** | [#482](https://github.com/kubusan-csi/kubusan/issues/482) (closed) |
-| 3 | Full Lifecycle | no — design accepted, not implemented | [#483](https://github.com/kubusan-csi/kubusan/issues/483) |
+| 3 | Full Lifecycle | **yes — claimed since v0.25.15** | [#483](https://github.com/kubusan-csi/kubusan/issues/483) (closed) |
 | 4 | Deep Insights | no — partial groundwork shipped | [#484](https://github.com/kubusan-csi/kubusan/issues/484) |
 | 5 | Autonomous Operations | no — not designed, no issue | — |
 
@@ -95,14 +95,20 @@ checksums, verdicts in docs/10. Implementation of the accepted design
 is necessary but *not sufficient* — the green test run is the flip
 condition.
 
-**Status.** Not held, not claimed anywhere a user could read as a
-claim. docs/14 describes a design, and the issue gates the whole
-level on real community demand (*"the level is then a byproduct"*).
-Issue gap 3 (the backup story) is documentation work and is
-delivered: the position vs Velero/restic is written down and linked
-for users in [docs/16](16-backup-positioning.md) — *documented,
-positioned*, not a capability claim; gaps 1 and 2 and this level's
-proof obligation are unchanged.
+**Status.** Held, claimed since v0.25.15. The flip condition was the
+green proof of all five scenarios in a release acceptance round —
+delivered by the v0.25.15 round on the OCP 5.0.5 trio (verdicts in
+[docs/10](10-test-status.md#latest-full-acceptance--v02515-on-openshift-50-5-2026-12-29-image-acc02515)):
+`node-maintenance.sh` (Refuse-blocks, Evict-honors-PDB-and-VMI,
+mid-flight abort) and `node-rebalance.sh` (Rebalance over the drain
+handshake) in the canon run, `node-force-takeover.sh` (dead-node
+takeover) in its dedicated feature-gated round the same day. Issue #483
+is closed by the flip; the claim is a *standing* obligation like
+Level 2's: a release whose Day-2 proofs are red may not cut. Issue
+gap 3 (the backup story) had already been delivered as documentation:
+the position vs Velero/restic is written down and linked for users in
+[docs/16](16-backup-positioning.md) — *documented, positioned*, not a
+capability claim.
 
 **Gate.** [#483](https://github.com/kubusan-csi/kubusan/issues/483).
 
@@ -127,8 +133,14 @@ groundwork already shipped — the alert set with per-alert
 [docs/15](15-alert-runbooks.md), and the metric/recording-rule surface
 predates it — but partial delivery of gap 1 is not the level.
 
-**Status.** Not held, not claimed. Gap 1 is largely delivered
-(docs/15); gaps 2 and 3 are open.
+**Status.** Not held, not claimed. All three gaps are now delivered:
+gap 1 (docs/15 alert set, live fire-demo recorded for v0.25.14),
+gap 2 (condition-transition Events on the CRs, exercised since the
+v0.25.13 round), gap 3 (correlated conditions, #655 — runbook resolved
+from the condition itself, gauge pointers on the cluster verdicts,
+HostIDMismatch/DeviceError correlation on the node). What is missing
+is the recorded validation of gap 3 in a release acceptance round in
+the shape above; and the ordinal consequence below still binds.
 
 **Gate.** [#484](https://github.com/kubusan-csi/kubusan/issues/484).
 Note the ordinal consequence: even with all three gaps green, the
@@ -187,6 +199,7 @@ release on an unvalidated mode matrix.
 | Date | Release | Annotation change | Evidence (docs/10 anchor) | Flip commit |
 |---|---|---|---|---|
 | 2026-12-17 | v0.25.0 | `Basic Install` → `Seamless Upgrades` | `tests/olm-upgrade.sh` formal run 25, PASS from zero state (v0.24.1 → v0.25.0) | `a62bbaea` ("release: raise the capability bar…") |
+| 2026-12-29 | v0.25.15 | `Seamless Upgrades` → `Full Lifecycle` | five Day-2 scenarios of docs/14 green in the v0.25.15 round: canon 36/0/8 (`node-maintenance.sh`, `node-rebalance.sh`) + dedicated takeover round (`node-force-takeover.sh` PASS, anchor above) | `c6870117` ("docs: record v0.25.15 full acceptance…", generator contract moved here) |
 
 Rows are added only through the flip rule above. An unregistered
 annotation change is a defect by construction.
