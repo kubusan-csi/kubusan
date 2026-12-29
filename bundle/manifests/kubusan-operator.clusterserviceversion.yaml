@@ -672,6 +672,14 @@ spec:
           - watch
           - create
           - delete
+        - apiGroups:
+          - kubusan.io
+          resources:
+          - kubusanstorages
+          verbs:
+          - get
+          - list
+          - watch
         - *id003
         - *id004
       - serviceAccountName: csi-node-plugin

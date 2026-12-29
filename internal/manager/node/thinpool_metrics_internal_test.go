@@ -55,8 +55,12 @@ func TestRecordPoolUsageActive(t *testing.T) {
 		DataPercent:       42.5,
 		MetadataPercent:   75.0,
 		MetadataSizeBytes: 4 * metricsMiB,
+		DataFreeBytes:     5 * metricsGiB,
+		MetadataFreeBytes: metricsMiB,
 		HasData:           true,
 		HasMetadata:       true,
+		HasDataFree:       true,
+		HasMetadataFree:   true,
 	}
 	got := gatherPoolMetrics(t, rec, func() {
 		rec.recordPoolUsage("vg0", "pool0", usage)
@@ -64,10 +68,14 @@ func TestRecordPoolUsageActive(t *testing.T) {
 
 	const prefix = "kubusan_thinpool_"
 	want := map[string]float64{
-		prefix + "data_usage_bytes|node-a|vg0|pool0":       float64(10*metricsGiB) * 42.5 / 100,
-		prefix + "data_usage_percent|node-a|vg0|pool0":     42.5,
+		prefix + "data_usage_bytes|node-a|vg0|pool0":   float64(10*metricsGiB) * 42.5 / 100,
+		prefix + "data_usage_percent|node-a|vg0|pool0": 42.5,
+		// Issue #641: the absolute headroom comes from lvm's direct
+		// data_free/metadata_free readings, unrounded.
+		prefix + "data_free_bytes|node-a|vg0|pool0":        5 * float64(metricsGiB),
 		prefix + "metadata_usage_bytes|node-a|vg0|pool0":   float64(4*metricsMiB) * 75.0 / 100,
 		prefix + "metadata_usage_percent|node-a|vg0|pool0": 75.0,
+		prefix + "metadata_free_bytes|node-a|vg0|pool0":    float64(metricsMiB),
 	}
 	for key, v := range want {
 		if got[key] != v {
@@ -89,11 +97,9 @@ func TestRecordPoolUsageInactiveDropsSeries(t *testing.T) {
 	rec := newThinPoolUsageRecorder()
 	rec.NodeName = "node-a"
 	active := &autoextend.PoolUsage{
-		SizeBytes:       metricsGiB,
-		DataPercent:     10,
-		MetadataPercent: 20,
-		HasData:         true,
-		HasMetadata:     true,
+		SizeBytes: metricsGiB, DataPercent: 10, MetadataPercent: 20,
+		DataFreeBytes: metricsGiB / 2, MetadataFreeBytes: metricsMiB,
+		HasData: true, HasMetadata: true, HasDataFree: true, HasMetadataFree: true,
 	}
 	// Deactivate after recording: an absent pool (nil) and a fully
 	// inactive probe must both drop the pool's series rather than pin
@@ -106,7 +112,10 @@ func TestRecordPoolUsageInactiveDropsSeries(t *testing.T) {
 			rec.recordPoolUsage("vg0", "pool0", active)
 			rec.recordPoolUsage("vg0", "pool0", usage)
 		})
-		for _, metric := range []string{"data_usage_bytes", "data_usage_percent", "metadata_usage_bytes", "metadata_usage_percent"} {
+		for _, metric := range []string{
+			"data_usage_bytes", "data_usage_percent", "data_free_bytes",
+			"metadata_usage_bytes", "metadata_usage_percent", "metadata_free_bytes",
+		} {
 			key := "kubusan_thinpool_" + metric + "|node-a|vg0|pool0"
 			if _, ok := got[key]; ok {
 				t.Errorf("%s case: stale %s still exported: %v", name, metric, got)
@@ -127,7 +136,12 @@ func TestRecordPoolUsagePartial(t *testing.T) {
 	if got["kubusan_thinpool_data_usage_percent|node-a|vg0|pool1"] != 50 {
 		t.Errorf("data percent missing: %v", got)
 	}
-	for _, metric := range []string{"metadata_usage_bytes", "metadata_usage_percent"} {
+	// data-only WITHOUT lvm reporting data_free (older lvm): the free
+	// series stays absent rather than exporting a derived guess.
+	if _, ok := got["kubusan_thinpool_data_free_bytes|node-a|vg0|pool1"]; ok {
+		t.Errorf("data_free_bytes must be absent when lvm reports no data_free: %v", got)
+	}
+	for _, metric := range []string{"metadata_usage_bytes", "metadata_usage_percent", "metadata_free_bytes"} {
 		if _, ok := got["kubusan_thinpool_"+metric+"|node-a|vg0|pool1"]; ok {
 			t.Errorf("metadata %s must be absent when lvm reports no metadata_percent: %v", metric, got)
 		}
@@ -137,7 +151,8 @@ func TestRecordPoolUsagePartial(t *testing.T) {
 	// recorded metadata series (no stale values).
 	full := &autoextend.PoolUsage{
 		SizeBytes: metricsGiB, DataPercent: 50, MetadataPercent: 10, MetadataSizeBytes: 4 * metricsMiB,
-		HasData: true, HasMetadata: true,
+		MetadataFreeBytes: metricsMiB,
+		HasData:           true, HasMetadata: true, HasMetadataFree: true,
 	}
 	got = gatherPoolMetrics(t, rec, func() {
 		rec.recordPoolUsage("vg0", "pool2", full)
@@ -148,6 +163,9 @@ func TestRecordPoolUsagePartial(t *testing.T) {
 	}
 	if _, ok := got["kubusan_thinpool_metadata_usage_bytes|node-a|vg0|pool2"]; ok {
 		t.Errorf("metadata bytes series must be dropped when metadata goes blind: %v", got)
+	}
+	if _, ok := got["kubusan_thinpool_metadata_free_bytes|node-a|vg0|pool2"]; ok {
+		t.Errorf("metadata free series must be dropped when metadata goes blind: %v", got)
 	}
 	if got["kubusan_thinpool_data_usage_bytes|node-a|vg0|pool2"] != float64(metricsGiB)/2 {
 		t.Errorf("data bytes = %v, want %v",

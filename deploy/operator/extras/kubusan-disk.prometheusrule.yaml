@@ -122,6 +122,24 @@ spec:
       for: 15m
       labels:
         severity: warning
+    - alert: KubuSanVGFreeAbsoluteLow
+      annotations:
+        description: 'Volume group {{ $labels.vg }} on node {{ $labels.node }}
+          has been below the absolute reserve floor of 10 GiB free (15 m) - the
+          same floor the CreateVolume admission of issue #641 refuses new volumes
+          behind, because the last gigabytes of a volume group are where thin-pool
+          auto-extend runs out of room and the pool crawls into the performance
+          cliff long before it is literally full. This absolute marker complements
+          (does not replace) the percent ring above: 10% of a small group can
+          be less than a single auto-extend step, while 10% of a huge one is years
+          of headroom. Either grow the group (docs/1 Step 2) or retune KUBUSAN_RESERVE_FLOOR_GB
+          / KUBUSAN_RESERVE_PCT deliberately.'
+        runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanvgfreeabsolutelow
+        summary: Volume group below 10 GiB free (absolute floor)
+      expr: kubusan_vg_free_bytes < 10 * 1024 * 1024 * 1024
+      for: 15m
+      labels:
+        severity: warning
     - alert: KubuSanVGStatusDrift
       annotations:
         description: The KubuSanStorage status view of volume group {{ $labels.vg
