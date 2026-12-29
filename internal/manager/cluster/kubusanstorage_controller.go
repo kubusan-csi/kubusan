@@ -492,8 +492,13 @@ func updateSetup(status *v1alpha1.KubuSanStorageStatus, cr *v1alpha1.KubuSanStor
 	// Executor already failed this pass or the last one: quote it.
 	for _, name := range sortedKeys(fresh) {
 		if msg := fresh[name].SetupError; msg != "" {
-			setCond(status, StorageConditionSetup, metav1.ConditionFalse,
-				"Failed", fmt.Sprintf("executor %s: %s", name, msg))
+			// Issue #484 gap 3: a failed create/extend leaves the VG
+			// gauge at its pre-action value - the chart that shows the
+			// action never landed (docs/15).
+			setCond(status, StorageConditionSetup, metav1.ConditionFalse, "Failed",
+				conditions.Message("KubuSanStorage", StorageConditionSetup, "Failed",
+					map[string]string{labelStorage: cr.Name, "vg": cr.Spec.VgName},
+					fmt.Sprintf("executor %s: %s", name, msg)))
 			return
 		}
 	}
@@ -555,7 +560,11 @@ func updateConfigured(status *v1alpha1.KubuSanStorageStatus, cr *v1alpha1.KubuSa
 		if !cr.Spec.EnableSetup {
 			msg += " and spec.enableSetup is false (nothing will be created)"
 		}
-		setCond(status, StorageConditionConfigured, metav1.ConditionFalse, reason, msg)
+		// Issue #484 gap 3: the existence gauge reads 0 exactly while
+		// this verdict stands (docs/15 "From conditions to metrics").
+		setCond(status, StorageConditionConfigured, metav1.ConditionFalse, reason,
+			conditions.Message("KubuSanStorage", StorageConditionConfigured, reason,
+				map[string]string{labelStorage: cr.Name, "vg": cr.Spec.VgName}, msg))
 	case len(hidden) > 0:
 		setCond(status, StorageConditionConfigured, metav1.ConditionFalse,
 			"VGNotVisibleEverywhere",
@@ -571,7 +580,11 @@ func updateConfigured(status *v1alpha1.KubuSanStorageStatus, cr *v1alpha1.KubuSa
 			if len(extra) > 0 {
 				msg += "; PV but not declared: " + strings.Join(extra, ", ")
 			}
-			setCond(status, StorageConditionConfigured, metav1.ConditionFalse, "PVSetMismatch", msg)
+			// Issue #484 gap 3: the per-device PV rows are the metric
+			// face of exactly this set diff (docs/15).
+			setCond(status, StorageConditionConfigured, metav1.ConditionFalse, "PVSetMismatch",
+				conditions.Message("KubuSanStorage", StorageConditionConfigured, "PVSetMismatch",
+					map[string]string{"vg": cr.Spec.VgName}, msg))
 		} else {
 			setCond(status, StorageConditionConfigured, metav1.ConditionTrue,
 				"VGMatchesSpec",

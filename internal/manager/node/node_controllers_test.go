@@ -4,6 +4,7 @@ package node_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/manager/node"
 	"kubusan.io/kubusan/internal/testutil/fakeexec"
@@ -493,6 +495,67 @@ func TestNBDExportNodeIgnoresForeignHost(t *testing.T) {
 	}
 	if len(got.Finalizers) != 0 {
 		t.Errorf("foreign export touched: finalizers %v", got.Finalizers)
+	}
+}
+
+// TestNBDExportNodeHealthFailureAnnotatesCondition (issue #484 gap 3):
+// the DeviceError verdict of a degraded export resolves to the degraded
+// gauge this very code path pins, and to the KubuSanNBDExportDegraded
+// runbook - one describe line answers "what to chart" and "what to do".
+func TestNBDExportNodeHealthFailureAnnotatesCondition(t *testing.T) {
+	fakeexec.New(t)
+
+	export := &v1alpha1.NBDExport{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "exp-sick", Namespace: config.Namespace, Finalizers: []string{config.Finalizer},
+		},
+		Spec: v1alpha1.NBDExportSpec{
+			Host: nodeA, Export: "vol-sick", Path: "/dev/vg0/thin-vol-sick", SizeBytes: mib,
+			Clients: []string{nodeB},
+		},
+	}
+	mustCreate(t, export)
+
+	// Pretend the export is serving (URI set, Available=True) so the
+	// pass reaches the health check instead of starting an export.
+	key := types.NamespacedName{Name: "exp-sick", Namespace: config.Namespace}
+	got := &v1alpha1.NBDExport{}
+	if err := apiClient.Get(context.Background(), key, got); err != nil {
+		t.Fatal(err)
+	}
+	got.Status.URI = "nbd://127.0.0.1:10809/vol-sick"
+	meta.SetStatusCondition(&got.Status.Conditions, metav1.Condition{
+		Type: v1alpha1.NBDExportConditionAvailable, Status: metav1.ConditionTrue,
+		Reason: "Ready", Message: "NBD Export is ready",
+	})
+	if err := apiClient.Status().Update(context.Background(), got); err != nil {
+		t.Fatalf("status update: %v", err)
+	}
+
+	r := &node.NBDExportNodeReconciler{Client: apiClient, Scheme: config.Scheme,
+		CheckExportHealth: func(_ context.Context, exportName string) error {
+			return fmt.Errorf("nbd server lost export %s", exportName)
+		}}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err == nil {
+		t.Error("want the health error surfaced by reconcile")
+	}
+
+	if err := apiClient.Get(context.Background(), key, got); err != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.NBDExportConditionAvailable)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "DeviceError" {
+		t.Fatalf("Available = %+v, want False/DeviceError", cond)
+	}
+	// docs/15 "From conditions to metrics": selector first, prose, then
+	// the runbook - all in one message.  The export label value is the
+	// CR name, matching what RecordExportDegraded pins.
+	if want := fmt.Sprintf(`see metric kubusan_nbd_export_degraded{node=%q,export="exp-sick"}`,
+		config.LocalNodeName); !strings.Contains(cond.Message, want) {
+		t.Errorf("message %q must reference %q", cond.Message, want)
+	}
+	if want := `(runbook ` + conditions.RunbookBase + `#kubusannbdexportdegraded)`; !strings.Contains(cond.Message, want) {
+		t.Errorf("message %q must name the runbook %q", cond.Message, want)
 	}
 }
 

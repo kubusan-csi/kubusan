@@ -753,6 +753,11 @@ func TestNotExpandableMessageCarriesMetricReference(t *testing.T) {
 	if want := `see metric kubusan_vg_free_bytes{node="w1",vg="vg0"}: `; !strings.HasPrefix(got, want) {
 		t.Errorf("message = %q, want it to start with %q", got, want)
 	}
+	// Issue #484 gap 3 (runbook tail): KubuSanVGSpaceLow alerts on this
+	// series, so its runbook rides in the message too.
+	if want := `(runbook ` + conditions.RunbookBase + `#kubusanvgspacelow)`; !strings.HasSuffix(got, want) {
+		t.Errorf("message = %q, want it to end with %q", got, want)
+	}
 	if len(sink.events) != 1 || strings.HasPrefix(sink.events[0].message, conditions.MessagePrefix) {
 		t.Errorf("the ThinPoolFull event must keep the bare prose, got %v", sink.events)
 	}

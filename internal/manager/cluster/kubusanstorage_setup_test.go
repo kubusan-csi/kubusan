@@ -181,6 +181,12 @@ func TestSetupFailedQuotesExecutor(t *testing.T) {
 	if !strings.Contains(c.Message, "I/O error") || !strings.Contains(c.Message, "n1") {
 		t.Errorf("message must quote executor and error: %q", c.Message)
 	}
+	// Issue #484 gap 3: the existence gauge is the chart that shows the
+	// refused action never landed (docs/15 "From conditions to metrics").
+	if !strings.Contains(c.Message,
+		`see metric kubusan_storage_vg_exists{storage="wizard",vg="kubusan-vg"}`) {
+		t.Errorf("Setup message must carry the metric reference: %q", c.Message)
+	}
 	// And the failure surfaces as Abnormal too.
 	a := cond(t, status, StorageConditionAbnormal)
 	if a.Status != metav1.ConditionTrue || a.Reason != "SetupFailures" {

@@ -10,7 +10,7 @@ import "testing"
 // list, so a new binding without a docs row (or a dropped one) fails
 // here and forces map, table and test to move together.
 func TestCorrelationMapShape(t *testing.T) {
-	const wantBindings = 9 // the bound rows of the docs/15 table
+	const wantBindings = 14 // the bound rows of the docs/15 table
 	if len(correlations) != wantBindings {
 		t.Errorf("correlations holds %d bindings, want %d; extend docs/15 and "+
 			"correlations_test.go with any change here (or document the reason "+

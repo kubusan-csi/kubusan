@@ -22,6 +22,7 @@ import (
 
 	"kubusan.io/kubusan/api/v1alpha1"
 	"kubusan.io/kubusan/internal/common/commands"
+	"kubusan.io/kubusan/internal/common/conditions"
 	"kubusan.io/kubusan/internal/common/config"
 )
 
@@ -696,7 +697,13 @@ func applyHostIDMismatchCondition(ctx context.Context, c client.Client, rec reco
 		apply.Namespace = cr.Namespace
 		status := metav1.ConditionTrue
 		reason := "SanlockDaemonStaleHostID"
-		eventMessage := message
+		// Issue #484 gap 3: the pain verdict names the mismatch gauge
+		// it itself pins (the row exists exactly while this condition
+		// stands) and the KubuSanHostIDMismatch runbook, so `describe`
+		// resolves the whole chain on the CR - and the Warning event
+		// below carries the same annotated message.
+		eventMessage := conditions.Message("KubuSanStorage", v1alpha1.StorageConditionHostIDMismatch,
+			reason, map[string]string{thinPoolLabelNode: config.LocalNodeName}, message)
 		if message == "" {
 			status = metav1.ConditionFalse
 			reason = "DaemonHostIDAgrees"

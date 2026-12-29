@@ -9,10 +9,11 @@
 // documented series selector for exactly that condition ("see metric
 // kubusan_vg_free_bytes{node="w1",vg="fast"}: ...") - the label values
 // come from the object the condition speaks about, so the selector is
-// copy-paste ready for PromQL.  The alerts over these series carry the
-// runbook_url annotation (deploy/kubernetes/metrics/recording-rules.yaml),
-// so the chain condition -> series -> alert -> runbook never requires
-// inventing a query.
+// copy-paste ready for PromQL.  Where an alert rules over the referenced
+// series, the message additionally names that alert's runbook
+// ("... (runbook <docs/15 URL>)"), so one `describe` line resolves the
+// whole chain condition -> series -> alert -> runbook without waiting
+// for the alert to fire and without inventing a query.
 //
 // This map is the code-side single source of truth; the table in
 // docs/15-alert-runbooks.md ("From conditions to metrics") mirrors it
@@ -30,25 +31,37 @@ import (
 // the observable contract (docs/15): operators and tests grep for it.
 const MessagePrefix = "see metric "
 
+// RunbookBase is the location of docs/15-alert-runbooks.md on the
+// default branch - the same base every runbook_url annotation of the
+// shipped alerts uses (deploy/kubernetes/metrics/recording-rules.yaml;
+// the package test pins the two directions against each other).
+const RunbookBase = "https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md"
+
 // The selector label names, pinned to the series labels of
 // docs/5 "Metrics" (node, vg, pool on the thin-pool gauges; storage, vg
-// on the KubuSanStorage trio; node alone on the node disk records).
+// on the KubuSanStorage trio; node alone on the node disk records;
+// node, export on the NBD degraded gauge).
 const (
 	labelNode    = "node"
 	labelVG      = "vg"
 	labelStorage = "storage"
+	labelExport  = "export"
 )
 
 // seriesVGExists backs both terminal VolumeGroupMissing verdicts and
 // the setup-failure abnormality - one name, one truth (invmetrics.go).
 const seriesVGExists = "kubusan_storage_vg_exists"
 
-// binding is one documented mapping row: the series to chart and the
+// binding is one documented mapping row: the series to chart, the
 // labels the selector pins from the condition's object, in canonical
-// (declaration) order so the rendered selector is deterministic.
+// (declaration) order so the rendered selector is deterministic, and
+// the docs/15 section anchor of the alert that rules over the series
+// ("" when no shipped alert covers it - the reference then stands
+// without a runbook tail).
 type binding struct {
-	series string
-	labels []string
+	series  string
+	labels  []string
+	runbook string
 }
 
 // correlations maps "<kind>/<conditionType>/<reason>" onto its
@@ -61,8 +74,9 @@ var correlations = map[string]binding{
 	// ThinPoolLv: autoextend declared the VG exhausted from exactly this
 	// gauge; KubuSanVGSpaceLow alerts on the same ratio (docs/15).
 	"ThinPoolLv/Expandable/VGFreeExhausted": {
-		series: "kubusan_vg_free_bytes",
-		labels: []string{labelNode, labelVG},
+		series:  "kubusan_vg_free_bytes",
+		labels:  []string{labelNode, labelVG},
+		runbook: "kubusanvgspacelow",
 	},
 
 	// KubuSanStorage coverage: the per-node inventory rows are the
@@ -78,12 +92,36 @@ var correlations = map[string]binding{
 		labels: []string{labelVG},
 	},
 
+	// KubuSanStorage configured: the VG-existence gauge reads 0 while
+	// the VG is invisible on every fresh node, and the per-device PV
+	// rows are the metric face of the PV set the verdict diffs against
+	// the spec (a declared device without PV rows, or PV rows on an
+	// undeclared device, IS the mismatch).
+	"KubuSanStorage/Configured/VGNotFound": {
+		series: seriesVGExists,
+		labels: []string{labelStorage, labelVG},
+	},
+	"KubuSanStorage/Configured/PVSetMismatch": {
+		series: "kubusan_inventory_device_pv_on_nodes",
+		labels: []string{labelVG},
+	},
+
+	// KubuSanStorage setup: the quoted executor error keeps the gauge
+	// stuck at its pre-action value (a refused vgcreate leaves
+	// vg_exists at 0, a refused vgextend at the old size) - the same
+	// face the setup abnormality below points at.
+	"KubuSanStorage/Setup/Failed": {
+		series: seriesVGExists,
+		labels: []string{labelStorage, labelVG},
+	},
+
 	// KubuSanStorage abnormal: the distilled trio is what the probes
 	// aggregate onto the CR; KubuSanVGStatusDrift alerts when it
 	// diverges from the nodes' own reading (docs/15).
 	"KubuSanStorage/Abnormal/ProbeErrors": {
-		series: "kubusan_storage_vg_free_bytes",
-		labels: []string{labelStorage, labelVG},
+		series:  "kubusan_storage_vg_free_bytes",
+		labels:  []string{labelStorage, labelVG},
+		runbook: "kubusanvgstatusdrift",
 	},
 	"KubuSanStorage/Abnormal/SetupFailures": {
 		series: seriesVGExists,
@@ -102,6 +140,25 @@ var correlations = map[string]binding{
 	"Snapshot/Failed/VolumeGroupMissing": {
 		series: seriesVGExists,
 		labels: []string{labelVG},
+	},
+
+	// KubuSanStorage host-id: the mismatch gauge is the metric face of
+	// exactly this verdict - the reporting node's provisioner pins the
+	// row while the verdict stands (issue #351); KubuSanHostIDMismatch
+	// alerts on it (docs/15).
+	"KubuSanStorage/HostIDMismatch/SanlockDaemonStaleHostID": {
+		series:  "kubusan_host_id_mismatch",
+		labels:  []string{labelNode},
+		runbook: "kubusanhostidmismatch",
+	},
+
+	// NBD export: the degraded gauge mirrors this exact verdict while
+	// it stands (nbdexport_node_controller.go writes both);
+	// KubuSanNBDExportDegraded alerts on it (docs/15, wave 2).
+	"NBDExport/Available/DeviceError": {
+		series:  "kubusan_nbd_export_degraded",
+		labels:  []string{labelNode, labelExport},
+		runbook: "kubusannbdexportdegraded",
 	},
 
 	// Maintenance waits: a blocker is a volume STILL DOING WORK on the
@@ -145,19 +202,38 @@ func Reference(kind, conditionType, reason string, labels map[string]string) str
 	return b.series + "{" + strings.Join(pairs, ",") + "}"
 }
 
+// Runbook returns the full docs/15 URL of the runbook whose alert
+// rules over the condition's referenced series - the same URL the
+// alert's runbook_url annotation carries - or "" when the triple has
+// no runbook (unbound, or bound to a series no shipped alert covers).
+func Runbook(kind, conditionType, reason string) string {
+	b, ok := correlations[Key(kind, conditionType, reason)]
+	if !ok || b.runbook == "" {
+		return ""
+	}
+	return RunbookBase + "#" + b.runbook
+}
+
 // Message composes a condition message: the documented metric reference
 // first (the task's contract: `kubectl describe` shows the Prometheus
-// path before the prose), then the human explanation.  Conditions whose
-// triple is not in the map - or whose labels are incomplete - keep
-// exactly the explanation unchanged, so unmapped conditions never see a
-// format change.
+// path before the prose), then the human explanation, then - where a
+// shipped alert rules over the referenced series - that alert's runbook
+// URL in parentheses, so one describe line resolves the whole chain
+// without waiting for the alert to fire.  Conditions whose triple is not
+// in the map - or whose labels are incomplete - keep exactly the
+// explanation unchanged, so unmapped conditions never see a format
+// change.
 func Message(kind, conditionType, reason string, labels map[string]string, explanation string) string {
 	ref := Reference(kind, conditionType, reason, labels)
 	if ref == "" {
 		return explanation
 	}
-	if explanation == "" {
-		return MessagePrefix + ref
+	out := MessagePrefix + ref
+	if explanation != "" {
+		out += ": " + explanation
 	}
-	return MessagePrefix + ref + ": " + explanation
+	if runbook := Runbook(kind, conditionType, reason); runbook != "" {
+		out += " (runbook " + runbook + ")"
+	}
+	return out
 }

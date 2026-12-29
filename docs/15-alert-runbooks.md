@@ -817,20 +817,39 @@ Message: see metric kubusan:node_disk_megabytes_per_second{node="worker-1"}: vol
 The selector's label values come from the very object carrying the
 condition, and the chain continues without inventing anything: chart
 the series, and the alerts over it carry the `runbook_url` annotation
-into the sections above.
+into the sections above.  Where a shipped alert already rules over the
+referenced series, the condition message closes with that alert's
+runbook URL in a `(runbook ...)` suffix, so one `describe` line
+resolves the whole chain without waiting for the alert to fire:
+
+```
+Type:    Available
+Reason:  DeviceError
+Message: see metric kubusan_nbd_export_degraded{node="worker-1",export="nbd-7f2"}: unexpected
+         NBD server error (runbook https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusannbdexportdegraded)
+```
 
 The mapping lives in `internal/common/conditions/correlations.go` -
 one map, code-side single source of truth, pinned by its unit test in
-both directions.  The table is its documented mirror:
+both directions (and against this page plus the shipped `runbook_url`
+annotations, so a condition may only promise a runbook the deployment
+actually ships).  The table is its documented mirror; the `Runbook`
+column marks exactly the rows whose message carries the `(runbook ...)`
+suffix:
 
 | Condition | Reason | Reference (`see metric ...`) | Alerting on it | Runbook |
 |---|---|---|---|---|
 | `ThinPoolLv` `Expandable=False` | `VGFreeExhausted` | `kubusan_vg_free_bytes{node,vg}` | `KubuSanVGSpaceLow` | [#kubusanvgspacelow](#kubusanvgspacelow) |
 | `KubuSanStorage` `Covered=False` | `MissingNodeReports` | `kubusan_inventory_node_device_size_bytes{vg}` | — | — |
 | `KubuSanStorage` `Covered=False` | `DevicesNotVisible` | `kubusan_inventory_device_seen_on_nodes{vg}` | — | — |
+| `KubuSanStorage` `Configured=False` | `VGNotFound` | `kubusan_storage_vg_exists{storage,vg}` | — | — |
+| `KubuSanStorage` `Configured=False` | `PVSetMismatch` | `kubusan_inventory_device_pv_on_nodes{vg}` | — | — |
+| `KubuSanStorage` `Setup=False` | `Failed` | `kubusan_storage_vg_exists{storage,vg}` | — | — |
 | `KubuSanStorage` `Abnormal=True` | `ProbeErrors` | `kubusan_storage_vg_free_bytes{storage,vg}` | `KubuSanVGStatusDrift` | [#kubusanvgstatusdrift](#kubusanvgstatusdrift) |
 | `KubuSanStorage` `Abnormal=True` | `SetupFailures` | `kubusan_storage_vg_exists{storage,vg}` | — | — |
+| `KubuSanStorage` `HostIDMismatch=True` | `SanlockDaemonStaleHostID` | `kubusan_host_id_mismatch{node}` | `KubuSanHostIDMismatch` | [#kubusanhostidmismatch](#kubusanhostidmismatch) |
 | `Volume`/`Snapshot` `Failed=True` | `VolumeGroupMissing` | `kubusan_storage_vg_exists{vg}` | — | — |
+| `NBDExport` `Available=False` | `DeviceError` | `kubusan_nbd_export_degraded{node,export}` | `KubuSanNBDExportDegraded` | [#kubusannbdexportdegraded](#kubusannbdexportdegraded) |
 | `KubuSanNodeMaintenance` `Blocked=True` | `VolumesInUse` | `kubusan:node_disk_megabytes_per_second{node}` | — | — |
 | `KubuSanNodeMaintenance` `Blocked=True` | `DisruptionBudget` | `kubusan:node_disk_megabytes_per_second{node}` | — | — |
 
@@ -841,6 +860,11 @@ inventory gauge, `MissingNodeReports` from the per-node inventory rows
 (a silent node is exactly a node whose rows stop refreshing), and a
 maintenance blocker is a volume still doing I/O - the per-node
 throughput record shows whether the wait has anything left to drain.
+The newer rows are the same discipline: `VGNotFound` holds while the
+existence gauge reads 0, `PVSetMismatch` is exactly the set the per-
+device PV rows disagree on, `Setup=False`/`Failed` leaves the VG gauge
+at its pre-action value, `SanlockDaemonStaleHostID` and `DeviceError`
+ARE the metric rows the driver pins while the verdict stands.
 
 **Reasons deliberately without a reference** (their message stays
 bare):
@@ -853,8 +877,19 @@ bare):
   the verdict itself is a one-off rejection with no series a
   selector could pin - adding a map entry is a candidate for the
   "Extending the map" rule below, not a truth today.
-- healthy-side verdicts (`AllNodesCovered`, `VGFreeAvailable`, ...):
-  an "everything is fine" condition needs no pointer.
+- `KubuSanStorage` `Configured` `VGNotVisibleEverywhere`: the VG-
+  visible-per-node boolean is a status fact with no metric row - the
+  per-node inventory rows keep refreshing (Covered's gauge) even on a
+  node that cannot see the VG, so pinning them would point the
+  operator at a chart that shows nothing wrong.
+- `KubuSanStorage` `Setup` gate reasons (`BlockedCoverage`,
+  `NotAuthorized`): these are decisions read from the Covered
+  condition and `spec.enableSetup`, not measurements; the message
+  names the gate to satisfy.  The executor's `Failed` reason (bound
+  above) is where the setup story becomes a measurement.
+- healthy-side verdicts (`AllNodesCovered`, `VGFreeAvailable`,
+  `DaemonHostIDAgrees`, `Deleting`/`Stopping`, ...): an "everything
+  is fine" or "winding down" condition needs no pointer.
 
 Degradation rule: a reference is rendered only when every label the
 selector pins has a usable value - an empty or unquotable value drops
