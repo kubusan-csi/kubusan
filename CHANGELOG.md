@@ -5,8 +5,86 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+(emptied — v0.25.14's and v0.25.15's entries were recorded with the
+v0.25.15 cut; the v0.25.14 release commit itself carried no CHANGELOG
+section, corrected here.)
+
+## v0.25.15 — 2026-12-29
+
+The capability level is now **Full Lifecycle**: all five Day-2
+scenarios of docs/14 passed in this release's acceptance round on the
+OCP 5.0.5 trio (docs/10, image acc02515), which is the flip condition
+of issue #483 — declarative node maintenance, rebalance over the
+drain handshake, and the fenced dead-node takeover are no longer a
+design claim but a validated one.  The wizard grows the capacity
+reserve knobs, and the capacity admission now reads what the wizard
+writes.
+
+### Added
+
+- **Capacity reserve knobs on the wizard** (issue #663):
+  `spec.tuning.reserveFloorGB` (default 10 GiB),
+  `spec.tuning.reservePct` and `spec.tuning.forecastWindow` (both
+  default off) expose the existing reserve/forecast mechanics on the
+  `KubuSanStorage` CR the installer's wizard writes, so a capacity
+  policy no longer needs raw env edits on the driver workloads.
+  Console Advanced section pre-fills 10 GiB and writes only
+  deviations.
+
+### Changed
+
+- **The capacity admission reads KubuSanStorage CRs directly**
+  (issue #663 follow-up): per-term precedence CR > env > default,
+  oldest CR wins the tuning, a declared zero window disarms the env
+  window.  This corrects v0.25.15-alpha thinking that injected the
+  knobs into the CSI-controller deployment — that Deployment is
+  installer property and the operator never converges it, so wizard
+  values could never reach the admission (the CR read is deployment-
+  independent and live by construction).
+
 ### Fixed
 
+- **Write-rate PV query names its VG** (issue #662): on a shared VG
+  with lvmlockd, `pvs --devicesfile <vg>` answered an empty PV list
+  (label-scan error, exit 0), so the rate recorder read "no PVs"
+  every pass and the #652 forecast term failed open permanently;
+  the query now selects `vg_name=<vg>` explicitly, with the argv
+  shape pinned by a unit test.
+
+## v0.25.14 — 2026-12-29
+
+Capacity intelligence release: a fleet capacity floor refuses
+provisioning below the reserve, the forecast gains a write-rate term
+(disabled by default), conditions resolve their runbook themselves,
+and the release tooling learned to keep the OLM replaces edge at the
+hub channel head.  Accepted by the first zero-failure full-suite
+canon (36/0/8, docs/10, image acc02514).
+
+### Added
+
+- **Cluster capacity floor** (issue #641): provisioning that would
+  drive a thin pool below the reserve is refused with a verdict
+  naming the blocking request; `lvs` free-space parsing hardened
+  (issue #650).
+- **Write-rate forecast term** (issue #652): the autoextend forecast
+  window can weigh the measured fleet write rate
+  (`writeRateBytesPerSec` status, per-node `vgWriteRateBytesPerSec`);
+  off unless `KUBUSAN_FORECAST_WINDOW` is set, so this release's
+  acceptance proves the zero-interference default.
+- **Correlated conditions** (issue #484 gap 3): a condition resolves
+  its runbook from itself, the cluster `Configured`/`Setup` verdicts
+  point at their metric gauges, and the node's HostIDMismatch and
+  DeviceError verdicts cross-reference each other.
+
+### Fixed
+
+- **Thin-pool delete no longer wedges on the finalizer** (issue #647).
+- **NBD auto-reconnects count on the recovery route** (issue #645)
+  and `kubusan_vg_*` gauges emit from every node that sees the VG
+  (issue #646).
+- **Test races cleared** (issue #648): the snapshot `activeOnNode`
+  poll and the coherent zero-EIO ledger read end the two known
+  lab flakes.
 - **The release cut keeps the OLM replaces edge instead of dropping
   it** (issue #653): a flagless `release.sh` run silently removed the
   committed CSV's `spec.replaces` (the generator only writes an edge
