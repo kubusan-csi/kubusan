@@ -26,9 +26,16 @@
 #      cut the release with spec.replaces: kubusan-operator.vPREV baked
 #      into the CSV - what self-hosted catalogs (docs/1 flow) and the
 #      community-operators copy (docs/6-public-migration.md Step 4)
-#      both need to resolve vN -> vN+1.  Without the flag the CSV
-#      carries no chain, which is correct for fresh installs from
-#      single-version catalogs.
+#      both need to resolve vN -> vN+1.  Without the flag the edge is
+#      inherited from the committed bundle CSV (issue #653): the CI
+#      bundle-sync job pins BUNDLE_REPLACES to exactly that value, so
+#      silently dropping the edge turned every flagless cut red on the
+#      olm_verify selftest.  Only when the committed CSV carries no
+#      chain does the cut ship none (correct for fresh installs from
+#      single-version catalogs).  Either way the cut prints the hub
+#      channel-head comparison of the effective edge so a stale one is
+#      re-pointed deliberately in the hub PR (the hub chain is linear
+#      — see replaces_drift_report).
 #
 # --dry-run performs every step of a real release - all edits, make
 # generate, make bundle, every verification - but commits nothing: it
@@ -93,6 +100,7 @@ REPLACES=0
 ACCEPTANCE_OVERRIDE=0
 MATRIX_OVERRIDE=0
 CHECK_MATRIX=0
+CHECK_REPLACES=0
 while test $# -gt 0; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
@@ -100,23 +108,29 @@ while test $# -gt 0; do
         --acceptance-override) ACCEPTANCE_OVERRIDE=1; shift ;;
         --matrix-override) MATRIX_OVERRIDE=1; shift ;;
         --check-matrix) CHECK_MATRIX=1; shift ;;
+        --check-replaces) CHECK_REPLACES=1; shift ;;
         *) break ;;
     esac
 done
 
 if test $# != 2; then
-    echo "Usage: $0 [--dry-run] [--replaces] [--acceptance-override] [--matrix-override] [--check-matrix] VERS PREV_VERS" >&2
+    echo "Usage: $0 [--dry-run] [--replaces] [--acceptance-override] [--matrix-override] [--check-matrix] [--check-replaces] VERS PREV_VERS" >&2
     exit 1
 fi
 VERSION=$1
 PREV_VERSION=$2
 
 # --replaces writes spec.replaces: kubusan-operator.PREV_VERSION into the
-# CSV (the OLM upgrade chain, issue #226).  Opt-in by design: the default
-# empty chain keeps fresh installs from single-version catalogs working
-# (a replaces target the catalog lacks fails resolution).  Cut with
-# --replaces when the release must be upgradeable from PREV_VERSION in
-# catalogs that carry both (self-hosted index, community-operators).
+# CSV (the OLM upgrade chain, issue #226).  Without the flag the edge is
+# NOT dropped: it is inherited from the committed bundle CSV (issue #653),
+# so a local cut agrees with the CI bundle-sync job's BUNDLE_REPLACES pin
+# by default instead of failing the olm_verify selftest.  Only a tree
+# whose committed CSV carries no chain cuts chainless — which is what
+# fresh installs from single-version catalogs need (a replaces target the
+# catalog lacks fails resolution).  Every cut prints the hub channel-head
+# comparison of the effective edge (replaces_drift_report): the edge must
+# point at the channel head of the target publication at hub-PR time,
+# never at a fixed older version.
 
 # Prerelease suffixes (v0.17.0-beta) are valid semver and valid OCI tags.
 if ! [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -469,6 +483,158 @@ if test "$CHECK_MATRIX" = 1; then
     exit 0
 fi
 
+# --- replaces edge (issue #653) --------------------------------------------
+#
+# The upgrade-chain edge (spec.replaces) has drifted twice in one release
+# week: a flagless cut silently dropped the committed edge (red CI bundle
+# sync), and a cut targeting an older replaces version wedged the hub PR
+# on the 'orange' job because the published channel head had moved on
+# (v0.25.13: edge v0.25.10 vs head v0.25.12, re-pointed manually in
+# k8s-operatorhub/community-operators#10388).  The three functions below
+# make the cut inherit the committed edge by default and always print the
+# channel-head comparison — without ever depending on hub reachability.
+
+# Path of the bundle CSV, relative to the repo root like the matrix
+# gate's docs paths: the --check-replaces selftest runs inside fake
+# trees that carry the same relative layout.
+CSV_BUNDLE=bundle/manifests/kubusan-operator.clusterserviceversion.yaml
+
+# The two hub publications a release is submitted to, as
+# label=repo-slug.  Both carry the package at operators/kubusan-operator.
+HUB_TARGETS=(
+    'operatorhub.io=k8s-operatorhub/community-operators'
+    'prod=redhat-openshift-ecosystem/community-operators-prod'
+)
+
+# committed_replaces: prints spec.replaces of the committed bundle CSV,
+# empty when the CSV carries no chain or the file is absent.  Same awk
+# pattern as tests/lib/olm-verify.sh (the CSV's spec keys sit at
+# two-space indent).
+committed_replaces() {
+    test -f "$CSV_BUNDLE" || return 0
+    awk '/^  replaces: /{print $2; exit}' "$CSV_BUNDLE"
+}
+
+# hub_package_versions REPO: prints the entry names of the
+# kubusan-operator package directory in a hub repo, one per line
+# (version directories plus ci.yaml).  Best-effort by design: the cut
+# must never depend on hub reachability.  Tests inject the source via
+# RELEASE_HUB_LISTING_CMD — a command receiving the repo slug and
+# printing the entry list (the selftest's stub simulates heads and
+# outages offline).  Without the override: GitHub contents API via
+# curl, gh api as fallback.  Non-zero rc / empty output mean "unknown".
+hub_package_versions() {
+    local repo=$1
+    if test -n "${RELEASE_HUB_LISTING_CMD:-}"; then
+        # word splitting is the point: the variable is a command prefix
+        # shellcheck disable=SC2086
+        $RELEASE_HUB_LISTING_CMD "$repo"
+        return
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --max-time 15 \
+            "https://api.github.com/repos/${repo}/contents/operators/kubusan-operator" 2>/dev/null \
+            | grep -oP '"name":\s*"\K[^"]+'
+    elif command -v gh >/dev/null 2>&1; then
+        gh api "repos/${repo}/contents/operators/kubusan-operator" --jq '.[].name' 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+# hub_channel_head REPO: prints vX.Y.Z, the highest released version in
+# the repo's kubusan-operator package (the channel head), or fails when
+# the listing is unreachable or carries no version directory.
+hub_channel_head() {
+    local repo=$1 name head=''
+    while IFS= read -r name; do
+        [[ $name =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+        if test -z "$head" || ver_ge "$name" "$head"; then
+            head=$name
+        fi
+    done < <(hub_package_versions "$repo" || true)
+    test -n "$head" || return 1
+    printf 'v%s' "$head"
+}
+
+# resolves_replaces_edge: sets EFFECTIVE_REPLACES to the edge this cut
+# bakes — the explicit kubusan-operator.PREV_VERSION under --replaces,
+# else the edge inherited from the committed CSV (issue #653; empty
+# only when the committed CSV carries no chain).
+resolves_replaces_edge() {
+    if test "$REPLACES" = 1; then
+        EFFECTIVE_REPLACES="kubusan-operator.${PREV_VERSION}"
+    else
+        EFFECTIVE_REPLACES=$(committed_replaces)
+    fi
+}
+
+# replaces_decision_report: prints how EFFECTIVE_REPLACES was chosen.
+replaces_decision_report() {
+    if test "$REPLACES" = 1; then
+        printf '%b\n' "${GREEN}with upgrade chain: replaces kubusan-operator.${PREV_VERSION} (explicit --replaces)${RESET}"
+    elif test -n "$EFFECTIVE_REPLACES"; then
+        printf '%b\n' "${GREEN}inheriting replaces=${EFFECTIVE_REPLACES} from committed CSV (pass --replaces to override)${RESET}"
+    else
+        printf '%b\n' "no replaces chain: the committed CSV carries none and no --replaces was given (fresh-install default)"
+    fi
+}
+
+# replaces_drift_report EDGE: the hub warning of issue #653.  EDGE is
+# the effective edge ("kubusan-operator.vX.Y.Z" or empty).  Prints the
+# target-version sets of both hub publications with their current
+# channel heads and warns when the edge no longer sits at a head: the
+# operatorhub chain is linear, so opm index add would prune every
+# bundle the head already supersedes and the hub 'orange' job fails
+# deterministically.  Never fails the cut: an unreachable hub prints
+# "channel head unknown - verify replaces edge manually" and the cut
+# proceeds offline.
+replaces_drift_report() {
+    local edge=$1
+    if test -z "$edge"; then
+        echo "  No replaces edge in this cut — nothing for a hub channel head to drift against."
+        return 0
+    fi
+    local target=${edge#kubusan-operator.}
+    local hub label repo head listing='' drift=0 unknown=0
+    for hub in "${HUB_TARGETS[@]}"; do
+        label=${hub%%=*}
+        repo=${hub#*=}
+        if head=$(hub_channel_head "$repo"); then
+            listing+="    ${label} (${repo}): channel head ${head}"$'\n'
+            test "$head" = "$target" || drift=1
+        else
+            listing+="    ${label} (${repo}): channel head unknown"$'\n'
+            unknown=1
+        fi
+    done
+    printf 'Hub publication targets for this edge:\n%s' "$listing"
+    if test "$drift" = 1; then
+        printf '%b\n' "${YELLOW}WARNING — replaces edge drift (issue #653): this cut bakes replaces: ${edge}, but a hub's channel head has moved past it (see list above). The operatorhub chain is linear: opm index add in the hub pipeline would prune the bundles the head already supersedes, so the 'orange' job fails deterministically (v0.25.13 shipped with edge v0.25.10 while operatorhub.io was at v0.25.12 — the hub PR had to re-point the edge, k8s-operatorhub/community-operators#10388). Re-point spec.replaces at the current channel head in the hub PR copy — never leave it at a fixed older version (docs/6-public-migration.md Step 4).${RESET}"
+    fi
+    if test "$unknown" = 1; then
+        printf '%b\n' "${YELLOW}WARNING — channel head unknown - verify replaces edge manually (hub listing unreachable; the cut proceeds).${RESET}"
+    fi
+    if test "$drift" = 0 && test "$unknown" = 0; then
+        printf '%b\n' "${GREEN}replaces edge sits at both hubs' channel heads.${RESET}"
+    fi
+    return 0
+}
+
+# --check-replaces evaluates the replaces-edge decision and the hub
+# channel-head warning and exits 0 — the verdict is advisory by design
+# (a blocked cut would punish hub reachability, not the release).  It
+# reads nothing but the committed bundle CSV plus the best-effort hub
+# listings, so the CI selftest tests/lib/release_replaces_test.sh runs
+# it against fake trees with RELEASE_HUB_LISTING_CMD injected — no
+# clean worktree, no git history, no network, no cluster.
+if test "$CHECK_REPLACES" = 1; then
+    resolves_replaces_edge
+    replaces_decision_report
+    replaces_drift_report "$EFFECTIVE_REPLACES"
+    exit 0
+fi
+
 # Both modes require a pristine tree: every edit is verified after the
 # fact, the release commit must carry exactly the release edits, and
 # --dry-run's cleanup must be able to tell generator output from
@@ -580,9 +746,17 @@ require "^BUNDLE_VERSION ?[?]= ${NUMERIC_VERSION}$" Makefile
 # sync" job fails on the release merge.
 printf '%b\n' "${GREEN}Regenerating derived files and the operator bundle for ${VERSION}${RESET}"
 make generate
-if test "$REPLACES" = 1; then
-    printf '%b\n' "${GREEN}with upgrade chain: replaces kubusan-operator.${PREV_VERSION}${RESET}"
-    make bundle BUNDLE_REPLACES="kubusan-operator.${PREV_VERSION}"
+
+# Effective replaces edge (issue #653): --replaces bakes the immediate
+# predecessor; without the flag the committed CSV's edge is inherited
+# instead of dropped, matching the CI bundle-sync job's pin.  The
+# channel-head warning runs in every mode so the releaser re-points the
+# edge deliberately before the hub PRs.
+resolves_replaces_edge
+replaces_decision_report
+replaces_drift_report "$EFFECTIVE_REPLACES"
+if test -n "$EFFECTIVE_REPLACES"; then
+    make bundle BUNDLE_REPLACES="${EFFECTIVE_REPLACES}"
 else
     make bundle
 fi
@@ -592,8 +766,8 @@ fi
 require "name: kubusan-operator.${VERSION}" \
     bundle/manifests/kubusan-operator.clusterserviceversion.yaml
 
-if test "$REPLACES" = 1; then
-    require "replaces: kubusan-operator.${PREV_VERSION}" \
+if test -n "$EFFECTIVE_REPLACES"; then
+    require "replaces: ${EFFECTIVE_REPLACES}" \
         bundle/manifests/kubusan-operator.clusterserviceversion.yaml
 fi
 
@@ -619,10 +793,11 @@ echo "  git tag ${VERSION} && git push <github-remote> ${VERSION}"
 echo "and push the operator bundle image for ${VERSION} (see the flow header)."
 printf '%b\n' "${YELLOW}Manual review in the release PR:${RESET}"
 echo "  - README banner: the wording around **${VERSION}** (pre-release phrasing) must fit this release."
-echo "  - OLM upgrade path: ${YELLOW}if this cut did not use --replaces${RESET}, set"
-echo "    spec.replaces: kubusan-operator.${PREV_VERSION} (or a skipRange) in the"
-echo "    community-operators CSV copy before opening that PR"
-echo "    (docs/6-public-migration.md Step 4)."
+echo "  - OLM upgrade path: this cut's spec.replaces is '${EFFECTIVE_REPLACES:-<none (fresh-install default)>}'."
+echo "    ${YELLOW}If the drift warning above fired, re-point the edge at the target hub's"
+echo "    channel head in the community-operators CSV copy before opening that PR${RESET}"
+echo "    (docs/6-public-migration.md Step 4, issue #653: the hub chain is linear,"
+echo "    the edge must name the channel head, never a fixed older version)."
 echo "  - OLM containerImage: the community-operators CSV copy keeps containerImage"
 echo "    byte-identical to the operand container image (docs/6-public-migration.md"
 echo "    Step 4, corrected 2026-12-17 — the operator-sdk doc's bundle-ref variant"

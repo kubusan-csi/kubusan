@@ -295,6 +295,17 @@ jobs:
       - name: Release matrix gate selftest
         run: bash tests/lib/release_matrix_test.sh
 
+      # Release replaces-edge selftest (issue #653: a flagless cut must
+      # inherit spec.replaces from the committed CSV instead of dropping
+      # it, and every cut must warn when a hub channel head has moved
+      # past the edge).  Offline: fake CSV trees plus an injected hub
+      # listing source (RELEASE_HUB_LISTING_CMD), so no case touches the
+      # real hub repositories; drift and outage verdicts must both warn
+      # with rc 0 (the cut never blocks on hub reachability), and the
+      # real committed CSV must inherit to the CI-pinned value.
+      - name: Release replaces-edge selftest
+        run: bash tests/lib/release_replaces_test.sh
+
       # Filesystem StorageClass selector matrix selftest against a
       # fake-kubectl stub (issue #561: the mode-blind fixture always
       # carried mode Thin -- a Linear run silently tested Thin -- and its

@@ -3,6 +3,27 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **The release cut keeps the OLM replaces edge instead of dropping
+  it** (issue #653): a flagless `release.sh` run silently removed the
+  committed CSV's `spec.replaces` (the generator only writes an edge
+  when told), failing the CI bundle-sync pin the next olm_verify run;
+  the cut now inherits the committed edge by default and only ships
+  chainless when the committed CSV is chainless.  Every cut also
+  prints the current channel head of both hub publication targets
+  (operatorhub.io and the prod copy of `operators/kubusan-operator`)
+  and warns when the edge no longer sits at a head — the v0.25.13
+  hub PR had to re-point `v0.25.10 → v0.25.12` manually because
+  operatorhub.io had merged in between (the hub `orange` job prunes
+  superseded heads deterministically).  `release.sh --check-replaces
+  VERS PREV` reruns the verdict standalone; an unreachable hub only
+  warns, the cut proceeds offline.  docs/6 Step 4 carries the
+  checklist lesson: the edge names the channel head of the target
+  publication, never a fixed older version.
+
 ## v0.25.13 — 2026-12-29
 
 Day-2 release: declaring what should happen to a node now works
