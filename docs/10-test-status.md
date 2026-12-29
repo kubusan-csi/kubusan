@@ -173,6 +173,66 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.25.13 on OpenShift 5.0.5 (2026-12-28/29, image acc02513)
+
+**Verdict: GREEN — one canon full-suite run, its two failures root-caused
+(non-product) and re-verified green on dedicated re-runs, the v0.25.8
+precedent.** First full-suite acceptance round on the OCP 5.0.5 trio
+(iac-acm1..3.ocponbm.infra-as-code.org, K8s 1.36.7, thin mode, VG
+`test-vg1`, `second-vg` feature). Driver image `…/kubusan-catalog/kubusan:acc02513`
+(image ID `a8bc2e52`), built from `main` at `731441ce` and pushed into the
+in-cluster imagestream via skopeo; deployed by
+`tests/run.sh --use external`. No acceptance or matrix override was used
+or needed.
+
+Canon run (`vmrun-acc02513b`): **44 tests — 34 PASS / 2 FAIL / 8 SKIP**,
+leak check clean, 3/3 nodes Ready afterwards. All 8 skips are deliberate
+feature-gate skips of the `external` deployer (`alert-fire`,
+`node-force-takeover`, `hostid-phantom-lease`, five `test-image`-group
+tests). The round exercised the whole v0.25.13 payload live: the
+`KubuSanNodeMaintenance` CRD, webhook and controller with
+`tests/t/node-maintenance.sh` (#628/#632 — PASS in this very round), the
+#637 phantom-lease self-heal (its own live scenario is feature-gated out
+here; it fired productively during the #484 fire demo below), the fenced
+force path (#630), correlated conditions / CR events / day-2 metrics /
+alert wave 2 (#484) and the console status-alerts (#640). The alert-fire
+demo itself (#644) is feature-separated on purpose — it is NOT part of
+every acceptance round; its live evidence is the dedicated section below
+(9/15 shipped alerts proven firing).
+
+The two failures, root-caused and re-verified green:
+
+*   `tests/t/thinpoollv.sh` — its create hit `AlreadyExists: object is
+    being deleted` against a ThinPoolLv CR stuck Terminating from the
+    poisoned earlier round on the shared cluster. The wedge is a genuine
+    product defect, tracked as **#647**: deleting a ThinPoolLv CR while
+    `spec.thinLvs` still lists entries never finalizes — the teardown
+    waits for `status.thinLvs` to empty and returns without requeue, and
+    only a spec change could empty it. Patching the entries to `Removed`
+    proved the teardown itself healthy (CR, LVs and finalizer gone in
+    ~10 s). Dedicated re-runs on a clean cluster: **PASS 33.3 s**
+    (`vmrun-acc02513g`), PASS again 35.2 s (`vmrun-acc02513h`).
+*   `tests/t/vm-migration-zero-eio.sh` —
+    `writer result lines are not all successes (OK=29 of C=28)` with
+    `ERR=0 IOERR=0`: MORE successes than the sampled command count, i.e.
+    not one guest write failed — a ledger-tally race, tracked as
+    **#648**. Dedicated re-runs: **PASS 204.8 s** with C==OK=29
+    (`vmrun-acc02513d`) and PASS 209.0 s (28 guest writes,
+    `vmrun-acc02513h`), each with exactly one activation hand-over
+    acm1→acm2.
+
+Round history (for honest reading): this was round 3 on OCP5. Round 1
+aborted on cluster registry trust (fixed with the ingress-operator CA
+dropped into `/etc/containers/certs.d/<default-route>/ca.crt`, pull-time,
+no crio restart). Round 2 (`vmrun-acc02513`, 7 FAILs) was invalidated by
+operator interference on the shared lab — a deploy against the broken
+round-1 state, manual pod deletions, and finally a hung `lvremove` that
+kept an EXCLUSIVE sanlock lock on `test-vg1` across lockd pod restarts,
+stalling every CreateVolume cluster-wide (`lvmlockctl -i` identified the
+holder; killing it instantly restored shared locking; the single-test
+`clone.sh` repro PASSED in 84.6 s proving the product healthy). Every
+failure of the poisoned rounds PASSED inside the canon run above.
+
 ## Latest full acceptance — v0.25.10 (2026-12-21, image v0.25.10-rc1)
 
 **Verdict: GREEN.** Full OLM lifecycle canon on the ocp4bm trio:

@@ -3,6 +3,57 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.25.13 — 2026-12-29
+
+Day-2 release: declaring what should happen to a node now works
+(declarative node maintenance with a fenced force path), the driver
+explains itself (usage metrics, CR events, conditions that name their
+metric series, a runbook-grade alert set that was proven firing live),
+and a persistent host_id mismatch self-heals instead of stalling the
+lockspace forever. Accepted by the first full-suite round on the
+OCP 5.0.5 trio (docs/10, 2026-12-28/29).
+
+### Added
+
+- **Declarative node maintenance** (issue #483): the new
+  `KubuSanNodeMaintenance` CRD states a node's maintenance intent;
+  the operator moves pool activations and their volumes off the node,
+  parks the request in `Blocked` (with an event) while a thin pool is
+  still in use there, resumes when the blocker clears, and converges
+  to `Done`.  A cluster-side relocation initiator turns pool moves
+  into declarative objects (issue #629), and a fenced-node force path
+  with `WaitingLeaseExpiry` sequencing covers the node that no longer
+  answers (issue #630).  Live-verified on OCP 5.0.5 including the
+  block/deny and resume flows (`tests/t/node-maintenance.sh`).
+- **Day-2 observability** (issue #484): the autoextend poll now
+  exports thin-pool and VG usage gauges; terminal failures and
+  recoveries are told as Events on the CRs; shipped conditions carry
+  the name of the metric series that explains them; the alert set is
+  runbook-graded (`runbook_url`), extended with the NBD and lockd
+  series; and `tests/t/alert-fire.sh` live-fires every shipped alert
+  rule on a real cluster — deliberately feature-gated, so it runs in
+  its own demo rounds, not in every acceptance run (9/15 alerts
+  observed firing, each non-fire mechanically explained, docs/10).
+- **Console**: alert severities drive the Overview status-card icon
+  and subtitle.
+- **Docs**: the capability-level ladder with its flip register, a
+  design draft for declarative day-2 operations, backup positioning
+  versus Velero/restic with the snapshot-restore recipe (docs/16),
+  and the HostIDMismatch runbook's escalation section (docs/15).
+
+### Fixed
+
+- **A persistent host_id mismatch self-heals**: the node that finds
+  its on-disk sanlock registration disagrees with the reservation
+  escalates to deleting its own lockd pod, which re-registers against
+  the shared lockspace — the mismatch that previously needed manual
+  surgery (and wedged an entire acceptance round) now resolves within
+  the escalation sequence, with the evidence channel documented in
+  the runbook (issue #637).
+- **Console dist flake**: webpack >=5.107.2 plus a re-recorded dist
+  end the contenthash drift that flopped the plugin-dist selftest in
+  CI (issue #624).
+
 ## v0.25.12 — 2026-12-25
 
 Multi-node truth release: cross-mode clone/restore and bare linear
