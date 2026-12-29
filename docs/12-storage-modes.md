@@ -13,7 +13,7 @@ when a volume is populated or grown.
 
 ## Mode matrix
 
-Today's behavior (released v0.25.10). "Block" / "Filesystem"
+Today's behavior (released v0.25.13). "Block" / "Filesystem"
 refer to the PVC's `volumeMode`.
 
 ### Matrix stamp and release gate (issue #566)
@@ -29,9 +29,10 @@ cells (snapshots, online/offline expansion, per-node read-only).
 Re-stamping deliberately is *not* one of `release.sh`'s version bumps:
 the stamp only moves with a full acceptance round recorded in
 [docs/10](10-test-status.md) that re-validates the rows. The
-v0.25.10 stamp restates the record for the row set current since the
-XFS-parity (2026-11-27) and quiescing (PR #98) rounds; its evidence
-anchor is the full acceptance of v0.25.10 (2026-12-21) in docs/10.
+v0.25.13 stamp rides the first full acceptance of v0.25.13 on the
+OCP 5.0.5 trio (2026-12-28/29) in docs/10; the row set itself is
+current since the XFS-parity (2026-11-27), quiescing (PR #98) and
+cross-mode (#611/#616/#617) rounds.
 The earlier stamp (v0.17.1) had lagged eight releases — the defect
 issue #566 describes.
 
