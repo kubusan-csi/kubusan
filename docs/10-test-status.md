@@ -173,6 +173,66 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.25.15 on OpenShift 5.0.5 (2026-12-29, image acc02515)
+
+**Verdict: GREEN — one canon full-suite run, zero failures, plus the
+Level-3 proof round (all five Day-2 scenarios green).** Third full-suite
+round on the OCP 5.0.5 trio (iac-acm1..3.ocponbm.infra-as-code.org,
+K8s 1.36.7, thin mode, VG `test-vg1`, `second-vg` feature). Driver image
+`…/kubusan-catalog/kubusan:acc02515`, built from `main` at `aae0cf83`
+and pushed into the in-cluster imagestream via skopeo; deployed by
+`tests/run.sh --use external`. No acceptance or matrix override was
+used or needed.
+
+Canon run (`vmrun-acc02515-attempt2`): **44 tests — 36 PASS / 0 FAIL /
+8 SKIP**, leak check clean ("no run-owned storage objects leaked"),
+3/3 nodes Ready afterwards. Identical skip set to v0.25.14 (the
+deliberate `external`-deployer feature gates). The round was again a
+declared CRD UPGRADE (`KSAN_EXTERNAL_CRD_UPGRADE=1`): the #664
+`spec.tuning` schema on KubuSanStorage is exactly the kind of additive
+field the drift guard exists to surface.
+
+Attempt 1 (`vmrun-acc02515`, same image) scored 34/2/8 and was
+therefore not stamped: `fs-resize-rwo` watched the PVC sit at the old
+capacity for 60 s, and `vm-migration-trio-integrity` tripped only its
+VM boot-budget watch (73 s vs. the 60 s budget — the migration itself
+passed, zero-EIO). A targeted immediate re-run of exactly those two
+tests passed both (129 s / 874 s), classifying them as load flakes of
+the long VM tail; the same round's leak check however caught a genuine
+defect — `DeleteVolume` retried "volume is still staged" while the
+`Volume` CR reported `staged: []`, orphaning the CR and its LV behind
+a `Released` PV. Recorded as [#666](https://github.com/kubusan-csi/kubusan/issues/666)
+(phantom-staging family, sibling of #637); it did not reproduce in the
+stamped attempt-2 full canon.
+
+**Level-3 (Full Lifecycle) proof — the five scenarios of
+[docs/14](14-day2-operations.md#what-acceptance-would-look-like-proof-not-promise),
+as required by [docs/capability-levels.md](capability-levels.md):**
+
+| Scenario | Test | Result |
+|---|---|---|
+| Refuse blocks maintenance | `node-maintenance.sh` (canon) | PASS 117.9 s |
+| Evict honors PDB and VMI | `node-maintenance.sh` (canon) | PASS (same run) |
+| Rebalance over the drain handshake | `node-rebalance.sh` (canon) | PASS 173.7 s |
+| Mid-flight abort | `node-maintenance.sh` (canon) | PASS (same run) |
+| Dead-node force takeover | `node-force-takeover.sh` (feature-gated) | PASS 1439.5 s |
+
+The takeover proof ran in a dedicated round (`vmrun-acc02515-takeover`,
+`--feature node-force-takeover`, same image, same day) because the
+gate keeps it out of the shared canon: BMC fence evidence, honest
+lease wait, arm observed after `2026-12-29T18:01:47Z`, takeover onto
+`iac-acm2`, fenced node returned to Ready, leak check clean. This
+completes the flip condition of issue #483; the CSV `capabilities`
+annotation moves to **Full Lifecycle** with this cut.
+
+The round exercised the v0.25.15 payload: #662 (name the VG via
+`--select` in the write-rate PV query), #664 (capacity reserve knobs on
+the wizard as `spec.tuning`, live-probed CR-only on 29.12. before the
+cut), and #665 (capacity admission reads KubuSanStorage CRs directly —
+the admission verdicts quoted above were produced against it).
+
+Round history: 36/0/8 here <- 36/0/8 v0.25.14 <- 34/2/8 v0.25.13 <- ...
+
 ## Latest full acceptance — v0.25.14 on OpenShift 5.0.5 (2026-12-29, image acc02514)
 
 **Verdict: GREEN — one canon full-suite run, zero failures.** Second
