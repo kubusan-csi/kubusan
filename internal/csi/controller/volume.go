@@ -686,7 +686,14 @@ func (s *ControllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		return nil, err
 	}
 	if len(volume.Spec.AttachToNodes) > 0 {
-		return nil, status.Error(codes.FailedPrecondition, "volume is still staged")
+		// Aborted, not FailedPrecondition (issue #666): this wedge is
+		// transient by design - the node's stale-attach sweep (#44)
+		// resolves a missing NodeUnstageVolume within its grace period.
+		// external-provisioner treats FailedPrecondition as final and
+		// stops retrying, which turned a resolvable race into a
+		// permanent Released-PV orphan; Aborted keeps it retrying until
+		// the sweep clears the entry.
+		return nil, status.Error(codes.Aborted, "volume is still staged")
 	}
 
 	// delete volume

@@ -379,13 +379,17 @@ func TestDeleteVolume(t *testing.T) {
 		requireCode(t, err, codes.InvalidArgument)
 	})
 
-	t.Run("staged volume rejected", func(t *testing.T) {
+	t.Run("staged volume rejected retryably", func(t *testing.T) {
 		staged := makeVolume("pvc-staged", 100*mib, func(v *v1alpha1.Volume) {
 			v.Spec.AttachToNodes = []string{"node-a"}
 		})
 		s := newServer(t, staged)
 		_, err := s.DeleteVolume(context.Background(), &csi.DeleteVolumeRequest{VolumeId: "pvc-staged"})
-		requireCode(t, err, codes.FailedPrecondition)
+		// Aborted is the retryable code: external-provisioner must keep
+		// calling DeleteVolume while the stale-attach sweep resolves the
+		// missing unstage (issue #666 - FailedPrecondition was treated as
+		// final and orphaned the Volume behind a Released PV).
+		requireCode(t, err, codes.Aborted)
 	})
 
 	t.Run("unstaged volume deleted", func(t *testing.T) {
