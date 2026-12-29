@@ -116,11 +116,48 @@ stop_samplers() {
 
 # Best-effort: make the guest writer loop exit (its guard file is checked
 # once per iteration) so a failed run does not leave I/O going in a VM
-# that survives in the kept-back namespace.
+# that survives in the kept-back namespace.  Best-effort LITERALLY -- the
+# console outcome is ignored; where a subsequent guest read must see the
+# loop actually halted, follow up with wait_writer_stopped.
 stop_writer() {
     [[ "${writer_started}" == yes ]] || return 0
     ksan-vm-guest "${vm}" 40 "touch \$HOME/writer.stop" > /dev/null 2>&1 || true
     writer_started=no
+}
+
+# Usage: writer_ledger_lines
+# Current writer-ledger line count as a bare number; exit 1 when the
+# guest is not readable right now.
+writer_ledger_lines() {
+    local n
+    n="$( ksan-vm-guest-out "${vm}" 60 "wc -l < \$HOME/writer.log" 2> /dev/null )" || return 1
+    printf '%s\n' "${n//[[:space:]]/}"
+}
+
+# Usage: wait_writer_stopped
+# Growth-silence check after stop_writer (issue #648): the guard touch is
+# best-effort and checked only once per iteration, so stats taken right
+# after stop_writer could still catch the writer appending -- separate
+# wc/grep passes then describe DIFFERENT ledger states (2026-12-28 round:
+# "OK=29 of C=28" with ERR=0).  Re-touch the guard until two reads 3 s
+# apart (one guard check plus one iteration at healthy writer speed) show
+# an identical line count: between such a pair nothing was appended.
+# A wedged writer (dd hung in a suspended stack) freezes the ledger and
+# reads as stopped here -- rightly so: the wedge itself is caught by the
+# writes-continued-past-the-window assertion, not by this plumbing.
+wait_writer_stopped() {
+    local attempt prev cur
+    for (( attempt = 1; attempt <= 4; attempt++ )); do
+        prev="$( writer_ledger_lines 2> /dev/null || true )"
+        sleep 3
+        cur="$( writer_ledger_lines 2> /dev/null || true )"
+        [[ -n "${prev}" && "${prev}" == "${cur}" ]] && return 0
+        # Still growing (or the guest was unreadable): the guard touch
+        # may never have arrived.  Re-touch directly -- stop_writer's
+        # bookkeeping has already flagged the loop as stopped by then.
+        ksan-vm-guest "${vm}" 40 "touch \$HOME/writer.stop" > /dev/null 2>&1 || true
+    done
+    echo "warning: writer ledger still growing after 4 quiet checks (line counts ${prev:-?}/${cur:-?})" >&2
 }
 
 cleanup() {
@@ -297,14 +334,21 @@ fi
 
 ksan-stage 'Reading the writer results...'
 stop_writer
-sleep 3
-# One compound guest command, one console round trip: totals per result
-# line type plus the first/last sequence numbers (the stats line format
-# is "FIELD=value FIELD=value ..." on a single line).
-# Two echo lines, each below the 80-column console width (the pexpect
-# session hard-wraps longer lines into the captured output).
+wait_writer_stopped
+# One awk pass over the ledger, one console round trip: every counter
+# AND the first/last sequence numbers derive from the SAME read of the
+# file, so C, OK, ERR, IOERR, FIRST and LAST can no longer describe
+# different ledger states (issue #648: separate wc/grep/head/tail passes
+# let a still-running writer append between them; the growth-silence
+# check in wait_writer_stopped is the belt, the single pass the
+# suspenders).  Classification: "ok"/"ERR" in field 2, EIO text anywhere
+# in the line (tolower match replaces grep -i); a line that is neither
+# is counted by C only, so corrupt, truncated or duplicated lines still
+# break the C==OK assertion below.
+# Three output lines, each far below the 80-column console width (the
+# pexpect session hard-wraps longer lines into the captured output).
 stats="$( ksan-vm-guest-out "${vm}" 300 \
-    "echo C=\$( wc -l < \$HOME/writer.log ) OK=\$( grep -c \" ok \" \$HOME/writer.log ) ERR=\$( grep -c \" ERR \" \$HOME/writer.log || true ) IOERR=\$( grep -ci -e \"input/output error\" -e \"EIO\" \$HOME/writer.log || true ); echo FIRST=\$( head -n 1 \$HOME/writer.log | cut -d\" \" -f1 ) LAST=\$( tail -n 1 \$HOME/writer.log | cut -d\" \" -f1 ) MODE=\$( tr \" \" , < \$HOME/writer.mode )" )" \
+    "awk '{ n++; if (\$2 == \"ok\") ok++; else if (\$2 == \"ERR\") err++; l = tolower(\$0); if (l ~ /input\\/output error|eio/) ioerr++; if (n == 1) first = \$1; last = \$1 } END { printf \"C=%d OK=%d ERR=%d IOERR=%d\nFIRST=%s LAST=%s\n\", n, ok, err, ioerr, first, last }' \$HOME/writer.log; echo MODE=\$( tr \" \" , < \$HOME/writer.mode )" )" \
     || fail "could not read the writer stats from the guest"
 c="$( guest_writer_field C "${stats}" )"
 ok_n="$( guest_writer_field OK "${stats}" )"
@@ -316,7 +360,11 @@ mode="$( guest_writer_field MODE "${stats}" )"
 echo "writer stats (mode=${mode}): ${stats}"
 [[ "${c}" =~ ^[0-9]+$ ]] || fail "writer stats not numeric: '${stats}'"
 
-# Zero failed writes, no EIO anywhere in the guest log:
+# Zero failed writes, no EIO anywhere in the guest log.  C, OK and ERR
+# come from the same awk pass above, so a mismatch here can no longer be
+# a sampling race -- it now strictly means result lines that are neither
+# clean successes (OK) nor flagged failures (ERR): malformed or
+# duplicated ledger lines.
 [[ "${err_n}" == 0 ]] || fail "${err_n} failed guest writes during/around the migration (m0/lab3 baseline: ~34 EIO over ~17 s on the unfixed sequence)"
 [[ "${ioerr_n}" == 0 ]] || fail "${ioerr_n} guest log lines mention EIO/Input/output error"
 [[ "${ok_n}" == "${c}" ]] || fail "writer result lines are not all successes (OK=${ok_n} of C=${c})"
