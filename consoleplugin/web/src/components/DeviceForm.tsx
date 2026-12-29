@@ -58,7 +58,7 @@
 // Issue #509: the generic CRD form is the fallback path, so the
 // wizard must cover the WHOLE user-settable spec surface.  Everything
 // except vgName/devices/enableSetup (covered above) now lives in an
-// "Advanced (tuning)" collapsible: metadataSize plus the five
+// "Advanced (tuning)" collapsible: metadataSize plus the eight
 // spec.tuning knobs.  Every field is PRE-FILLED with its built-in
 // default (lib/form.ts TUNING_DEFAULTS, mirrored from the Go
 // doc-comment defaults) and its help text names that default, so
@@ -356,6 +356,12 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
   const [autoextendThreshold, setAutoextendThreshold] = useState<string>(TUNING_DEFAULTS.autoextendThreshold);
   const [autoextendPercent, setAutoextendPercent] = useState<string>(TUNING_DEFAULTS.autoextendPercent);
   const [hostCmdTimeout, setHostCmdTimeout] = useState<string>(TUNING_DEFAULTS.hostCmdTimeout);
+  // Capacity reserve (issues #641/#652, issue #663): the floor shows
+  // its 10 GiB default; percent and forecast window ship OFF, so they
+  // start EMPTY and only ever land in the CR when typed.
+  const [reserveFloorGB, setReserveFloorGB] = useState<string>(TUNING_DEFAULTS.reserveFloorGB);
+  const [reservePct, setReservePct] = useState<string>(TUNING_DEFAULTS.reservePct);
+  const [forecastWindow, setForecastWindow] = useState<string>(TUNING_DEFAULTS.forecastWindow);
   // Onboarding authorisation defaults ON: the form's whole purpose is
   // the guided create (un-ticking keeps the resource read-only, and
   // nothing mutates without declared devices either way).
@@ -417,6 +423,9 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
     autoextendThreshold,
     autoextendPercent,
     hostCmdTimeout,
+    reserveFloorGB,
+    reservePct,
+    forecastWindow,
   };
   // Issue #527: would this setup build its volume group from the
   // current selection?  Derived, so a later selection change clears
@@ -938,6 +947,53 @@ const KubuSanStorageCreateForm: React.FC<DeviceFormProps> = (props) => {
           <p style={desc}>
             Upper bound for one host command execution before it is
             killed; defaults to 300s (a duration like 90s or 5m).
+          </p>
+        </FormGroup>
+        <FormGroup label={bold("Capacity floor, GiB (spec.tuning.reserveFloorGB)")}>
+          <TextInput
+            aria-label="capacity floor gib"
+            type="number"
+            min={0}
+            max={1048576}
+            value={reserveFloorGB}
+            onChange={(_e, value) => setReserveFloorGB(value)}
+          />
+          <p style={desc}>
+            Free space a volume group must keep for new volumes to be
+            granted (0–1048576); defaults to 10 GiB.  0 reserves
+            nothing — grants still must fit.  Keeps room so thin-pool
+            auto-extend can keep running (issue #641).
+          </p>
+        </FormGroup>
+        <FormGroup label={bold("Capacity floor, percent (spec.tuning.reservePct)")}>
+          <TextInput
+            aria-label="capacity floor percent"
+            type="number"
+            min={0}
+            max={100}
+            value={reservePct}
+            placeholder="off"
+            onChange={(_e, value) => setReservePct(value)}
+          />
+          <p style={desc}>
+            Percent of the volume group kept free in addition; the
+            larger of floor and percent wins.  Empty (the default)
+            disables the percent term.
+          </p>
+        </FormGroup>
+        <FormGroup label={bold("Forecast window (spec.tuning.forecastWindow)")}>
+          <TextInput
+            aria-label="forecast window"
+            value={forecastWindow}
+            placeholder="off"
+            onChange={(_e, value) => setForecastWindow(value)}
+          />
+          <p style={desc}>
+            Keep observed write rate × window free, and extend thin
+            pools whose projected time-to-threshold falls inside it
+            (the 95% threshold stays the backstop).  Empty or 0s
+            (the shipped default) disables it; 30m is the measured
+            recommendation (issue #652).
           </p>
         </FormGroup>
       </ExpandableSection>

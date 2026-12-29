@@ -557,6 +557,13 @@ export const TUNING_DEFAULTS = {
   autoextendThreshold: "95",
   autoextendPercent: "20",
   hostCmdTimeout: "300s",
+  // Capacity reserve (issues #641/#652, exposed to the wizard by
+  // issue #663): the floor defaults to 10 GiB; the percent term and
+  // the forecast window ship OFF (empty), so pre-filling them must
+  // keep them empty - a value there is always a deliberate deviation.
+  reserveFloorGB: "10",
+  reservePct: "",
+  forecastWindow: "",
 } as const;
 
 // The whole form state (validation input).
@@ -572,6 +579,9 @@ export interface FormState {
   autoextendThreshold: string;
   autoextendPercent: string;
   hostCmdTimeout: string;
+  reserveFloorGB: string;
+  reservePct: string;
+  forecastWindow: string;
 }
 
 // devicesFrom collects the submitted spec.devices entries from the
@@ -640,6 +650,23 @@ export function validateForm(state: FormState): string[] {
       problems.push(field + ' must be a duration like "30s" or "2m"');
     }
   });
+  // Capacity reserve (issue #663): floor is integer GiB (CRD surface),
+  // percent 0..100, forecastWindow a duration - empty is always fine.
+  if (state.reserveFloorGB) {
+    const gib = Number(state.reserveFloorGB);
+    if (!/^[0-9]+$/.test(state.reserveFloorGB) || gib < 0 || gib > 1048576) {
+      problems.push("reserveFloorGB must be a whole number between 0 and 1048576 (GiB)");
+    }
+  }
+  if (state.reservePct) {
+    const pct = Number(state.reservePct);
+    if (!/^[0-9]+$/.test(state.reservePct) || pct < 0 || pct > 100) {
+      problems.push("reservePct must be a whole number between 0 and 100 (percent)");
+    }
+  }
+  if (state.forecastWindow && !DURATION_PATTERN.test(state.forecastWindow)) {
+    problems.push('forecastWindow must be a duration like "30m" or "1h"');
+  }
   (state.devices || []).forEach((d) => {
     if (!d.wwid || d.wwid.length > 128 || !WWID_PATTERN.test(d.wwid)) {
       problems.push("'" + d.wwid + "' is not a valid storage device id");
@@ -680,6 +707,18 @@ export function specFrom(state: FormState): Record<string, unknown> {
   }
   if (state.hostCmdTimeout && state.hostCmdTimeout !== TUNING_DEFAULTS.hostCmdTimeout) {
     tuning.hostCmdTimeout = state.hostCmdTimeout;
+  }
+  if (
+    state.reserveFloorGB &&
+    Number(state.reserveFloorGB) !== Number(TUNING_DEFAULTS.reserveFloorGB)
+  ) {
+    tuning.reserveFloorGB = Number(state.reserveFloorGB);
+  }
+  if (state.reservePct && Number(state.reservePct) !== 0) {
+    tuning.reservePct = Number(state.reservePct);
+  }
+  if (state.forecastWindow) {
+    tuning.forecastWindow = state.forecastWindow;
   }
   if (Object.keys(tuning).length) {
     spec.tuning = tuning;

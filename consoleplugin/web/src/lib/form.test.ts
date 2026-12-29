@@ -80,6 +80,9 @@ test("validateForm refuses what the CRD would refuse", () => {
     autoextendThreshold: "95",
     autoextendPercent: "20",
     hostCmdTimeout: "300s",
+    reserveFloorGB: "10",
+    reservePct: "",
+    forecastWindow: "",
   };
   assert.deepEqual(validateForm(ok), []);
   assert.deepEqual(validateForm({ ...ok, name: "" }), ["a resource name is required"]);
@@ -108,6 +111,9 @@ test("specFrom only sets optional fields that are set", () => {
       autoextendThreshold: "",
       autoextendPercent: "",
       hostCmdTimeout: "",
+      reserveFloorGB: "",
+      reservePct: "",
+      forecastWindow: "",
     }),
     { vgName: "vg", devices: [] }
   );
@@ -124,6 +130,9 @@ test("specFrom only sets optional fields that are set", () => {
       autoextendThreshold: "95",
       autoextendPercent: "20",
       hostCmdTimeout: "300s",
+      reserveFloorGB: "10",
+      reservePct: "",
+      forecastWindow: "",
     }),
     {
       vgName: "vg",
@@ -149,6 +158,9 @@ test("TUNING_DEFAULTS mirror the Go defaults", () => {
     autoextendThreshold: "95",
     autoextendPercent: "20",
     hostCmdTimeout: "300s",
+    reserveFloorGB: "10",
+    reservePct: "",
+    forecastWindow: "",
   });
 });
 
@@ -166,6 +178,9 @@ function tuningState(over: Partial<FormState>): FormState {
     autoextendThreshold: TUNING_DEFAULTS.autoextendThreshold,
     autoextendPercent: TUNING_DEFAULTS.autoextendPercent,
     hostCmdTimeout: TUNING_DEFAULTS.hostCmdTimeout,
+    reserveFloorGB: TUNING_DEFAULTS.reserveFloorGB,
+    reservePct: TUNING_DEFAULTS.reservePct,
+    forecastWindow: TUNING_DEFAULTS.forecastWindow,
     ...over,
   };
 }
@@ -765,4 +780,42 @@ test("(#527) fresh VG with one device: unchanged success path", async () => {
     "kubusan-storage-linear",
     "kubusan-storage-thin",
   ]);
+});
+
+// Issue #663: the capacity reserve knobs (reserveFloorGB, reservePct,
+// forecastWindow) follow the same discipline - defaults never land in
+// the CR, deviations are written typed, validation mirrors the CRD.
+test("capacity reserve knobs: defaults unwritten, deviations typed, CRD-shaped validation", () => {
+  const base = specFrom(tuningState({}));
+  assert.equal(base.tuning, undefined, "all-default tuning stays absent");
+  const spec = specFrom(
+    tuningState({ reserveFloorGB: "0", reservePct: "5", forecastWindow: "30m" })
+  );
+  assert.deepEqual(spec.tuning, {
+    reserveFloorGB: 0,
+    reservePct: 5,
+    forecastWindow: "30m",
+  });
+  // reservePct "0" equals the shipped off-default: never written.
+  assert.equal(
+    (specFrom(tuningState({ reservePct: "0" })).tuning as Record<string, unknown>)
+      ?.reservePct,
+    undefined
+  );
+  assert.deepEqual(
+    validateForm(
+      tuningState({ reserveFloorGB: "", reservePct: "", forecastWindow: "" })
+    ),
+    [],
+    "empty is always fine"
+  );
+  assert.ok(validateForm(tuningState({ reserveFloorGB: "2.5" })).length > 0, "integer on the CR surface");
+  assert.ok(validateForm(tuningState({ reservePct: "101" })).length > 0);
+  assert.ok(validateForm(tuningState({ forecastWindow: "half" })).length > 0);
+  assert.deepEqual(
+    validateForm(
+      tuningState({ reserveFloorGB: "0", reservePct: "100", forecastWindow: "1h30m" })
+    ),
+    []
+  );
 });

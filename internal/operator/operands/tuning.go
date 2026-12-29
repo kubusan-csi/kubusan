@@ -28,9 +28,12 @@ import (
 // - the workloads re-converge to their built-in defaults without an
 // administrator touching the DaemonSet.
 //
-// Only the node-controller-manager DaemonSet is a target: the
-// autoextend watcher and every host command run there, and neither
-// the CSI plugin pods nor the lock-manager pods read these variables.
+// Targets: the node-controller-manager DaemonSet (the autoextend
+// watcher and every host command run there) and the
+// csi-controller-plugin Deployment's csi-plugin container, which
+// since issues #641/#652 reads the capacity reserve knobs for its
+// CreateVolume admission (issue #663 extends the tuning section with
+// exactly those three).  The lock-manager pods read none of these.
 // The CRD being absent (fresh install before CRDs land) or listing
 // failing is never fatal for the operand pass - the untuned pass
 // proceeds and the next pass retries.
@@ -46,7 +49,33 @@ const (
 	// tuningContainerName is the operand container running the node
 	// controller manager binary (deploy/kubernetes/manager/node.yaml).
 	tuningContainerName = "manager"
+
+	// The CSI controller workload carrying the capacity admission
+	// (deploy/kubernetes/csi/controller-plugin.yaml); issue #663
+	// routes spec.tuning.reserveFloorGB/reservePct/forecastWindow to
+	// it, because that is where CreateVolume consults them.
+	controllerDeploymentKind = "Deployment"
+	controllerTuningName     = "csi-controller-plugin"
+	csiPluginContainerName   = "csi-plugin"
 )
+
+// tuningTarget is one operand container that receives the managed
+// environment.  A knob read by several workloads simply has several
+// targets; knobs only one workload reads travel to every target
+// anyway (the parsers live per binary and ignore what they do not
+// know), which keeps the injection byte-stable regardless of which
+// CR set produced it.
+type tuningTarget struct {
+	kind      string
+	name      string
+	container string
+}
+
+// tuningTargets lists every workload the tuning section owns.
+var tuningTargets = []tuningTarget{
+	{daemonSetKind, nodeDaemonSetName, tuningContainerName},
+	{controllerDeploymentKind, controllerTuningName, csiPluginContainerName},
+}
 
 // tuningEnvNames is the COMPLETE managed environment set: these names
 // are exclusively owned by the tuning injection - removed from the
@@ -58,10 +87,14 @@ var tuningEnvNames = []string{
 	autoextendThresholdEnv,
 	autoextendPercentEnv,
 	config.HostCmdTimeoutEnvVar,
+	config.ReserveFloorEnvVar,
+	config.ReservePctEnvVar,
+	config.ForecastWindowEnvVar,
 }
 
 // applyStorageTuning returns objs with the effective CR tuning
-// injected into the node workload.  The returned slice may share the
+// injected into the tuning-target workloads (node DaemonSet + CSI
+// controller Deployment).  The returned slice may share the
 // untouched objects of objs; a mutated workload is replaced by a deep
 // copy so the cached embedded manifests stay pristine for the next
 // pass (the values change at runtime, unlike the template-hash stamp,
@@ -152,11 +185,20 @@ func effectiveStorageTuning(items []v1alpha1.KubuSanStorage) (map[string]string,
 		if t.HostCmdTimeout != nil {
 			set(config.HostCmdTimeoutEnvVar, t.HostCmdTimeout.Duration.String(), from)
 		}
+		if t.ReserveFloorGB != nil {
+			set(config.ReserveFloorEnvVar, strconv.Itoa(int(*t.ReserveFloorGB)), from)
+		}
+		if t.ReservePct != nil {
+			set(config.ReservePctEnvVar, strconv.Itoa(int(*t.ReservePct)), from)
+		}
+		if t.ForecastWindow != nil {
+			set(config.ForecastWindowEnvVar, t.ForecastWindow.Duration.String(), from)
+		}
 	}
 	return env, conflicts
 }
 
-// hasTuningEnv reports whether any node workload container still
+// hasTuningEnv reports whether any tuning-target container still
 // carries a managed variable (the removal-convergence check: an
 // emptied tuning section must still visit the container to strip the
 // variables its earlier generation injected).
@@ -223,15 +265,29 @@ func injectTuningEnv(objs []*unstructured.Unstructured, env map[string]string) [
 	return out
 }
 
-// isTuningTarget: the node workload DaemonSet only.
+// isTuningTarget: every workload in tuningTargets (node DaemonSet and
+// CSI controller Deployment, issue #663).
 func isTuningTarget(obj *unstructured.Unstructured) bool {
-	return obj.GetKind() == daemonSetKind && obj.GetName() == nodeDaemonSetName
+	return tuningContainerOf(obj) != ""
 }
 
-// setTuningEnv rewrites spec.template.spec.containers[manager].env:
-// foreign variables keep their place and value, managed names are
-// dropped and re-appended from the effective set.
+// tuningContainerOf returns the tuned container name of this workload,
+// or "" when the object is no tuning target.
+func tuningContainerOf(obj *unstructured.Unstructured) string {
+	for _, t := range tuningTargets {
+		if obj.GetKind() == t.kind && obj.GetName() == t.name {
+			return t.container
+		}
+	}
+	return ""
+}
+
+// setTuningEnv rewrites the tuned container's env (manager on the
+// node DaemonSet, csi-plugin on the controller Deployment): foreign
+// variables keep their place and value, managed names are dropped and
+// re-appended from the effective set.
 func setTuningEnv(obj *unstructured.Unstructured, sortedNames []string, env map[string]string) error {
+	wanted := tuningContainerOf(obj)
 	containers, found, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")
 	if err != nil {
 		return fmt.Errorf("reading containers: %w", err)
@@ -242,7 +298,7 @@ func setTuningEnv(obj *unstructured.Unstructured, sortedNames []string, env map[
 	changed := false
 	for _, item := range containers {
 		c, ok := item.(map[string]any)
-		if !ok || c["name"] != tuningContainerName {
+		if !ok || c["name"] != wanted {
 			continue
 		}
 		raw, _, err := unstructured.NestedSlice(c, "env")
@@ -271,17 +327,18 @@ func setTuningEnv(obj *unstructured.Unstructured, sortedNames []string, env map[
 	return unstructured.SetNestedSlice(obj.Object, containers, "spec", "template", "spec", "containers")
 }
 
-// eachTuningContainer runs fn over the node workload's manager
-// containers' env lists; fn's true answer short-circuits (has-style
+// eachTuningContainer runs fn over the tuned containers' env lists of
+// a tuning-target workload; fn's true answer short-circuits (has-style
 // use).  Malformed shapes count as "no env".
 func eachTuningContainer(obj *unstructured.Unstructured, fn func(env []any) bool) bool {
+	wanted := tuningContainerOf(obj)
 	containers, found, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")
 	if err != nil || !found {
 		return false
 	}
 	for _, item := range containers {
 		c, ok := item.(map[string]any)
-		if !ok || c["name"] != tuningContainerName {
+		if !ok || c["name"] != wanted {
 			continue
 		}
 		raw, _, err := unstructured.NestedSlice(c, "env")
