@@ -29,12 +29,15 @@ func TestCheckClientTLSBackendSpellingNotTornDown(t *testing.T) {
 	fake.Add("dd", 0, "4096 bytes copied") // transport alive
 
 	export := availableExport()
-	connected, disconnect := CheckClient(context.Background(), newFakeClient(t, export), export)
+	connected, disconnect, dead := CheckClient(context.Background(), newFakeClient(t, export), export)
 	if !connected {
 		t.Error("a TLS device is a live connection")
 	}
 	if disconnect {
 		t.Error("the nbdtls:// backend spelling must not demand disconnection of the nbd:// export")
+	}
+	if dead {
+		t.Error("a healthy TLS device is not a probed transport death")
 	}
 }
 
@@ -50,7 +53,7 @@ func TestCheckClientPlainBackendSurvivesUnderTLSIdentity(t *testing.T) {
 	fake.Add("dd", 0, "4096 bytes copied")
 
 	export := availableExport()
-	connected, disconnect := CheckClient(context.Background(), newFakeClient(t, export), export)
+	connected, disconnect, _ := CheckClient(context.Background(), newFakeClient(t, export), export)
 	if !connected || disconnect {
 		t.Errorf("CheckClient() = (%t, %t), want (true, false) for a matching plain backend", connected, disconnect)
 	}

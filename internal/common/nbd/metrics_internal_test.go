@@ -58,12 +58,20 @@ func useTestNode(t *testing.T, name string) {
 	t.Cleanup(func() { config.LocalNodeName = old })
 }
 
+// nbdReconnectCount reads the current row of the reconnect counter for
+// the test node through a private registry.  Counter rows only exist
+// after their first increment, so a missing row reads as 0.
+func nbdReconnectCount(t *testing.T) float64 {
+	t.Helper()
+	return gatherNBDMetrics(t, func() {})["kubusan_nbd_client_reconnects_total|node="+config.LocalNodeName]
+}
+
 func TestNBDMetricsConnectCounters(t *testing.T) {
 	useTestNode(t, "nbd-node-a")
 	got := gatherNBDMetrics(t, func() {
 		recordClientConnectFailure()
 		recordClientConnectFailure()
-		recordClientReconnect()
+		RecordClientReconnect()
 	})
 	const n = `node=nbd-node-a`
 	if got["kubusan_nbd_client_connect_failures_total|"+n] != 2 {

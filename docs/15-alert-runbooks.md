@@ -495,6 +495,13 @@ themselves were reconnected without operator action; this alert
 exists so a *pattern* of transport deaths is not silently healed
 forever.
 
+One increment is one released dead connection (issue #645): the
+counter counts the release on whichever route performed it - the
+per-reconcile client health check, which is the path live self-healing
+takes, or an attach probe that catches a dead cached connection first.
+Transition disconnects (a draining or degraded export, a moved
+backend) are planned events, not transport deaths, and never count.
+
 ### What to check
 
 The AUTO-REPAIR lines name the device and URI (hence the server

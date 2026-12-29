@@ -670,7 +670,7 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 		return err
 	}
 
-	connected, disconnect := nbd.CheckClient(ctx, r.Client, nbdExport)
+	connected, disconnect, transportDead := nbd.CheckClient(ctx, r.Client, nbdExport)
 	if disconnect {
 		// Issue #73: a stale cached drain/degraded observation must not
 		// (re)suspend a consumer stack that is healthy on the export's
@@ -684,23 +684,19 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 		} else if fresh == nil {
 			// Really gone: CheckClient of a deleted export never asked
 			// for a disconnect we should perform.
-			disconnect = false
+			disconnect, transportDead = false, false
 		} else {
-			_, disconnectFresh := nbd.CheckClient(ctx, r.Client, fresh)
+			_, disconnectFresh, deadFresh := nbd.CheckClient(ctx, r.Client, fresh)
 			if !disconnectFresh {
 				log.Info("NBD export no longer requires a client disconnect on a direct API read; cached object was stale",
 					"export", nbdExport.Name)
 			}
-			disconnect = disconnectFresh
+			disconnect, transportDead = disconnectFresh, deadFresh
 			nbdExport = fresh
 		}
 	}
 	if (connected && !slices.Contains(volume.Spec.AttachToNodes, config.LocalNodeName)) || disconnect {
-		log.Info("Cleaning up NBD client", "export", volume.Status.NBDExport)
-		if err := dm.Suspend(ctx, volume.Name, volume.Spec.Type.Block != nil); err != nil {
-			return err
-		}
-		if err := nbd.DisconnectClient(ctx, r.Client, nbdExport); err != nil {
+		if err := r.releaseNBDClient(ctx, volume, nbdExport, disconnect && transportDead); err != nil {
 			return err
 		}
 	}
@@ -779,6 +775,45 @@ func (r *VolumeNodeReconciler) reconcileThinNBDCleanup(ctx context.Context, volu
 		if err := cancelActivationDrain(ctx, r.Client, nbdExport); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// releaseNBDClient quiesces this node's consumer stack and disconnects
+// it from the export.  transportDead says the disconnect demand came
+// from the probe PROVING the connection dead (the issue #86
+// AUTO-REPAIR shape of docs/8) rather than from a transition (drain,
+// degraded, moved backend).  Issue #645: this is the route live
+// self-healing actually takes -- the attach probe in ConnectClient
+// never sees the dead cache entry because this cleanup releases it
+// first -- so the release counts into
+// kubusan_nbd_client_reconnects_total here, after the disconnect
+// succeeded (a failed one retries on the next pass and must not count
+// twice).  Only a probed-dead release counts: transitions are planned
+// events, not transport deaths.  The attach-probe route counts its own
+// releases inside nbd (client.go); a connection is released by exactly
+// one route, so one dead connection increments exactly once.  The
+// KubuSanNBDClientReconnects alert consumes the series.
+func (r *VolumeNodeReconciler) releaseNBDClient(
+	ctx context.Context,
+	volume *v1alpha1.Volume,
+	nbdExport *v1alpha1.NBDExport,
+	transportDead bool,
+) error {
+	if transportDead {
+		log.FromContext(ctx).Info("AUTO-REPAIR: releasing dead NBD client connection for a fresh reconnect",
+			"export", volume.Status.NBDExport)
+	} else {
+		log.FromContext(ctx).Info("Cleaning up NBD client", "export", volume.Status.NBDExport)
+	}
+	if err := dm.Suspend(ctx, volume.Name, volume.Spec.Type.Block != nil); err != nil {
+		return err
+	}
+	if err := nbd.DisconnectClient(ctx, r.Client, nbdExport); err != nil {
+		return err
+	}
+	if transportDead {
+		nbd.RecordClientReconnect()
 	}
 	return nil
 }

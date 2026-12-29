@@ -120,9 +120,13 @@ func TestConnectClientReplacesDeadConnection(t *testing.T) {
 
 	export := availableExport()
 	c := newFakeClient(t, export)
+	before := nbdReconnectCount(t) // issue #645 before/after pattern
 	dev, err := ConnectClient(context.Background(), c, export)
 	if err != nil {
 		t.Fatalf("ConnectClient() error: %v", err)
+	}
+	if got := nbdReconnectCount(t); got != before+1 {
+		t.Errorf("reconnect counter = %v, want exactly %v: the probe path counts its own release once", got, before+1)
 	}
 	if dev != "/dev/"+devB {
 		t.Errorf("ConnectClient() = %q, want the replacement /%s", dev, devB)
@@ -153,9 +157,13 @@ func TestConnectClientInconclusiveProbeKeepsConnection(t *testing.T) {
 	fake.AddWithStderr("dd", 124, "", "Terminated") // `timeout -s KILL` fired
 
 	c := newFakeClient(t, availableExport())
+	before := nbdReconnectCount(t)
 	dev, err := ConnectClient(context.Background(), c, availableExport())
 	if err != nil {
 		t.Fatalf("ConnectClient() error: %v", err)
+	}
+	if got := nbdReconnectCount(t); got != before {
+		t.Errorf("an inconclusive probe must not count a reconnect, counter went %v -> %v", before, got)
 	}
 	if dev != "/dev/"+devA {
 		t.Errorf("ConnectClient() = %q, want the existing /%s", dev, devA)
@@ -165,7 +173,9 @@ func TestConnectClientInconclusiveProbeKeepsConnection(t *testing.T) {
 	}
 }
 
-// Table for CheckClient's reality signal (issue #86).
+// Table for CheckClient's reality signal (issue #86).  transportDead
+// (issue #645) separates the probe-proven transport death from
+// transition-driven disconnect demands.
 func TestCheckClientProbe(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -173,10 +183,11 @@ func TestCheckClientProbe(t *testing.T) {
 		ddOut          string
 		wantConnected  bool
 		wantDisconnect bool
+		wantDead       bool
 	}{
-		{"alive", 0, "4096 bytes copied", true, false},
-		{"dead (EIO)", 1, "dd: error reading '/dev/nbd0': Input/output error", true, true},
-		{"inconclusive (unopenable)", 1, "dd: failed to open '/dev/nbd0': No such file or directory", true, false},
+		{"alive", 0, "4096 bytes copied", true, false, false},
+		{"dead (EIO)", 1, "dd: error reading '/dev/nbd0': Input/output error", true, true, true},
+		{"inconclusive (unopenable)", 1, "dd: failed to open '/dev/nbd0': No such file or directory", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := fakeexec.New(t)
@@ -186,10 +197,10 @@ func TestCheckClientProbe(t *testing.T) {
 			fake.Add("dd", tc.ddExit, tc.ddOut)
 
 			export := availableExport()
-			connected, disconnect := CheckClient(context.Background(), newFakeClient(t, export), export)
-			if connected != tc.wantConnected || disconnect != tc.wantDisconnect {
-				t.Errorf("CheckClient() = (%t, %t), want (%t, %t)",
-					connected, disconnect, tc.wantConnected, tc.wantDisconnect)
+			connected, disconnect, dead := CheckClient(context.Background(), newFakeClient(t, export), export)
+			if connected != tc.wantConnected || disconnect != tc.wantDisconnect || dead != tc.wantDead {
+				t.Errorf("CheckClient() = (%t, %t, %t), want (%t, %t, %t)",
+					connected, disconnect, dead, tc.wantConnected, tc.wantDisconnect, tc.wantDead)
 			}
 		})
 	}
@@ -212,9 +223,12 @@ func TestCheckClientDrainingSkipsProbe(t *testing.T) {
 		Reason:             "ActivationHandoff",
 		LastTransitionTime: metav1.Now(),
 	})
-	connected, disconnect := CheckClient(context.Background(), newFakeClient(t, export), export)
+	connected, disconnect, dead := CheckClient(context.Background(), newFakeClient(t, export), export)
 	if !connected || !disconnect {
 		t.Errorf("CheckClient() = (%t, %t), want (true, true) while draining", connected, disconnect)
+	}
+	if dead {
+		t.Error("a drain verdict is a transition, not a probed transport death (issue #645): the reconnect metric must not count it")
 	}
 	if calls := fake.Calls("dd"); len(calls) != 0 {
 		t.Errorf("draining verdict needs no probe, got %v", calls)
