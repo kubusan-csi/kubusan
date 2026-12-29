@@ -1124,18 +1124,27 @@ OLM steps an installed operator from vN to vN+1 only when both hold:
 * the **catalog serves both bundles** - the installed vN and the
   target vN+1.
 
-The released CSV deliberately ships without the chain: a fresh
-install from a single-version index (the docs/1 flow) must not fail
-resolution on a `replaces` target the catalog lacks. A release that
-must be upgradeable is therefore cut with the flag:
+The released CSV carries the chain its predecessor shipped with:
+`release.sh` inherits `spec.replaces` from the committed bundle CSV by
+default (issue #653 - the CI bundle-sync job pins the same value, so a
+flagless cut must keep the edge instead of dropping it).  A fresh
+install from a single-version index (the docs/1 flow) only works while
+the CSV carries no chain at all (a `replaces` target the catalog lacks
+fails resolution); such a chainless cut happens exactly when the
+committed CSV is chainless.  To name the immediate predecessor
+explicitly, cut with the flag:
 
     ./release.sh --replaces v0.17.3 v0.17.2
 
 which bakes a `spec.replaces` naming the previous CSV (here
 v0.17.2) into the new one, and verifies it next to the CSV name
-check. The community-operators
+check.  Either way the cut prints the current channel head of both
+hub publication targets (`--check-replaces` reruns that verdict
+standalone): the edge must point at the channel head of the target
+publication at hub-PR time, never at a fixed older version — see
+docs/6-public-migration.md Step 4.  The community-operators
 copy of such a release inherits the edge - docs/6 Step 4 needs no
-manual CSV surgery.
+manual CSV surgery as long as the head has not moved since the cut.
 
 To serve the upgrade, rebuild the docs/1 Step 1B index so it carries
 **both** versions, and repoint the CatalogSource.  An index must

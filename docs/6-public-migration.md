@@ -233,10 +233,27 @@ name, not the Quay repo name `kubusan-csi`).
    `metadata/` and `tests/` from this repo's `bundle/` (scorecard
    config already pins the test image by digest).
 2. First version: `replaces`/`skipRange` empty, `supersedes` omitted.
-   Every later version: cut the release with
-   `./release.sh --replaces vPREV vX.Y.Z` (docs/5-operator.md,
-   "Upgrading through a self-hosted catalog") so the submitted copy
-   already carries `spec.replaces` - no manual CSV edits here.
+   Every later version: the cut already carries `spec.replaces`
+   (inherited from the committed bundle CSV by default, or explicit
+   via `./release.sh --replaces vPREV vX.Y.Z`; docs/5-operator.md,
+   "Upgrading through a self-hosted catalog") - normally no manual
+   CSV edits here.  **Standing exception (issue #653): the edge must
+   point at the channel head of the target publication at PR time,
+   never at a fixed older version.**  The operatorhub.io chain is
+   linear: while a PR waits in the pipeline, other versions can merge
+   (ours included), and an edge naming a version the merged head
+   already supersedes makes the pipeline's `opm index add` prune that
+   head — the `orange` job then fails deterministically.  Lesson from
+   v0.25.13: the cut baked `replaces: kubusan-operator.v0.25.10`
+   while operatorhub.io had already merged v0.25.12, so the hub PR
+   had to re-point the edge v0.25.10 → v0.25.12
+   (k8s-operatorhub/community-operators#10388, merged).  Re-check the
+   head of `operators/kubusan-operator/` in **both** hubs
+   (k8s-operatorhub/community-operators and
+   redhat-openshift-ecosystem/community-operators-prod) right before
+   submitting; `release.sh` prints the comparison at cut time and
+   `./release.sh --check-replaces VERS PREV` reruns it standalone
+   (offline-safe: an unreachable hub warns, never blocks).
 3. CSV annotations: `containerImage` = the **operator operand image,
    byte-identical to the deployment container** (the hub harness
    `kiwi / Full operator test` fails the PR otherwise: "Value of
