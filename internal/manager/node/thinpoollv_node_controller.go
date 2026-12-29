@@ -85,6 +85,12 @@ func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 
 	ops := lvmPoolOps{}
 	r.autoextend = autoextend.NewManager(autoextend.ConfigFromEnv(), ops, ops, r)
+	// Issue #652: the forecast layer's rate source.  The poller runs
+	// on this node, and every write of an active pool passes this
+	// node's PV counters, so the node-local recorder suffices - no
+	// cross-node dependency.  Window off (default) or rate unknown:
+	// the layer is inert and the percent threshold stays the trigger.
+	r.autoextend.Rates = vgWriteRate
 
 	// KubuSAN VGs use their own LVM profile to avoid interfering with the
 	// system-wide lvm.conf configuration. This profile is hardcoded here and is

@@ -130,8 +130,10 @@ Notes per row:
   as noted in [docs/1](1-getting-started.md#storage-classes-and-claims).
   A `Thin` pool is created automatically on first use — one pool per
   volume, named after the volume's `ThinPoolLv`, starting at ≤1 GiB
-  and auto-extended (probe every 30 s, grow at 95 % usage; see the
-  Tuning section in docs/1).
+  and auto-extended (probe every 30 s, grow at 95 % usage; with
+  `KUBUSAN_FORECAST_WINDOW` set, the observed write rate extends
+  earlier — the 95 % stays the always-on backstop; see the Tuning
+  section in docs/1).
 - **Performance characteristics** — Thin: full-speed local I/O on the
   node that owns the pool; remote nodes pay an NBD hop (plaintext TCP
   unless the `KUBUSAN_NBD_TLS` gate is enabled — see

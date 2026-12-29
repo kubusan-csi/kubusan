@@ -1940,6 +1940,7 @@ invalid value is logged at startup and the default is kept.
 | `KUBUSAN_AUTOEXTEND_RESERVE_BYTES` | unset (off) | `node-controller-manager` | Minimum headroom the pool's data LV keeps after an extension: the target becomes max(current × (1 + percent), used + reserve), still capped by the volume group's free space (issue #641). |
 | `KUBUSAN_RESERVE_FLOOR_GB` | `10` (GiB, float ok) | `csi-controller-plugin` | Absolute floor of the CreateVolume capacity admission: refuse a new volume when the volume group's reported free space minus the grant would fall below this (issue #641). `0` reserves nothing (grants still must fit). Fails open when no node reports the group. |
 | `KUBUSAN_RESERVE_PCT` | unset | `csi-controller-plugin` | Percent term of the same admission floor (percent of the volume group); the max of floor and percent wins. |
+| `KUBUSAN_FORECAST_WINDOW` | unset (off) | `csi-controller-plugin` (admission) and `node-controller-manager` (auto-extend) | Rate term of the reserve formula (issue #652): keep `observed_write_rate x window` free and extend thin pools whose projected time-to-full falls inside the window. Go duration; `30m` is the fire-demo-inspired recommendation (#641 walked its cliff in minutes), `0`/unset disables (shipped default). Rate unknown (restart, idle, no reporter) counts as 0 — the term fails open. |
 | `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `node-controller-manager` | `true`/`1`/`yes`/`on` turns in-driver auto-extension off (for hosts where `dmeventd` runs the LVM policy itself). |
 | `KUBUSAN_HOST_CMD_TIMEOUT` | `300` (whole seconds) | all workloads running LVM commands | Hard bound on every host command — one hung `lvs` must not wedge a volume's reconciles forever. `0` removes the bound; commands that legitimately run for hours (large `dd` clone population, `blkdiscard`) are exempt. |
 | `KUBUSAN_DEV_LOGS` | unset | all workloads | `true` selects development-mode logging (stack traces on warnings); intended for debugging, not for production. |
@@ -1979,6 +1980,33 @@ space; the percent trigger itself stays the always-on backstop.  The
 two floor knobs are read by the `csi-controller-plugin` workload, the
 reserve by the node DaemonSet; the operand-managed note below applies
 to both.
+
+Issue [#652](https://github.com/kubusan-csi/kubusan/issues/652)
+completes the formula with its third term, the **forecast**:
+`reserve = max(RESERVE_FLOOR_GB, RESERVE_PCT%, observed_write_rate x
+KUBUSAN_FORECAST_WINDOW)`.  Each node turns the very counters it
+already exports as `kubusan_disk_written_bytes_total` into a moving
+average over a 15-minute sliding window (never a two-point
+difference - single scrape spikes must not swing a reserve),
+publishes that node-local pace in its `status.nodes` entry, and the
+cluster controller SUMS the fresh entries into
+`status.vg.writeRateBytesPerSec` - a kernel only counts the I/O it
+issues itself, so the sum is exactly the fleet's pace (NBD remote
+writes count on the export host, never twice).  `CreateVolume` then
+treats "free space below rate x window" as a floor breach even when
+the static terms are met, and the auto-extend poll grows a pool as
+soon as its percent-derived headroom drops below rate x window - the
+95 % threshold stays the always-on backstop; the forecast can only
+extend EARLIER.  The window DEFAULTS off because it is the only term
+that extrapolates rejections from observed behavior; `30m` follows
+the #641 fire demo (the cliff took minutes - thirty minutes is a
+ten-fold margin).  Every unknown rate (a node restart resets the
+counters, an idle cluster has written nothing, an operand predating
+the field reports 0) counts as no term at all: the forecast never
+blocks on missing data, and it never depends on the absolute
+`data_free`/`vg_free` columns that stock LVM does not report (issue
+#650).  Set the variable on both workloads to arm both layers; the
+operand-managed note below applies to it as well.
 
 For a raw-manifests (kustomize) install, set the variables in
 `deploy/kubernetes/manager/node.yaml` (and the other workload manifests

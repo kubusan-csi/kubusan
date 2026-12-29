@@ -652,8 +652,10 @@ spec:
 status:                     # system-written, never edited
   # nodes[]: one entry per node (each node writes only its own, via
   # server-side apply): deviceWWIDs, devicesWithContent, vgVisible,
-  # pvWWIDs, vgSizeBytes/vgFreeBytes, error, setupError, observedAt
-  # vg: the size/free/PV aggregate across fresh reports
+  # pvWWIDs, vgSizeBytes/vgFreeBytes, vgWriteRateBytesPerSec (issue
+  #   #652: this node's quantized write pace onto the VG), error,
+  #   setupError, observedAt
+  # vg: the size/free/PV/write-rate aggregate across fresh reports
   # candidateWWIDs: LUNs EVERY expected node sees (the wizard's
   #   "safe to declare" list; empty while any node is silent)
   # conditions: Covered / Configured / Setup / Abnormal (pain verdicts

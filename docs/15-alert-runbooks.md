@@ -326,7 +326,12 @@ percentages, snapshot churn).
 - **Retuning `KUBUSAN_RESERVE_FLOOR_GB` / `KUBUSAN_RESERVE_PCT`**
   (docs/1, "Tuning") is legitimate when 10 GiB does not fit the
   group's size - setting it to `0` turns the admission (and this
-  floor's meaning) off deliberately; document why.
+  floor's meaning) off deliberately; document why.  The same
+  consideration applies to `KUBUSAN_FORECAST_WINDOW` (issue #652):
+  with it set, a sustained flood raises the reserve on its own
+  (`rate x window`), so a write-heavy group can reject new volumes
+  even while the static floor is met - `0`/unset disables that term
+  and leaves only the #642 static floor.
 - **Do not** free space by deleting snapshots you have not verified
   as expendable: metadata pressure elsewhere usually means something
   still depends on them.

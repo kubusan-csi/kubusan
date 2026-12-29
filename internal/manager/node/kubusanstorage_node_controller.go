@@ -120,6 +120,12 @@ type KubuSanStorageNodeReconciler struct {
 	// (nil is tolerated like the other optional helpers).
 	vgMetrics *vgSpaceRecorder
 
+	// writeRates observes this node's write rate onto the CR's VG
+	// (issue #652); the probe is one of its samplers and publishes
+	// the quantized reading into status.nodes.  Production is the
+	// package recorder (nil is tolerated like the other helpers).
+	writeRates *vgWriteRateRecorder
+
 	// Stale-lockspace self-heal seams (issue #491, stalelock.go);
 	// production is lvmlockctlInfoDump / vgReadGoneViaLvm /
 	// clearStaleGhostVG / restartKubusanLockStack, unit tests inject
@@ -141,6 +147,7 @@ func SetUpKubuSanStorageNodeReconciler(mgr ctrl.Manager) error {
 		importDevices: commands.LvmImportDevices,
 		Recorder:      mgr.GetEventRecorderFor("kubusan-storage-node"),
 		vgMetrics:     vgSpace,
+		writeRates:    vgWriteRate,
 		// issue #491 self-heal (stalelock.go).
 		lockspaceDump: lvmlockctlInfoDump,
 		vgReadGone:    vgReadGoneViaLvm,
@@ -251,6 +258,24 @@ func (r *KubuSanStorageNodeReconciler) Reconcile(ctx context.Context, req ctrl.R
 	// the view instead of pinning the last value: nodes without a view
 	// export nothing.
 	r.vgMetrics.recordProbe(cr.Name, cr.Spec.VgName, state)
+
+	// Issue #652: sample this node's write rate onto the VG (the
+	// recorder is shared with the pool poller; the probe is the
+	// sampler that keeps the bus fed even on nodes without pools) and
+	// publish the quantized reading into our own status entry - the
+	// CreateVolume admission reads the fleet sum from status.vg and
+	// has no host access of its own.  Only a node that actually sees
+	// the VG has an honest number; unknown stays 0 (summed terms
+	// vanish, never blockade).  An actively writing node changes this
+	// field on most passes, so its entry re-applies at probe cadence
+	// while the fleet writes - bounded, deliberate, and exactly when
+	// the forecast needs fresh pace; idle nodes stay byte-identical
+	// under the KSA-23 suppression above.
+	if state.VgVisible && r.writeRates != nil {
+		if rate, ok := r.writeRates.WriteRate(cr.Spec.VgName); ok {
+			state.VgWriteRateBytesPerSec = quantizeWriteRate(rate)
+		}
+	}
 
 	// KSA-23: publish only what changed.  While the probed content
 	// equals this node's stored entry the only difference an apply

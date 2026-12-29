@@ -391,6 +391,19 @@ type NodeStorageState struct {
 	// +optional
 	VgFreeBytes int64 `json:"vgFreeBytes,omitempty"`
 
+	// Write rate observed BY THIS NODE's kernel on the block devices
+	// carrying the volume group's PVs (bytes/s, sliding average over
+	// the node's rate window, quantized to whole MiB/s against status
+	// churn; issue #652).  A shared VG's write counters are per-kernel:
+	// a node only ever sees the writes it issues itself (remote writes
+	// land on the export host's counters), so the cluster SUMS the
+	// fresh entries for the fleet rate - and a node that restarted
+	// (counter reset) or has not sampled long enough simply reports 0
+	// until its own window fills: the rate term fails open, never a
+	// blockade on missing data.
+	// +optional
+	VgWriteRateBytesPerSec int64 `json:"vgWriteRateBytesPerSec,omitempty"`
+
 	// Last probe failure (empty means the probe succeeded).  A node
 	// that cannot report at all never appears in status.nodes - the
 	// Covered condition counts those too.
@@ -462,6 +475,18 @@ type VolumeGroupState struct { // Whether the volume group exists (seen on at le
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
 	UsedPercent *int64 `json:"usedPercent,omitempty"`
+
+	// WriteRateBytesPerSec is the fleet write rate onto the volume
+	// group's PV devices: the SUM over the fresh per-node reports
+	// (node-side diskstats observations, issue #652).  Summing is
+	// honest here because a kernel only counts the I/O it issues
+	// itself - writes a node sends over NBD show up on the export
+	// host, not twice; silent or restarted nodes contribute 0, so the
+	// rate can only be under-estimated, which keeps the #652 rate
+	// term of the reserve fail-open like the rest of this status.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	WriteRateBytesPerSec int64 `json:"writeRateBytesPerSec,omitempty"`
 }
 
 // +kubebuilder:object:root=true

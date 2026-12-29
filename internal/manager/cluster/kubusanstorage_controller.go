@@ -608,6 +608,12 @@ func aggregateVg(fresh map[string]v1alpha1.NodeStorageState) *v1alpha1.VolumeGro
 		if node.VgFreeBytes > vg.FreeBytes {
 			vg.FreeBytes = node.VgFreeBytes
 		}
+		// Issue #652: the write rate is a fleet SUM, not a max - a
+		// kernel only counts the writes it issues itself, so each node
+		// contributes its own pace (NBD remote writes count on the
+		// export host, never twice).  Silent nodes contribute 0,
+		// under-estimating toward the fail-open direction.
+		vg.WriteRateBytesPerSec += node.VgWriteRateBytesPerSec
 		for _, id := range node.PVWWIDs {
 			if !pvSeen[id] {
 				pvSeen[id] = true

@@ -280,3 +280,63 @@ func TestStorageProbeWatchPredicateIsGenerationGated(t *testing.T) {
 		t.Error("deletion must wake the probe (the NotFound pass requeues on its own)")
 	}
 }
+
+// Issue #652: the probe samples this node's write rate and publishes
+// the quantized reading into its own status.nodes entry - the bus the
+// leader's CSI admission reads.  A cold recorder (unknown rate)
+// publishes nothing extra, and once the reading settles the entry
+// stops changing again (the KSA-23 suppression survives the new
+// field for idle nodes).
+func TestStorageProbePublishesWriteRate(t *testing.T) {
+	h := newProbeHarness(t)
+	e := newRateEnv(t, "/dev/sdb")
+	e.set(map[string]uint64{"sdb": 0})
+	h.r.writeRates = e.rec
+
+	// Pass 1: cold-start recorder -> unknown -> the field stays 0.
+	h.reconcile(t)
+	entry := h.self(t)
+	if entry == nil || entry.VgWriteRateBytesPerSec != 0 {
+		t.Fatalf("cold recorder must publish 0, entry=%+v", entry)
+	}
+
+	// Pass 2 after the window fills: 3400 MiB over 3 min = 18.9 MiB/s,
+	// quantized to 19 MiB/s.
+	// (Fake-client quirk to work around: the SSA status apply below also
+	// owns the typed object's zero spec there, so spec.vgName is gone on
+	// the pass-2 read-back - a real API server scopes status applies to
+	// the status path. Re-arm the spec on the uncounted client.)
+	restoreSpec(t, h)
+	e.advance(3 * time.Minute)
+	e.set(map[string]uint64{"sdb": 3400 * uint64(rateMiB)})
+	h.reconcile(t)
+	entry = h.self(t)
+	if want := int64(19 << 20); entry.VgWriteRateBytesPerSec != want {
+		t.Fatalf("published rate = %d, want %d", entry.VgWriteRateBytesPerSec, want)
+	}
+
+	// Pass 3 at the same pace: quantized content is byte-identical, so
+	// the suppression keeps it at zero writes (heartbeat-windowed).
+	restoreSpec(t, h)
+	before := h.counted.statusPatches
+	h.reconcile(t)
+	if h.counted.statusPatches != before {
+		t.Errorf("unchanged quantized rate wrote %d extra patches, want 0",
+			h.counted.statusPatches-before)
+	}
+}
+
+// restoreSpec re-sets spec.vgName on the probe harness CR (see
+// TestStorageProbePublishesWriteRate for why the fake client needs
+// this between passes).
+func restoreSpec(t *testing.T, h *probeHarness) {
+	t.Helper()
+	var cr v1alpha1.KubuSanStorage
+	if err := h.api.Get(context.Background(), client.ObjectKeyFromObject(h.cr), &cr); err != nil {
+		t.Fatal(err)
+	}
+	cr.Spec.VgName = h.cr.Spec.VgName
+	if err := h.api.Update(context.Background(), &cr); err != nil {
+		t.Fatal(err)
+	}
+}

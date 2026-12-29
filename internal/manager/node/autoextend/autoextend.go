@@ -118,6 +118,16 @@ type Config struct {
 	// floor (config.ReserveFloorBytes).  0 (default) keeps the
 	// historical dmeventd-mirroring behavior untouched.
 	ReserveBytes int64
+	// ForecastWindow is the time-to-full forecast of issue #652
+	// (KUBUSAN_FORECAST_WINDOW): with a known write rate from Rates,
+	// a pool whose percent-derived data headroom is below
+	// rate x window extends NOW instead of waiting for the static
+	// Threshold - the fire-demo cliff of #641 crossed 99.3% to 99.7%
+	// in minutes, so a percent trigger sees it only while it happens.
+	// Threshold stays the always-on backstop: the forecast only
+	// extends EARLIER, never gates later, and 0 (default) disables
+	// the layer entirely.
+	ForecastWindow time.Duration
 	// Interval is the polling interval for active pools.
 	Interval time.Duration
 }
@@ -138,12 +148,18 @@ func DefaultConfig() Config {
 //	KUBUSAN_AUTOEXTEND_THRESHOLD=<pct> -> Threshold (float)
 //	KUBUSAN_AUTOEXTEND_PERCENT=<pct>   -> Percent (float)
 //	KUBUSAN_AUTOEXTEND_RESERVE_BYTES=<bytes> -> ReserveBytes (int64)
+//	KUBUSAN_FORECAST_WINDOW=<dur>      -> ForecastWindow (Go duration; off when 0/unset/invalid, see config.ForecastWindow)
 //	KUBUSAN_AUTOEXTEND_INTERVAL=<dur>  -> Interval (Go duration, e.g. "45s")
 //
 // Invalid values are logged and ignored (the default is kept).
 func ConfigFromEnv() Config {
 	cfg := DefaultConfig()
 	logger := log.Log.WithName("autoextend")
+
+	// The forecast window parses through the shared config helper so
+	// the admission and this poller cannot drift on syntax or on the
+	// fail-open-to-off behavior of a broken value (issue #652).
+	cfg.ForecastWindow = config.ForecastWindow()
 
 	switch strings.ToLower(os.Getenv("KUBUSAN_AUTOEXTEND_DISABLED")) {
 	case "true", "1", "yes", "on":
@@ -251,7 +267,7 @@ type lvsReport struct {
 // HasData/HasMetadata cleared so callers can skip it.
 func ParsePoolUsage(out []byte) (*PoolUsage, error) {
 	var report lvsReport
-	if err := json.Unmarshal(extractJSON(out), &report); err != nil {
+	if err := json.Unmarshal(ExtractJSON(out), &report); err != nil {
 		return nil, fmt.Errorf("failed to parse lvs JSON report %q: %w", out, err)
 	}
 	var row *lvsRow
@@ -360,7 +376,7 @@ type VGSpace struct {
 // reported for an existing VG; an empty value means a malformed report.
 func ParseVGSpace(out []byte) (VGSpace, error) {
 	var report vgsReport
-	if err := json.Unmarshal(extractJSON(out), &report); err != nil {
+	if err := json.Unmarshal(ExtractJSON(out), &report); err != nil {
 		return VGSpace{}, fmt.Errorf("failed to parse vgs JSON report %q: %w", out, err)
 	}
 
@@ -390,14 +406,17 @@ func ParseVGSpace(out []byte) (VGSpace, error) {
 	return VGSpace{FreeBytes: freeBytes, TotalBytes: totalBytes}, nil
 }
 
-// extractJSON returns the first complete JSON object embedded in the
+// ExtractJSON returns the first complete JSON object embedded in the
 // command output, tolerating warning lines LVM may mix in before or after
 // the report (e.g. "Udev is running and DM_DISABLE_UDEV environment
 // variable is set..." with that env set).  It only locates the document
 // boundary: field values inside the report are still validated strictly,
 // and when no complete JSON object exists nil is returned so the caller's
 // Unmarshal fails loudly with the raw output in the error.
-func extractJSON(out []byte) []byte {
+//
+// Exported for the node package's rate sampler (issue #652), which
+// parses `pvs` reports under the exact same warning tolerance.
+func ExtractJSON(out []byte) []byte {
 	for i := 0; i < len(out); i++ {
 		if out[i] != '{' {
 			continue
@@ -487,6 +506,20 @@ type Expander interface {
 	ExtendPoolMetadata(ctx context.Context, vgName, poolName string, growBytes int64) error
 }
 
+// WriteRateReader answers the write rate (bytes/s) the calling node's
+// kernel observed on a volume group's PV devices, averaged over the
+// node's rate window.  ok=false means "unknown" - not sampled long
+// enough, the counters reset (node restart), or the devices are not
+// visible - and callers must treat unknown exactly like a rate of 0:
+// the forecast term fails open (issue #652).  The production
+// implementation is the node package's write-rate recorder; the
+// poller runs on the pool host, where every thin write of the pool
+// lands on the PV counters, so a node-local source suffices and no
+// cross-node data is needed here.
+type WriteRateReader interface {
+	WriteRate(vgName string) (rateBytesPerSec float64, ok bool)
+}
+
 // Sink delivers operator-visible outcomes: Kubernetes events on the
 // ThinPoolLv object and the Expandable status condition.
 type Sink interface {
@@ -504,6 +537,11 @@ type Manager struct {
 	Reader   UsageReader
 	Expander Expander
 	Sink     Sink
+
+	// Rates supplies the observed write rate for the issue #652
+	// forecast layer; nil (or a rate that is unknown) disables the
+	// layer, keeping the Threshold backstop alone.
+	Rates WriteRateReader
 
 	// NodeName labels the VG-free gauge rows of this node (the
 	// metric reference on the VGFreeExhausted condition, issue #484).
@@ -568,7 +606,31 @@ func (m *Manager) Check(ctx context.Context, pool *v1alpha1.ThinPoolLv) (requeue
 	}
 
 	if usage.HasData && usage.DataPercent >= m.Cfg.Threshold {
-		return m.extendData(ctx, pool, usage, vgFree)
+		return m.extendData(ctx, pool, usage, vgFree, extendTrigger{
+			verdict: fmt.Sprintf("data usage %.2f%% reached the autoextend threshold %.0f%%",
+				usage.DataPercent, m.Cfg.Threshold),
+			short: fmt.Sprintf("data usage %.2f%% >= threshold %.0f%%",
+				usage.DataPercent, m.Cfg.Threshold),
+		})
+	}
+
+	// Issue #652 (layer 3): at the write pace this node observes, the
+	// pool is projected to hit the usage cliff within one forecast
+	// window - extend now instead of waiting for the percent trigger
+	// to catch the cliff as it happens.  The forecast can only extend
+	// EARLIER: with the window off, no rate reader wired, or the rate
+	// unknown (never sampled, counters reset by a node restart), this
+	// pass is a no-op and the Threshold above stays the sole trigger.
+	if due, rate := m.forecastDue(usage, pool.Spec.VgName); due {
+		free := float64(usage.SizeBytes) * (100 - usage.DataPercent) / 100
+		return m.extendData(ctx, pool, usage, vgFree, extendTrigger{
+			verdict: fmt.Sprintf(
+				"data usage %.2f%% is projected to reach the autoextend threshold %.0f%% within KUBUSAN_FORECAST_WINDOW (%v) at the observed write rate of %.0f bytes/s",
+				usage.DataPercent, m.Cfg.Threshold, m.Cfg.ForecastWindow, rate),
+			short: fmt.Sprintf(
+				"projected time to threshold %.0f s < forecast window %v at observed %.0f bytes/s",
+				free/rate, m.Cfg.ForecastWindow, rate),
+		})
 	}
 
 	// Usage fine: make sure a previously raised VGFreeExhausted condition
@@ -580,14 +642,44 @@ func (m *Manager) Check(ctx context.Context, pool *v1alpha1.ThinPoolLv) (requeue
 	return true, nil
 }
 
-func (m *Manager) extendData(ctx context.Context, pool *v1alpha1.ThinPoolLv, usage *PoolUsage, vgFree int64) (bool, error) {
+// extendTrigger says in operator-visible text why a data extension
+// happened: the Threshold backstop or the issue #652 forecast.
+type extendTrigger struct {
+	// verdict names the situation in the VGFreeExhausted report when
+	// the extension is impossible because the group has no space.
+	verdict string
+	// short is the parenthetical of the ThinPoolExtended event.
+	short string
+}
+
+// forecastDue reports whether the issue #652 rate term demands an
+// extension of this pool now: percent-derived data headroom below
+// observed rate x forecast window.  Unknown rates (and an inactive
+// pool, and a disabled window or unwired reader) answer "not due" -
+// fail-open, exactly like the admission's rate term.  The headroom is
+// computed from lvs's usage percentage, never from the absolute
+// data_free column: released LVM does not report it (issue #650) and
+// the forecast must work without it.
+func (m *Manager) forecastDue(usage *PoolUsage, vgName string) (bool, float64) {
+	if m.Cfg.ForecastWindow <= 0 || m.Rates == nil || !usage.HasData {
+		return false, 0
+	}
+	rate, ok := m.Rates.WriteRate(vgName)
+	if !ok || rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return false, 0
+	}
+	free := float64(usage.SizeBytes) * (100 - usage.DataPercent) / 100
+	return free < rate*m.Cfg.ForecastWindow.Seconds(), rate
+}
+
+func (m *Manager) extendData(ctx context.Context, pool *v1alpha1.ThinPoolLv, usage *PoolUsage, vgFree int64, trigger extendTrigger) (bool, error) {
 	log := log.FromContext(ctx).WithValues("thinPoolLv", pool.Name, "vgName", pool.Spec.VgName)
 
 	extend, full, newTotal := PlanData(m.Cfg, usage, vgFree)
 	if full {
 		return true, m.reportNotExpandable(ctx, pool, fmt.Sprintf(
-			"thin pool %s/%s data usage %.2f%% reached the autoextend threshold %.0f%% but volume group %s has no free space left; add capacity to the volume group to allow the pool to grow",
-			pool.Spec.VgName, pool.Name, usage.DataPercent, m.Cfg.Threshold, pool.Spec.VgName,
+			"thin pool %s/%s %s but volume group %s has no free space left; add capacity to the volume group to allow the pool to grow",
+			pool.Spec.VgName, pool.Name, trigger.verdict, pool.Spec.VgName,
 		))
 	}
 	if !extend {
@@ -603,10 +695,10 @@ func (m *Manager) extendData(ctx context.Context, pool *v1alpha1.ThinPoolLv, usa
 		return false, err
 	}
 
-	log.Info("Expanded thin pool data", "oldSizeBytes", usage.SizeBytes, "newSizeBytes", newSize)
+	log.Info("Expanded thin pool data", "oldSizeBytes", usage.SizeBytes, "newSizeBytes", newSize, "trigger", trigger.short)
 	m.Sink.Eventf(pool, corev1.EventTypeNormal, EventReasonThinPoolExtended,
-		"expanded thin pool %s/%s from %d to %d bytes (data usage %.2f%% >= threshold %.0f%%)",
-		pool.Spec.VgName, pool.Name, usage.SizeBytes, newSize, usage.DataPercent, m.Cfg.Threshold)
+		"expanded thin pool %s/%s from %d to %d bytes (%s)",
+		pool.Spec.VgName, pool.Name, usage.SizeBytes, newSize, trigger.short)
 
 	return true, m.setExpandable(ctx, pool)
 }
