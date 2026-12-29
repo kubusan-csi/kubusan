@@ -90,15 +90,19 @@ func ConnectClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExp
 	if cachedOK && connectionGone(ctx, export.Status.URI, cached) {
 		log.FromContext(ctx).Info("AUTO-REPAIR: releasing dead NBD client connection for a fresh reconnect",
 			"device", "/dev/"+cached, "uri", export.Status.URI)
-		recordClientReconnect()
 		clients.Lock()
 		// Re-check under the mutex: whoever won the race between the
-		// probe and this lock knows best.
+		// probe and this lock knows best -- and only the winner counts
+		// the release (issue #645: a physical reconnect may equally be
+		// released by the reconcile health-check route, so the increment
+		// belongs to whoever actually performed the disconnect, exactly
+		// once per dead connection).
 		if clients.m[export.Status.URI] == cached {
 			if err := disconnectLocked(export.Status.URI, cached); err != nil {
 				clients.Unlock()
 				return "", err
 			}
+			RecordClientReconnect()
 		}
 		clients.Unlock()
 	}
@@ -131,18 +135,22 @@ func ConnectClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExp
 }
 
 // Check if this node is currently connected as a client to the named export.
-// Returns two bools: the first says whether there is a connection, the
-// second is set if disconnection is required.
-func CheckClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExport) (bool, bool) {
+// Returns three bools: the first says whether there is a connection, the
+// second is set if disconnection is required, the third says whether the
+// disconnect demand comes from the transport probe PROVING the connection
+// dead (issue #645) rather than from a transition (draining, degraded,
+// backend moved): only a probed-dead release is the issue #86
+// AUTO-REPAIR shape the reconnect metric counts.
+func CheckClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExport) (connected, disconnect, transportDead bool) {
 	if export == nil || export.Status.URI == "" {
-		return false, false
+		return false, false, false
 	}
 
 	clients.Lock()
 	dev, ok := clients.m[export.Status.URI]
 	clients.Unlock()
 	if !ok {
-		return false, slices.Contains(export.Spec.Clients, config.LocalNodeName)
+		return false, slices.Contains(export.Spec.Clients, config.LocalNodeName), false
 	}
 	// The identity checks and the liveness probe run outside the clients
 	// mutex: they are host commands, and any concurrent change they race
@@ -153,7 +161,7 @@ func CheckClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExpor
 		// A backend carrying the other scheme spelling (post/preflip)
 		// is still our connection (issue #374); only a different host
 		// or export demands disconnection.
-		return true, true
+		return true, true, false
 	}
 	// Issue #86: the sysfs identity of an nbd device survives a dead
 	// socket -- the kernel keeps the device configured while our dm stack
@@ -162,7 +170,8 @@ func CheckClient(ctx context.Context, c client.Client, export *v1alpha1.NBDExpor
 	// transport and demand disconnection of a definitively-dead
 	// connection, instead of letting consumers wait on a dead device
 	// until the next forced reconnect.
-	return true, connectionGone(ctx, export.Status.URI, dev)
+	disconnect = connectionGone(ctx, export.Status.URI, dev)
+	return true, disconnect, disconnect
 }
 
 // Disconnect from the named NBDExport.

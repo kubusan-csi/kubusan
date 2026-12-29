@@ -39,7 +39,7 @@ var (
 
 	clientReconnects = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: nbdNamespace, Name: "nbd_client_reconnects_total",
-		Help: "Times this node detected one of its NBD client connections as definitively dead and released it for a fresh reconnect (issue #86 AUTO-REPAIR path); every increment means the transport to the export server died while the kernel still showed the device configured.",
+		Help: "Times this node detected one of its NBD client connections as definitively dead and released it for a fresh reconnect (issue #86 AUTO-REPAIR path, counted on both the reconcile health check and the attach probe, issue #645); every increment means the transport to the export server died while the kernel still showed the device configured.",
 	}, []string{nbdLabelNode})
 
 	exportStartFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -66,7 +66,14 @@ func recordClientConnectFailure() {
 	clientConnectFailures.WithLabelValues(config.LocalNodeName).Inc()
 }
 
-func recordClientReconnect() {
+// RecordClientReconnect counts one driver-proved dead NBD client
+// connection released for a fresh reconnect (issue #86 AUTO-REPAIR).
+// Exported because the two routes that release a probed-dead
+// connection live in different packages: the attach probe here
+// (ConnectClient) and the reconcile health check in the node volume
+// controller (issue #645).  Each route counts only the release it
+// actually performed, so one dead connection increments exactly once.
+func RecordClientReconnect() {
 	clientReconnects.WithLabelValues(config.LocalNodeName).Inc()
 }
 
