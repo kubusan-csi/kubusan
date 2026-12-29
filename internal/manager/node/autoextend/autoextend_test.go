@@ -851,6 +851,18 @@ func TestConfigFromEnv(t *testing.T) {
 			env:     map[string]string{"KUBUSAN_AUTOEXTEND_RESERVE_BYTES": "-1"},
 			wantCfg: DefaultConfig(),
 		},
+		{
+			// issue #652: the forecast window parses through the
+			// shared config helper (fail-open to off on garbage).
+			name:    "forecast window override",
+			env:     map[string]string{"KUBUSAN_FORECAST_WINDOW": "30m"},
+			wantCfg: Config{Enabled: true, Threshold: DefaultThreshold, Percent: DefaultPercent, Interval: DefaultInterval, ForecastWindow: 30 * time.Minute},
+		},
+		{
+			name:    "invalid forecast window keeps the default (off)",
+			env:     map[string]string{"KUBUSAN_FORECAST_WINDOW": "half an hour"},
+			wantCfg: DefaultConfig(),
+		},
 	}
 
 	envVars := []string{
@@ -859,6 +871,7 @@ func TestConfigFromEnv(t *testing.T) {
 		"KUBUSAN_AUTOEXTEND_THRESHOLD",
 		"KUBUSAN_AUTOEXTEND_PERCENT",
 		"KUBUSAN_AUTOEXTEND_RESERVE_BYTES",
+		"KUBUSAN_FORECAST_WINDOW",
 	}
 
 	for _, tt := range tests {
@@ -874,5 +887,172 @@ func TestConfigFromEnv(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tt.wantCfg)
 			}
 		})
+	}
+}
+
+// --- issue #652 forecast layer ------------------------------------------
+
+// fakeRates is a canned WriteRateReader.
+type fakeRates struct {
+	rate float64
+	ok   bool
+}
+
+func (f *fakeRates) WriteRate(string) (float64, bool) { return f.rate, f.ok }
+
+// TestCheckForecastLayer pins the rate term of issue #652: a pool
+// whose percent-derived data headroom is below observed rate x window
+// extends NOW instead of waiting for the 95% backstop, and every
+// disabled/unknown input leaves the historical behavior untouched.
+func TestCheckForecastLayer(t *testing.T) {
+	forecast := func() Config {
+		cfg := DefaultConfig()
+		cfg.ForecastWindow = 30 * time.Minute
+		return cfg
+	}
+	// 50% of a 100 GiB pool: 50 GiB derived headroom.
+	halfFull := &PoolUsage{SizeBytes: 100 * giB, DataPercent: 50, HasData: true}
+
+	tests := []struct {
+		name           string
+		cfg            Config
+		usage          *PoolUsage
+		vgFree         int64
+		rates          *fakeRates
+		sizeQueue      map[string][]int64
+		wantExtend     []dataCall
+		wantEventMsg   string // substring of the single event, if any
+		wantEventType  string
+		wantReason     string // condition reason
+		wantRateCalled bool
+	}{
+		{
+			name:   "free below rate x window extends below the threshold",
+			cfg:    forecast(),
+			usage:  halfFull,
+			vgFree: 100 * giB,
+			// 100 MiB/s x 30m = 175.8 GiB > 50 GiB headroom.
+			rates:          &fakeRates{rate: 100 * float64(miB), ok: true},
+			sizeQueue:      map[string][]int64{"pool0": {120 * giB}},
+			wantExtend:     []dataCall{{"vg0", "pool0", 120 * giB}},
+			wantEventMsg:   "forecast window",
+			wantEventType:  "Normal",
+			wantReason:     ConditionReasonVGFreeAvailable,
+			wantRateCalled: true,
+		},
+		{
+			name:   "window disabled never consults the rate",
+			cfg:    DefaultConfig(),
+			usage:  halfFull,
+			vgFree: 100 * giB,
+			rates:  &fakeRates{rate: 100 * float64(miB), ok: true},
+		},
+		{
+			name:           "unknown rate fails open (no extension)",
+			cfg:            forecast(),
+			usage:          halfFull,
+			vgFree:         100 * giB,
+			rates:          &fakeRates{ok: false},
+			wantReason:     ConditionReasonVGFreeAvailable,
+			wantRateCalled: true,
+		},
+		{
+			name:           "zero rate (idle cluster) extends nothing",
+			cfg:            forecast(),
+			usage:          halfFull,
+			vgFree:         100 * giB,
+			rates:          &fakeRates{rate: 0, ok: true},
+			wantReason:     ConditionReasonVGFreeAvailable,
+			wantRateCalled: true,
+		},
+		{
+			name:           "headroom above rate x window waits",
+			cfg:            forecast(),
+			usage:          halfFull,
+			vgFree:         100 * giB,
+			rates:          &fakeRates{rate: 1 * float64(miB), ok: true}, // 1.76 GiB < 50 GiB
+			wantReason:     ConditionReasonVGFreeAvailable,
+			wantRateCalled: true,
+		},
+		{
+			name:   "forecast breach on an exhausted VG raises ThinPoolFull",
+			cfg:    forecast(),
+			usage:  halfFull,
+			vgFree: 0,
+			rates:  &fakeRates{rate: 100 * float64(miB), ok: true},
+			// The forecast must warn without waiting for 95%: the
+			// condition names the projected exhaustion.
+			wantEventMsg:   "KUBUSAN_FORECAST_WINDOW",
+			wantEventType:  "Warning",
+			wantReason:     ConditionReasonVGFreeExhausted,
+			wantRateCalled: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &fakeReader{usage: tc.usage, vgFree: tc.vgFree, sizeQueue: tc.sizeQueue}
+			expander := &fakeExpander{}
+			sink := &fakeSink{}
+			m := NewManager(tc.cfg, reader, expander, sink)
+			m.Rates = tc.rates
+
+			if _, err := m.Check(context.Background(), testPool()); err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			if len(expander.dataCalls) != len(tc.wantExtend) {
+				t.Fatalf("data extensions = %v, want %v", expander.dataCalls, tc.wantExtend)
+			}
+			for i, want := range tc.wantExtend {
+				if expander.dataCalls[i] != want {
+					t.Errorf("extension %d = %+v, want %+v", i, expander.dataCalls[i], want)
+				}
+			}
+			if tc.wantEventMsg != "" {
+				if len(sink.events) != 1 {
+					t.Fatalf("events = %v, want one naming %q", sink.events, tc.wantEventMsg)
+				}
+				if !strings.Contains(sink.events[0].message, tc.wantEventMsg) {
+					t.Errorf("event %q must name %q", sink.events[0].message, tc.wantEventMsg)
+				}
+				if sink.events[0].eventType != tc.wantEventType {
+					t.Errorf("event type = %q, want %q", sink.events[0].eventType, tc.wantEventType)
+				}
+			} else if len(sink.events) != 0 {
+				t.Errorf("unexpected events: %v", sink.events)
+			}
+			if tc.wantReason != "" {
+				if len(sink.conditions) != 1 || sink.conditions[0].Reason != tc.wantReason {
+					t.Errorf("conditions = %v, want reason %q", sink.conditions, tc.wantReason)
+				}
+			}
+		})
+	}
+}
+
+// The forecast layer must not change the backstop: at or above the
+// threshold the pool extends with the historical threshold wording,
+// regardless of the rate.
+func TestCheckThresholdBackstopUnchangedWithForecast(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ForecastWindow = 30 * time.Minute
+	reader := &fakeReader{
+		usage:     &PoolUsage{SizeBytes: 100 * giB, DataPercent: 95, MetadataPercent: 1, HasData: true, HasMetadata: true},
+		vgFree:    100 * giB,
+		sizeQueue: map[string][]int64{"pool0": {120 * giB}},
+	}
+	expander := &fakeExpander{}
+	sink := &fakeSink{}
+	m := NewManager(cfg, reader, expander, sink)
+	m.Rates = &fakeRates{rate: 0, ok: false} // unknown rate: the threshold stands alone
+
+	if _, err := m.Check(context.Background(), testPool()); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(expander.dataCalls) != 1 || expander.dataCalls[0].newTotal != 120*giB {
+		t.Fatalf("threshold backstop did not extend: %v", expander.dataCalls)
+	}
+	if len(sink.events) != 1 || !strings.Contains(sink.events[0].message, ">= threshold") {
+		t.Fatalf("extension event must keep the threshold wording: %v", sink.events)
 	}
 }

@@ -476,3 +476,38 @@ func TestStatusNoExpectedNodes(t *testing.T) {
 		t.Errorf("Configured = %+v", c)
 	}
 }
+
+// Issue #652: the fleet write rate is a SUM over the fresh per-node
+// reports (each kernel counts only its own writes), silent nodes
+// contribute nothing, and invisible VGs contribute no aggregate at
+// all - the fail-open direction of the reserve's rate term.
+func TestStatusVGWriteRateSum(t *testing.T) {
+	now := time.Now()
+
+	n1 := nodeEntry("n1", 0, []string{"ww-a"}, true, []string{"ww-a"})
+	n1.VgWriteRateBytesPerSec = 10 << 20
+	n2 := nodeEntry("n2", 10*time.Second, []string{"ww-a"}, true, []string{"ww-a"})
+	n2.VgWriteRateBytesPerSec = 5 << 20
+	// Stale: counted against coverage, contributes no pace.
+	old := nodeEntry("n3", 10*time.Minute, []string{"ww-a"}, true, []string{"ww-a"})
+	old.VgWriteRateBytesPerSec = 1 << 30
+
+	cr := testCR([]string{"ww-a"}, n1, n2, old)
+	status := computeKubuSanStorageStatus(cr, []string{"n1", "n2", "n3"}, now)
+	if status.Vg == nil {
+		t.Fatal("visible VG must carry an aggregate")
+	}
+	if want := int64(15 << 20); status.Vg.WriteRateBytesPerSec != want {
+		t.Errorf("WriteRateBytesPerSec = %d, want %d (sum over FRESH nodes only)",
+			status.Vg.WriteRateBytesPerSec, want)
+	}
+
+	// Nodes that do not see the VG never contribute to the sum.
+	blind := nodeEntry("n1", 0, []string{"ww-a"}, false, nil)
+	blind.VgWriteRateBytesPerSec = 1 << 30
+	crBlind := testCR([]string{"ww-a"}, blind)
+	status = computeKubuSanStorageStatus(crBlind, []string{"n1"}, now)
+	if status.Vg != nil {
+		t.Errorf("no visible VG must mean no aggregate, got %+v", status.Vg)
+	}
+}

@@ -23,20 +23,24 @@ import (
 // kept accepting new volumes until the kernel returned ENOSPC.
 //
 // The rule: reject (FailedPrecondition) when granting `capacity`
-// would leave the group below the hybrid reserve floor (see
-// config.ReserveFloorBytes: max of KUBUSAN_RESERVE_FLOOR_GB and
-// KUBUSAN_RESERVE_PCT percent of the group; the rate term of the
-// issue's formula is not wired yet).  Like the TopoLVM lvmd precedent
-// this only stops *new* commitments - live writes are never blocked
-// (explicit non-goal of the issue).
+// would leave the group below the reserve floor (see
+// config.ReserveFloorBytesWithForecast: the max of
+// KUBUSAN_RESERVE_FLOOR_GB, KUBUSAN_RESERVE_PCT percent of the group
+// and - issue #652, KUBUSAN_FORECAST_WINDOW - the fleet's observed
+// write rate times the forecast window, which sees the cliff coming
+// while the percent anchor can only watch it happen).  Like the
+// TopoLVM lvmd precedent this only stops *new* commitments - live
+// writes are never blocked (explicit non-goal of the issue).
 //
 // The data source is the cluster-aggregated `KubuSanStorage` status
-// (status.vg, distilled from the nodes' fresh `vgs` reports): the CSI
+// (status.vg, distilled from the nodes' fresh `vgs` reports and, for
+// the rate, from their per-node diskstats observations): the CSI
 // controller runs with no node access and today learns nothing about
 // VG capacity, so this CR is the one channel that carries a real
-// vg_free reading to the admission point.  Every uncertainty fails
-// OPEN - no CR for this VG, no aggregated vg status yet, or even a
-// List failure only logs: the floor must never break provisioning on
+// vg_free reading - and a real write pace - to the admission point.
+// Every uncertainty fails OPEN - no CR for this VG, no aggregated vg
+// status yet, no (or zero) reported write rate, or even a List
+// failure only logs: the floor must never break provisioning on
 // clusters where the metric path is absent (e.g. VGs no
 // KubuSanStorage manages, or a driver upgrade whose operand RBAC
 // predates the kubusanstorages read rule).
@@ -52,7 +56,11 @@ func (s *ControllerServer) admitCapacityFloor(ctx context.Context, vgName string
 	// More than one CR may name the same group (the API does not
 	// forbid it); the group is one shared VG, so the smallest
 	// reported free space is the honest reading to admit against.
-	var free, total int64
+	// The write rate is read as the max over the reporting CRs - the
+	// aggregates should agree, and an honest ceiling keeps the
+	// forecast honest when one CR's nodes are more fresh than
+	// another's.
+	var free, total, rate int64
 	reported := false
 	for i := range storages.Items {
 		vg := storages.Items[i].Status.Vg
@@ -62,6 +70,9 @@ func (s *ControllerServer) admitCapacityFloor(ctx context.Context, vgName string
 		if !reported || vg.FreeBytes < free {
 			free, total = vg.FreeBytes, vg.SizeBytes
 		}
+		if vg.WriteRateBytesPerSec > rate {
+			rate = vg.WriteRateBytesPerSec
+		}
 		reported = true
 	}
 	if !reported {
@@ -69,11 +80,11 @@ func (s *ControllerServer) admitCapacityFloor(ctx context.Context, vgName string
 		return nil
 	}
 
-	reserve := config.ReserveFloorBytes(total)
+	reserve := config.ReserveFloorBytesWithForecast(total, float64(rate))
 	if free-capacity >= reserve {
 		return nil
 	}
 	return status.Errorf(codes.FailedPrecondition,
-		"volume group %q has %d bytes free; granting %d bytes would leave %d bytes, below the reserve floor of %d bytes (max of KUBUSAN_RESERVE_FLOOR_GB and KUBUSAN_RESERVE_PCT of the group, issue #641) - free space is kept so thin-pool auto-extend can keep running; add capacity to the volume group (docs/1 Step 2) or retune the reserve",
-		vgName, free, capacity, free-capacity, reserve)
+		"volume group %q has %d bytes free; granting %d bytes would leave %d bytes, below the reserve floor of %d bytes (max of KUBUSAN_RESERVE_FLOOR_GB, KUBUSAN_RESERVE_PCT of the group, and KUBUSAN_FORECAST_WINDOW x the observed write rate %d bytes/s, issue #641/#652) - free space is kept so thin-pool auto-extend can keep running; add capacity to the volume group (docs/1 Step 2) or retune the reserve",
+		vgName, free, capacity, free-capacity, reserve, rate)
 }

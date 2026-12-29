@@ -4,6 +4,7 @@ package config
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,6 +223,104 @@ func TestReserveFloorBytes(t *testing.T) {
 		t.Setenv(ReservePctEnvVar, "400")
 		if got := ReserveFloorBytes(100 * gib); got != 100*gib {
 			t.Errorf("reserve = %d, want %d", got, 100*gib)
+		}
+	})
+}
+
+// TestForecastWindow pins the duration knob of issue #652: valid Go
+// durations pass, and everything a broken value could be (unset/
+// empty/zero/negative/unparsable/unit-less) disables the term - the
+// knob extrapolates rejections, so unlike HostCmdTimeout a typo must
+// never arm it, only turn it off.
+func TestForecastWindow(t *testing.T) {
+	tests := []struct {
+		env  string
+		want time.Duration
+	}{
+		{"", 0},
+		{"0", 0},
+		{"30m", 30 * time.Minute},
+		{"45s", 45 * time.Second},
+		{"1h30m", 90 * time.Minute},
+		{"-5m", 0},
+		{"30", 0},
+		{"half an hour", 0},
+	}
+	for _, tc := range tests {
+		t.Setenv(ForecastWindowEnvVar, tc.env)
+		if got := ForecastWindow(); got != tc.want {
+			t.Errorf("ForecastWindow() with %q = %v, want %v", tc.env, got, tc.want)
+		}
+	}
+}
+
+// TestForecastReserveBytes pins the rate term of issue #652: the
+// product rate x window, zero (fail-open) for window off and every
+// unknown or nonsense rate, and a clamp instead of an overflow.
+func TestForecastReserveBytes(t *testing.T) {
+	const mib = 1 << 20
+
+	t.Run("window off ignores any rate", func(t *testing.T) {
+		t.Setenv(ForecastWindowEnvVar, "")
+		if got := ForecastReserveBytes(1 << 30); got != 0 {
+			t.Errorf("rate term with window off = %d, want 0", got)
+		}
+	})
+
+	t.Setenv(ForecastWindowEnvVar, "30m")
+	t.Run("rate x window", func(t *testing.T) {
+		// 2 MiB/s over 1800 s = 3600 MiB.
+		if got := ForecastReserveBytes(2 * mib); got != 3600*mib {
+			t.Errorf("rate term = %d, want %d", got, 3600*mib)
+		}
+	})
+	t.Run("unknown or nonsense rates fail open", func(t *testing.T) {
+		for _, rate := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+			if got := ForecastReserveBytes(rate); got != 0 {
+				t.Errorf("rate term for %v = %d, want 0", rate, got)
+			}
+		}
+	})
+	t.Run("absurd product clamps", func(t *testing.T) {
+		if got := ForecastReserveBytes(1e300); got != math.MaxInt64 {
+			t.Errorf("rate term = %d, want clamp %d", got, int64(math.MaxInt64))
+		}
+	})
+}
+
+// TestReserveFloorBytesWithForecast pins how issue #652 composes onto
+// the #642 static floor: off-window or unknown-rate clusters get the
+// static answer exactly (backwards compatibility), a sustained flood
+// raises the reserve above it, a trickle does not touch it.
+func TestReserveFloorBytesWithForecast(t *testing.T) {
+	const (
+		gib int64 = 1 << 30
+		mib int64 = 1 << 20
+	)
+
+	t.Run("window off equals the static floor", func(t *testing.T) {
+		t.Setenv(ForecastWindowEnvVar, "")
+		if got := ReserveFloorBytesWithForecast(100*gib, float64(100*mib)); got != ReserveFloorBytes(100*gib) {
+			t.Errorf("reserve with window off = %d, want %d", got, ReserveFloorBytes(100*gib))
+		}
+	})
+
+	t.Setenv(ForecastWindowEnvVar, "30m")
+	t.Run("trickle keeps the static floor", func(t *testing.T) {
+		// 1 MiB/s x 30m = 1.76 GiB < 10 GiB default floor.
+		if got := ReserveFloorBytesWithForecast(100*gib, float64(1*mib)); got != 10*gib {
+			t.Errorf("reserve = %d, want %d", got, 10*gib)
+		}
+	})
+	t.Run("sustained flood raises the reserve", func(t *testing.T) {
+		// 100 MiB/s x 1800 s = 180000 MiB > every static term.
+		if got := ReserveFloorBytesWithForecast(100*gib, float64(100*mib)); got != 180000*mib {
+			t.Errorf("reserve = %d, want %d", got, 180000*mib)
+		}
+	})
+	t.Run("unknown rate keeps the static floor", func(t *testing.T) {
+		if got := ReserveFloorBytesWithForecast(100*gib, 0); got != 10*gib {
+			t.Errorf("reserve with unknown rate = %d, want %d", got, 10*gib)
 		}
 	})
 }

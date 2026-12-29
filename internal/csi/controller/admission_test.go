@@ -184,3 +184,89 @@ func TestCreateVolumeAdmissionIdempotentRetry(t *testing.T) {
 		t.Fatalf("idempotent retry rejected by admission: %v", err)
 	}
 }
+
+// TestCreateVolumeAdmissionForecast pins the rate term of issue #652:
+// a fleet writing at the observed pace projects a time-to-full below
+// KUBUSAN_FORECAST_WINDOW, and that rejects the grant even though the
+// static floor is comfortably met (the #641 cliff: 99.3%->99.7% took
+// minutes - the percent anchor could not see it, the projection can).
+// Unknown data must fail open: no window (the shipped default),
+// window 0, or no reported rate all keep the exact pre-#652 verdict.
+func TestCreateVolumeAdmissionForecast(t *testing.T) {
+	const (
+		size = 100 * gib
+		// 100 MiB/s x 30 min = 180000 MiB ~ 176 GiB - a projected
+		// flood that dwarfs every static term.
+		floodRate = 100 * 1024 * 1024
+	)
+	withRate := func(rate int64) func(*v1alpha1.KubuSanStorage) {
+		return func(s *v1alpha1.KubuSanStorage) {
+			s.Status.Vg.WriteRateBytesPerSec = rate
+		}
+	}
+
+	t.Run("projected time-to-full below the window rejects despite the static floor", func(t *testing.T) {
+		t.Setenv("KUBUSAN_FORECAST_WINDOW", "30m")
+		// free - required = 15 GiB: clears the 10 GiB default floor.
+		s := newAdmissionServer(t, makeStorage("kstorages-a", vg, size, 20*gib, withRate(floodRate)))
+		err := createOutcome(t, s, 5*gib)
+		if codeOf(err) != codes.FailedPrecondition {
+			t.Fatalf("forecast term must reject, got %v", err)
+		}
+		for _, want := range []string{"reserve floor", "KUBUSAN_FORECAST_WINDOW", "write rate"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("rejection message %q must name %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("window off (default) ignores any rate", func(t *testing.T) {
+		t.Setenv("KUBUSAN_FORECAST_WINDOW", "")
+		s := newAdmissionServer(t, makeStorage("kstorages-a", vg, size, 20*gib, withRate(floodRate)))
+		if err := createOutcome(t, s, 5*gib); codeOf(err) == codes.FailedPrecondition {
+			t.Fatalf("rate term must be inert with the window unset: %v", err)
+		}
+	})
+
+	t.Run("explicit window 0 disables the term", func(t *testing.T) {
+		t.Setenv("KUBUSAN_FORECAST_WINDOW", "0")
+		s := newAdmissionServer(t, makeStorage("kstorages-a", vg, size, 20*gib, withRate(floodRate)))
+		if err := createOutcome(t, s, 5*gib); codeOf(err) == codes.FailedPrecondition {
+			t.Fatalf("rate term must be inert with the window 0: %v", err)
+		}
+	})
+
+	t.Run("unknown rate fails open", func(t *testing.T) {
+		t.Setenv("KUBUSAN_FORECAST_WINDOW", "30m")
+		// No node reported a pace (fresh cluster, reset counters,
+		// operand predating the field): the static floor alone decides -
+		// and here it is met.
+		s := newAdmissionServer(t, makeStorage("kstorages-a", vg, size, 20*gib, withRate(0)))
+		if err := createOutcome(t, s, 5*gib); codeOf(err) == codes.FailedPrecondition {
+			t.Fatalf("unknown rate must not reject: %v", err)
+		}
+	})
+
+	t.Run("trickle keeps the static verdict", func(t *testing.T) {
+		t.Setenv("KUBUSAN_FORECAST_WINDOW", "30m")
+		// 1 MiB/s x 30m = 1.76 GiB < 10 GiB floor: nothing changes.
+		s := newAdmissionServer(t, makeStorage("kstorages-a", vg, size, 20*gib, withRate(1024*1024)))
+		if err := createOutcome(t, s, 5*gib); codeOf(err) == codes.FailedPrecondition {
+			t.Fatalf("trickle must not raise the reserve past the floor: %v", err)
+		}
+	})
+
+	t.Run("multiple storages take the highest reported rate", func(t *testing.T) {
+		t.Setenv("KUBUSAN_FORECAST_WINDOW", "30m")
+		// The 20 GiB free CR would pass on its own (15 GiB left,
+		// 1 MiB/s trickle); the other CR on the same VG reports the
+		// flood against the same free space - the honest ceiling wins.
+		s := newAdmissionServer(t,
+			makeStorage("kstorages-a", vg, size, 20*gib, withRate(1024*1024)),
+			makeStorage("kstorages-b", vg, size, 20*gib, withRate(floodRate)),
+		)
+		if err := createOutcome(t, s, 5*gib); codeOf(err) != codes.FailedPrecondition {
+			t.Fatalf("expected rejection against the highest reported rate, got %v", err)
+		}
+	})
+}

@@ -47,24 +47,29 @@ const (
 	HostCmdTimeoutEnvVar = "KUBUSAN_HOST_CMD_TIMEOUT"
 
 	// ReserveFloorEnvVar, ReservePctEnvVar and ForecastWindowEnvVar
-	// tune the absolute free-space floor of issue #641.  Percentage
-	// thresholds alone are the wrong anchor for a thin pool ladder -
-	// 5% of a 20 GiB pool is seconds of burst headroom while 5% of a
-	// 10 TiB pool is years - so the CreateVolume admission (see
-	// internal/csi/controller) reserves a hybrid floor of free space
-	// in the volume group:
+	// tune the reserve floor of issue #641 (completed by issue #652).
+	// Percentage thresholds alone are the wrong anchor for a thin pool
+	// ladder - 5% of a 20 GiB pool is seconds of burst headroom while
+	// 5% of a 10 TiB pool is years - so the CreateVolume admission (see
+	// internal/csi/controller) reserves free space in the volume group:
 	//
-	//	reserve = max(RESERVE_FLOOR_GB, RESERVE_PCT% of the group)
+	//	reserve = max(RESERVE_FLOOR_GB, RESERVE_PCT% of the group,
+	//	             observed_write_rate x FORECAST_WINDOW)
 	//
-	// The ForecastWindow knob names the third term of the issue's
-	// formula, observed_write_rate x forecast_window.  It deliberately
-	// contributes nothing yet: the CSI controller has no per-volume-
-	// group write-rate source (the rate lives in Prometheus counters
-	// and node-local probes; plumbing it to the admission point is
-	// the open part of issue #641 layer 3), so the shipped floor is
-	// the static hybrid above.  The variable is declared and reserved
-	// here so operators and manifests can set it without breaking on
-	// the release that finally reads it.
+	// The ForecastWindow term (issue #652) projects the fleet's
+	// observed write pace: the fire-demo cliff of #641 walked 99.3% to
+	// 99.7% in minutes, which no percent anchor can see coming, while
+	// rate x window says "at this pace the group runs out in N
+	// minutes".  The observed rate reaches the admission through the
+	// KubuSanStorage CR bus (per-node diskstats observations in
+	// status.nodes, fleet sum in status.vg.writeRateBytesPerSec) - see
+	// internal/manager/node/writerate.go for who measures.
+	//
+	// The window DEFAULTS OFF (unset/0): unlike the static floor it can
+	// refuse a volume on extrapolated data alone, so the knob must earn
+	// an operator's trust explicitly (docs/1 recommends 30m, roughly
+	// ten times the #641 cliff duration).  Every unknown rate fails
+	// open to 0; see ForecastReserveBytes.
 	ReserveFloorEnvVar   = "KUBUSAN_RESERVE_FLOOR_GB"
 	ReservePctEnvVar     = "KUBUSAN_RESERVE_PCT"
 	ForecastWindowEnvVar = "KUBUSAN_FORECAST_WINDOW"
@@ -507,15 +512,16 @@ func KubeletRootDir() string {
 	return raw
 }
 
-// ReserveFloorBytes returns the hybrid reserve floor of issue #641 for
+// ReserveFloorBytes returns the static hybrid floor of issue #641 for
 // a volume group of vgTotalBytes: max(KUBUSAN_RESERVE_FLOOR_GB in
 // bytes, KUBUSAN_RESERVE_PCT percent of the group), so a small pool
 // keeps an absolute cushion and a huge one a proportional one.  Like
 // HostCmdTimeout the knobs are read per call so tests can tune them
 // with t.Setenv; invalid values fall back to the defaults instead of
-// silently disabling the floor.  The rate term (KUBUSAN_FORECAST_
-// WINDOW) contributes 0 - see ReserveFloorEnvVar for why the rate
-// source is not wired to this decision point yet.
+// silently disabling the floor.  The rate term of issue #652
+// (KUBUSAN_FORECAST_WINDOW) is NOT included here - call
+// ReserveFloorBytesWithForecast when the observed write rate is at
+// hand.
 func ReserveFloorBytes(vgTotalBytes int64) int64 {
 	reserve := int64(DefaultReserveFloorGiB) << 30
 	if raw := os.Getenv(ReserveFloorEnvVar); raw != "" {
@@ -532,6 +538,62 @@ func ReserveFloorBytes(vgTotalBytes int64) int64 {
 				reserve = pctBytes
 			}
 		}
+	}
+	return reserve
+}
+
+// ForecastWindow reports the forecast window KUBUSAN_FORECAST_WINDOW
+// of issue #652 in time.ParseDuration syntax (e.g. "30m").  Unset,
+// empty, zero, unparsable or negative values DISABLE the term - the
+// shipped default: the window extrapolates a rejection from observed
+// write pace, so unlike HostCmdTimeout a broken value must NOT fall
+// back to an armed window; it fails open to off.  Read per call like
+// the other knobs so tests can tune it with t.Setenv.
+func ForecastWindow() time.Duration {
+	raw := os.Getenv(ForecastWindowEnvVar)
+	if raw == "" {
+		return 0
+	}
+	window, err := time.ParseDuration(raw)
+	if err != nil || window < 0 {
+		return 0
+	}
+	return window
+}
+
+// ForecastReserveBytes is the rate term of the issue #652 reserve
+// formula: observed_write_rate x forecast_window, i.e. the free space
+// a volume group must keep so auto-extend can keep ahead of one full
+// forecast window of writes at the pace the fleet is actually writing.
+// Everything unknown fails OPEN to 0 - window off (default), rate
+// absent/zero, or a nonsense rate (NaN/Inf) - because the term exists
+// to see the #641 cliff earlier, never to block provisioning on
+// missing data (a node restart resets the counters, a cluster that
+// never wrote has no rate, an upgraded operand may not report one).
+// Absurd products clamp to MaxInt64 instead of overflowing.
+func ForecastReserveBytes(observedWriteRateBytesPerSec float64) int64 {
+	window := ForecastWindow()
+	if window <= 0 || observedWriteRateBytesPerSec <= 0 ||
+		math.IsNaN(observedWriteRateBytesPerSec) || math.IsInf(observedWriteRateBytesPerSec, 0) {
+		return 0
+	}
+	bytes := observedWriteRateBytesPerSec * window.Seconds()
+	if bytes >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(math.Round(bytes))
+}
+
+// ReserveFloorBytesWithForecast is the full reserve of issue #641 as
+// completed by #652: the static hybrid floor of ReserveFloorBytes and
+// the rate term of ForecastReserveBytes, whichever is larger.  With
+// the window off (default) or the rate unknown it equals
+// ReserveFloorBytes exactly, so every cluster that has not opted in
+// behaves exactly as before.
+func ReserveFloorBytesWithForecast(vgTotalBytes int64, observedWriteRateBytesPerSec float64) int64 {
+	reserve := ReserveFloorBytes(vgTotalBytes)
+	if forecast := ForecastReserveBytes(observedWriteRateBytesPerSec); forecast > reserve {
+		return forecast
 	}
 	return reserve
 }
