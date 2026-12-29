@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"kubusan.io/kubusan/api/v1alpha1"
+	"kubusan.io/kubusan/internal/common/conditions"
 )
 
 // testCR builds a KubuSanStorage with declared devices and per-node
@@ -348,6 +349,12 @@ func TestStatusVGNotFoundAwaitingSetup(t *testing.T) {
 	if !strings.Contains(c.Message, "enableSetup") {
 		t.Errorf("message must explain the opt-in: %q", c.Message)
 	}
+	// Issue #484 gap 3: the existence gauge reads 0 while this verdict
+	// stands (docs/15 "From conditions to metrics").
+	if !strings.Contains(c.Message,
+		`see metric kubusan_storage_vg_exists{storage="wizard",vg="kubusan-vg"}`) {
+		t.Errorf("Configured message must carry the metric reference: %q", c.Message)
+	}
 	if status.Vg != nil {
 		t.Errorf("Vg = %+v, want nil while absent", status.Vg)
 	}
@@ -391,6 +398,12 @@ func TestStatusPVSetMismatch(t *testing.T) {
 	if !strings.Contains(c.Message, "ww-b") || !strings.Contains(c.Message, "ww-x") {
 		t.Errorf("message must name missing and extra PVs: %q", c.Message)
 	}
+	// Issue #484 gap 3: the per-device PV rows are the metric face of
+	// the set diff (docs/15 "From conditions to metrics").
+	if !strings.Contains(c.Message,
+		`see metric kubusan_inventory_device_pv_on_nodes{vg="kubusan-vg"}`) {
+		t.Errorf("Configured message must carry the metric reference: %q", c.Message)
+	}
 }
 
 func TestStatusProbeErrorsAbnormal(t *testing.T) {
@@ -409,6 +422,11 @@ func TestStatusProbeErrorsAbnormal(t *testing.T) {
 	if !strings.Contains(c.Message,
 		`see metric kubusan_storage_vg_free_bytes{storage="wizard",vg="kubusan-vg"}`) {
 		t.Errorf("Abnormal message must carry the metric reference: %q", c.Message)
+	}
+	// Issue #484 gap 3 (runbook tail): the drift alert's runbook rides
+	// in the message, so describe resolves the whole chain.
+	if !strings.Contains(c.Message, `(runbook `+conditions.RunbookBase+`#kubusanvgstatusdrift)`) {
+		t.Errorf("Abnormal message must name the drift runbook: %q", c.Message)
 	}
 }
 
