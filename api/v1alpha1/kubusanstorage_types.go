@@ -213,6 +213,38 @@ type StorageTuning struct {
 	// (KUBUSAN_HOST_CMD_TIMEOUT, e.g. "90s").  Defaults to 300s.
 	// +optional
 	HostCmdTimeout *metav1.Duration `json:"hostCmdTimeout,omitempty"`
+
+	// Absolute floor of the CreateVolume capacity admission
+	// (KUBUSAN_RESERVE_FLOOR_GB, issue #641): a new volume is refused
+	// when it would leave the volume group below this free space, so
+	// thin-pool auto-extend keeps room to run.  0 reserves nothing
+	// (grants still must fit).  Defaults to 10.  Integer GiB on the
+	// CR surface (floats are discouraged in CRDs); the
+	// KUBUSAN_RESERVE_FLOOR_GB fallback accepts fractions.
+	// The value reaches the csi-controller-plugin admission and,
+	// through the shared reserve formula, the node auto-extend math.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self >= 0 && self <= 1048576"
+	ReserveFloorGB *int32 `json:"reserveFloorGB,omitempty"`
+
+	// Percent term of the same admission floor (KUBUSAN_RESERVE_PCT,
+	// issue #641): percent of the volume group's size; the larger of
+	// the absolute floor and this percent wins.  Unset (the default)
+	// disables the percent term.  Integer percent on the CR surface;
+	// the KUBUSAN_RESERVE_PCT fallback accepts fractions.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self >= 0 && self <= 100"
+	ReservePct *int32 `json:"reservePct,omitempty"`
+
+	// Rate term of the same reserve and of thin-pool auto-extend
+	// (KUBUSAN_FORECAST_WINDOW, issue #652): the admission additionally
+	// keeps observed-write-rate x window free, and a thin pool whose
+	// projected time-to-threshold falls inside the window is extended
+	// early (the 95% threshold stays the always-on backstop).  Unset
+	// or 0 (the shipped default) disables the forecast term entirely;
+	// 30m is the recommendation from the fire-demo measurements.
+	// +optional
+	ForecastWindow *metav1.Duration `json:"forecastWindow,omitempty"`
 }
 
 // KubuSanStorageStatus reports what the controllers observed; it is

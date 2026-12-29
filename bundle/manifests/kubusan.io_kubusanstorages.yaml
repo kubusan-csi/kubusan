@@ -280,11 +280,70 @@ spec:
                     type: integer
                     x-kubernetes-validations:
                     - rule: self >= 1 && self <= 100
+                  forecastWindow:
+                    description: 'Rate term of the same reserve and of thin-pool
+                      auto-extend
+
+                      (KUBUSAN_FORECAST_WINDOW, issue #652): the admission additionally
+
+                      keeps observed-write-rate x window free, and a thin pool
+                      whose
+
+                      projected time-to-threshold falls inside the window is extended
+
+                      early (the 95% threshold stays the always-on backstop).  Unset
+
+                      or 0 (the shipped default) disables the forecast term entirely;
+
+                      30m is the recommendation from the fire-demo measurements.'
+                    type: string
                   hostCmdTimeout:
                     description: 'Upper bound for one host command execution
 
                       (KUBUSAN_HOST_CMD_TIMEOUT, e.g. "90s").  Defaults to 300s.'
                     type: string
+                  reserveFloorGB:
+                    description: 'Absolute floor of the CreateVolume capacity
+                      admission
+
+                      (KUBUSAN_RESERVE_FLOOR_GB, issue #641): a new volume is
+                      refused
+
+                      when it would leave the volume group below this free space,
+                      so
+
+                      thin-pool auto-extend keeps room to run.  0 reserves nothing
+
+                      (grants still must fit).  Defaults to 10.  Integer GiB on
+                      the
+
+                      CR surface (floats are discouraged in CRDs); the
+
+                      KUBUSAN_RESERVE_FLOOR_GB fallback accepts fractions.
+
+                      The value reaches the csi-controller-plugin admission and,
+
+                      through the shared reserve formula, the node auto-extend
+                      math.'
+                    format: int32
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 0 && self <= 1048576
+                  reservePct:
+                    description: 'Percent term of the same admission floor (KUBUSAN_RESERVE_PCT,
+
+                      issue #641): percent of the volume group''s size; the larger
+                      of
+
+                      the absolute floor and this percent wins.  Unset (the default)
+
+                      disables the percent term.  Integer percent on the CR surface;
+
+                      the KUBUSAN_RESERVE_PCT fallback accepts fractions.'
+                    format: int32
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 0 && self <= 100
                 type: object
               vgName:
                 description: 'Name of the shared volume group to manage.  Must
