@@ -93,7 +93,15 @@ spec:
 "
 ksan-poll 1 30 "[[ -n \"\$(kubectl get --namespace kubusan-system -o=jsonpath='{.status.thinLvs[?(@.name==\"snap\")]}' thinpoollv thinpoollv)\" ]]"
 
-check_active_on_node ""
+# The owning node reports the snapshot in status.thinLvs first and
+# clears the pool activation claim (activeOnNode back to "") only in a
+# FOLLOW-UP reconcile pass: ~1 s on a healthy lockspace, but a deferred
+# pass is only re-readied on the controller's paced 20 s requeue -- the
+# same budget rationale as the "Switching the active node" step below
+# (issue #648 measured a lost immediate check during lockspace
+# recovery, with the clear landing seconds later).  So poll it like
+# every other activation transition instead of probing exactly once.
+ksan-poll 1 30 'check_active_on_node ""'
 
 ksan-stage "Activating thin LV..."
 kubectl patch --namespace kubusan-system thinpoollv thinpoollv --type json --patch '
