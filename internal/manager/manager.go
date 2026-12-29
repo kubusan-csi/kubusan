@@ -163,6 +163,9 @@ func RunNodeControllers() error {
 		// Thin-pool usage gauges fed by the autoextend poll
 		// (issue #484; same endpoint, docs/5 "Metrics").
 		nodecontrollers.SetUpThinPoolUsageMetrics,
+		// Volume group gauges fed by the storage probe and the
+		// autoextend poll (issue #646; same endpoint, docs/5 "Metrics").
+		nodecontrollers.SetUpVGSpaceMetrics,
 		// NBD transport/export counters and the degraded-export gauge
 		// (issue #484 alert wave 2; same endpoint).
 		nodecontrollers.SetUpNBDMetrics,

@@ -65,6 +65,13 @@ type ThinPoolLvNodeReconciler struct {
 	// them in-driver instead of relying on the host's dmeventd thin plugin
 	// (which RHCOS does not ship). See the autoextend package docs.
 	autoextend *autoextend.Manager
+
+	// vgMetrics owns the kubusan_vg_* gauges (issue #646); this
+	// reconciler only releases a deleted pool's view on its VG there,
+	// so the row cannot pin the last poll value once polling stops.
+	// Production is the package recorder; unit tests inject their own
+	// (nil is tolerated like the other optional helpers).
+	vgMetrics *vgSpaceRecorder
 }
 
 func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
@@ -73,6 +80,7 @@ func SetUpThinPoolLvNodeReconciler(mgr ctrl.Manager) error {
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		recorder:  mgr.GetEventRecorderFor("kubusan-thinpoollv-node"),
+		vgMetrics: vgSpace,
 	}
 
 	ops := lvmPoolOps{}
@@ -115,6 +123,14 @@ func (r *ThinPoolLvNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	thinPoolLv := &v1alpha1.ThinPoolLv{}
 	if err := r.Get(ctx, req.NamespacedName, thinPoolLv); err != nil {
+		if errors.IsNotFound(err) {
+			// Issue #646: the pool is gone from the API; its poller
+			// will never run again, so release the pool-side view on
+			// the VG gauges instead of letting the last reading linger.
+			// A VG this node's storage probe still sees keeps its row
+			// through that view.
+			r.vgMetrics.release(vgViewSourcePool + req.Name)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 

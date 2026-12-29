@@ -135,8 +135,12 @@ spec:
               releasing) now, while the pool still takes writes.
             runbook_url: https://github.com/kubusan-csi/kubusan/blob/main/docs/15-alert-runbooks.md#kubusanthinpoolmetadatacritical
     # Volume-group space alerts.  KubuSanVGSpaceLow reads the node-local
-    # pair from the same autoextend poll (it therefore covers VGs no
-    # KubuSanStorage manages); KubuSanVGStatusDrift compares the
+    # pair owned by the vgSpaceRecorder (issue #646): every node whose
+    # storage probe sees the VG reports it every 60 s, and the pool
+    # hosts' autoextend poll refreshes it every 30 s - so the alert
+    # covers every reporting node AND VGs no KubuSanStorage manages;
+    # rows exist only while the node has a live view (staleness rule).
+    # KubuSanVGStatusDrift compares the
     # cluster-side distillation (kubusan_storage_vg_* from
     # KubuSanStorage status, issue #286) against the live node reading
     # and catches a status view that has silently stopped tracking

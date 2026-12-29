@@ -113,6 +113,13 @@ type KubuSanStorageNodeReconciler struct {
 	// helpers'.
 	Recorder record.EventRecorder
 
+	// vgMetrics mirrors this node's VG readings onto the shared
+	// kubusan_vg_* gauges (issue #646): every node whose probe sees
+	// the CR's VG exports the row, independent of pool placement.
+	// Production is the package recorder; unit tests inject their own
+	// (nil is tolerated like the other optional helpers).
+	vgMetrics *vgSpaceRecorder
+
 	// Stale-lockspace self-heal seams (issue #491, stalelock.go);
 	// production is lvmlockctlInfoDump / vgReadGoneViaLvm /
 	// clearStaleGhostVG / restartKubusanLockStack, unit tests inject
@@ -133,6 +140,7 @@ func SetUpKubuSanStorageNodeReconciler(mgr ctrl.Manager) error {
 		runHost:       commands.RunOnHost,
 		importDevices: commands.LvmImportDevices,
 		Recorder:      mgr.GetEventRecorderFor("kubusan-storage-node"),
+		vgMetrics:     vgSpace,
 		// issue #491 self-heal (stalelock.go).
 		lockspaceDump: lvmlockctlInfoDump,
 		vgReadGone:    vgReadGoneViaLvm,
@@ -172,7 +180,12 @@ func (r *KubuSanStorageNodeReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err := r.Get(ctx, req.NamespacedName, &cr); err != nil {
 		if errors.IsNotFound(err) {
 			// Deleted CR: our status entry goes with it; nothing to
-			// clean up.  Requeue at the slow pace so a same-named
+			// clean up.  Issue #646: this CR's probe view on the VG
+			// gauges goes with it too - no pass will report the VG
+			// from here again (another CR naming the same VG, or an
+			// active pool, keeps the row through its own view).
+			r.vgMetrics.release(vgViewSourceProbe + req.Name)
+			// Requeue at the slow pace so a same-named
 			// re-creation is picked up even without events.
 			return ctrl.Result{RequeueAfter: storageProbeInterval}, nil
 		}
@@ -228,6 +241,16 @@ func (r *KubuSanStorageNodeReconciler) Reconcile(ctx context.Context, req ctrl.R
 			}
 		}
 	}
+
+	// Issue #646: mirror the probe onto this node's kubusan_vg_* rows
+	// on EVERY pass - the write suppression below is about API writes,
+	// the gauges ride the probe cadence (60 s) regardless of whether
+	// the CR content changed, so a draining VG keeps refreshing its
+	// free-space row.  A VG this node does not see - invisible target
+	// VG (the wizard's starting state) or a failed probe - releases
+	// the view instead of pinning the last value: nodes without a view
+	// export nothing.
+	r.vgMetrics.recordProbe(cr.Name, cr.Spec.VgName, state)
 
 	// KSA-23: publish only what changed.  While the probed content
 	// equals this node's stored entry the only difference an apply

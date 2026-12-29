@@ -94,6 +94,10 @@ func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*
 			// series must disappear with it, not linger at the last
 			// observed value.
 			poolUsageRecorder.recordPoolUsage(vgName, poolName, nil)
+			// Issue #646: the pool's view on the VG gauges goes with
+			// it - only the storage probe (or another active pool in
+			// the same VG) can keep that row alive now.
+			vgSpace.recordPoolProbe(vgName, poolName, nil)
 			//nolint:nilnil // "absent pool" is a valid probe result meaning skip
 			return nil, nil
 		}
@@ -106,6 +110,11 @@ func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*
 		return nil, err
 	}
 	poolUsageRecorder.recordPoolUsage(vgName, poolName, usage)
+	// Issue #646: mirror pool activity onto the VG view refcount - an
+	// active pool holds its VG's row until the paired ReadVGSpace probe
+	// refreshes it (below); a blind probe releases the view so a VG
+	// whose pools went inactive stops exporting the frozen values.
+	vgSpace.recordPoolProbe(vgName, poolName, usage)
 	return usage, nil
 }
 
@@ -126,7 +135,10 @@ func (lvmPoolOps) ReadVGSpace(ctx context.Context, vgName string) (autoextend.VG
 	if err != nil {
 		return autoextend.VGSpace{}, err
 	}
-	poolUsageRecorder.recordVGSpace(vgName, space)
+	// Issue #646: the row lives on the vgSpaceRecorder (single owner);
+	// this pass already holds the pool view through recordPoolProbe,
+	// so the write refreshes the (node,vg) row of the shared series.
+	vgSpace.set(vgName, space)
 	return space, nil
 }
 
