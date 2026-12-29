@@ -297,17 +297,33 @@ func pvRowCandidates(pvPath string) []string {
 	return []string{base}
 }
 
-// lvmPVNames is the production ReadPVNames: the read-only `pvs`
-// report of the VG, scoped like every other driver LVM command.
-func lvmPVNames(vgName string) ([]string, error) {
-	output, err := commands.Lvm(
+// pvsReportArgs is the argv for the PV-set query (everything after
+// the verb `pvs` stays free of a positional VG argument - see
+// lvmPVNames for why the positional shape is broken on shared-VG
+// hosts).  Split out so the shape is pinned by a unit test.
+func pvsReportArgs(vgName string) []string {
+	return []string{
 		"pvs",
 		"--devicesfile", vgName,
 		"--reportformat", "json",
 		"--nosuffix",
 		"--options", "pv_name",
-		vgName,
-	)
+		"--select", "vg_name=" + vgName,
+	}
+}
+
+// lvmPVNames is the production ReadPVNames: the read-only `pvs`
+// report of the VG, scoped like every other driver LVM command.
+//
+// The VG is named via --select, NOT as a positional argument.  Live
+// OCP5 evidence (29.12.2026, shared VG with lvmlockd + a per-VG
+// devices file): `pvs --devicesfile <vg> ... <vg>` answers
+// `{"pv":[]}` with a label-scan error and exits 0, so the recorder
+// would read "no PVs" forever and the #652 rate term would fail
+// open permanently.  `--select vg_name=<vg>` returns the PV rows on
+// the same host.
+func lvmPVNames(vgName string) ([]string, error) {
+	output, err := commands.Lvm(pvsReportArgs(vgName)...)
 	if err != nil {
 		return nil, err
 	}
