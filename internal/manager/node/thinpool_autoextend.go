@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,16 +36,54 @@ var (
 // Every successful probe doubles as the source of the node's thin-pool
 // usage metrics (issue #484): recording here reuses the autoextend
 // poll's data instead of adding a scrape-time lvm invocation.
+//
+// The absolute `data_free`/`metadata_free` columns (issue #641) exist on
+// no released LVM: an older -or stock- lvm rejects the WHOLE command
+// with "Unrecognised field" (issue #650 - it wedged provisioning on
+// RHEL10's 2.03.36).  The probe therefore starts optimistically and, on
+// that exact answer, drops the free-space columns permanently (per
+// process): ParsePoolUsage already treats absent fields as unknown
+// rather than zero, and the reserve math tolerates unknown headroom, so
+// the correct degradation is "no free-space gauges", never "no probe".
+var poolFreeFieldsUnsupported atomic.Bool
+
+// poolUsageOptions returns the -o list for the usage probe; without the
+// free-space columns once lvm has proven it does not know them.
+func poolUsageOptions() string {
+	if poolFreeFieldsUnsupported.Load() {
+		return "lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size"
+	}
+	return "lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size,data_free,metadata_free"
+}
+
+// isUnrecognisedFieldReport is LVM's own verdict (JSON log channel) that a
+// requested report field does not exist - narrower than any error, so a
+// lockspace or device failure never gets misread as a capability answer.
+func isUnrecognisedFieldReport(out string) bool {
+	return strings.Contains(out, "Unrecognised field")
+}
+
 func (lvmPoolOps) ReadPoolUsage(ctx context.Context, vgName, poolName string) (*autoextend.PoolUsage, error) {
-	output, err := commands.Lvm(
-		"lvs",
-		"--devicesfile", vgName,
-		"--reportformat", "json",
-		"--nosuffix",
-		"--units", "b",
-		"--options", "lv_name,lv_size,data_percent,metadata_percent,lv_metadata_size,data_free,metadata_free",
-		vgName+"/"+poolName,
-	)
+	probe := func() (string, commands.Output, error) {
+		opts := poolUsageOptions()
+		output, err := commands.Lvm(
+			"lvs",
+			"--devicesfile", vgName,
+			"--reportformat", "json",
+			"--nosuffix",
+			"--units", "b",
+			"--options", opts,
+			vgName+"/"+poolName,
+		)
+		return opts, output, err
+	}
+	opts, output, err := probe()
+	if err != nil && !poolFreeFieldsUnsupported.Load() && isUnrecognisedFieldReport(string(output.Combined)) {
+		log.FromContext(ctx).Info("lvm does not report the thin-pool free-space columns; probing without them from now on (issue #650)",
+			"rejectedOptions", opts)
+		poolFreeFieldsUnsupported.Store(true)
+		_, output, err = probe()
+	}
 	if err != nil {
 		// NF-13 style: a pool LV that is gone from storage cannot be
 		// polled; treat it like the "no rows" report instead of erroring.
