@@ -62,9 +62,16 @@ func (s *ControllerServer) admitCapacityFloor(ctx context.Context, vgName string
 	// another's.
 	var free, total, rate int64
 	reported := false
+	// Issue #663: the spec.tuning capacity terms ride the CR whose
+	// volume group this is.  Where several CRs name the group, the
+	// OLDEST wins the tuning (creationTimestamp, ties by name) - the
+	// same precedence the operand tuning pass applies - while the
+	// capacity readings keep their min-free/max-rate aggregation.
+	var winner *v1alpha1.KubuSanStorage
 	for i := range storages.Items {
-		vg := storages.Items[i].Status.Vg
-		if storages.Items[i].Spec.VgName != vgName || vg == nil || !vg.Exists || vg.SizeBytes <= 0 {
+		cr := &storages.Items[i]
+		vg := cr.Status.Vg
+		if cr.Spec.VgName != vgName || vg == nil || !vg.Exists || vg.SizeBytes <= 0 {
 			continue
 		}
 		if !reported || vg.FreeBytes < free {
@@ -74,17 +81,49 @@ func (s *ControllerServer) admitCapacityFloor(ctx context.Context, vgName string
 			rate = vg.WriteRateBytesPerSec
 		}
 		reported = true
+		if winner == nil {
+			winner = cr
+		} else {
+			ti, tj := winner.GetCreationTimestamp(), cr.GetCreationTimestamp()
+			if tj.Before(&ti) || (ti.Equal(&tj) && cr.GetName() < winner.GetName()) {
+				winner = cr
+			}
+		}
 	}
 	if !reported {
 		log.V(1).Info("capacity floor admission: no KubuSanStorage reports the volume group; failing open")
 		return nil
 	}
 
-	reserve := config.ReserveFloorBytesWithForecast(total, float64(rate))
+	reserve := config.ReserveFloorBytesWithForecastOverrides(total, float64(rate), reserveOverridesOf(winner))
 	if free-capacity >= reserve {
 		return nil
 	}
 	return status.Errorf(codes.FailedPrecondition,
-		"volume group %q has %d bytes free; granting %d bytes would leave %d bytes, below the reserve floor of %d bytes (max of KUBUSAN_RESERVE_FLOOR_GB, KUBUSAN_RESERVE_PCT of the group, and KUBUSAN_FORECAST_WINDOW x the observed write rate %d bytes/s, issue #641/#652) - free space is kept so thin-pool auto-extend can keep running; add capacity to the volume group (docs/1 Step 2) or retune the reserve",
-		vgName, free, capacity, free-capacity, reserve, rate)
+		"volume group %q has %d bytes free; granting %d bytes would leave %d bytes, below the reserve floor of %d bytes (max of the reserve terms - KubuSanStorage spec.tuning of %q where declared, else KUBUSAN_RESERVE_FLOOR_GB, KUBUSAN_RESERVE_PCT of the group, and KUBUSAN_FORECAST_WINDOW x the observed write rate %d bytes/s, issue #641/#652/#663) - free space is kept so thin-pool auto-extend can keep running; add capacity to the volume group (docs/1 Step 2) or retune the reserve",
+		vgName, free, capacity, free-capacity, reserve, winner.GetName(), rate)
+}
+
+// reserveOverridesOf maps one wizard CR's spec.tuning capacity fields
+// onto the reserve formula's overrides; a CR without the tuning
+// section (or without a field) leaves that term to the env fallback.
+func reserveOverridesOf(cr *v1alpha1.KubuSanStorage) config.ReserveOverrides {
+	var o config.ReserveOverrides
+	t := cr.Spec.Tuning
+	if t == nil {
+		return o
+	}
+	if t.ReserveFloorGB != nil {
+		gib := float64(*t.ReserveFloorGB)
+		o.ReserveFloorGB = &gib
+	}
+	if t.ReservePct != nil {
+		pct := float64(*t.ReservePct)
+		o.ReservePct = &pct
+	}
+	if t.ForecastWindow != nil {
+		w := t.ForecastWindow.Duration
+		o.ForecastWindow = &w
+	}
+	return o
 }

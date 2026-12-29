@@ -270,3 +270,100 @@ func TestCreateVolumeAdmissionForecast(t *testing.T) {
 		}
 	})
 }
+
+// TestCreateVolumeAdmissionCROverrides pins the issue #663 contract:
+// the wizard's spec.tuning capacity fields drive the admission WITHOUT
+// any environment (the CSI controller Deployment is installer-owned,
+// the operand pass never injects there), per field the CR wins over
+// the env knob, a declared 0 window disarms an armed env window, and
+// where several CRs name the group the OLDEST wins the tuning while
+// the capacity readings keep their min-free/max-rate aggregation.
+func TestCreateVolumeAdmissionCROverrides(t *testing.T) {
+	const size = 100 * gib
+	i32 := func(v int32) *int32 { return &v }
+	dur := func(s string) *metav1.Duration {
+		d, err := time.ParseDuration(s)
+		if err != nil {
+			panic(err)
+		}
+		return &metav1.Duration{Duration: d}
+	}
+	floodRate := int64(100 * 1024 * 1024)
+
+	t.Run("CR floor alone rejects while the env default would allow", func(t *testing.T) {
+		// free - required = 15 GiB: clears the 10 GiB default floor.
+		s := newAdmissionServer(t, makeStorage("wizard", vg, size, 25*gib,
+			func(st *v1alpha1.KubuSanStorage) {
+				st.Spec.Tuning = &v1alpha1.StorageTuning{ReserveFloorGB: i32(20)}
+			}))
+		err := createOutcome(t, s, 10*gib)
+		if codeOf(err) != codes.FailedPrecondition {
+			t.Fatalf("CR floor 20 GiB must reject, got %v", err)
+		}
+		for _, want := range []string{"spec.tuning", "wizard"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("rejection message %q must name %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("CR floor 0 opens a gate the env knob closed", func(t *testing.T) {
+		// The env asks for 50 GiB; the wizard explicitly reserves
+		// nothing - the CR wins (primary configuration path).
+		t.Setenv("KUBUSAN_RESERVE_FLOOR_GB", "50")
+		s := newAdmissionServer(t, makeStorage("wizard", vg, size, 60*gib,
+			func(st *v1alpha1.KubuSanStorage) {
+				st.Spec.Tuning = &v1alpha1.StorageTuning{ReserveFloorGB: i32(0)}
+			}))
+		if err := createOutcome(t, s, 10*gib); codeOf(err) == codes.FailedPrecondition {
+			t.Fatalf("CR floor 0 must overrule the env floor: %v", err)
+		}
+	})
+
+	t.Run("CR window alone rejects and CR window 0 disarms the env window", func(t *testing.T) {
+		// 30m on the CR, no env anywhere: the rate term arms.
+		s := newAdmissionServer(t, makeStorage("wizard", vg, size, 20*gib,
+			func(st *v1alpha1.KubuSanStorage) {
+				st.Spec.Tuning = &v1alpha1.StorageTuning{ForecastWindow: dur("30m")}
+				st.Status.Vg.WriteRateBytesPerSec = floodRate
+			}))
+		if err := createOutcome(t, s, 5*gib); codeOf(err) != codes.FailedPrecondition {
+			t.Fatalf("CR window must arm the rate term without env, got %v", err)
+		}
+		// An explicit 0 is a decision, not an absence: it disarms an
+		// armed env window.
+		t.Setenv("KUBUSAN_FORECAST_WINDOW", "30m")
+		s = newAdmissionServer(t, makeStorage("wizard", vg, size, 20*gib,
+			func(st *v1alpha1.KubuSanStorage) {
+				st.Spec.Tuning = &v1alpha1.StorageTuning{ForecastWindow: dur("0s")}
+				st.Status.Vg.WriteRateBytesPerSec = floodRate
+			}))
+		if err := createOutcome(t, s, 5*gib); codeOf(err) == codes.FailedPrecondition {
+			t.Fatalf("declared window 0 must disable the term: %v", err)
+		}
+	})
+
+	t.Run("oldest CR wins contested tuning", func(t *testing.T) {
+		// Young CR demands a 45 GiB floor (would reject 100-50=50 ->
+		// 50 >= 45 admits... picked so only the OLDEST's 90 GiB floor
+		// rejects); both CRs report the same free space.
+		old := makeStorage("a-old", vg, size, 50*gib,
+			func(st *v1alpha1.KubuSanStorage) {
+				st.CreationTimestamp = metav1.Unix(100, 0)
+				st.Spec.Tuning = &v1alpha1.StorageTuning{ReserveFloorGB: i32(90)}
+			})
+		young := makeStorage("b-young", vg, size, 50*gib,
+			func(st *v1alpha1.KubuSanStorage) {
+				st.CreationTimestamp = metav1.Unix(200, 0)
+				st.Spec.Tuning = &v1alpha1.StorageTuning{ReserveFloorGB: i32(0)}
+			})
+		s := newAdmissionServer(t, young, old)
+		err := createOutcome(t, s, 10*gib)
+		if codeOf(err) != codes.FailedPrecondition {
+			t.Fatalf("the oldest CR's floor must win, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "a-old") {
+			t.Errorf("rejection must name the winning CR: %v", err)
+		}
+	})
+}

@@ -1936,12 +1936,17 @@ Every knob in the table that has a `spec.tuning` counterpart is also
 reachable through the storage onboarding wizard: the `KubuSanStorage`
 CR's `spec.tuning` section (and the wizard's *Advanced (tuning)* form,
 which pre-fills each field with the default shown here and only writes
-deviations) is the primary configuration path - the operator injects
-the field as the environment variable below into the workloads that
-read it.  On operator-managed workloads the tuning pass owns exactly
-these variable names, so set the value on the CR, not on the DaemonSet
-or Deployment; plain-manifest installs keep the variables as the
-direct path.  The capacity knobs `spec.tuning.reserveFloorGB`,
+deviations) is the primary configuration path.  Knobs consumed by
+operator-managed workloads travel as the environment variable below -
+the operator injects it into the workload that reads it, and on those
+workloads the tuning pass owns exactly these variable names, so set
+the value on the CR, not on the DaemonSet; plain-manifest installs
+keep the variables as the direct path.  The two pure-admission terms
+are the exception: `spec.tuning.reserveFloorGB` and
+`spec.tuning.reservePct` never travel as environment at all - the
+CreateVolume admission reads them straight from the CR whose volume
+group it is, with the table's variables as the fallback for installs
+without wizard CRs.  `spec.tuning.reserveFloorGB`,
 `spec.tuning.reservePct` and `spec.tuning.forecastWindow` joined that
 surface with issue
 [#663](https://github.com/kubusan-csi/kubusan/issues/663).
@@ -1952,8 +1957,8 @@ surface with issue
 | `KUBUSAN_AUTOEXTEND_THRESHOLD` | `95.0` (percent) | `node-controller-manager` | Usage percentage at which a thin pool is grown. |
 | `KUBUSAN_AUTOEXTEND_PERCENT` | `20.0` (percent) | `node-controller-manager` | Geometric growth step per pass, capped by the free space in the volume group. |
 | `KUBUSAN_AUTOEXTEND_RESERVE_BYTES` | unset (off) | `node-controller-manager` | Minimum headroom the pool's data LV keeps after an extension: the target becomes max(current × (1 + percent), used + reserve), still capped by the volume group's free space (issue #641). |
-| `KUBUSAN_RESERVE_FLOOR_GB` | `10` (GiB, float ok) | `csi-controller-plugin` | Absolute floor of the CreateVolume capacity admission: refuse a new volume when the volume group's reported free space minus the grant would fall below this (issue #641). `0` reserves nothing (grants still must fit). Fails open when no node reports the group. CR surface: `spec.tuning.reserveFloorGB` (integer GiB, issue #663). |
-| `KUBUSAN_RESERVE_PCT` | unset | `csi-controller-plugin` | Percent term of the same admission floor (percent of the volume group); the max of floor and percent wins. CR surface: `spec.tuning.reservePct` (issue #663). |
+| `KUBUSAN_RESERVE_FLOOR_GB` | `10` (GiB, float ok) | `csi-controller-plugin` | Absolute floor of the CreateVolume capacity admission: refuse a new volume when the volume group's reported free space minus the grant would fall below this (issue #641). `0` reserves nothing (grants still must fit). Fails open when no node reports the group. CR surface: `spec.tuning.reserveFloorGB` — with a wizard CR present this variable is only the fallback, the admission reads the CR field (issue #663). |
+| `KUBUSAN_RESERVE_PCT` | unset | `csi-controller-plugin` | Percent term of the same admission floor (percent of the volume group); the max of floor and percent wins. CR surface: `spec.tuning.reservePct` (fallback only where a wizard CR declares it, issue #663). |
 | `KUBUSAN_FORECAST_WINDOW` | unset (off) | `csi-controller-plugin` (admission) and `node-controller-manager` (auto-extend) | Rate term of the reserve formula (issue #652): keep `observed_write_rate x window` free and extend thin pools whose projected time-to-full falls inside the window. Go duration; `30m` is the fire-demo-inspired recommendation (#641 walked its cliff in minutes), `0`/unset disables (shipped default). Rate unknown (restart, idle, no reporter) counts as 0 — the term fails open. CR surface: `spec.tuning.forecastWindow` (issue #663). |
 | `KUBUSAN_AUTOEXTEND_DISABLED` | unset | `node-controller-manager` | `true`/`1`/`yes`/`on` turns in-driver auto-extension off (for hosts where `dmeventd` runs the LVM policy itself). |
 | `KUBUSAN_HOST_CMD_TIMEOUT` | `300` (whole seconds) | all workloads running LVM commands | Hard bound on every host command — one hung `lvs` must not wedge a volume's reconciles forever. `0` removes the bound; commands that legitimately run for hours (large `dd` clone population, `blkdiscard`) are exempt. |

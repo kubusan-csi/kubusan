@@ -209,12 +209,16 @@ spec:
                   forecastWindow:
                     description: |-
                       Rate term of the same reserve and of thin-pool auto-extend
-                      (KUBUSAN_FORECAST_WINDOW, issue #652): the admission additionally
-                      keeps observed-write-rate x window free, and a thin pool whose
+                      (issue #652): the admission additionally keeps
+                      observed-write-rate x window free, and a thin pool whose
                       projected time-to-threshold falls inside the window is extended
                       early (the 95% threshold stays the always-on backstop).  Unset
                       or 0 (the shipped default) disables the forecast term entirely;
-                      30m is the recommendation from the fire-demo measurements.
+                      30m is the recommendation from the fire-demo measurements.  The
+                      admission reads the declared window from the CR (a declared 0
+                      disarms even an armed KUBUSAN_FORECAST_WINDOW); the node
+                      auto-extend receives it as the KUBUSAN_FORECAST_WINDOW
+                      environment variable injected by the operator (issue #663).
                     type: string
                   hostCmdTimeout:
                     description: |-
@@ -224,25 +228,26 @@ spec:
                   reserveFloorGB:
                     description: |-
                       Absolute floor of the CreateVolume capacity admission
-                      (KUBUSAN_RESERVE_FLOOR_GB, issue #641): a new volume is refused
-                      when it would leave the volume group below this free space, so
-                      thin-pool auto-extend keeps room to run.  0 reserves nothing
-                      (grants still must fit).  Defaults to 10.  Integer GiB on the
-                      CR surface (floats are discouraged in CRDs); the
-                      KUBUSAN_RESERVE_FLOOR_GB fallback accepts fractions.
-                      The value reaches the csi-controller-plugin admission and,
-                      through the shared reserve formula, the node auto-extend math.
+                      (issue #641): a new volume is refused when it would leave the
+                      volume group below this free space, so thin-pool auto-extend
+                      keeps room to run.  0 reserves nothing (grants still must fit).
+                      Defaults to 10.  Integer GiB on the CR surface (floats are
+                      discouraged in CRDs).  The admission reads this field straight
+                      from the KubuSanStorage whose volume group it is (issue #663);
+                      installs without wizard CRs keep the KUBUSAN_RESERVE_FLOOR_GB
+                      environment variable as the fallback, which accepts fractions.
                     format: int32
                     type: integer
                     x-kubernetes-validations:
                     - rule: self >= 0 && self <= 1048576
                   reservePct:
                     description: |-
-                      Percent term of the same admission floor (KUBUSAN_RESERVE_PCT,
-                      issue #641): percent of the volume group's size; the larger of
-                      the absolute floor and this percent wins.  Unset (the default)
-                      disables the percent term.  Integer percent on the CR surface;
-                      the KUBUSAN_RESERVE_PCT fallback accepts fractions.
+                      Percent term of the same admission floor (issue #641): percent
+                      of the volume group's size; the larger of the absolute floor and
+                      this percent wins.  Unset (the default) disables the percent
+                      term.  Integer percent on the CR surface; read from the CR like
+                      reserveFloorGB, with the KUBUSAN_RESERVE_PCT environment variable
+                      as the env-install fallback (fractions allowed there).
                     format: int32
                     type: integer
                     x-kubernetes-validations:

@@ -572,7 +572,11 @@ func ForecastWindow() time.Duration {
 // never wrote has no rate, an upgraded operand may not report one).
 // Absurd products clamp to MaxInt64 instead of overflowing.
 func ForecastReserveBytes(observedWriteRateBytesPerSec float64) int64 {
-	window := ForecastWindow()
+	return forecastBytes(observedWriteRateBytesPerSec, ForecastWindow())
+}
+
+// forecastBytes is the rate term for an already-resolved window.
+func forecastBytes(observedWriteRateBytesPerSec float64, window time.Duration) int64 {
 	if window <= 0 || observedWriteRateBytesPerSec <= 0 ||
 		math.IsNaN(observedWriteRateBytesPerSec) || math.IsInf(observedWriteRateBytesPerSec, 0) {
 		return 0
@@ -584,6 +588,94 @@ func ForecastReserveBytes(observedWriteRateBytesPerSec float64) int64 {
 	return int64(math.Round(bytes))
 }
 
+// ReserveOverrides carries the issue #663 CR-declared capacity terms
+// (the KubuSanStorage wizard's spec.tuning) into the reserve formula.
+// A nil field means the CR declared nothing for that term and the
+// environment knob (with its built-in default) keeps applying; a set
+// field wins for this volume group even when it is SMALLER than the
+// environment value - the wizard CR is the primary configuration path
+// (docs/1 Tuning), and the admission is the one reader that runs in a
+// workload the operand pass does not own (the CSI controller Deployment
+// belongs to the installer, exactly like the operator Deployment), so
+// it reads the CRs directly instead of waiting for injection.
+type ReserveOverrides struct {
+	// ReserveFloorGB is spec.tuning.reserveFloorGB (GiB).
+	ReserveFloorGB *float64
+	// ReservePct is spec.tuning.reservePct (0..100).
+	ReservePct *float64
+	// ForecastWindow is spec.tuning.forecastWindow.  A declared 0
+	// DISABLES the rate term even with an armed
+	// KUBUSAN_FORECAST_WINDOW: an explicit off is a decision, not an
+	// absence (the same fail-open discipline, inverted by intent).
+	ForecastWindow *time.Duration
+}
+
+// forecastWindowResolved is the window with one override applied: a
+// declared window (including 0) replaces the env reading entirely.
+func forecastWindowResolved(o ReserveOverrides) time.Duration {
+	if o.ForecastWindow != nil {
+		if w := *o.ForecastWindow; w > 0 {
+			return w
+		}
+		return 0
+	}
+	return ForecastWindow()
+}
+
+// ReserveFloorBytesWithForecastOverrides is
+// ReserveFloorBytesWithForecast with the CR's declared terms applied
+// per field (CR > env > code default).  With no field declared it
+// takes the plain env path unchanged.
+func ReserveFloorBytesWithForecastOverrides(vgTotalBytes int64, observedWriteRateBytesPerSec float64, o ReserveOverrides) int64 {
+	if o.ReserveFloorGB == nil && o.ReservePct == nil {
+		reserve := ReserveFloorBytes(vgTotalBytes)
+		if f := forecastBytes(observedWriteRateBytesPerSec, forecastWindowResolved(o)); f > reserve {
+			return f
+		}
+		return reserve
+	}
+
+	reserve := int64(DefaultReserveFloorGiB) << 30
+	switch {
+	case o.ReserveFloorGB != nil:
+		gib := *o.ReserveFloorGB
+		if gib < 0 || math.IsNaN(gib) {
+			// The CRD rejects these; belt-and-braces like the env
+			// parser's "invalid keeps the default" - but a declared
+			// 0 stays an explicit 0.
+			gib = 0
+		}
+		reserve = int64(math.Round(gib * float64(int64(1)<<30)))
+	default:
+		if raw := os.Getenv(ReserveFloorEnvVar); raw != "" {
+			if gib, err := strconv.ParseFloat(raw, 64); err == nil && gib >= 0 {
+				reserve = int64(math.Round(gib * float64(int64(1)<<30)))
+			}
+		}
+	}
+
+	pct := 0.0
+	switch {
+	case o.ReservePct != nil:
+		pct = math.Min(math.Max(*o.ReservePct, 0), 100)
+	default:
+		if raw := os.Getenv(ReservePctEnvVar); raw != "" {
+			if p, err := strconv.ParseFloat(raw, 64); err == nil && p > 0 {
+				pct = math.Min(p, 100)
+			}
+		}
+	}
+	if pct > 0 && vgTotalBytes > 0 {
+		if pctBytes := int64(math.Round(float64(vgTotalBytes) * pct / 100)); pctBytes > reserve {
+			reserve = pctBytes
+		}
+	}
+	if f := forecastBytes(observedWriteRateBytesPerSec, forecastWindowResolved(o)); f > reserve {
+		reserve = f
+	}
+	return reserve
+}
+
 // ReserveFloorBytesWithForecast is the full reserve of issue #641 as
 // completed by #652: the static hybrid floor of ReserveFloorBytes and
 // the rate term of ForecastReserveBytes, whichever is larger.  With
@@ -591,11 +683,7 @@ func ForecastReserveBytes(observedWriteRateBytesPerSec float64) int64 {
 // ReserveFloorBytes exactly, so every cluster that has not opted in
 // behaves exactly as before.
 func ReserveFloorBytesWithForecast(vgTotalBytes int64, observedWriteRateBytesPerSec float64) int64 {
-	reserve := ReserveFloorBytes(vgTotalBytes)
-	if forecast := ForecastReserveBytes(observedWriteRateBytesPerSec); forecast > reserve {
-		return forecast
-	}
-	return reserve
+	return ReserveFloorBytesWithForecastOverrides(vgTotalBytes, observedWriteRateBytesPerSec, ReserveOverrides{})
 }
 
 func getNamespace() (string, error) {
