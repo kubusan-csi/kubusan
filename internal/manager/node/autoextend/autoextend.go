@@ -345,8 +345,8 @@ type vgsReport struct {
 
 // VGSpace is a point-in-time capacity snapshot of a volume group as
 // reported by `vgs`.  FreeBytes is the unallocated (extendable) space,
-// TotalBytes the VG's overall size; the node's thin-pool usage metrics
-// export both so alerting can derive the coverage ratio.
+// TotalBytes the VG's overall size; the VG gauges (vg_metrics.go,
+// issue #646) export both so alerting can derive the coverage ratio.
 type VGSpace struct {
 	FreeBytes  int64
 	TotalBytes int64

@@ -7,13 +7,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"kubusan.io/kubusan/internal/common/config"
 	"kubusan.io/kubusan/internal/manager/node/autoextend"
 )
 
 // gatherPoolMetrics registers the recorder with a private registry,
 // runs the given recording steps, and returns every emitted series as
-// "<metric>|<node>|<vg>|<pool>" -> value (VG rows use "" for pool).
+// "<metric>|<node>|<vg>|<pool>" -> value.  (The kubusan_vg_* pair moved
+// to the vgSpaceRecorder in issue #646; see vg_metrics_internal_test.go
+// for those rows.)
 func gatherPoolMetrics(t *testing.T, rec *thinPoolUsageRecorder, record func()) map[string]float64 {
 	t.Helper()
 	reg := prometheus.NewRegistry()
@@ -193,36 +194,5 @@ func TestRecordPoolUsageMetadataSizeUnknown(t *testing.T) {
 	}
 	if _, ok := got["kubusan_thinpool_data_usage_percent|node-a|vg0|pool3"]; ok {
 		t.Errorf("data series must be absent without data_percent: %v", got)
-	}
-}
-
-func TestRecordVGSpace(t *testing.T) {
-	rec := newThinPoolUsageRecorder()
-	rec.NodeName = "node-b"
-	got := gatherPoolMetrics(t, rec, func() {
-		rec.recordVGSpace("vg0", autoextend.VGSpace{FreeBytes: 3 * metricsGiB, TotalBytes: 10 * metricsGiB})
-	})
-	if got["kubusan_vg_free_bytes|node-b|vg0|"] != 3*float64(metricsGiB) {
-		t.Errorf("vg free bytes = %v, want %v", got["kubusan_vg_free_bytes|node-b|vg0|"], 3*metricsGiB)
-	}
-	if got["kubusan_vg_size_bytes|node-b|vg0|"] != 10*float64(metricsGiB) {
-		t.Errorf("vg size bytes = %v, want %v", got["kubusan_vg_size_bytes|node-b|vg0|"], 10*metricsGiB)
-	}
-	// Same pool label set semantics as the pool gauges: the recorder is
-	// per node+vg, so a second VG adds rows without touching the first.
-	rec.recordVGSpace("vg1", autoextend.VGSpace{FreeBytes: 0, TotalBytes: metricsGiB})
-}
-
-func TestRecorderNodeLabelDefaultsToLocalNode(t *testing.T) {
-	old := config.LocalNodeName
-	config.LocalNodeName = "node-env"
-	t.Cleanup(func() { config.LocalNodeName = old })
-
-	rec := newThinPoolUsageRecorder() // zero NodeName = live default
-	got := gatherPoolMetrics(t, rec, func() {
-		rec.recordVGSpace("vg0", autoextend.VGSpace{FreeBytes: 1, TotalBytes: 2})
-	})
-	if got["kubusan_vg_free_bytes|node-env|vg0|"] != 1 {
-		t.Errorf("node label must default to config.LocalNodeName: %v", got)
 	}
 }

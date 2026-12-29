@@ -218,7 +218,7 @@ func TestDocumentedTable(t *testing.T) {
 // send the operator to an empty query.
 func TestEveryBoundSeriesIsADocumentedMetric(t *testing.T) {
 	exported := map[string]bool{
-		"kubusan_vg_free_bytes":                  true, // thinpool_metrics.go (autoextend poll)
+		"kubusan_vg_free_bytes":                  true, // vg_metrics.go (storage probe + autoextend poll)
 		"kubusan:node_disk_megabytes_per_second": true, // recording-rules.yaml
 	}
 	// The cluster inventory gauges (invmetrics.go) build their names

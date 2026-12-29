@@ -18,7 +18,7 @@ What the alerts read (metric reference in
 | `kubusan_thinpool_data_usage_bytes` / `..._percent` | the node manager's autoextend poll (`lvs`, every 30 s) | a pool is **active** on that node |
 | `kubusan_thinpool_metadata_usage_bytes` / `..._percent` | same poll | same |
 | `kubusan_thinpool_data_free_bytes` / `..._metadata_free_bytes` | same poll (lvm's direct `data_free` / `metadata_free` fields, issue #641) | a pool is **active** on that node and lvm reports the fields |
-| `kubusan_vg_free_bytes` / `kubusan_vg_size_bytes` | same poll (`vgs`) | the node hosts an active pool in that VG |
+| `kubusan_vg_free_bytes` / `kubusan_vg_size_bytes` | the node's storage probe (`vgs`, every 60 s) and, on pool hosts, the autoextend poll (`vgs`, every 30 s) (issue #646) | the node's storage probe sees the VG (a `KubuSanStorage` names it) **or** the node hosts an active pool in it |
 | `kubusan_storage_vg_free_bytes` / `..._size_bytes` (and the rest of the trio) | the cluster controller, distilled from `KubuSanStorage status.vg` | a `KubuSanStorage` names that VG (issue #286) |
 | `kubusan_nbd_client_connect_failures_total` / `..._reconnects_total` / `kubusan_nbd_export_start_failures_total` | the node manager's NBD client/server paths (failed `nbd-client` connect, issue #86 dead-transport auto-repair, failed export start) | from the first event on that node |
 | `kubusan_nbd_export_degraded` | the `NbdExport` reconcile's server-side health check | the export is degraded **while clients are attached** |
@@ -242,8 +242,11 @@ vgs -o vg_name,vg_free <vg>
 ### Symptom
 
 Volume group `<vg>` on node `<node>` has less than 10% of its size
-free. This is the node-local reading from the autoextend poll - it
-covers volume groups no `KubuSanStorage` resource manages as well.
+free. This is a node-local reading: since issue #646 EVERY node
+whose storage probe sees the VG reports it (the pool-host poll adds
+volume groups no `KubuSanStorage` resource manages), so on a shared
+VG the alert can fire once per reporting node - that is the capacity
+signal, not one failing node.
 Free extents are what every growth operation draws from: thin-pool
 auto-extend (both LVs), linear volume creation, metadata growth. A
 VG running dry is what turns the four pool alerts above into "cannot
@@ -341,7 +344,11 @@ percentage points of the group's size **more** free space than the
 nodes' live `vgs` readings, for half an hour. Both sides take the
 same max-over-fresh-node-distillation, so steady-state skew sits far
 below this threshold; sustained drift means the aggregated status has
-stopped tracking reality. No user data is at risk - but capacity
+stopped tracking reality. Since issue #646 the node side aggregates
+EVERY node whose storage probe sees the VG (before, only pool hosts
+reported, so drift invisible to the pool host's view was masked); a
+row that would be stale is dropped with its node's view instead of
+skewing the comparison. No user data is at risk - but capacity
 decisions taken from the wizard or the dashboard are being taken on
 numbers that are not true.
 

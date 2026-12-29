@@ -857,7 +857,7 @@ kubusan:disk_percent_busy
 ```
 
 **Thin pool usage** (issue #484) is recorded by the node manager's
-autoextend poll: each 30 s probe of an active pool (`lvs`/`vgs`) doubles
+autoextend poll: each 30 s probe of an active pool (`lvs`) doubles
 as the source of these gauges, so no second lvm invocation runs on the
 scrape path.  The series exist only while the pool is active on the
 node - an absent or inactive pool drops its rows instead of pinning
@@ -869,14 +869,26 @@ inventory gauges):
 | `kubusan_thinpool_data_usage_bytes` / `..._percent` | `node,vg,pool` | allocated data in the pool's data LV (`lv_size` x `data_percent`) |
 | `kubusan_thinpool_data_free_bytes` / `kubusan_thinpool_metadata_free_bytes` | `node,vg,pool` | lvm's direct `data_free` / `metadata_free` readings - the absolute headroom of the data and metadata LVs (issue #641); absent when lvm omits those fields, zero meaning genuinely full |
 | `kubusan_thinpool_metadata_usage_bytes` / `..._percent` | `node,vg,pool` | allocated metadata in the pool's `_tmeta` LV (`lv_metadata_size` x `metadata_percent`; the `_bytes` row needs `lv_metadata_size`, the percent is exported regardless) |
-| `kubusan_vg_free_bytes` / `kubusan_vg_size_bytes` | `node,vg` | the node's own `vgs` reading of any VG hosting one of its active pools (alerting derives the free/total coverage ratio) |
 
-Unlike the cluster-side `kubusan_storage_vg_*` trio these are
-node-local readings - they also cover volume groups no KubuSanStorage
-resource manages.  The alert rules for pool high-water marks consume
-exactly these series: the shipped set (issues #484, plus the VG-space
-and status-drift alerts on the trio) and the runbook behind every
-`runbook_url` are in [docs/15-alert-runbooks.md](15-alert-runbooks.md).
+**Volume group capacity** (issue #646) is the node-side pair
+complementing that table, owned by a single recorder fed by two
+feeders - the freshest reading of a node wins, never two series:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `kubusan_vg_free_bytes` / `kubusan_vg_size_bytes` | `node,vg` | the node's own `vgs` reading of a volume group: every 60 s from its storage probe - so EVERY node whose probe sees the VG of a `KubuSanStorage` reports it, independent of thin-pool placement - and every 30 s from the autoextend poll on pool hosts, which additionally covers VGs no `KubuSanStorage` manages (alerting derives the free/total coverage ratio) |
+
+A node's row exists while the node has a VIEW of the VG: when the
+storage probe stops seeing it, its pools go blind, or the naming CR
+is deleted, and no other view on this node remains, the row is
+dropped - it never pins a birth value (before issue #646 only pool
+hosts had rows at all, and a pool moving away froze the row of the
+node it left).  Unlike the cluster-side `kubusan_storage_vg_*` trio
+these are node-local readings.  The alert rules for pool high-water
+marks consume exactly these series: the shipped set (issues #484,
+plus the VG-space and status-drift alerts on the trio) and the
+runbook behind every `runbook_url` are in
+[docs/15-alert-runbooks.md](15-alert-runbooks.md).
 The direction back works too: pain conditions on the CRs open their
 message with the series their verdict reads (`see metric ...`) and -
 where an alert rules over that series - close it with the alert's

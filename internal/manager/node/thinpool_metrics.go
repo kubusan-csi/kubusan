@@ -32,10 +32,11 @@ import (
 // and dashboards, precise next to the full mark where a 2-decimal
 // percent quantizes gigabytes on a big pool.
 //
-// kubusan_vg_* complements the cluster-side kubusan_storage_vg_*
-// trio: those distill KubuSanStorage status across fresh reporters,
-// these are the node's own `vgs` reading of any VG hosting one of its
-// active pools - including VGs no KubuSanStorage manages.
+// The kubusan_vg_* pair that the poll's `vgs` readings used to feed
+// moved out (issue #646) into the vgSpaceRecorder in vg_metrics.go,
+// the single owner of those series: they now additionally ride the
+// storage probe so EVERY node whose probe sees the VG reports it, not
+// just pool hosts.  This recorder keeps only the pool-labeled rows.
 
 const (
 	thinPoolLabelNode = "node"
@@ -56,22 +57,14 @@ type thinPoolUsageRecorder struct {
 	metaUsageBytes   *prometheus.GaugeVec
 	metaUsagePercent *prometheus.GaugeVec
 	metaFreeBytes    *prometheus.GaugeVec
-	vgFreeBytes      *prometheus.GaugeVec
-	vgTotalBytes     *prometheus.GaugeVec
 }
 
 func newThinPoolUsageRecorder() *thinPoolUsageRecorder {
 	poolLabels := []string{thinPoolLabelNode, thinPoolLabelVG, thinPoolLabelPool}
-	vgLabels := []string{thinPoolLabelNode, thinPoolLabelVG}
 	pool := func(name, help string) *prometheus.GaugeVec {
 		return prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "kubusan", Subsystem: "thinpool", Name: name, Help: help,
 		}, poolLabels)
-	}
-	vg := func(name, help string) *prometheus.GaugeVec {
-		return prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: "kubusan", Subsystem: "vg", Name: name, Help: help,
-		}, vgLabels)
 	}
 	return &thinPoolUsageRecorder{
 		dataUsageBytes: pool("data_usage_bytes",
@@ -86,10 +79,6 @@ func newThinPoolUsageRecorder() *thinPoolUsageRecorder {
 			"lvs metadata_percent of the thin pool's metadata LV; recorded by the autoextend usage poll, so the series exist only while the pool is active on this node."),
 		metaFreeBytes: pool("metadata_free_bytes",
 			"lvs metadata_free of the thin pool's metadata LV (_tmeta; absolute headroom, issue #641); recorded by the autoextend usage poll, so the series exist only while the pool is active on this node."),
-		vgFreeBytes: vg("free_bytes",
-			"Free (unallocated) volume group space in bytes as this node's autoextend poll read it; one row per node and volume group hosting one of the node's active thin pools."),
-		vgTotalBytes: vg("size_bytes",
-			"Total volume group size in bytes as this node's autoextend poll read it; one row per node and volume group hosting one of the node's active thin pools."),
 	}
 }
 
@@ -101,7 +90,6 @@ func (r *thinPoolUsageRecorder) collectors() []prometheus.Collector {
 	return []prometheus.Collector{
 		r.dataUsageBytes, r.dataUsagePercent, r.dataFreeBytes,
 		r.metaUsageBytes, r.metaUsagePercent, r.metaFreeBytes,
-		r.vgFreeBytes, r.vgTotalBytes,
 	}
 }
 
@@ -178,15 +166,6 @@ func (r *thinPoolUsageRecorder) recordPoolUsage(vgName, poolName string, usage *
 		r.metaUsageBytes.Delete(labels)
 		r.metaFreeBytes.Delete(labels)
 	}
-}
-
-// recordVGSpace mirrors one `vgs` probe onto the volume group gauges.
-// Unlike pools, VGs are not expected to vanish mid-poll (and an
-// inactive pool simply stops refreshing), so no deletion path here.
-func (r *thinPoolUsageRecorder) recordVGSpace(vgName string, space autoextend.VGSpace) {
-	labels := prometheus.Labels{thinPoolLabelNode: r.node(), thinPoolLabelVG: vgName}
-	r.vgFreeBytes.With(labels).Set(float64(space.FreeBytes))
-	r.vgTotalBytes.With(labels).Set(float64(space.TotalBytes))
 }
 
 func (r *thinPoolUsageRecorder) dropPool(labels prometheus.Labels) {
