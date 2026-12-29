@@ -1076,11 +1076,25 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinLvDeletion(ctx context.Context, 
 	needUpdate := false
 	log := log.FromContext(ctx)
 
+	// Issue #647: deleting the CR supersedes the per-entry spec state.
+	// A raw `kubectl delete thinpoollv` cannot mark spec.thinLvs[].state
+	// Removed, while removePoolLvIfUnused gates the pool teardown on an
+	// empty status.ThinLvs - without this equivalence the teardown waits
+	// for a spec change that can never arrive (the CR is going away, no
+	// event will ever carry one), the finalizer holds forever and the
+	// CR's name stays unusable for every later provisioning
+	// ("AlreadyExists: object is being deleted", the v0.25.13
+	// acceptance-suite collision).  With a deletionTimestamp every spec
+	// entry therefore counts as Removed - exactly the convergence path
+	// the manual repair (patching the entries to Removed) proved on the
+	// wedged lab CR, just driven by the controller itself.
+	deleting := thinPoolLv.DeletionTimestamp != nil
+
 	// remove thin LVs from thin-pool that have been marked for removal in Spec.ThinLvs[]
 
 	for i := 0; i < len(thinPoolLv.Spec.ThinLvs); i++ {
 		thinLvSpec := &thinPoolLv.Spec.ThinLvs[i]
-		if thinLvSpec.State.Name != v1alpha1.ThinLvSpecStateNameRemoved {
+		if thinLvSpec.State.Name != v1alpha1.ThinLvSpecStateNameRemoved && !deleting {
 			continue
 		}
 
@@ -1094,7 +1108,7 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinLvDeletion(ctx context.Context, 
 		needUpdate = true
 	}
 
-	if !needUpdate {
+	if !needUpdate && !deleting {
 		return nil
 	}
 
@@ -1105,9 +1119,23 @@ func (r *ThinPoolLvNodeReconciler) reconcileThinLvDeletion(ctx context.Context, 
 		thinLvStatus := &thinPoolLv.Status.ThinLvs[i]
 		thinLvSpec := thinPoolLv.Spec.FindThinLv(thinLvStatus.Name)
 		if thinLvSpec == nil {
+			if deleting {
+				// Reality without a spec entry: with the CR going away
+				// the LV is taken by this teardown too - remove it from
+				// storage idempotently instead of refusing (the missing
+				// -spec guard below only protects the steady state from
+				// spec/status divergence bugs).
+				if err := r.removeThinLv(ctx, thinPoolLv, thinLvStatus.Name); err != nil {
+					return err
+				}
+				continue
+			}
 			err := errors.NewBadRequest(fmt.Sprintf("spec for volume \"%s\" went missing without requesting state Removed", thinLvStatus.Name))
 			log.Error(err, "refusing to remove ThinLv")
 			return err
+		} else if deleting {
+			// removed from storage by the pass above
+			continue
 		} else if thinLvSpec.State.Name != v1alpha1.ThinLvSpecStateNameRemoved {
 			newThinLvs = append(newThinLvs, *thinLvStatus)
 		}
