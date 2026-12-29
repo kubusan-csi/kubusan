@@ -173,6 +173,45 @@ listed below.
 | vm-failure-controller | kill controller mid-snapshot | PASS (248 s; snapshot completed, restore works) |
 | vm-failure-consumer-flap | RWX handoff A->B->A->B under VM churn | PASS (351 s) |
 
+## Latest full acceptance — v0.25.14 on OpenShift 5.0.5 (2026-12-29, image acc02514)
+
+**Verdict: GREEN — one canon full-suite run, zero failures.** Second
+full-suite round on the OCP 5.0.5 trio (iac-acm1..3.ocponbm.infra-as-code.org,
+K8s 1.36.7, thin mode, VG `test-vg1`, `second-vg` feature). Driver image
+`…/kubusan-catalog/kubusan:acc02514`, built from `main` at `135d1024` and
+pushed into the in-cluster imagestream via skopeo; deployed by
+`tests/run.sh --use external`. No acceptance or matrix override was used
+or needed.
+
+Canon run (`vmrun-acc02514`): **44 tests — 36 PASS / 0 FAIL / 8 SKIP**,
+leak check clean ("no run-owned storage objects leaked"), 3/3 nodes Ready
+afterwards. All 8 skips are the deliberate feature-gate skips of the
+`external` deployer (`alert-fire`, `node-force-takeover`,
+`hostid-phantom-lease`, five `test-image`-group tests) — the identical set
+of v0.25.13. Against that round's 34/2/8, the two failures it carried -
+the `thinpoollv` activation race and the `vm-migration-zero-eio` ledger
+count - were hardened in #648 and pass here at 35.6 s and 202.4 s
+respectively: the first zero-failure full canon in the round history.
+
+The round ran as a declared CRD UPGRADE (attempt 1 stopped after 15 s at
+the suite's CRD drift guard: the #652 KubuSanStorage schema adds the
+per-node `vgWriteRateBytesPerSec` and fleet `writeRateBytesPerSec` status
+fields; the guard correctly refuses silent schema divergence, so attempt 2
+re-ran with `KSAN_EXTERNAL_CRD_UPGRADE=1`, declaring live schema as input
+and candidate as output - exactly what shipping a release onto installed
+clusters means).
+
+The round exercised the whole v0.25.14 payload: the capacity floor
+(#642/#651, dedicated live rounds 29.12.), the #652 write-rate bus with
+its term disabled by default (`KUBUSAN_FORECAST_WINDOW` unset - the round
+proves the zero-interference default, the wired term's live probe is a
+separate dedicated check), the #647 thin-finalizer wedge fix, the #655
+runbook correlation, the #657/#658 metric routes (dedicated live rounds
+29.12.), and the #659 release-edge tooling (CI selftests; this cut is its
+first real use).
+
+Round history: 36/0/8 here <- 34/2/8 v0.25.13 <- 33/3/8 v0.25.10 <- ...
+
 ## Latest full acceptance — v0.25.13 on OpenShift 5.0.5 (2026-12-28/29, image acc02513)
 
 **Verdict: GREEN — one canon full-suite run, its two failures root-caused
